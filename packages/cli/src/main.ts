@@ -1,9 +1,9 @@
 #!/usr/bin/env bun
-// uniqlaw CLI: init | doctor | start | stop | reload | restart | status | logs | ls | send | trigger | workers | worker | attach | run | mcp-shim
+// uniqlaw CLI: init | doctor | service | start | stop | reload | restart | status | logs | ls | send | trigger | workers | worker | attach | run | mcp-shim
 import { existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { findProjectDir } from "./project.ts";
-import { isAlive, listInstances, loadSettings, readRuntime, runForever, stateDirOf } from "@uniqlaw/daemon";
+import { deriveInstanceId, isAlive, listInstances, loadSettings, readRuntime, runForever, stateDirOf } from "@uniqlaw/daemon";
 import { resolveSecret, type DreamReport, type SecretRef } from "@uniqlaw/core";
 import { PLATFORM_SECRETS, PLATFORMS } from "./init.ts";
 
@@ -12,6 +12,10 @@ const USAGE = `uniqlaw <command> [options]
   init     [--project DIR] [--yes …] [--force]   create .uniqlaw/settings.json (interactive wizard)
   doctor   [--project DIR]                     check tools, settings, credentials, ports, bot tokens
   logs     [--project DIR] [--lines N]         tail the daemon log
+  service  install|uninstall|status [--project DIR] [--dry-run]
+                                               run the daemon as your own user's service, started at login (and after a
+                                               crash): systemd user unit on Linux, LaunchAgent on macOS. start/stop then
+                                               go through it. Secrets for {"env": …} references: .uniqlaw/service.env
   run      [--project DIR]                     run the daemon in the foreground
   start    [--project DIR]                     start the daemon in the background
   stop     [--project DIR]                     stop the daemon
@@ -61,7 +65,7 @@ const COMMAND_FLAGS: Record<string, string[]> = {
   init: ["yes", "force", "provider", "model", "credential", "key", "base-url", "region", "aws-profile", "gcp-project",
     "location", "service-account", "endpoint", "deployment", "allow-empty", "no-web", "heartbeat",
     ...PLATFORMS.flatMap((p) => [p, `${p}-users`, ...Object.keys(PLATFORM_SECRETS[p]).map((k) => `${p}-${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`)])],
-  doctor: [], logs: ["lines"], run: [], start: [], stop: [],
+  doctor: [], logs: ["lines"], service: ["dry-run"], run: [], start: [], stop: [],
   reload: ["reason", "now", "cancel", "from", "json", "in", "at", "graceful"],
   restart: ["reason", "now", "cancel", "from", "json", "in", "at", "graceful"],
   status: [], ls: [], send: [], trigger: [], pairing: [], workers: [],
@@ -115,6 +119,20 @@ async function api(projectDir: string, path: string, body?: unknown) {
     method: "POST", headers: { "content-type": "application/json", ...auth }, body: JSON.stringify(body),
   });
   return res.json() as Promise<Record<string, unknown>>;
+}
+
+function serviceSpecFor(projectDir: string, svc: typeof import("./service.ts")) {
+  return svc.buildService({ projectDir, instanceId: deriveInstanceId(projectDir, loadSettings(projectDir).instance.id),
+    cli: [process.execPath, import.meta.path], path: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin" });
+}
+
+/** The service for this project, when one is installed (start/stop go through it). */
+async function installedService(projectDir: string) {
+  if (process.platform !== "linux" && process.platform !== "darwin") return undefined;
+  try {
+    const spec = serviceSpecFor(projectDir, await import("./service.ts"));
+    return existsSync(spec.file) ? spec : undefined;
+  } catch { return undefined; }
 }
 
 async function main() {
@@ -208,9 +226,46 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
         + (flags.now ? "Running turns are not waited for." : "Running turns finish first; new messages wait and are replayed after it."));
       return;
     }
+    case "service": {
+      const action = pos[0];
+      if (action !== "install" && action !== "uninstall" && action !== "status") throw new Error("usage: uniqlaw service install|uninstall|status [--dry-run]");
+      const svc = await import("./service.ts");
+      const spec = serviceSpecFor(projectDir, svc);
+      if (action === "status") { console.log(await svc.serviceStatus(spec)); return; }
+      if (action === "uninstall") {
+        if (flags["dry-run"]) { console.log(`would remove ${spec.file}`); return; }
+        console.log(await svc.uninstallService(spec) ? `removed ${spec.name} (the daemon is stopped)` : "not installed");
+        return;
+      }
+      if (flags["dry-run"]) { console.log(`# ${spec.file}\n${spec.content}`); return; }
+      // The service takes the instance lock: a daemon started by hand has to go first.
+      const rt = readRuntime(projectDir);
+      if (rt && isAlive(rt.pid) && !existsSync(spec.file)) {
+        console.log(`stopping the running daemon (pid ${rt.pid}) so the service can take over`);
+        process.kill(rt.pid, "SIGTERM");
+        for (let i = 0; i < 100 && isAlive(rt.pid); i++) await Bun.sleep(200);
+        if (isAlive(rt.pid)) throw new Error(`pid ${rt.pid} did not exit; stop it and run this again`);
+      }
+      const notes = await svc.installService(spec);
+      console.log(`installed ${spec.name} (${spec.file}); it starts now and at every login`);
+      if (!existsSync(svc.envFileOf(projectDir))) console.log(`secrets referenced with {"env": …} must be in ${svc.envFileOf(projectDir)} (KEY=value lines): the service doesn't get your shell's environment`);
+      for (const n of notes) console.log(n);
+      return;
+    }
     case "start": {
       const rt = readRuntime(projectDir);
       if (rt && isAlive(rt.pid)) { console.log(`already running (pid ${rt.pid})`); return; }
+      const svcSpec = await installedService(projectDir);
+      if (svcSpec) {
+        await (await import("./service.ts")).controlService(svcSpec, "start");
+        for (let i = 0; i < 50; i++) {
+          await Bun.sleep(200);
+          const r = readRuntime(projectDir);
+          if (r && isAlive(r.pid)) { console.log(`started via ${svcSpec.name} (pid ${r.pid}, api :${r.webPort ?? "-"}, mcp :${r.gatewayPort})`); return; }
+        }
+        console.error(`${svcSpec.name} did not come up — see uniqlaw service status and ${join(stateDirOf(projectDir), "logs", "daemon.log")}`);
+        process.exit(1);
+      }
       const logDir = join(stateDirOf(projectDir), "logs");
       mkdirSync(logDir, { recursive: true });
       const out = openSync(join(logDir, "stdout.log"), "a");
@@ -230,7 +285,9 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
     case "stop": {
       const rt = readRuntime(projectDir);
       if (!rt || !isAlive(rt.pid)) { console.log("not running"); return; }
-      process.kill(rt.pid, "SIGTERM");
+      const svcSpec = await installedService(projectDir);
+      if (svcSpec) await (await import("./service.ts")).controlService(svcSpec, "stop");
+      else process.kill(rt.pid, "SIGTERM");
       for (let i = 0; i < 50 && isAlive(rt.pid); i++) await Bun.sleep(200);
       console.log(isAlive(rt.pid) ? `pid ${rt.pid} did not exit` : "stopped");
       return;

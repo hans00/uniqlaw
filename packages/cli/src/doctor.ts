@@ -1,6 +1,6 @@
 // `uniqlaw doctor`: environment + configuration health check. Never prints secret values.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { resolveSecret, type Credential, type SecretRef } from "@uniqlaw/core";
 import { validateCredential } from "@uniqlaw/credentials";
@@ -65,6 +65,12 @@ export async function runDoctor(projectDirIn: string, deps: DoctorDeps = default
     const v = await validateCredential(c as Credential);
     if (v.ok) add(v.warnings.length ? "warn" : "ok", "credentials", `"${name}" (${c.kind}) ${v.warnings.length ? v.warnings.join("; ") : "resolves"}`);
     else add("fail", "credentials", `"${name}" (${c.kind}): ${v.errors.join("; ")}`);
+  }
+
+  // ── user service secrets (uniqlaw service) ──
+  const serviceEnv = join(projectDir, ".uniqlaw", "service.env");
+  if (existsSync(serviceEnv) && process.platform !== "win32" && (statSync(serviceEnv).mode & 0o077)) {
+    add("warn", "service", `${serviceEnv} is readable by other users — chmod 600 it`);
   }
 
   // ── agent env (settings env / profiles.<name>.env) ──
