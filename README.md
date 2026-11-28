@@ -106,9 +106,17 @@ All commands take `--project DIR` (default: current directory). The daemon's HTT
     "main":   { "provider": "claude-tmux", "model": "sonnet", "fallback": ["coder"] },
     "coder":  { "provider": "codex" },
     "vertex": { "provider": "pi", "model": "google-vertex/gemini-3-pro", "credential": "gcp" },
-    "dreamer": { "provider": "claude-sdk", "model": "haiku", "permissions": { "level": "locked" } }
+    "dreamer": { "provider": "claude-sdk", "model": "haiku", "permissions": { "level": "locked" } },
+    "browser": { "provider": "claude-tmux", "env": { "OPENCLI_CDP_ENDPOINT": "http://127.0.0.1:9333" } }
   },
   "credentials": { "gcp": { "kind": "gcp", "project": "my-proj", "location": "us-central1" } },
+  // Environment for this instance's agents (agents never inherit the daemon's env). Plain text or a secret
+  // reference, resolved when a session opens; profiles.<name>.env overrides per profile.
+  "env": {
+    "OPENCLI_CDP_ENDPOINT": "http://127.0.0.1:9222",
+    "OP_SERVICE_ACCOUNT_TOKEN": { "file": "~/.secrets/op-claw-a" },
+    "BWS_ACCESS_TOKEN": { "command": "pass show bws/claw-a" }
+  },
   "bindings": { "default": "main", "channels": { "discord:1234": "coder" } },
   "queue": { "mode": "steer" },
   "groups": { "mode": "mention", "historyLimit": 30, "channels": { "discord:1234": { "mode": "always", "ignoreOtherMentions": true },

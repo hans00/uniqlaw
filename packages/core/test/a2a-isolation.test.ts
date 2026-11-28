@@ -21,13 +21,15 @@ function setup(isolation: boolean) {
   const provider = new FakeProvider((input, s) => s.emit({ type: "text", segmentId: "a", final: `ok: ${input.text.split("\n").at(-1)}` }, { type: "turn_end", turnId: s.turnId(), reason: "done" }),
     { ...CAPS, isolation });
   const prompts: (SessionContext | undefined)[] = [];
+  const envOpts: ({ isolated?: boolean } | undefined)[] = [];
   const profile = (name: string) => ({ name, provider: "fake", permissions: settings.profiles[name]!.permissions, options: {} });
   const mgr = new ChannelManager({ log: silentLogger, settings, store, projectDir: dir, instanceId: "t", a2aSessionsBase: base,
     providers: new Map([["fake", provider]]), platforms: new Map([["tg", new FakePlatform()]]),
     profiles: new Map([["main", profile("main")], ["other", profile("other")]]),
-    gatewayFor: () => undefined, systemPrompt: async (_p, _m, _t, session) => { prompts.push(session); return { fragments: [] }; }, providerEnv: async () => ({}) });
+    gatewayFor: () => undefined, systemPrompt: async (_p, _m, _t, session) => { prompts.push(session); return { fragments: [] }; },
+    providerEnv: async (_p, o) => { envOpts.push(o); return {}; } });
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }), () => rmSync(base, { recursive: true, force: true }), () => store.close(), () => mgr.stop());
-  return { mgr, provider, prompts, dir, base, specs: () => provider.specs as unknown as Spec[] };
+  return { mgr, provider, prompts, envOpts, dir, base, specs: () => provider.specs as unknown as Spec[] };
 }
 const req = (o: Record<string, unknown> = {}) => ({ profile: "main", caller: "alice", remote: "alice", contextId: "c1", taskId: crypto.randomUUID(), text: "hi", hop: 1, ...o });
 
@@ -51,7 +53,7 @@ test("unsafeProvider (operator opt-in) opens it anyway, still flagged isolated",
 });
 
 test("isolated spec: empty working directory of its own outside the project, no native memory, the exposed prompt only", async () => {
-  const { mgr, specs, prompts, dir, base } = setup(true);
+  const { mgr, specs, prompts, envOpts, dir, base } = setup(true);
   await mgr.runInbound(req({ prompt: "You are the public research agent." }));
   await mgr.runInbound(req({ caller: "bob" }));
   const [a, b] = specs();
@@ -71,6 +73,8 @@ test("isolated spec: empty working directory of its own outside the project, no 
   expect(specs().at(-1)!.nativeMemory).toBe(true);
   expect(specs().at(-1)!.isolated).toBeUndefined();
   expect(prompts.at(-1)!.a2a).toBeUndefined();
+  // The operator's settings `env` (it may hold secrets) is asked for without `isolated` only by the chat.
+  expect(envOpts).toEqual([{ isolated: true }, { isolated: true }, undefined]);
 });
 
 test("a restored A2A session runs on the profile its key names, not the default binding", () => {

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import {
-  createAgentSession, createMcpExtension, defineTool, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager,
+  createAgentSession, createBashToolDefinition, createMcpExtension, defineTool, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager,
   type AgentSession as PiSession, type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
 import { InMemoryCredentialStore, type Api, type ImageContent, type Model } from "@earendil-works/pi-ai";
@@ -221,7 +221,10 @@ class PiAgentSession implements AgentSession {
     const { session } = await createAgentSession({
       cwd: spec.cwd, model: a.model, modelRuntime: a.runtime, resourceLoader, settingsManager, sessionManager,
       ...(a.opts.thinkingLevel ? { thinkingLevel: a.opts.thinkingLevel } : {}),
-      customTools: (spec.nativeTools ?? []).map(toPiTool),
+      // pi runs in-process, so its bash tool would see the daemon's env: replace it with one that adds the session's
+      // env (settings `env` / `profiles.<name>.env`). Same name = it takes the built-in's place.
+      customTools: [createBashToolDefinition(spec.cwd, { spawnHook: (c) => ({ ...c, env: { ...c.env, ...spec.env } }) }),
+        ...(spec.nativeTools ?? []).map(toPiTool)],
       excludeTools: excludedTools(spec.profile.permissions),
     } as never);
     this.pi = session;

@@ -107,6 +107,22 @@ describe("doctor", () => {
     expect(text).toMatch(/fail web 127\.0\.0\.1:4632 is in use \(ClaudeClaw v2's default port\)/);
     expect(text).not.toContain("inline-secret-value");
   });
+  test("agent env: secret references are resolved, inline secret-looking values warned about, values never printed", async () => {
+    const d = tmp();
+    mkdirSync(join(d, ".uniqlaw"), { recursive: true });
+    writeFileSync(join(d, ".uniqlaw", "settings.json"), JSON.stringify({
+      env: { OPENCLI_CDP_ENDPOINT: "http://127.0.0.1:9222", BWS_ACCESS_TOKEN: "inline-bws-value" },
+      profiles: { main: { provider: "claude-tmux", env: { OP_SERVICE_ACCOUNT_TOKEN: { env: "UQ_DOCTOR_MISSING_OP" }, OK_REF: { command: "printf ok-value" } } } },
+    }));
+    const checks = await runDoctor(d, { which: (b) => `/usr/bin/${b}`, portFree: () => true });
+    const text = checks.map((c) => `${c.level} ${c.message}`).join("\n");
+    expect(text).toMatch(/warn env\.BWS_ACCESS_TOKEN is stored inline/);
+    expect(text).not.toMatch(/OPENCLI_CDP_ENDPOINT/);
+    expect(text).toMatch(/fail profiles\.main\.env\.OP_SERVICE_ACCOUNT_TOKEN: .*UQ_DOCTOR_MISSING_OP/);
+    expect(text).toMatch(/ok profiles\.main\.env\.OK_REF resolves/);
+    expect(text).not.toContain("inline-bws-value");
+    expect(text).not.toContain("ok-value");
+  });
   test("invalid settings fail early", async () => {
     const d = tmp();
     mkdirSync(join(d, ".uniqlaw"), { recursive: true });

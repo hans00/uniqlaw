@@ -29,3 +29,18 @@ export async function resolveSecret(ref: SecretRef, env: Record<string, string |
 export function expandHome(p: string): string {
   return p.startsWith("~/") ? `${process.env.HOME}/${p.slice(2)}` : p;
 }
+
+/** A value in settings `env` / `profiles.<name>.env`: plain text, or a secret reference resolved at session start. */
+export type EnvValue = string | SecretRef;
+
+/** Resolve env layers (later layers win) into plain strings. A secret that can't be resolved fails with its key named. */
+export async function resolveEnvLayers(layers: (Record<string, EnvValue> | undefined)[],
+  env: Record<string, string | undefined> = process.env): Promise<Record<string, string>> {
+  const merged: Record<string, EnvValue> = Object.assign({}, ...layers.filter(Boolean));
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(merged)) {
+    if (typeof v === "string") { out[k] = v; continue; }
+    try { out[k] = await resolveSecret(v, env); } catch (e) { throw new Error(`env ${k}: ${(e as Error).message}`); }
+  }
+  return out;
+}

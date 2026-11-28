@@ -67,6 +67,22 @@ export async function runDoctor(projectDirIn: string, deps: DoctorDeps = default
     else add("fail", "credentials", `"${name}" (${c.kind}): ${v.errors.join("; ")}`);
   }
 
+  // ── agent env (settings env / profiles.<name>.env) ──
+  const envLayers: [string, Record<string, string | SecretRef>][] = [["env", settings.env],
+    ...Object.entries(settings.profiles).map(([n, p]): [string, Record<string, string | SecretRef>] => [`profiles.${n}.env`, p.env])];
+  for (const [where, env] of envLayers) {
+    for (const [k, v] of Object.entries(env)) {
+      if (typeof v === "string") {
+        if (/TOKEN|SECRET|PASSWORD|PASSWD|_KEY$|^KEY$/i.test(k)) add("warn", "env", `${where}.${k} is stored inline in settings.json — prefer {"env": "…"} / {"file": "…"} / {"command": "…"}`);
+        continue;
+      }
+      try {
+        if (!(await resolveSecret(v))) throw new Error("resolves to an empty value");
+        add("ok", "env", `${where}.${k} resolves`);
+      } catch (e) { add("fail", "env", `${where}.${k}: ${e instanceof Error ? e.message : String(e)}`); }
+    }
+  }
+
   // ── platforms ──
   const myTokens = new Map<string, string>(); // platform → resolved secret (kept in memory only, never printed)
   for (const [name, raw] of Object.entries(settings.plugins)) {

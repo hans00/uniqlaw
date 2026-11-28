@@ -11,6 +11,13 @@ cd ~/my-agent-project && uniqlaw init && uniqlaw doctor
 
 Secrets are always **references** in `settings.json`: `{"env": "VAR"}`, `{"file": "~/.secrets/x"}` or `{"command": "pass show x"}` (works with 1Password / pass / vault CLIs). `uniqlaw init` refuses pasted secrets; `uniqlaw doctor` checks that every reference resolves without printing values.
 
+Agents don't inherit the daemon's environment. To give them variables (a browser endpoint, a 1Password service account, a Bitwarden machine account…), use `env` (every profile) or `profiles.<name>.env` (that profile; wins on the same key). Values are plain text or the same secret references, so two instances on one machine can use different accounts:
+
+```jsonc
+"env": { "OPENCLI_CDP_ENDPOINT": "http://127.0.0.1:9222", "OP_SERVICE_ACCOUNT_TOKEN": { "file": "~/.secrets/op-claw-a" } },
+"profiles": { "main": { "provider": "claude-tmux", "env": { "BWS_ACCESS_TOKEN": { "command": "pass show bws/claw-a" } } } }
+```
+
 Provider child processes only get a minimal environment plus their own profile's credential — not the daemon's full environment.
 
 ## 2. Providers

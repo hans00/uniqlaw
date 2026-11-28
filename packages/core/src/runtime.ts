@@ -73,8 +73,9 @@ export interface RuntimeHost {
   toolPolicyFor?(channelKey: string): ToolPolicy | undefined;
   /** Issue an MCP Gateway token for this channel. */
   gatewayFor(channelKey: string): { url: string; token: string; toolNames: string[]; permissionHookUrl?: string } | undefined;
-  /** Minimal isolated env for provider child processes. */
-  providerEnv(profile: Profile): Promise<Record<string, string>>;
+  /** Minimal isolated env for provider child processes, plus settings `env` / `profiles.<name>.env`
+   *  (not for `isolated` sessions: inbound A2A). */
+  providerEnv(profile: Profile, opts?: { isolated?: boolean }): Promise<Record<string, string>>;
   /** A turn hit the provider's usage limit. Return true when the host took over telling the human
    *  (e.g. asked the owner to switch profile); false = the runtime posts its usual error. */
   onUsageLimit?(channelKey: string, failed: { origins: Origin[]; input?: TurnInput; limit?: UsageLimit }): Promise<boolean>;
@@ -684,7 +685,7 @@ export class ChannelRuntime {
         ...(iso ? { isolated: true } : {}),
         mcp: gw,
         // UNIQLAW_SESSION: lets `uniqlaw restart` / `reload` run from the agent's shell name the session asking.
-        env: { ...(await this.host.providerEnv(this.profile)), UNIQLAW_SESSION: this.channelKey },
+        env: { ...(await this.host.providerEnv(this.profile, iso ? { isolated: true } : undefined)), UNIQLAW_SESSION: this.channelKey },
         instanceId: this.host.instanceId,
         nativeMemory: iso ? false : !this.host.settings.memory.enabled || this.host.settings.memory.nativeMemory,
       });

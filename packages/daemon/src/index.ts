@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   BRAND_PROMPT, ChannelManager, channelPolicyWarnings, ISOLATED_SCOPE_PROMPT, McpGateway, REACTION_PROMPT, SILENT_REPLY_PROMPT, StateStore, TranscriptStore, busToolsPrompt, internalSessionPrompt, expandHome, workerSessionPrompt, workersPrompt,
-  createLogger, dirScopePrompt, memoryPrompt, runDreamSweep, DEFAULT_DREAMING, parseSettings, resolveSecret, MemoryStore, RecallHinter, RestartCoordinator, type MemoryOriginKind, type RestartKind,
+  createLogger, dirScopePrompt, memoryPrompt, runDreamSweep, DEFAULT_DREAMING, parseSettings, resolveEnvLayers, resolveSecret, MemoryStore, RecallHinter, RestartCoordinator, type MemoryOriginKind, type RestartKind,
   ApprovalAudit, type ApprovalJudge, type ApprovalJudgeConfig, ChannelSupervisor, withDeadline, type SupervisorOptions,
   HealthMonitor, type HealthOptions,
   type AgentProvider, type Credential, type Logger, type PlatformAdapter, type PluginContext, type PluginDef,
@@ -208,9 +208,13 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
       systemPrompt: (profile, multiparty, toolNames, session) => buildSystemPrompt(projectDir, settings, profile, multiparty, toolNames, session, memory),
       // The dream session reads memory as data; hints are for sessions that talk to someone.
       ...(recall ? { recall: { hint: (k, o, t) => (k === DREAM_SESSION ? undefined : recall.hint(k, o, t)), forget: (k) => recall.forget(k) } } : {}),
-      providerEnv: async () => {
+      providerEnv: async (profile, o) => {
         const env: Record<string, string> = {};
         for (const k of BASE_ENV_KEYS) if (process.env[k]) env[k] = process.env[k]!;
+        // Inbound A2A sessions (a remote party drives them) get none of the operator's env: it may hold secrets.
+        if (!o?.isolated) try {
+          Object.assign(env, await resolveEnvLayers([settings.env, settings.profiles[profile.name]?.env]));
+        } catch (e) { throw new Error(`profile "${profile.name}": ${(e as Error).message}`); }
         env.UNIQLAW_INSTANCE = instanceId;
         return env;
       },

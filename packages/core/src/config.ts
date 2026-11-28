@@ -11,6 +11,10 @@ const secretRef = z.union([
 /** A secret reference ({env} | {file} | {command}); backends validate their own credential option with it. */
 export const secretRefSchema = secretRef;
 
+/** Extra environment for agent processes: name → plain text or a secret reference. */
+export const envSchema = z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/),
+  z.union([z.string(), secretRef])).prefault({});
+
 export const credentialSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("anthropic-api-key"), key: secretRef }),
   z.object({ kind: z.literal("openai-api-key"), key: secretRef, baseUrl: z.string().optional(), org: z.string().optional() }),
@@ -93,6 +97,8 @@ export const profileSchema = z.object({
   prompts: z.array(z.string()).optional(),
   /** Provider-specific options. */
   options: z.record(z.string(), z.unknown()).prefault({}),
+  /** Environment for this profile's agent processes, on top of the top-level `env` (same key: this one wins). */
+  env: envSchema,
   /** Profiles to offer when this one hits its usage limit (the owner is asked in chat). Empty = every other profile. */
   fallback: z.array(z.string()).default([]),
 });
@@ -146,6 +152,11 @@ export const settingsSchema = z.object({
   }).prefault({}),
   timezone: z.string().default("UTC"),
   credentials: z.record(z.string(), credentialSchema).prefault({}),
+  /** Environment for every agent process this instance starts (providers, workers): plain text or a secret reference
+   *  ({env} | {file} | {command}), resolved when a session opens. Per profile: profiles.<name>.env. Agents never get
+   *  the daemon's full environment, so this is how one instance's agents get e.g. OPENCLI_CDP_ENDPOINT or
+   *  OP_SERVICE_ACCOUNT_TOKEN / BWS_ACCESS_TOKEN that another instance on the same machine doesn't. */
+  env: envSchema,
   profiles: z.record(z.string(), profileSchema).prefault({ main: { provider: "claude-tmux" } as never }),
   bindings: z.object({
     default: z.string().default("main"),

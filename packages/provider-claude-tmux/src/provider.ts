@@ -123,11 +123,14 @@ export class ClaudeTmuxProvider implements AgentProvider {
       return argv;
     };
     const launchFile = join(dir, "launch.sha");
+    // Kept apart from launch.sha: a session launched before env was fingerprinted has no file and is not stale.
+    const envFile = join(dir, "env.sha");
     const tailStateFile = join(dir, "tail.json");
     const spawn = async (resume: boolean) => {
       const argv = launchArgs(resume);
       await tmux.newSession(name, { cwd: spec.cwd, env, argv, width: this.cfg.width, height: this.cfg.height });
       writeFileSync(launchFile, launchFingerprint(argv));
+      writeFileSync(envFile, envFingerprint(env));
     };
     // Restart claude with the current profile flags, keeping the conversation (stale launch flags, MCP recovery).
     const respawn = async () => {
@@ -142,8 +145,12 @@ export class ClaudeTmuxProvider implements AgentProvider {
       // changed since, respawn it with --resume once it is idle; the conversation is kept.
       const want = launchFingerprint(launchArgs(true));
       const had = existsSync(launchFile) ? readFileSync(launchFile, "utf8").trim() : undefined;
-      const stale = had !== want;
-      log.info("reattaching to existing tmux session", { name, ...(stale ? { staleLaunchArgs: true } : {}) });
+      // Same for its environment (settings env / profiles.<name>.env, credential env): a tmux pane keeps the one it
+      // was started with, so a reload with a changed env respawns it too.
+      const hadEnv = existsSync(envFile) ? readFileSync(envFile, "utf8").trim() : undefined;
+      const staleEnv = hadEnv !== undefined && hadEnv !== envFingerprint(env);
+      const stale = had !== want || staleEnv;
+      log.info("reattaching to existing tmux session", { name, ...(had !== want ? { staleLaunchArgs: true } : {}), ...(staleEnv ? { staleEnv: true } : {}) });
       const s = new ClaudeTmuxSession({ tmux, name, providerSessionId, cwd: spec.cwd, env, log, timings: this.cfg.timings,
         respawn, readyTimeoutMs: this.cfg.readyTimeoutMs, tailStateFile, settingsFile }, "end");
       await s.start({ reattach: true, staleLaunch: stale });
@@ -182,4 +189,9 @@ async function inspectPane(tmux: Tmux, name: string): Promise<PaneInspection> {
 /** Launch flags that matter for a live process: everything but the session-id/resume pair. */
 export function launchFingerprint(argv: string[]): string {
   return new Bun.CryptoHasher("sha256").update(JSON.stringify([argv[0], ...argv.slice(3)])).digest("hex");
+}
+
+/** Hash of a launch environment, key order ignored (values never stored). */
+export function envFingerprint(env: Record<string, string>): string {
+  return new Bun.CryptoHasher("sha256").update(JSON.stringify(Object.entries(env).sort(([a], [b]) => (a < b ? -1 : 1)))).digest("hex");
 }
