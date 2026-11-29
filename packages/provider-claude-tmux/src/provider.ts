@@ -18,6 +18,8 @@ export interface ClaudeTmuxConfig {
   /** Kill v2 `claudeclaw-*` processes on the default tmux socket that hold the session being resumed. */
   takeOverLegacy: boolean;
   timings?: Partial<Timings>;
+  /** Stop auto mode's auto-deny countdown on a forwarded dialog (a harmless Down + Up), so it waits for the operator. */
+  stopAutoDenyCountdown?: boolean;
 }
 
 export interface ClaudeTmuxDeps {
@@ -151,7 +153,7 @@ export class ClaudeTmuxProvider implements AgentProvider {
       const staleEnv = hadEnv !== undefined && hadEnv !== envFingerprint(env);
       const stale = had !== want || staleEnv;
       log.info("reattaching to existing tmux session", { name, ...(had !== want ? { staleLaunchArgs: true } : {}), ...(staleEnv ? { staleEnv: true } : {}) });
-      const s = new ClaudeTmuxSession({ tmux, name, providerSessionId, cwd: spec.cwd, env, log, timings: this.cfg.timings,
+      const s = new ClaudeTmuxSession({ tmux, name, providerSessionId, cwd: spec.cwd, env, log, timings: this.cfg.timings, stopAutoDenyCountdown: this.cfg.stopAutoDenyCountdown,
         respawn, readyTimeoutMs: this.cfg.readyTimeoutMs, tailStateFile, settingsFile }, "end");
       await s.start({ reattach: true, staleLaunch: stale });
       this.sessions.set(spec.sessionId, s);
@@ -169,7 +171,7 @@ export class ClaudeTmuxProvider implements AgentProvider {
     // A fresh session id: an old position means nothing. --resume (claude exited while the daemon was down) keeps
     // appending to the same jsonl, so the saved position still applies.
     if (!existing) rmSync(tailStateFile, { force: true });
-    const s = new ClaudeTmuxSession({ tmux, name, providerSessionId, cwd: spec.cwd, env, log, timings: this.cfg.timings, tailStateFile, settingsFile,
+    const s = new ClaudeTmuxSession({ tmux, name, providerSessionId, cwd: spec.cwd, env, log, timings: this.cfg.timings, stopAutoDenyCountdown: this.cfg.stopAutoDenyCountdown, tailStateFile, settingsFile,
       respawn, readyTimeoutMs: this.cfg.readyTimeoutMs }, existing ? "end" : "start");
     await s.start({ reattach: false, readyTimeoutMs: this.cfg.readyTimeoutMs });
     this.sessions.set(spec.sessionId, s);

@@ -14,7 +14,9 @@ import {
 import { answerStartupPrompt, classifyBlocker, closeMcpDialog, reconnectMcp as driveMcpReconnect } from "./mcp.ts";
 import type { Tmux } from "./tmux.ts";
 import { AsyncQueue } from "./queue.ts";
-import { hasReadyPrompt, isLoggedOut, isVolatileLine, parseLoginPrompt, parsePermissionDialog, type PermissionDialog } from "./dialogs.ts";
+import {
+  dialogCursor, hasReadyPrompt, isLoggedOut, isVolatileLine, parseAutoDenyCountdown, parseLoginPrompt, parsePermissionDialog, type PermissionDialog,
+} from "./dialogs.ts";
 import { isReady, looksActivelyBusy, isRecoverableApiError, parseUsageLimit, normalizePaneForLiveness, waitForReady, type UsageLimitInfo } from "./pane.ts";
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -64,6 +66,9 @@ export interface Timings {
   /** A new dialog is forwarded only once it has stayed on screen this long: in auto mode Claude Code draws the
    *  dialog while its classifier decides, and most are settled within a second. 0 = forward on first sight. */
   dialogGraceMs: number;
+  /** After the keys that stop auto mode's auto-deny countdown, wait this long before checking it stopped (still on
+   *  screen and still going down: send them again). */
+  countdownRecheckMs: number;
 }
 
 export const DEFAULT_TIMINGS: Timings = {
@@ -83,7 +88,11 @@ export const DEFAULT_TIMINGS: Timings = {
   dialogGonePolls: 3,
   dialogWithdrawnMs: 3000,
   dialogGraceMs: 2000,
+  countdownRecheckMs: 3000,
 };
+
+/** How many times the stop keys are sent to one dialog's countdown before giving up. */
+const COUNTDOWN_STOP_TRIES = 3;
 
 /** Nothing but a limit message and Claude Code's hint lines under it ("/upgrade to increase your usage limit."). */
 function isBareLimitText(text: string): boolean {
@@ -110,6 +119,10 @@ export interface SessionInit {
   /** The session's settings file (approval-judge hook, holds a token): deleted when the session closes for good
    *  (kept on detach: the live claude still uses it). */
   settingsFile?: string;
+  /** A forwarded dialog that shows auto mode's countdown ("Claude Code will automatically block this request in
+   *  0:42") gets a harmless keypress (Down then Up), which stops the countdown so the request waits for the
+   *  operator's answer instead of being blocked. Default true. */
+  stopAutoDenyCountdown?: boolean;
 }
 
 const fp = (s: string) => createHash("sha1").update(s).digest("hex").slice(0, 12);
@@ -169,6 +182,10 @@ export class ClaudeTmuxSession implements AgentSession {
   /** A dialog is on the pane (forwarded or still in its grace period): typing would answer it. */
   private get dialogOpen(): boolean { return !!(this.activeDialog || this.candidateDialog); }
   private pendingSteers: TurnInput[] = [];
+  /** Stop keys sent to the forwarded dialog's auto-deny countdown: when, and the seconds it showed then. */
+  private countdownStop: { id: string; at: number; secs: number; tries: number; settled: boolean } | null = null;
+  /** The stop keys are being sent: an answer waits for them, or its Down/Enter would interleave with them. */
+  private countdownBusy: Promise<void> | null = null;
 
   // login
   private loginUrlSent: string | null = null;
@@ -411,6 +428,8 @@ export class ClaudeTmuxSession implements AgentSession {
   }
 
   async respondPermission(id: string, decision: PermissionDecision, optionIndex?: number): Promise<void> {
+    // The countdown's stop keys are in flight: wait, or this answer's Down/Enter would interleave with them.
+    while (this.countdownBusy) await this.countdownBusy;
     // A dialog briefly off the pane (redraw) is still the one being answered.
     const cur = this.activeDialog ?? (this.goneDialog?.id === id ? this.goneDialog : null);
     this.goneDialog = null;
@@ -687,6 +706,7 @@ export class ClaudeTmuxSession implements AgentSession {
     }
 
     await this.checkDialogs(pane);
+    if (this.activeDialog) await this.stopCountdown(pane);
 
     if (this.state !== "running") return;
     const now = Date.now();
@@ -825,6 +845,59 @@ export class ClaudeTmuxSession implements AgentSession {
       kind: d.kind === "question" ? "question" : "permission",
       options: d.options,
     });
+  }
+
+  /**
+   * Auto mode blocks an unanswered dialog when its countdown runs out. In Claude Code (checked in 2.1.316) any
+   * keypress in the dialog other than the mouse wheel counts as someone being there and cancels that timer, so a
+   * forwarded dialog with a countdown gets Down then Up: the cursor ends where it was (selectOption counts on it),
+   * and the request waits for the operator. Sent once per dialog; again only if, countdownRecheckMs later, the
+   * countdown is still on screen and still going down.
+   */
+  private async stopCountdown(pane: string) {
+    if (this.init.stopAutoDenyCountdown === false) return;
+    const cur = this.activeDialog;
+    if (!cur) return;
+    const secs = parseAutoDenyCountdown(pane);
+    const prev = this.countdownStop?.id === cur.id ? this.countdownStop : null;
+    if (secs === null) {
+      if (prev && !prev.settled) { prev.settled = true; this.log.info("auto-deny countdown stopped", { id: cur.id, tries: prev.tries }); }
+      return;
+    }
+    if (prev) {
+      if (Date.now() - prev.at < this.t.countdownRecheckMs || secs >= prev.secs) return;
+      if (prev.tries >= COUNTDOWN_STOP_TRIES) {
+        if (!prev.settled) { prev.settled = true; this.log.warn("auto-deny countdown still running after the stop keys; giving up", { id: cur.id, secs, tries: prev.tries }); }
+        return;
+      }
+    }
+    const tries = (prev?.tries ?? 0) + 1;
+    this.countdownStop = { id: cur.id, at: Date.now(), secs, tries, settled: false };
+    const run = this.sendCountdownStop(cur, pane, secs, tries);
+    this.countdownBusy = run;
+    try { await run; } finally { if (this.countdownBusy === run) this.countdownBusy = null; }
+  }
+
+  private async sendCountdownStop(cur: { id: string; dialog: PermissionDialog }, pane: string, secs: number, tries: number) {
+    // A step and its way back. On the last option Down may not move (a list that does not wrap), so go Up first there.
+    const at = dialogCursor(pane);
+    const [there, back] = at !== null && at >= cur.dialog.options.length ? ["Up", "Down"] : ["Down", "Up"];
+    try {
+      await this.tmux.sendKeys(this.name, there);
+      await sleep(60);
+      // Settled meanwhile (in the terminal, or by the classifier)? Then the second key would land in the prompt.
+      // Only "a menu cursor is still up" is checked: with the cursor moved, the block parser reads the dialog
+      // differently (it starts at the `❯` row), so its fingerprint is no test here.
+      const now = await this.tmux.capture(this.name);
+      if (this.activeDialog?.id !== cur.id || dialogCursor(now) === null || hasReadyPrompt(now)) {
+        this.log.info("auto-deny countdown: dialog left after the first key; not sending the second", { id: cur.id, key: there });
+        return;
+      }
+      await this.tmux.sendKeys(this.name, back);
+      this.log.info("sent keys to stop the auto-deny countdown", { id: cur.id, secs, keys: [there, back], cursor: at, try: tries });
+    } catch (e) {
+      this.log.warn("auto-deny countdown: sending the stop keys failed", { id: cur.id, err: String(e) });
+    }
   }
 
   /** Returns true when the pane is in a login state (other checks skipped). */

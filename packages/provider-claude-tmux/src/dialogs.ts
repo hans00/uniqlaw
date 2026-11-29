@@ -142,9 +142,40 @@ export function isVolatileLine(line: string): boolean {
   const t = line.trim();
   if (/^Tip:/i.test(t)) return true;
   // Narrow on purpose: a request's own text ("timeout 30s curl …", "make git automatically run hooks") must stay.
-  if (/^Claude(?: Code)? will (?:be )?automatically\b/i.test(t)) return true;
+  // Claude Code prefixes the countdown with a warning glyph ("⚠ Claude Code will …").
+  if (/^[^\p{L}\p{N}]*Claude(?: Code)? will (?:be )?automatically\b/iu.test(t)) return true;
   if (/\bwill (?:be )?automatically \w+\b.*\b(?:in|within) \d/i.test(t)) return true;
   return /\b(?:auto[- ]?(?:deny|block|reject|approve|allow)\w*|times? out|expires?)\s+in\s+\d{1,2}(?::\d{2}\b|\s*s\b)/i.test(t);
+}
+
+/** Claude Code's auto-deny countdown on an open dialog (Claude Code 2.1.316 renders it as
+ *  "⚠ Claude Code will automatically block this request in 0:42, to avoid holding up an unattended session", or, with
+ *  reduced motion, "… in about 42 seconds" / "… in about 2 minutes"). */
+const AUTO_DENY_COUNTDOWN_RE = /Claude(?: Code)? will automatically block this request in (?:(\d+):(\d{2})\b|about (\d+) (second|minute)s?\b)/i;
+
+/** Seconds left on the auto-deny countdown of the dialog at the bottom of the pane, or null when there is none.
+ *  Only the region below the dialog's top rule counts, so the same words quoted in the transcript above never match. */
+export function parseAutoDenyCountdown(pane: string): number | null {
+  const lines = pane.split("\n");
+  let top = 0;
+  for (let i = lines.length - 1; i >= 0; i--) if (/^\s*─{20,}/.test(lines[i])) { top = i; break; }
+  for (let i = lines.length - 1; i >= top; i--) {
+    const m = lines[i].match(AUTO_DENY_COUNTDOWN_RE);
+    if (!m) continue;
+    if (m[1] !== undefined) return Number(m[1]) * 60 + Number(m[2]);
+    return Number(m[3]) * (/^minute/i.test(m[4]) ? 60 : 1);
+  }
+  return null;
+}
+
+/** 1-based index of the option row the `❯` cursor is on, or null. */
+export function dialogCursor(pane: string): number | null {
+  const lines = pane.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = lines[i].match(/^\s*❯\s*(\d+)\.\s/);
+    if (m) return Number(m[1]);
+  }
+  return null;
 }
 
 /** A numbered option row, optionally carrying the `❯` cursor. */

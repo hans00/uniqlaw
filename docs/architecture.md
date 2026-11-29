@@ -882,6 +882,13 @@ claude-tmux forwards a new dialog only once it has stayed on screen for 2 s (`ti
 Claude Code draws the dialog while its classifier decides, and one settled within that time is never asked. Lines the
 TUI rewrites while the dialog sits open (the `Tip:` hint, auto mode's "will automatically block this request in 0:42"
 countdown) are not part of the dialog's identity, so a tick is a redraw, not a new request.
+Once a dialog with that countdown is forwarded, claude-tmux sends Down then Up into the pane (Up then Down when the
+cursor is on the last option): in Claude Code any keypress in the dialog except the mouse wheel cancels the auto-deny
+timer, and the cursor ends where it was, which the answer's `(N-1) Down + Enter` counts on. The keys go once per
+dialog, again (at most 3 times) only if the countdown is still on screen and still going down
+`timings.countdownRecheckMs` (3 s) later; an answer waits for keys in flight. If the dialog closes after the first
+key, the second is not sent (it would land in the prompt). `stopAutoDenyCountdown: false` in the claude-tmux
+provider config turns this off.
 
 **claude-tmux: the `PermissionRequest` hook.** With a judge on (and `ask-operator`), claude-tmux writes its settings
 (native memory and an HTTP hook) to `<stateDir>/claude-tmux/<session>/settings.json` (mode 0600) and passes

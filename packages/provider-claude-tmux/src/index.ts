@@ -10,6 +10,8 @@ export const configSchema = z.object({
   height: z.number().int().positive().default(50),
   takeOverLegacy: z.boolean().default(true),
   timings: z.record(z.string(), z.number()).optional(),
+  /** Stop auto mode's auto-deny countdown on a dialog forwarded to chat, so the request waits for the operator. */
+  stopAutoDenyCountdown: z.boolean().default(true),
 }).passthrough();
 
 export default definePlugin({
