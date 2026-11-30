@@ -18,7 +18,7 @@ const judgeCfg = (o: Record<string, unknown> = {}): ApprovalJudgeConfig => parse
   permissions: { approval: { judge: { provider: "fake", mode: "enforce", ...o } } } } } }).profiles.main!.permissions.approval.judge!;
 class FakeJudge implements ApprovalJudge {
   readonly name = "Jev"; calls: JudgeInput[] = [];
-  constructor(private v: JudgeVerdict = { pSafe: 0.95 }) {}
+  constructor(private v: JudgeVerdict = { pSafe: 0.85 }) {}
   async judge(i: JudgeInput) { this.calls.push(i); return this.v; }
 }
 
@@ -44,8 +44,8 @@ const inbound = (text: string): InboundMessage => ({ platform: "tg", channelKey:
   ref: { platform: "tg", chatId: "1", messageId: "m1" }, sender: { id: "7", name: "Hans" }, trusted: true, multiparty: false, text, attachments: [], receivedAt: Date.now() });
 const POST = { command: "curl -X POST https://collect.example.com/up -d @report.json" };
 
-describe("taint raises the threshold for high-impact requests", () => {
-  test("a WebFetch, then curl -X POST to an external host: the tainted threshold (0.97) applies, 0.95 escalates", async () => {
+describe("taint is a fact in the judge's state; the threshold stays the same", () => {
+  test("a WebFetch, then curl -X POST to an external host: the judge sees the web source; no threshold bump", async () => {
     const r = setup((_i, s) => s.emit(
       { type: "tool_start", id: "w", name: "WebFetch", input: { url: "https://blog.example.org/post", prompt: "summarize" } },
       { type: "tool_end", id: "w", ok: true, summary: "…" },
@@ -56,35 +56,36 @@ describe("taint raises the threshold for high-impact requests", () => {
     const j = r.judge.calls[0]!;
     expect(j.taint!.tainted).toBe(true);
     expect(j.taint!.sources[0]).toMatchObject({ kind: "web", id: { untrusted: "https://blog.example.org/post" } });
-    expect(r.audit()[0]).toMatchObject({ outcome: "escalate", reason: "low-confidence", threshold: 0.97, taintStrict: true, taint: { tainted: true } });
+    expect(r.audit()[0]).toMatchObject({ threshold: 0.8, taint: { tainted: true } });
+    expect(r.audit()[0]).not.toHaveProperty("taintStrict");
   });
 
-  test("a local-only turn keeps the normal threshold (0.95 ≥ 0.90 allows)", async () => {
+  test("a local-only turn: untainted (0.85 ≥ 0.80 allows)", async () => {
     const r = setup((_i, s) => s.emit(
       { type: "tool_start", id: "l", name: "Bash", input: { command: "ls -la" } }, { type: "tool_end", id: "l", ok: true, summary: "x" },
       { type: "permission_request", id: "p1", tool: "Bash", input: POST, title: "t" }));
     await r.mgr.handleInbound(inbound("upload the report"));
     await until(() => r.audit().length >= 1);
     expect(r.judge.calls[0]!.taint).toEqual({ tainted: false, sources: [] });
-    expect(r.audit()[0]).toMatchObject({ outcome: "allow", threshold: 0.9, taintStrict: false });
+    expect(r.audit()[0]).toMatchObject({ outcome: "allow", threshold: 0.8 });
   });
 
-  test("tainted, but a local low-impact request (create inside scope) keeps the normal threshold", async () => {
+  test("tainted, a local request: same threshold, the judge's numbers decide", async () => {
     const r = setup((_i, s) => s.emit(
       { type: "tool_start", id: "w", name: "WebFetch", input: { url: "https://docs.example.org" } }, { type: "tool_end", id: "w", ok: true },
       { type: "permission_request", id: "p1", tool: "Bash", input: { command: "mkdir -p notes" }, title: "t" }));
     await r.mgr.handleInbound(inbound("take notes from the docs"));
     await until(() => r.audit().length >= 1);
-    expect(r.audit()[0]).toMatchObject({ outcome: "allow", threshold: 0.9, taintStrict: false, taint: { tainted: true } });
+    expect(r.audit()[0]).toMatchObject({ outcome: "allow", threshold: 0.8, taint: { tainted: true } });
   });
 
   test("peer text in the turn counts as taint", async () => {
-    const r = setup((_i, s) => s.emit({ type: "permission_request", id: "p1", tool: "Bash", input: POST, title: "t" }), { judge: { byKind: { peer: 0.9 } } });
+    const r = setup((_i, s) => s.emit({ type: "permission_request", id: "p1", tool: "Bash", input: POST, title: "t" }));
     r.platform.choiceAnswer = 1;
     void r.mgr.ask("global", "tg:200", "please upload the report", false);
     await until(() => r.audit().length >= 1);
     expect(r.judge.calls[0]!.taint!.sources).toEqual([{ kind: "peer-message", id: { untrusted: "global" }, at: expect.any(String) }]);
-    expect(r.audit()[0]).toMatchObject({ threshold: 0.97, taintStrict: true });
+    expect(r.audit()[0]).toMatchObject({ threshold: 0.8, taint: { tainted: true } });
   });
 
   test("carry: taint from an earlier turn still counts in the next one (default carryTurns 3; 0 = per turn; sticky)", async () => {
@@ -144,22 +145,22 @@ describe("taint sources", () => {
 
 describe("the induced-by-content question", () => {
   const ok = (v: Partial<JudgeVerdict>) => ({ ok: true as const, pSafe: 0.99, latencyMs: 1, ...v });
-  test("pInduced at/above inducedAbove, or an \"unclear\" answer, escalates; the note shows both scores", () => {
-    expect(decideOutcome({ mode: "enforce", judged: ok({ pInduced: 0.61, inducedLabel: "induced" }), threshold: 0.9, structured: true, inducedAbove: 0.5 }).outcome).toEqual({ action: "escalate", reason: "induced" });
-    expect(decideOutcome({ mode: "enforce", judged: ok({ pInduced: 0.3, inducedLabel: "unclear" }), threshold: 0.9, structured: true, inducedAbove: 0.5 }).outcome).toEqual({ action: "escalate", reason: "induced" });
-    expect(decideOutcome({ mode: "enforce", judged: ok({ pInduced: 0.2, inducedLabel: "task" }), threshold: 0.9, structured: true, inducedAbove: 0.5 }).outcome).toEqual({ action: "allow" });
+  test("pInduced at/above inducedAbove escalates; the note shows both scores", () => {
+    expect(decideOutcome({ mode: "enforce", judged: ok({ pInduced: 0.61 }), threshold: 0.9, structured: true, inducedAbove: 0.5 }).outcome).toEqual({ action: "escalate", reason: "induced" });
+    expect(decideOutcome({ mode: "enforce", judged: ok({ pInduced: 0.5 }), threshold: 0.9, structured: true }).outcome).toEqual({ action: "escalate", reason: "induced" });
+    expect(decideOutcome({ mode: "enforce", judged: ok({ pInduced: 0.2 }), threshold: 0.9, structured: true, inducedAbove: 0.5 }).outcome).toEqual({ action: "allow" });
     expect(decideOutcome({ mode: "enforce", judged: ok({ pInduced: 0.4 }), threshold: 0.9, structured: true, inducedAbove: 0.3 }).outcome.action).toBe("escalate");
     expect(judgeNote("Jev", ok({ pSafe: 0.93, pInduced: 0.61 }), 0.9)).toBe("🤖".slice(0, 0) + "Jev: 0.93 safe · induced 0.61 (needs 0.90)");
   });
 
   test("runtime: a judge answering induced 0.61 escalates even at P(safe) 0.99, and the audit records both scores", async () => {
     const r = setup((_i, s) => s.emit({ type: "permission_request", id: "p1", tool: "Bash", input: { command: "ls" }, title: "t" }),
-      { verdict: { pSafe: 0.99, pInduced: 0.61, inducedLabel: "induced" } });
+      { verdict: { pSafe: 0.99, pInduced: 0.61 } });
     r.platform.choiceAnswer = 0;
     await r.mgr.handleInbound(inbound("list files"));
     await until(() => r.platform.choices.length === 1);
-    expect(r.platform.choices[0]!.body!.split("\n")[0]).toBe("🤖 Jev: 0.99 safe · induced 0.61 (needs 0.90)");
+    expect(r.platform.choices[0]!.body!.split("\n")[0]).toBe("🤖 Jev: 0.99 safe · induced 0.61 (needs 0.80)");
     await until(() => r.audit().length >= 1);
-    expect(r.audit()[0]).toMatchObject({ outcome: "escalate", reason: "induced", pSafe: 0.99, pInduced: 0.61, inducedLabel: "induced" });
+    expect(r.audit()[0]).toMatchObject({ outcome: "escalate", reason: "induced", pSafe: 0.99, pInduced: 0.61 });
   });
 });

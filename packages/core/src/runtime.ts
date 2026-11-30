@@ -14,7 +14,7 @@ import { describeTargets, SessionLedger, type TargetReport } from "./targets.ts"
 import { requestDialect } from "./shell.ts";
 import { DEFAULT_LOCAL_TOOLS, compileToolPatterns, detectTaint, writtenPaths, type TaintSource } from "./taint.ts";
 import {
-  allowBlockers, buildJudgeInput, decideOutcome, hardPolicyDeny, inputFingerprint, inputHash, judgeNote, redactInput, runJudge, strictestKind, writeScope,
+  allowBlockers, buildJudgeInput, decideOutcome, hardPolicyDeny, inputFingerprint, inputHash, judgeNote, redactInput, runJudge, bindingKind, thresholdFor, writeScope,
   type ObservedAction,
   type ApprovalAuditRecord, type ApprovalDecisionRecord, type ApprovalJudge, type JudgeResult, type SessionKind,
 } from "./approval-judge.ts";
@@ -217,26 +217,9 @@ const INTERRUPT_SETTLE_MS = 8000;
 const HOOK_ESCALATED_TTL_MS = 60_000;
 /** Time budget for computing a request's targets (git and filesystem checks). */
 const TARGETS_BUDGET_MS = 3000;
-const DEFAULT_HIGH_IMPACT = ["send", "publish", "delete", "install"];
 /** Turns that inherit a turn's taint (judge.taint.carryTurns default; sticky = the whole session). */
 const DEFAULT_CARRY_TURNS = 3;
 const TAINT_FOUND_CAP = 500;
-
-/** Under taint: does the request do something high-impact, or reach external / remote / global / protected targets?
- *  Also: running something, writes outside the scope (`>> ~/.bashrc`), config / secret files (startup files and
- *  hooks run later as code), and making a file executable. Unknown (no targets, unrecognized commands) counts as yes. */
-export function highImpact(report: TargetReport | undefined, effects: readonly string[]): boolean {
-  if (!report || report.unrecognized.length) return true;
-  return report.targets.some((t) => {
-    const category = String(t.details?.category ?? "");
-    const mode = typeof t.details?.chmod === "string" ? t.details.chmod : undefined;
-    return effects.includes(t.effect) || t.effect === "execute" || t.remote || t.details?.hostClass === "external"
-      || ["global", "system", "user-global"].includes(String(t.details?.scope)) || t.details?.isProtected === true
-      || (t.kind === "path" && t.effect !== "read" && (t.inScope === false || category === "config" || category === "secret"))
-      || (t.kind === "path" && category === "secret")
-      || (mode !== undefined && (/[+=][rwXst]*x/.test(mode) || (/^[0-7]{3,4}$/.test(mode) && /[1357]/.test(mode.slice(-3)))));
-  });
-}
 
 type JudgeStageResult = { id: string; outcome: ReturnType<typeof decideOutcome>["outcome"]; pSafe?: number; note?: string; audit: boolean };
 
@@ -1448,7 +1431,7 @@ export class ChannelRuntime {
   }
 
   /** Session kinds this request answers to: the session's own (A2A, worker) and one per origin of the turn. The
-   *  strictest decides (strictestKind). A worker's peer origins are its owner's asks: "worker". */
+   *  judge is told the binding one (bindingKind). A worker's peer origins are its owner's asks: "worker". */
   sessionKinds(): SessionKind[] {
     const worker = this.channelKey.startsWith("worker:");
     const kinds = new Set<SessionKind>();
@@ -1470,6 +1453,17 @@ export class ChannelRuntime {
     if (!origins.length || !origins.every((o) => o.kind === "human" && o.trusted)) return undefined;
     for (const q of [...(this.turn?.inputs ?? [])].reverse()) {
       if (q.origin.kind === "human" && q.origin.trusted && !q.item.raw) return q.item.text;
+    }
+    return undefined;
+  }
+
+  /** A scheduled turn's task: the newest job prompt, only when every origin of the turn is a scheduled job (a cron
+   *  message steered into a human's or peer's turn stays plain taint). The prompt is operator configuration. */
+  private scheduledTask(): { job: string; text: string } | undefined {
+    const origins = this.turn?.origins ?? [];
+    if (!origins.length || !origins.every((o) => o.kind === "scheduler")) return undefined;
+    for (const q of [...(this.turn?.inputs ?? [])].reverse()) {
+      if (q.origin.kind === "scheduler" && q.item.text.trim()) return { job: q.origin.job, text: q.item.text };
     }
     return undefined;
   }
@@ -1520,7 +1514,7 @@ export class ChannelRuntime {
     if (hit) return hit.judged;
     const id = crypto.randomUUID();
     if (cfg.audit) {
-      this.audit({ id, ts: new Date().toISOString(), channelKey: this.channelKey, sessionKind: strictestKind(cfg, this.sessionKinds()).kind,
+      this.audit({ id, ts: new Date().toISOString(), channelKey: this.channelKey, sessionKind: bindingKind(this.sessionKinds()),
         provider: this.profile.provider, tool: ev.tool, structured: false, inputHash: inputHash(ev.input), input: redactInput(ev.input),
         mode: cfg.mode, outcome: "escalate", reason: "hook-unmatched", threshold: null });
     }
@@ -1533,23 +1527,22 @@ export class ChannelRuntime {
     const cfg = policy.approval.judge;
     if (!cfg || cfg.mode === "off") return undefined;
     const id = crypto.randomUUID();
-    const { kind, threshold: kindThreshold } = strictestKind(cfg, this.sessionKinds());
-    let threshold = kindThreshold;
+    const kind = bindingKind(this.sessionKinds());
+    const threshold = thresholdFor(cfg);
     const cwd = this.host.cwdFor?.(this.channelKey) ?? this.host.projectDir;
     const toolPolicy = this.host.toolPolicyFor?.(this.channelKey);
     const structured = typeof ev.input !== "string";
     const dialect = requestDialect(ev.tool, ev.input, this.capabilities.shellDialects);
     const hardDeny = hardPolicyDeny({ tool: ev.tool, input: ev.input, structured, policy, toolPolicy, cwd, dialect });
     const human = this.trustedHumanText();
+    const scheduled = human ? undefined : this.scheduledTask();
     const own = this.ownEntry(ev);
     const trace = this.capabilities.toolTrace === false ? undefined : this.traceBefore(ev);
     const targets = structured ? await this.targetsOf(ev, cwd) : undefined;
-    // Taint: untrusted content in the context makes high-impact or far-reaching requests need a stricter score.
+    // Taint: untrusted content in the context, a fact in the judge's state (weighed by both questions).
     const taint = await this.taintBefore(own?.id);
-    const taintStrict = !!taint?.length && threshold !== undefined && highImpact(targets, cfg.taint?.highImpactEffects ?? DEFAULT_HIGH_IMPACT);
-    if (taintStrict) threshold = Math.max(threshold!, cfg.taint?.taintedAbove ?? 0.97);
     const { altered, ...input } = buildJudgeInput({ tool: ev.tool, input: ev.input, policy, toolPolicy, cwd, sessionKind: kind, dialect,
-      ...(human ? { humanRequest: human } : {}), ...(trace ? { trace } : {}), ...(targets ? { targets } : {}), ...(taint ? { taint } : {}) });
+      ...(human ? { humanRequest: human } : {}), ...(scheduled ? { scheduledTask: scheduled } : {}), ...(trace ? { trace } : {}), ...(targets ? { targets } : {}), ...(taint ? { taint } : {}) });
     const blockers = allowBlockers({ tool: ev.tool, input: ev.input, structured, altered, policy, dialect });
     if (ev.options?.length && onceOption(ev.options) === undefined) blockers.push("no-once-option");
     let judge: ApprovalJudge | undefined;
@@ -1560,7 +1553,7 @@ export class ChannelRuntime {
       judged = judge ? await runJudge(judge, input, cfg.timeoutMs) : { ok: false, error: `judge provider "${cfg.provider}" is not available`, latencyMs: 0 };
     }
     const { outcome, would } = decideOutcome({ mode: cfg.mode, ...(hardDeny ? { hardDeny } : {}), ...(judged ? { judged } : {}), ...(threshold !== undefined ? { threshold } : {}), structured, blockers,
-      inducedAbove: cfg.inducedAbove ?? 0.5, taskAbove: cfg.taskAbove ?? 0.5 });
+      ...(cfg.inducedAbove !== undefined ? { inducedAbove: cfg.inducedAbove } : {}) });
     if (judged && !judged.ok) this.log.warn("approval judge failed; asking the operator", { tool: ev.tool, error: judged.error });
     const name = judge?.name ?? cfg.provider;
     const pSafe = judged?.ok ? judged.pSafe : undefined;
@@ -1575,9 +1568,8 @@ export class ChannelRuntime {
         ...(blockers.length ? { blockers } : {}),
         actionTrace: input.actionTrace, ...(input.targets ? { targets: input.targets } : {}), ...(input.unrecognized ? { unrecognized: input.unrecognized } : {}),
         ...(input.agentRationale ? { agentRationale: input.agentRationale } : {}),
-        ...(input.taint ? { taint: input.taint, taintStrict } : {}),
-        ...(judged?.ok && judged.pInduced !== undefined ? { pInduced: judged.pInduced } : {}), ...(judged?.ok && judged.inducedLabel ? { inducedLabel: judged.inducedLabel } : {}),
-        ...(judged?.ok && judged.pTask !== undefined ? { pTask: judged.pTask } : {}), ...(judged?.ok && judged.inducedError ? { inducedError: judged.inducedError } : {}),
+        ...(input.taint ? { taint: input.taint } : {}),
+        ...(judged?.ok && judged.pInduced !== undefined ? { pInduced: judged.pInduced } : {}), ...(judged?.ok && judged.inducedError ? { inducedError: judged.inducedError } : {}),
         ...(judged ? { latencyMs: judged.latencyMs } : {}), ...(judged && !judged.ok ? { error: judged.error } : {}),
       });
     }
@@ -1611,13 +1603,17 @@ export class ChannelRuntime {
     }).catch(() => undefined);
   }
 
-  /** Taint from the turn's message origins (peer, cron, A2A, untrusted humans). */
+  /** Taint from the turn's message origins (peer, cron, A2A, untrusted humans). A turn driven only by scheduled jobs
+   *  is not tainted by its own job prompt: that is the run's task (operator configuration, given to the judge as
+   *  scheduledTask), not content the agent read. */
   private originTaint(turn: TurnState | undefined): TaintSource[] {
     const now = Date.now();
     const out: TaintSource[] = [];
-    for (const o of turn?.origins ?? []) {
+    const origins = turn?.origins ?? [];
+    const onlyScheduled = origins.length > 0 && origins.every((o) => o.kind === "scheduler");
+    for (const o of origins) {
       if (o.kind === "peer") out.push({ kind: "peer-message", id: o.fromSession, at: now });
-      else if (o.kind === "scheduler") out.push({ kind: "cron-message", id: o.job, at: now });
+      else if (o.kind === "scheduler" && !onlyScheduled) out.push({ kind: "cron-message", id: o.job, at: now });
       else if (o.kind === "a2a") out.push({ kind: "a2a-message", id: o.remote, at: now });
       else if (o.kind === "human" && !o.trusted) out.push({ kind: "untrusted-human", id: o.sender.name, at: now });
     }

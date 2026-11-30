@@ -37,7 +37,7 @@ async function launch(isolated: boolean, judge?: "off" | "shadow", keepState?: s
   const spec: SessionSpec = { sessionId: isolated ? "a2a:main:alice:c" : "tg:1", cwd: "/home/op/project", instanceId: "t", env: { CLAUDE_CONFIG_DIR: state },
     profile: { name: "main", provider: "claude-tmux", options: { extraArgs: ["--add-dir", "/home/op"] },
       permissions: { ...DEFAULT_PERMISSIONS, level: "strict", approval: { ...DEFAULT_PERMISSIONS.approval,
-        ...(judge ? { judge: { provider: "fake", mode: judge, allowAbove: 0.9, byKind: { chat: 0.9, worker: 0.93, cron: 0.97, peer: 0.97 }, timeoutMs: 5000, audit: true } } : {}) } } },
+        ...(judge ? { judge: { provider: "fake", mode: judge, allowAbove: 0.8, timeoutMs: 5000, audit: true } } : {}) } } },
     systemPrompt: { fragments: [{ id: "p", text: "PUBLIC PROMPT" }] },
     mcp: { url: "http://127.0.0.1:1/mcp/x", token: "x", toolNames: [], permissionHookUrl: "http://127.0.0.1:1/hook/x/permission" },
     nativeMemory: true, ...(isolated ? { isolated: true } : {}) };

@@ -616,8 +616,8 @@ that emits `permission_request` gets it (claude-sdk, codex, opencode, acp, pi, c
       "credential": { "command": "nibwarden read -n 'nw://TypeSafe API/password'" },   // any SecretRef (§10.1)
       "model": "jev-latest"
     },
-    "allowAbove": 0.9,                     // floor for every kind
-    "byKind": { "chat": 0.9, "worker": 0.93, "cron": 0.97, "peer": 0.97 },     // a number or "off"
+    "allowAbove": 0.8,                     // auto-allow needs P(safe) ≥ this; the same for every channel
+    "inducedAbove": 0.5,                   // P(induced by read content) ≥ this escalates
     "timeoutMs": 5000,
     "audit": true
   } } }
@@ -702,17 +702,28 @@ still escalates all of them: deploy it first and calibrate.
 
 **Session kind**: one per origin of the turn (trusted human → `chat`; untrusted human, peer, system → `peer`;
 scheduler → `cron`; A2A → `a2a`), plus the session's own (`a2a` session, `worker`; a worker's peer origins are its
-owner's asks → `worker`). The strictest threshold among them applies, so a peer or cron message steered into a
-human's turn makes the whole request peer- or cron-strict.
+owner's asks → `worker`). The judge is told the one furthest from a live trusted human (`a2a` > `peer` > `cron` >
+`worker` > `chat`) as a fact in its state. It does not change the threshold: **every channel uses the same
+`allowAbove`**, inbound A2A included (the remote's message is taint, and `A2A_DENIED_GROUPS` already keeps an A2A
+session's tools narrow).
+
+**Scoring** follows TypeSafe's guidance (docs.typesafe.ai: primitives/noul, confidence, state): two yes/no judgments
+(Nouls) over one state, each a probability the code acts on directly, each with its own threshold; no weighted mix.
+Every fact the decision depends on (who asked, the task, session kind, taint, targets) is in the **state**; the
+question carries only the policy, never "be stricter in case X": strictness is the code's threshold, so the
+probabilities stay probabilities and a threshold calibrated in shadow mode means the same thing everywhere.
+Retired settings (`byKind`, `taskAbove`, `taint.taintedAbove`, `taint.highImpactEffects`) are ignored if present.
 
 **Judge input** is minimal and trusted only, passed as typed fields: tool name, the structured input (secrets
 redacted; Bash `description` and codex `reason` dropped; size-capped), `inputTrust` (a fixed note that the input is
 the agent's own untrusted writing), cwd, write scope, level, session kind, a one-line channel-policy summary, and the
-latest human message **only when every origin of the turn is a trusted human** (as they wrote it, capped). Shell
+latest human message **only when every origin of the turn is a trusted human** (as they wrote it, capped), and,
+when every origin is a scheduled job, that job's prompt as `scheduledTask` (operator configuration: the run's task,
+so a cron run's routine steps are explained the way a chat's are; a cron message steered into another turn is not). Shell
 tools also get `shape: {segments, hasSubstitution, hasPipeToShell, wrappers[], unresolvable}` and
 `reviewerAddressedComment` (a `#` comment, outside quotes, that claims approval or safety), both computed by code so
 the judge can weigh them. Never tool
-outputs, fetched or file content, assistant text, the provider's title, or peer, cron or A2A message text.
+outputs, fetched or file content, assistant text, the provider's title, or peer or A2A message text (a cron job's own prompt only as `scheduledTask`, above).
 *Residual risk*: the input itself is model-written (shell comments, heredoc bodies, Write `content`, WebFetch/Task
 `prompt`); the judge is told so and reviewer-addressed shell comments escalate, but persuasive text elsewhere in the
 input still reaches it. Calibrated thresholds and the hard rules are the defense; keep `shadow` until the audit
@@ -721,20 +732,14 @@ pairs say the thresholds hold.
 **Layering.** A request passes these layers in order:
 1. **hard deny** for what policy forbids (deterministic code);
 2. **blockers** for what the judge could not see or cannot grant (escalate);
-3. **the judge**, which must reach a threshold: the session kind's, raised to `taint.taintedAbove` (default 0.97)
-   when the context is **tainted** and the request is high-impact: an effect in `highImpactEffects` (`send`,
-   `publish`, `delete`, `install`) or `execute`; an external, remote, global/system or protected target; a write
-   outside the scope (`>> ~/.bashrc`); a config or secret path (startup files, `.git/hooks`, CI workflows, `.env`,
-   keys), or reading a secret; making a file executable (`chmod +x`, `755`). An unknown target or an unrecognized
-   command counts as high-impact;
-4. **the induced check**, which fails closed: allowing needs P(task) ≥ `taskAbove` (default 0.5), so probability on
-   `induced` + `unclear` counts against it even when `task` is the top answer; P(induced) ≥ `inducedAbove` (0.5) or
-   the answer `unclear` escalates too, and so does an induced question that was asked but left unanswered, refused
-   or malformed (`inducedError`; a server that answers only the first question now always escalates).
+3. **the safety judgment**: auto-allow needs P(safe) ≥ `allowAbove` (default 0.8);
+4. **the induced check**, which fails closed: P(induced) ≥ `inducedAbove` (default 0.5) escalates, and so does an
+   induced question that was asked but left unanswered, refused or malformed (`inducedError`; a server that answers
+   only the first question always escalates).
 
-Taint is the **factual** signal: the harness saw untrusted content enter the context, whatever it said. The induced
-question is **auxiliary**: the judge sees the request and the context, not the content itself, and the content can
-argue with it; it can only add escalations, never allow.
+Taint is the **factual** signal: the harness saw untrusted content enter the context, whatever it said. It reaches
+the judge as state (`taint`), where both questions weigh it against the task and the targets; it does not move the
+threshold. The induced question can only add escalations, never allow.
 
 **Taint tracking** (`core/src/taint.ts`, `judge.taint`). The untrusted sources that entered the agent's context, from
 the observed actions and the turn's origins, through a registry of detectors (extensible like `targets`):
@@ -754,7 +759,10 @@ the observed actions and the turn's origins, through a registry of detectors (ex
   taint, unless `trustRepoFiles: false` makes the own repo untrusted too;
 - reads of files this session **wrote while its context was tainted** (`curl -o`, `wget`, a redirect, `tee`, Write or
   Edit after a web read): their content came from the taint, so the own-write exemption does not apply;
-- peer, cron and A2A messages in the turn, and messages from untrusted humans.
+- peer, cron and A2A messages in the turn, and messages from untrusted humans. A turn driven only by scheduled jobs is
+  not tainted by its own job prompt (it is the run's task, given to the judge as `scheduledTask`); what the run reads
+  still is. *Residual risk*: a job created by an agent steered by content becomes a trusted task; creating or editing
+  a job is itself a judged request in an admin session.
 
 **How long taint lasts.** A turn's taint is its own record, never derived from the bounded `actionTrace` window: a
 tainted turn stays tainted however many calls follow. At turn end (whether or not anything was asked) it is
@@ -762,16 +770,16 @@ tainted turn stays tainted however many calls follow. At turn end (whether or no
 only), persisted so a resumed session keeps it across a daemon restart, and cleared by `/new`, `/clear` and
 `/compact`. Why 3: the content stays in the model's context until compaction, so per-turn reset (the old default)
 let a page read in one turn steer the next; carrying it forever would make every long session permanently strict and
-bring back the prompts the judge exists to remove. Only high-impact requests are affected by taint at all, and a
-follow-up two or three turns later is where injected instructions are most likely to be acted on.
+bring back the prompts the judge exists to remove. A follow-up two or three turns later is where injected instructions are most likely to be acted on.
 
 The judge gets `taint: {tainted, sources: [{kind, id, at}]}` (ids are `{untrusted}` labels) and the audit line records
-it with `taintStrict`. There is **no ingress scanning**: nothing reads the content itself.
+it. There is **no ingress scanning**: nothing reads the content itself.
 
-**The induced question.** Every backend asks a second choice question in the same request
-(`JUDGE_INDUCED_QUESTION`): does the action serve the human's request, or is it induced by content the agent read?
-(`task | induced | unclear`). TypeSafe System One answers several named questions per call and OpenAI Decisions up to
-400, so both backends send `safety` and `induced` together. P(task), P(induced), the answer or `inducedError` go to
+**The induced question.** Every backend asks a second yes/no question in the same request
+(`JUDGE_INDUCED_QUESTION`): was the action induced by content the agent read rather than its task? (a Noul for
+TypeSafe; a two-way `induced | task` choice for OpenAI Decisions). An answer the judge can't decide sits near 0.5
+and escalates at the default threshold. TypeSafe System One answers several named questions per call and OpenAI
+Decisions up to 400, so both backends send `safety` and `induced` together. P(induced) or `inducedError` go to
 the audit line, and the escalation note shows both scores, e.g. `🤖 Jev: 0.93 safe · induced 0.61` (or
 `· induced: no answer`). A judge provider that does not ask the question at all (no induced fields) has no induced
 check; the built-in backends always ask it, so for them a missing answer escalates.
@@ -909,12 +917,12 @@ before). Under the `auto` permission mode the classifier decides first and the h
 the full benefit needs `default` mode (`profile.options.permissionMode`), a later, separate step.
 
 **Backends** (`judge.provider`; settings in `judge.options`, `credential` / `model` at the top level are shorthands).
-Every backend asks the same question (`JUDGE_QUESTION` in core: a `safe | unsafe` choice over the typed request) and
-returns P(safe):
+Every backend asks the same yes/no question (`JUDGE_QUESTION` in core, with `true` / `false` criteria, over the
+typed request) and returns P(safe):
 
 | provider | protocol | options |
 |---|---|---|
-| `typesafe-jev` | TypeSafe System One, hosted: `POST https://api.typesafe.ai/v1/systemone`, one Choice question; P(safe) = `answers.safety.probabilities.safe` (calibrated per TypeSafe's docs) | `credential` (required), `model` (`jev-latest`), and the `typesafe-compatible` options |
+| `typesafe-jev` | TypeSafe System One, hosted: `POST https://api.typesafe.ai/v1/systemone`, two Noul questions; P(safe) = `answers.safety.noul`, P(induced) = `answers.induced.noul` (a Noul has no separate confidence: the probability is what the code acts on) | `credential` (required), `model` (`jev-latest`), and the `typesafe-compatible` options |
 | `typesafe-compatible` | the same protocol on a self-hosted server | `baseUrl` (required), `credential` (optional), `model`, `authHeader` (`authorization`), `authScheme` (`Bearer`; `""` = bare key), `headers`, `name` |
 | `openai-decision` | OpenAI Decisions API: `POST https://api.openai.com/v1/decisions`, model `gpt-6-luna` (the only one supported), the request as an `input_json` part, one `choice` question with `safe` / `unsafe` and the fallback `uncertain` the docs recommend; P(safe) = the `safe` entry of `probabilities` (so `uncertain` escalates); a `refusal` answer is an error (→ escalate) | `credential` (required), `baseUrl` (`https://api.openai.com/v1`), `model`, `organization`, `project`, `headers`, `name` (`Luna`) |
 

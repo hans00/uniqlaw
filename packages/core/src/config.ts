@@ -39,26 +39,15 @@ export const approvalJudgeSchema = z.object({
   /** Shorthands for options.credential / options.model. */
   credential: secretRef.optional(),
   model: z.string().optional(),
-  allowAbove: z.number().min(0).max(1).default(0.9),
-  byKind: z.object({
-    chat: judgeThreshold.default(0.9),
-    worker: judgeThreshold.default(0.93),
-    cron: judgeThreshold.default(0.97),
-    peer: judgeThreshold.default(0.97),
-    /** Accepted for symmetry, ignored: inbound A2A sessions are never auto-allowed. */
-    a2a: judgeThreshold.optional(),
-  }).prefault({}),
+  /** Auto-allow needs P(safe) at or above this; the same for every channel (inbound A2A included). */
+  allowAbove: z.number().min(0).max(1).default(0.8),
   timeoutMs: z.number().int().positive().default(5000),
   audit: z.boolean().default(true),
-  /** Escalate when the judge's "induced by content" probability reaches this (or it answers "unclear"). */
+  /** Escalate when the judge's P(induced by content the agent read) reaches this. */
   inducedAbove: z.number().min(0).max(1).default(0.5),
-  /** Auto-allow needs P(task) from the induced question at or above this; mass on induced + unclear counts against. */
-  taskAbove: z.number().min(0).max(1).default(0.5),
   /** Taint tracking: untrusted content that entered the agent's context this turn (docs §10.4). */
   taint: z.object({
     enabled: z.boolean().default(true),
-    /** Threshold for a tainted request with a high-impact effect or an external / remote / global / protected target. */
-    taintedAbove: z.number().min(0).max(1).default(0.97),
     /** Keep taint for the rest of the session (until /new, /clear or /compact). */
     sticky: z.boolean().default(false),
     /** A tainted turn's taint also applies to this many following turns (its content is still in the context);
@@ -66,8 +55,6 @@ export const approvalJudgeSchema = z.object({
     carryTurns: z.number().int().min(0).default(3),
     /** Reads of files the project's git tracks are not taint (set false to treat the own repo as untrusted). */
     trustRepoFiles: z.boolean().default(true),
-    /** Effects that count as high impact under taint. */
-    highImpactEffects: z.array(z.enum(["read", "create", "modify", "delete", "execute", "send", "install", "publish"])).default(["send", "publish", "delete", "install"]),
     /** Tool-name patterns (regex, case-insensitive) of MCP tools whose results are third-party content; replaces the defaults. */
     thirdPartyTools: z.array(z.string()).optional(),
     /** Tool-name patterns of local MCP tools (memory, notes) that are never third-party; replaces the defaults. */

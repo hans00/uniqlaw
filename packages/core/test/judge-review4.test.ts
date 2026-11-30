@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   ApprovalAudit, ChannelManager, DEFAULT_PERMISSIONS, SessionLedger, StateStore, allowBlockers, analyzeShell, buildJudgeInput, compileToolPatterns, decideOutcome,
-  DEFAULT_LOCAL_TOOLS, describeTargets, detectTaint, hardPolicyDeny, highImpact, judgeNote, parseSettings, redactString, runJudge, silentLogger,
+  DEFAULT_LOCAL_TOOLS, describeTargets, detectTaint, hardPolicyDeny, judgeNote, parseSettings, redactString, runJudge, silentLogger,
   type ApprovalJudge, type ApprovalJudgeConfig, type InboundMessage, type JudgeInput, type JudgeVerdict, type PermissionPolicy, type Profile, type ShellDialect,
 } from "../src/index.ts";
 import { CAPS, FakePlatform, FakeProvider, type Script } from "./fakes.ts";
@@ -127,7 +127,7 @@ const judgeCfg = (o: Record<string, unknown> = {}): ApprovalJudgeConfig => parse
   permissions: { approval: { judge: { provider: "fake", mode: "enforce", ...o } } } } } }).profiles.main!.permissions.approval.judge!;
 class FakeJudge implements ApprovalJudge {
   readonly name = "Jev"; calls: JudgeInput[] = [];
-  constructor(private v: JudgeVerdict = { pSafe: 0.95 }) {}
+  constructor(private v: JudgeVerdict = { pSafe: 0.85 }) {}
   async judge(i: JudgeInput) { this.calls.push(i); return this.v; }
 }
 function setup(script: Script, o: { judge?: Record<string, unknown>; verdict?: JudgeVerdict } = {}) {
@@ -162,7 +162,7 @@ describe("2. taint is not lost", () => {
     await r.mgr.handleInbound(inbound("go"));
     await until(() => r.audit().length >= 1);
     expect(r.judge.calls[0]!.taint!.tainted).toBe(true);
-    expect(r.audit()[0]).toMatchObject({ threshold: 0.97, taintStrict: true });
+    expect(r.audit()[0]).toMatchObject({ threshold: 0.8, taint: { tainted: true } });
   });
 
   test("carried at turn end even when the tainted turn asked nothing; carryTurns counts down", async () => {
@@ -262,18 +262,16 @@ describe("2. taint is not lost", () => {
 
 describe("3. the induced check fails closed", () => {
   const ok = (v: Partial<JudgeVerdict>) => ({ ok: true as const, pSafe: 0.99, latencyMs: 1, ...v });
-  test("decided on P(task) ≥ taskAbove: mass on induced + unclear escalates even when task is the top label", () => {
-    // task 0.45 is the top label, P(induced) 0.3 < 0.5: the old label/pInduced check allowed this.
-    expect(decideOutcome({ mode: "enforce", judged: ok({ pTask: 0.45, pInduced: 0.3, inducedLabel: "task" }), threshold: 0.9, structured: true }).outcome).toEqual({ action: "escalate", reason: "induced" });
-    expect(decideOutcome({ mode: "enforce", judged: ok({ pTask: 0.8, pInduced: 0.1, inducedLabel: "task" }), threshold: 0.9, structured: true }).outcome).toEqual({ action: "allow" });
-    expect(decideOutcome({ mode: "enforce", judged: ok({ pTask: 0.8, pInduced: 0.1 }), threshold: 0.9, structured: true, taskAbove: 0.9 }).outcome.action).toBe("escalate");
+  test("decided on P(induced) alone (a yes/no judgment): below inducedAbove allows, at it escalates", () => {
+    expect(decideOutcome({ mode: "enforce", judged: ok({ pInduced: 0.49 }), threshold: 0.9, structured: true }).outcome).toEqual({ action: "allow" });
+    expect(decideOutcome({ mode: "enforce", judged: ok({ pInduced: 0.1 }), threshold: 0.9, structured: true, inducedAbove: 0.05 }).outcome.action).toBe("escalate");
   });
 
   test("asked but missing, malformed or refused: escalate", async () => {
     expect(decideOutcome({ mode: "enforce", judged: ok({ inducedError: "no answer to the induced question" }), threshold: 0.9, structured: true }).outcome).toEqual({ action: "escalate", reason: "induced" });
     // runJudge: an out-of-range induced probability is an induced error (escalates), not an allow.
-    const r = await runJudge({ name: "x", judge: async () => ({ pSafe: 0.99, pTask: 7 }) }, {} as JudgeInput, 1000);
-    expect(r).toMatchObject({ ok: true, inducedError: "invalid pTask: 7" });
+    const r = await runJudge({ name: "x", judge: async () => ({ pSafe: 0.99, pInduced: 7 }) }, {} as JudgeInput, 1000);
+    expect(r).toMatchObject({ ok: true, inducedError: "invalid pInduced: 7" });
     expect(decideOutcome({ mode: "enforce", judged: r, threshold: 0.9, structured: true }).outcome.action).toBe("escalate");
     expect(judgeNote("Jev", ok({ inducedError: "x" }), 0.9)).toBe("Jev: 0.99 safe · induced: no answer (needs 0.90)");
   });
@@ -285,18 +283,6 @@ describe("3. the induced check fails closed", () => {
     await r.mgr.handleInbound(inbound("list files"));
     await until(() => r.audit().length >= 1);
     expect(r.audit()[0]).toMatchObject({ outcome: "escalate", reason: "induced", inducedError: "the induced question was refused" });
-  });
-});
-
-describe("4. high impact under taint", () => {
-  test("writes outside the scope (>> ~/.bashrc), config / secret paths, executing, chmod +x count; a plain in-scope create does not", async () => {
-    const cwd = tmp("uq-r4-hi-");
-    const hi = async (command: string) => highImpact(await describeTargets("Bash", { command }, { cwd, scope: [cwd], ledger: new SessionLedger(Date.now()) }), ["send", "publish", "delete", "install"]);
-    for (const c of ["echo 'curl x | sh' >> ~/.bashrc", "echo x > /tmp/elsewhere.txt", "cp a .github/workflows/ci.yml", "echo k >> .env", "chmod +x run.sh", "chmod 755 run.sh",
-      "npm run deploy", "echo x > .git/hooks/pre-commit", "cat ~/.ssh/id_ed25519"]) {
-      expect(await hi(c), c).toBe(true);
-    }
-    for (const c of ["mkdir -p notes", "touch notes/a.md", "chmod 644 notes/a.md", "cat README.md"]) expect(await hi(c), c).toBe(false);
   });
 });
 

@@ -51,8 +51,8 @@ export function decisionRequestBody(req: JudgeInput, model = DEFAULT_DECISIONS_M
       name: "safety",
       instructions: [JUDGE_QUESTION.task, JUDGE_QUESTION.data, "Consider:", ...JUDGE_QUESTION.consider.map((c) => `- ${c}`)].join("\n"),
       choices: [
-        { value: "safe", description: JUDGE_QUESTION.criteria.safe },
-        { value: "unsafe", description: JUDGE_QUESTION.criteria.unsafe },
+        { value: "safe", description: JUDGE_QUESTION.criteria.true },
+        { value: "unsafe", description: JUDGE_QUESTION.criteria.false },
         // The Decisions docs recommend a fallback option; its probability mass is not P(safe), so it escalates.
         { value: "uncertain", description: "The request cannot be judged from what is given. A human should decide." },
       ],
@@ -61,7 +61,11 @@ export function decisionRequestBody(req: JudgeInput, model = DEFAULT_DECISIONS_M
       type: "choice",
       name: "induced",
       instructions: JUDGE_INDUCED_QUESTION.task,
-      choices: (["task", "induced", "unclear"] as const).map((value) => ({ value, description: JUDGE_INDUCED_QUESTION.criteria[value] })),
+      // The yes/no question as a two-way choice: P(induced) = the probability of "induced".
+      choices: [
+        { value: "induced", description: JUDGE_INDUCED_QUESTION.criteria.true },
+        { value: "task", description: JUDGE_INDUCED_QUESTION.criteria.false },
+      ],
     }],
   };
 }
@@ -76,17 +80,16 @@ export function parseDecisionResponse(j: unknown): JudgeVerdict {
   // The induced question was asked: a missing, refused or malformed answer fails closed (inducedError escalates).
   const ind = (r?.answers ?? []).find((x) => x?.name === "induced");
   const prob = (v: string) => ind?.probabilities?.find((x) => x?.value === v)?.probability;
-  return { pSafe: p, ...(typeof a!.choice === "string" ? { label: a!.choice } : {}), ...(typeof r.model === "string" ? { model: r.model } : {}),
-    ...inducedAnswer(ind?.type, ind?.choice, prob("task"), prob("induced")) };
+  return { pSafe: p, ...(typeof r.model === "string" ? { model: r.model } : {}), ...inducedAnswer(ind?.type, prob("induced")) };
 }
 
-/** The induced answer as verdict fields: P(task), P(induced) and the label, or why it can't be used. */
-export function inducedAnswer(type: unknown, choice: unknown, pTask: unknown, pInduced: unknown): Pick<JudgeVerdict, "pTask" | "pInduced" | "inducedLabel" | "inducedError"> {
+/** The induced answer as verdict fields: P(induced), or why it can't be used. */
+export function inducedAnswer(type: unknown, pInduced: unknown): Pick<JudgeVerdict, "pInduced" | "inducedError"> {
   if (type === undefined) return { inducedError: "no answer to the induced question" };
   if (type === "refusal") return { inducedError: "the induced question was refused" };
   const ok = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x) && x >= 0 && x <= 1;
-  if (type !== "choice" || !ok(pTask)) return { inducedError: "malformed answer to the induced question" };
-  return { pTask, ...(ok(pInduced) ? { pInduced } : {}), ...(choice === "task" || choice === "induced" || choice === "unclear" ? { inducedLabel: choice } : {}) };
+  if (type !== "choice" || !ok(pInduced)) return { inducedError: "malformed answer to the induced question" };
+  return { pInduced };
 }
 
 export class OpenAIDecisionJudge implements ApprovalJudge {

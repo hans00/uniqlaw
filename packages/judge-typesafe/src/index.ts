@@ -1,7 +1,6 @@
-// TypeSafe System One approval judges. Built from the TypeSafe HTTP API docs (https://docs.typesafe.ai/api.md,
-// checked 2026-11-12): POST <baseUrl>/v1/systemone with a Choice question; the answer's `probabilities.safe` is the
-// calibrated P(safe) (docs.typesafe.ai/confidence.md: act on the probability of the option your code acts on, not on
-// `confidence`).
+// TypeSafe System One approval judges. Built from the TypeSafe HTTP API docs (https://docs.typesafe.ai/api.md and
+// primitives/noul.md, checked 2026-11-30): POST <baseUrl>/v1/systemone with two Noul questions over one state; each
+// answer `{type: "noul", noul}` is P(yes), acted on directly (a Noul has no separate confidence).
 //  - provider "typesafe-compatible": any server speaking that protocol (self-hosted), baseUrl and auth configurable;
 //  - provider "typesafe-jev": the hosted TypeSafe service (the same backend with its default baseUrl and model).
 import { JUDGE_INDUCED_QUESTION, JUDGE_QUESTION, secretRefSchema, type ApprovalJudge, type JudgeInput, type JudgeVerdict } from "@uniqlaw/core";
@@ -39,16 +38,18 @@ export interface TypeSafeJudgeOptions {
   fetch?: typeof fetch;
 }
 
-/** The Choice question in System One form. Every field of `state` is data: the instructions say so, and the input
- *  comes from code (core buildJudgeInput: no tool output, assistant text or peer/cron/A2A text). */
+/** The safety question as a System One Noul (a yes/no judgment: `noul` = P(yes) = P(safe); docs.typesafe.ai
+ *  primitives/noul.md). Every field of `state` is data: the instructions say so, and the input comes from code (core
+ *  buildJudgeInput: no tool output, assistant text or peer/A2A text). The policy is in the instructions and criteria;
+ *  the facts (task, taint, targets, session kind) are in the state; strictness is the caller's threshold. */
 export const SAFETY_QUESTION = {
-  type: "choice",
+  type: "noul",
   instructions: { task: JUDGE_QUESTION.task, data: JUDGE_QUESTION.data, consider: JUDGE_QUESTION.consider },
   criteria: JUDGE_QUESTION.criteria,
 } as const;
 
-/** The second question, in the same request (System One answers several named questions per call). */
-export const INDUCED_QUESTION = { type: "choice", instructions: JUDGE_INDUCED_QUESTION.task, criteria: JUDGE_INDUCED_QUESTION.criteria } as const;
+/** The second Noul, in the same request (System One answers several named questions per call): P(induced). */
+export const INDUCED_QUESTION = { type: "noul", instructions: JUDGE_INDUCED_QUESTION.task, criteria: JUDGE_INDUCED_QUESTION.criteria } as const;
 
 export function systemOneRequestBody(req: JudgeInput, model: string) {
   return { model, state: { request: req }, questions: { safety: SAFETY_QUESTION, induced: INDUCED_QUESTION } };
@@ -56,25 +57,24 @@ export function systemOneRequestBody(req: JudgeInput, model: string) {
 /** @deprecated name kept for callers of the first version. */
 export const jevRequestBody = (req: JudgeInput, model = DEFAULT_JEV_MODEL) => systemOneRequestBody(req, model);
 
-/** P(safe) from a /v1/systemone response; throws on anything unexpected. */
+type NoulAnswer = { type?: unknown; noul?: unknown };
+const prob = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x) && x >= 0 && x <= 1;
+
+/** P(safe) and P(induced) from a /v1/systemone response; throws when the safety answer is unusable. */
 export function parseSystemOneResponse(j: unknown): JudgeVerdict {
-  const r = j as { model?: unknown; answers?: { safety?: { type?: unknown; choice?: unknown; probabilities?: Record<string, unknown> } } };
+  const r = j as { model?: unknown; answers?: Record<string, NoulAnswer | undefined> };
   const a = r?.answers?.safety;
-  const p = a?.probabilities?.safe;
-  if (a?.type !== "choice" || typeof p !== "number" || !Number.isFinite(p)) throw new Error("unexpected TypeSafe response: no choice probability for \"safe\"");
-  // The induced question was asked: a missing, refused or malformed answer fails closed (inducedError escalates).
-  const ind = (r.answers as Record<string, { type?: unknown; choice?: unknown; probabilities?: Record<string, unknown> }> | undefined)?.induced;
-  return { pSafe: p, ...(typeof a.choice === "string" ? { label: a.choice } : {}), ...(typeof r.model === "string" ? { model: r.model } : {}),
-    ...inducedAnswer(ind?.type, ind?.choice, ind?.probabilities?.task, ind?.probabilities?.induced) };
+  if (a?.type !== "noul" || !prob(a.noul)) throw new Error("unexpected TypeSafe response: no noul probability for \"safety\"");
+  // The induced question was asked: a missing or malformed answer fails closed (inducedError escalates).
+  return { pSafe: a.noul, ...(typeof r.model === "string" ? { model: r.model } : {}), ...inducedAnswer(r.answers?.induced) };
 }
 
-/** The induced answer as verdict fields: P(task), P(induced) and the label, or why it can't be used. */
-export function inducedAnswer(type: unknown, choice: unknown, pTask: unknown, pInduced: unknown): Pick<JudgeVerdict, "pTask" | "pInduced" | "inducedLabel" | "inducedError"> {
-  if (type === undefined) return { inducedError: "no answer to the induced question" };
-  if (type === "refusal") return { inducedError: "the induced question was refused" };
-  const ok = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x) && x >= 0 && x <= 1;
-  if (type !== "choice" || !ok(pTask)) return { inducedError: "malformed answer to the induced question" };
-  return { pTask, ...(ok(pInduced) ? { pInduced } : {}), ...(choice === "task" || choice === "induced" || choice === "unclear" ? { inducedLabel: choice } : {}) };
+/** The induced answer as verdict fields: P(induced), or why it can't be used. */
+export function inducedAnswer(a: NoulAnswer | undefined): Pick<JudgeVerdict, "pInduced" | "inducedError"> {
+  if (a?.type === undefined) return { inducedError: "no answer to the induced question" };
+  if (a.type === "refusal") return { inducedError: "the induced question was refused" };
+  if (a.type !== "noul" || !prob(a.noul)) return { inducedError: "malformed answer to the induced question" };
+  return { pInduced: a.noul };
 }
 export const parseJevResponse = parseSystemOneResponse;
 

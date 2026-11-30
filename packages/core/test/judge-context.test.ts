@@ -250,3 +250,17 @@ describe("judge input fields", () => {
     expect(existsSync(join(cwd, "out"))).toBe(false);
   });
 });
+
+test("a cron run: the judge sees the job's prompt as its task, and the job prompt alone does not taint the turn", async () => {
+  const r = setup((_i, sess) => {
+    sess.emit({ type: "permission_request", id: "p1", tool: "Bash", input: { command: "./scripts/weekly_cleanup.sh" }, title: "t" });
+  });
+  r.platform.choiceAnswer = 0;
+  await r.mgr.fireScheduled({ channelKey: "global", job: "weekly-cleanup", text: "Run ./scripts/weekly_cleanup.sh and report the result.", sourceLine: "[cron]" });
+  await until(() => r.judge.calls.length === 1);
+  const j = r.judge.calls[0]!;
+  expect(j.sessionKind).toBe("cron");
+  expect(j.humanRequest).toBeUndefined();
+  expect(j.scheduledTask).toMatchObject({ job: "weekly-cleanup", text: "Run ./scripts/weekly_cleanup.sh and report the result." });
+  expect(j.taint).toEqual({ tainted: false, sources: [] });
+});
