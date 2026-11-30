@@ -3,9 +3,11 @@
 /**
  * Convert a markdown subset to Telegram-flavoured HTML (`parse_mode: "HTML"`).
  *   - fenced code → <pre>, tables → aligned <pre>, `inline` → <code>,
- *     `# heading` → <b>, **bold** → <b>, everything else HTML-escaped.
- * Lists, italics and links stay as escaped literal text; they read fine and
- * never break the HTML parser.
+ *     `# heading` → <b>, **bold** → <b>, [label](url) and <url> → <a href>,
+ *     everything else HTML-escaped.
+ * A link to something Telegram can't open (a local file path, as Codex writes
+ * `[app.ts](/repo/app.ts:12)`) keeps only its label. Lists and italics stay as
+ * escaped literal text; they read fine and never break the HTML parser.
  */
 export function markdownToTelegramHtml(md: string): string {
   const blocks: string[] = [];
@@ -40,10 +42,21 @@ export function markdownToTelegramHtml(md: string): string {
     return `\x00INLINE${inlines.length - 1}\x00`;
   });
 
+  // Links: [label](target "title") (one level of parentheses in the target, as in Wikipedia URLs) and <https://…>.
+  const links: string[] = [];
+  const link = (label: string, target: string) => {
+    const text = escapeHtml(label).replace(/\*\*([^\n]+?)\*\*/g, "<b>$1</b>");
+    links.push(LINKABLE.test(target) ? `<a href="${escapeAttr(target)}">${text}</a>` : text);
+    return `\x00LINK${links.length - 1}\x00`;
+  };
+  s = s.replace(/\[([^\]\n]+)\]\(<?((?:[^()\s<>]|\([^()\s]*\))+)>?(?:\s+"[^"\n]*")?\)/g, (_m, label: string, target: string) => link(label, target));
+  s = s.replace(/<((?:https?|mailto|tg):[^\s<>]+)>/g, (_m, url: string) => link(url, url));
+
   s = escapeHtml(s);
   s = s.replace(/^(#{1,6})\s+(.+)$/gm, (_m, _h, txt: string) => `<b>${txt}</b>`);
   s = s.replace(/\*\*([^\n]+?)\*\*/g, "<b>$1</b>");
 
+  s = s.replace(/\x00LINK(\d+)\x00/g, (_m, n: string) => links[Number(n)] ?? "");
   s = s.replace(/\x00INLINE(\d+)\x00/g, (_m, n: string) => inlines[Number(n)] ?? "");
   s = s.replace(/\x00BLOCK(\d+)\x00/g, (_m, n: string) => blocks[Number(n)] ?? "");
   return s;
@@ -107,10 +120,17 @@ export function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+/** Link targets Telegram opens: web, mail and tg: links. Anything else (local paths, file:) renders as its label. */
+const LINKABLE = /^(?:https?:\/\/|mailto:|tg:\/\/)/i;
+const escapeAttr = (s: string) => escapeHtml(s).replace(/"/g, "&quot;");
+
 /** Strip tags + unescape, for the plain-text fallback when Telegram rejects our HTML. */
 export function htmlToPlain(html: string): string {
   return html
+    // Keep a link's target in the plain fallback: "label (url)", or just the url when it is the label.
+    .replace(/<a href="([^"]*)">([\s\S]*?)<\/a>/g, (_m, href: string, label: string) => (label === href ? href : `${label} (${href})`))
     .replace(/<[^>]+>/g, "")
+    .replace(/&quot;/g, '"')
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&amp;/g, "&");
