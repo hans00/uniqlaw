@@ -1,9 +1,13 @@
-// Local HTTP API + web dashboard. 127.0.0.1 by default; a token is required for any
-// non-loopback bind. /api/send and /api/trigger stay v2-compatible.
-import { existsSync, readFileSync, statSync, openSync, readSync, closeSync } from "node:fs";
-import { join } from "node:path";
-import { parseWhen, type ChannelManager, type Logger, type RestartCoordinator, type RestartKind, type RuntimeEvent, type StateStore } from "@uniqlaw/core";
+// Local HTTP API + web console. 127.0.0.1 by default. Who may call it (docs §17):
+//  - admin: web.token (Bearer or `uq_token` cookie);
+//  - device: a paired browser (`uq_dev` cookie, or Bearer uqd_…);
+//  - local: without web.token, a non-browser caller on loopback (the CLI, curl) — web.localTrust.
+// Browser requests from another origin are refused before auth (CSRF). /api/send and /api/trigger stay v2-compatible.
+import { timingSafeEqual } from "node:crypto";
+import { existsSync, statSync, openSync, readSync, closeSync } from "node:fs";
+import { parseWhen, type ChannelManager, type ConsoleDevice, type Logger, type RestartCoordinator, type RestartKind, type RuntimeEvent, type StateStore } from "@uniqlaw/core";
 import { loadJobs, nextMatch } from "@uniqlaw/scheduler";
+import { consoleAssets } from "@uniqlaw/console";
 
 export interface ApiOptions {
   manager: ChannelManager;
@@ -16,8 +20,10 @@ export interface ApiOptions {
   port: number;
   log: Logger;
   version: string;
-  /** Resolved web.token (required when host is not loopback). */
+  /** Resolved web.token (admin secret; optional). */
   token?: string;
+  /** web.localTrust: without a token, trust non-browser loopback callers (default true). */
+  localTrust?: boolean;
   logFile: string;
   /** Absolute cron jobs dir. */
   jobsDir: string;
@@ -26,13 +32,73 @@ export interface ApiOptions {
   dream?: (o: { dryRun?: boolean }) => Promise<unknown>;
 }
 
-const WEB_DIR = join(import.meta.dir, "web");
-const STATIC: Record<string, string> = { "/": "index.html", "/app.js": "app.js", "/style.css": "style.css" };
-const MIME: Record<string, string> = { html: "text/html; charset=utf-8", js: "text/javascript; charset=utf-8", css: "text/css; charset=utf-8" };
+const PAGE_HEADERS = {
+  "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  "x-frame-options": "DENY", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
+};
 
 export function isLoopback(host: string) {
-  return host === "127.0.0.1" || host === "::1" || host === "localhost" || host.startsWith("127.");
+  return host === "127.0.0.1" || host === "::1" || host === "localhost" || host.startsWith("127.") || host === "::ffff:127.0.0.1" || host.startsWith("::ffff:127.");
 }
+
+export type Principal = { kind: "admin" } | { kind: "device"; device: ConsoleDevice } | { kind: "local" };
+
+/** Hostname of a Host header value ("[::1]:80" → "::1"). */
+export function hostnameOf(host: string): string {
+  const m = /^\[([^\]]+)\](?::\d+)?$/.exec(host);
+  if (m) return m[1]!;
+  const i = host.lastIndexOf(":");
+  return (i > -1 && host.indexOf(":") === i ? host.slice(0, i) : host).toLowerCase();
+}
+
+/** Signs that a browser sent the request (they always add these to fetch / form / navigation requests). */
+export function fromBrowser(req: Request) {
+  return req.headers.has("origin") || req.headers.has("sec-fetch-site") || req.headers.has("sec-fetch-mode");
+}
+
+/** Refuse browser requests from another site (CSRF): Origin must match Host, and Sec-Fetch-Site must not be
+ *  cross-site. Writes from a browser must be JSON (a form post can't set that without a CORS preflight). */
+export function crossSiteRefusal(req: Request): string | undefined {
+  const origin = req.headers.get("origin");
+  const host = req.headers.get("host");
+  if (origin) {
+    let o: URL;
+    try { o = new URL(origin); } catch { return "bad Origin"; }
+    if (!host || o.host !== host) return "cross-origin request refused";
+  }
+  if (req.headers.get("sec-fetch-site") === "cross-site") return "cross-site request refused";
+  if (req.method !== "GET" && req.method !== "HEAD" && fromBrowser(req) && !(req.headers.get("content-type") ?? "").startsWith("application/json")) {
+    return "browser writes must be application/json";
+  }
+  return undefined;
+}
+
+const PROXY_HEADERS = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip"];
+
+/** A non-browser caller on this machine, talking to us directly (not through a proxy, not via a rebound name). */
+export function isLocalCaller(req: Request, peer: string | undefined) {
+  if (!peer || !isLoopback(peer)) return false;
+  if (fromBrowser(req)) return false;
+  if (PROXY_HEADERS.some((h) => req.headers.has(h))) return false;
+  const host = req.headers.get("host");
+  return !host || isLoopback(hostnameOf(host));
+}
+
+function cookieOf(req: Request, name: string): string | undefined {
+  for (const c of (req.headers.get("cookie") ?? "").split(/;\s*/)) {
+    const i = c.indexOf("=");
+    if (i > 0 && c.slice(0, i) === name) { try { return decodeURIComponent(c.slice(i + 1)); } catch { return undefined; } }
+  }
+  return undefined;
+}
+
+function safeEqual(a: string, b: string) {
+  const x = Buffer.from(a), y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+}
+
+const isHttps = (req: Request) => new URL(req.url).protocol === "https:";
+const DEVICE_COOKIE_AGE = 400 * 24 * 3600; // browsers cap cookie lifetime at 400 days
 
 /** Last `n` lines of a file without reading it all. */
 export function tailFile(path: string, n: number): string[] {
@@ -52,18 +118,31 @@ export function tailFile(path: string, n: number): string[] {
 
 export function startApi(o: ApiOptions) {
   const { manager, store, log } = o;
-  if (!isLoopback(o.host) && !o.token) {
-    throw new Error(`web.host ${o.host} is not loopback: set web.token (a SecretRef) to protect the API, or bind 127.0.0.1`);
+  const devices = manager.consoleDevices;
+  const localTrust = o.localTrust ?? true;
+  if (!isLoopback(o.host)) {
+    log.warn("web.host is not loopback: browsers must pair (or use web.token); put TLS in front of it, cookies and tokens travel in plain HTTP otherwise", { host: o.host });
   }
-  const json = (v: unknown, status = 200) => Response.json(v, { status });
+  const json = (v: unknown, status = 200, headers?: Record<string, string>) => Response.json(v, { status, ...(headers ? { headers } : {}) });
 
-  const authorized = (req: Request) => {
-    if (!o.token) return true;
+  let server: ReturnType<typeof Bun.serve>;
+  const peerOf = (req: Request) => server?.requestIP(req)?.address;
+
+  /** Who is calling, or undefined. */
+  const identify = (req: Request): Principal | undefined => {
     const h = req.headers.get("authorization");
-    if (h === `Bearer ${o.token}`) return true;
-    const cookie = req.headers.get("cookie") ?? "";
-    return cookie.split(/;\s*/).some((c) => c === `uq_token=${encodeURIComponent(o.token!)}`);
+    const bearer = h?.startsWith("Bearer ") ? h.slice(7).trim() : undefined;
+    if (o.token && ((bearer && safeEqual(bearer, o.token)) || safeEqual(cookieOf(req, "uq_token") ?? "", o.token))) return { kind: "admin" };
+    for (const t of [bearer, cookieOf(req, "uq_dev")]) {
+      if (!t?.startsWith("uqd_")) continue;
+      const ip = peerOf(req);
+      const device = devices.verify(t, ip ? { ip } : undefined);
+      if (device) return { kind: "device", device };
+    }
+    if (!o.token && localTrust && isLocalCaller(req, peerOf(req))) return { kind: "local" };
+    return undefined;
   };
+  const approver = (p: Principal, label?: string) => p.kind === "device" ? `device:${p.device.id}` : p.kind === "admin" ? "admin" : (label && /^[\w.:@-]{1,64}$/.test(label) ? label : "local");
 
   const sseClients = new Set<ReadableStreamDefaultController<Uint8Array>>();
   const enc = new TextEncoder();
@@ -77,12 +156,12 @@ export function startApi(o: ApiOptions) {
   /** Who asked for a restart. Naming a session (it gets the notice turn, routed to its chat) needs proof: web.token
    *  was presented, or the session's own gateway token (0600 in .uniqlaw/gateway.json, which the CLI reads). Any
    *  other caller of a tokenless loopback API is just "api". Labels that aren't sessions (cli, …) are kept. */
-  const requesterOf = (b: { from?: string; fromLabel?: string; fromToken?: string }): string => {
+  const requesterOf = (who: Principal, b: { from?: string; fromLabel?: string; fromToken?: string }): string => {
     const name = (b.from || b.fromLabel || "").trim();
     if (!name) return "api";
     const isSession = !!store.getSession(name) || manager.runtimes.has(name);
     if (!isSession) return /^[\w.:@-]{1,64}$/.test(name) && name !== "api" ? name : "api";
-    if (o.token) return name; // authorized() already checked it on this request
+    if (who.kind !== "local") return name; // web.token or a paired device: an operator
     return b.fromToken && o.sessionForToken?.(b.fromToken) === name ? name : "api";
   };
 
@@ -92,7 +171,6 @@ export function startApi(o: ApiOptions) {
       pending: row ? store.countPending(a.name) : 0, createdAt: row?.createdAt ?? null };
   });
 
-  let server: ReturnType<typeof Bun.serve>;
   try {
     server = Bun.serve({
       hostname: o.host, port: o.port, idleTimeout: 0,
@@ -100,17 +178,43 @@ export function startApi(o: ApiOptions) {
         const url = new URL(req.url);
         const path = url.pathname;
         try {
-          // Login: /?token=… sets the cookie (non-loopback deployments).
-          if (req.method === "GET" && STATIC[path]) {
-            if (o.token && url.searchParams.get("token") === o.token) {
-              return new Response(null, { status: 302, headers: { location: "/", "set-cookie": `uq_token=${encodeURIComponent(o.token)}; HttpOnly; SameSite=Strict; Path=/` } });
+          // The app shell is public (it holds no data; without a device it shows the pairing screen).
+          if ((req.method === "GET" || req.method === "HEAD") && !path.startsWith("/api/")) {
+            // Admin login: /?token=<web.token> sets the cookie.
+            const qt = url.searchParams.get("token");
+            if (path === "/" && o.token && qt && safeEqual(qt, o.token)) {
+              return new Response(null, { status: 302, headers: { location: "/", "set-cookie": `uq_token=${encodeURIComponent(o.token)}; HttpOnly; SameSite=Strict; Path=/${isHttps(req) ? "; Secure" : ""}` } });
             }
-            if (!authorized(req)) return new Response("unauthorized — open /?token=<web.token>", { status: 401 });
-            const file = join(WEB_DIR, STATIC[path]!);
-            return new Response(readFileSync(file), { headers: { "content-type": MIME[file.split(".").pop()!]!, "cache-control": "no-store" } });
+            const asset = (await consoleAssets()).get(path === "/index.html" ? "/" : path);
+            if (!asset) return new Response("not found", { status: 404 });
+            return new Response(req.method === "HEAD" ? null : asset.body, { headers: { "content-type": asset.type,
+              "cache-control": asset.immutable ? "public, max-age=31536000, immutable" : "no-store", ...PAGE_HEADERS } });
           }
           if (!path.startsWith("/api/")) return json({ ok: false, error: "not found" }, 404);
-          if (!authorized(req)) return json({ ok: false, error: "unauthorized" }, 401);
+          const refused = crossSiteRefusal(req);
+          if (refused) return json({ ok: false, error: refused }, 403);
+
+          // Pairing a new browser: the only routes open without credentials.
+          if (req.method === "POST" && path === "/api/console/pair") {
+            const b = (await req.json().catch(() => ({}))) as { name?: string };
+            const ip = peerOf(req);
+            try {
+              const r = devices.request({ ...(typeof b.name === "string" ? { name: b.name } : {}), ...(ip ? { ip } : {}), ...(req.headers.get("user-agent") ? { userAgent: req.headers.get("user-agent")! } : {}) });
+              return json({ ok: true, requestId: r.request.id, code: r.request.code, expiresAt: r.request.expiresAt, pollToken: r.pollToken });
+            } catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 429); }
+          }
+          if (req.method === "POST" && path === "/api/console/pair/poll") {
+            const b = (await req.json().catch(() => ({}))) as { requestId?: string; pollToken?: string };
+            if (typeof b.requestId !== "string" || typeof b.pollToken !== "string") return json({ ok: false, error: "requestId and pollToken are required" }, 400);
+            const r = devices.poll(b.requestId, b.pollToken);
+            if (r.status !== "approved") return json({ ok: true, ...r });
+            // The token goes into an HttpOnly cookie for browsers; a non-browser client (hub, script) gets it in the body.
+            const cookie = `uq_dev=${encodeURIComponent(r.token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${DEVICE_COOKIE_AGE}${isHttps(req) ? "; Secure" : ""}`;
+            return json({ ok: true, status: "approved", device: r.device, ...(fromBrowser(req) ? {} : { token: r.token }) }, 200, { "set-cookie": cookie });
+          }
+
+          const who = identify(req);
+          if (!who) return json({ ok: false, error: "unauthorized", pair: true }, 401);
 
           if (req.method === "GET" && path === "/api/status") return json({ ok: true, version: o.version, agents: manager.listAgents(), restart: o.restart?.status() ?? { pending: false },
             channels: manager.channelHealth(), orphans: manager.sessionHealth().filter((h) => h.orphan) });
@@ -168,7 +272,7 @@ export function startApi(o: ApiOptions) {
             let st;
             try {
               const at = parseWhen({ in: b.in, at: b.at }, o.timezone);
-              st = o.restart.request({ kind, requestedBy: requesterOf(b), ...(b.reason ? { reason: b.reason } : {}), now: !!b.now,
+              st = o.restart.request({ kind, requestedBy: requesterOf(who, b), ...(b.reason ? { reason: b.reason } : {}), now: !!b.now,
                 ...(at ? { at } : {}), ...(typeof b.drainTimeoutSec === "number" ? { drainTimeoutSec: b.drainTimeoutSec } : {}) });
             } catch (e) {
               return json({ ok: false, error: `${kind} rejected, keeping the running daemon: ${e instanceof Error ? e.message : String(e)}` }, 400);
@@ -187,6 +291,30 @@ export function startApi(o: ApiOptions) {
             const replyTo = b.replyTo ? { platform: b.replyTo.platform, chatId: String(b.replyTo.chatId), threadId: b.replyTo.threadId } : undefined;
             const r = await manager.trigger(b.fromLabel ?? "api", b.target, b.prompt, replyTo);
             return json({ ok: true, dispatched: true, target: b.target, taskId: r.taskId });
+          }
+          // ── console devices ──
+          if (req.method === "GET" && path === "/api/console/me") {
+            return json({ ok: true, auth: who.kind, ...(who.kind === "device" ? { device: who.device } : {}), version: o.version });
+          }
+          if (req.method === "POST" && path === "/api/console/logout") {
+            if (who.kind === "device") devices.revoke(who.device.id);
+            const clear = (n: string) => `${n}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`;
+            return new Response(JSON.stringify({ ok: true }), { headers: [["content-type", "application/json"], ["set-cookie", clear("uq_dev")], ["set-cookie", clear("uq_token")]] });
+          }
+          if (req.method === "GET" && path === "/api/console/devices") {
+            return json({ ok: true, pending: devices.pending(), devices: devices.list(), self: who.kind === "device" ? who.device.id : null });
+          }
+          if (req.method === "POST" && path === "/api/console/devices") {
+            const b = (await req.json()) as { action?: "approve" | "deny" | "revoke" | "rename"; code?: string; id?: string; name?: string; fromLabel?: string };
+            try {
+              switch (b.action) {
+                case "approve": if (!b.code) break; return json({ ok: true, device: devices.approve(b.code, approver(who, b.fromLabel)) });
+                case "deny": if (!b.code) break; return json({ ok: true, request: devices.deny(b.code) });
+                case "revoke": if (!b.id) break; return json({ ok: devices.revoke(b.id) });
+                case "rename": { if (!b.id || !b.name) break; const d = devices.rename(b.id, b.name); return d ? json({ ok: true, device: d }) : json({ ok: false, error: "unknown device" }, 404); }
+              }
+            } catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 404); }
+            return json({ ok: false, error: "action approve|deny (code) or revoke|rename (id[, name]) is required" }, 400);
           }
           if (req.method === "GET" && path === "/api/pairing") {
             return json({ ok: true, pending: manager.pairing.pending(), paired: manager.pairing.paired() });

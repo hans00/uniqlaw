@@ -1,0 +1,14 @@
+{
+  "name": "@uniqlaw/console",
+  "version": "0.1.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/build.ts"
+  },
+  "dependencies": {
+    "@preact/signals": "^2.11.4",
+    "preact": "^10.29.8"
+  }
+}

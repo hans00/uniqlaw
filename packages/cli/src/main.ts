@@ -32,6 +32,8 @@ const USAGE = `uniqlaw <command> [options]
                                                with "-": put -- before it
   trigger  <target> <prompt...> [--project DIR] make a session answer its own chat (-- as for send)
   pairing  [list|approve <code>|deny <code>|revoke <platform> <userId>]  DM pairing requests and paired users
+  console  [open|list|approve <code>|deny <code>|revoke <id>|rename <id> <name>]  web console: URL, paired
+                                               browsers and their pairing requests
   workers  [--project DIR]                     list worker sessions (other coding agents started by sessions)
   worker   start <name> --profile P [--cwd DIR] [task...]   start a worker (and hand it a task)
   worker   stop <name> [--forget]              stop a worker (--forget also drops its conversation)
@@ -68,7 +70,7 @@ const COMMAND_FLAGS: Record<string, string[]> = {
   doctor: [], logs: ["lines"], service: ["dry-run"], run: [], start: [], stop: [],
   reload: ["reason", "now", "cancel", "from", "json", "in", "at", "graceful"],
   restart: ["reason", "now", "cancel", "from", "json", "in", "at", "graceful"],
-  status: [], ls: [], send: [], trigger: [], pairing: [], workers: [],
+  status: [], ls: [], send: [], trigger: [], pairing: [], console: [], workers: [],
   worker: ["profile", "cwd", "forget"], attach: [], release: [], dream: ["dry-run", "json"], "mcp-shim": [],
 };
 
@@ -369,6 +371,46 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
         return;
       }
       throw new Error("usage: uniqlaw pairing [list] | pairing approve <code> | pairing deny <code> | pairing revoke <platform> <userId>");
+    }
+    case "console": {
+      const [action, a, ...rest] = pos;
+      const pretty = (c: string) => `${c.slice(0, 4)}-${c.slice(4)}`;
+      if (action === "open") {
+        const rt = readRuntime(projectDir);
+        if (!rt || !isAlive(rt.pid) || !rt.webPort) throw new Error("daemon is not running (or web.enabled=false)");
+        console.log(`http://127.0.0.1:${rt.webPort}/`);
+        console.log("A new browser shows a pairing code; approve it with: uniqlaw console approve <code>");
+        return;
+      }
+      if (!action || action === "list") {
+        const r = await api(projectDir, "/api/console/devices");
+        if (!r.ok) throw new Error(String(r.error));
+        const pending = r.pending as { code: string; name: string; ip?: string; expiresAt: number }[];
+        const devices = r.devices as { id: string; name: string; approvedBy: string; lastSeenAt: number; lastIp?: string }[];
+        console.log(pending.length ? "open requests:" : "no open requests");
+        for (const p of pending) console.log(`  ${pretty(p.code)}  ${p.name}${p.ip ? `  from ${p.ip}` : ""}  expires ${new Date(p.expiresAt).toLocaleTimeString()}`);
+        console.log(devices.length ? "paired browsers:" : "no paired browsers");
+        for (const d of devices) console.log(`  ${d.id}  ${d.name}  approved by ${d.approvedBy}  last seen ${new Date(d.lastSeenAt).toLocaleString()}${d.lastIp ? ` (${d.lastIp})` : ""}`);
+        return;
+      }
+      if ((action === "approve" || action === "deny") && a) {
+        const r = await api(projectDir, "/api/console/devices", { action, code: a, fromLabel: "cli" });
+        if (!r.ok) throw new Error(String(r.error));
+        console.log(action === "approve" ? `approved: ${(r.device as { name: string; id: string }).name} (${(r.device as { id: string }).id})` : "denied");
+        return;
+      }
+      if (action === "revoke" && a) {
+        const r = await api(projectDir, "/api/console/devices", { action, id: a });
+        console.log(r.ok ? "revoked" : "no such device");
+        return;
+      }
+      if (action === "rename" && a && rest.length) {
+        const r = await api(projectDir, "/api/console/devices", { action, id: a, name: rest.join(" ") });
+        if (!r.ok) throw new Error(String(r.error));
+        console.log("renamed");
+        return;
+      }
+      throw new Error("usage: uniqlaw console [open|list] | console approve|deny <code> | console revoke <id> | console rename <id> <name>");
     }
     case "workers": {
       const r = await api(projectDir, "/api/workers");

@@ -1,0 +1,34 @@
+// Same-origin JSON API client. Auth rides on the HttpOnly device cookie.
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string, readonly body?: Record<string, unknown>) { super(message); }
+}
+
+export async function api<T = Record<string, unknown>>(path: string, body?: unknown, method?: string): Promise<T> {
+  const init: RequestInit = { credentials: "same-origin", method: method ?? (body === undefined ? "GET" : "POST") };
+  if (body !== undefined) { init.headers = { "content-type": "application/json" }; init.body = JSON.stringify(body); }
+  const r = await fetch(path, init);
+  let data: Record<string, unknown> = {};
+  try { data = await r.json(); } catch {}
+  if (!r.ok || data.ok === false) throw new ApiError(r.status, String(data.error ?? `${path}: HTTP ${r.status}`), data);
+  return data as T;
+}
+
+export type RuntimeEvent =
+  | { type: "hello"; at: number }
+  | { type: "state"; channelKey: string; state: string; at: number }
+  | { type: "turn_start"; channelKey: string; at: number }
+  | { type: "turn_end"; channelKey: string; reason: string; error?: string; at: number }
+  | { type: "transcript"; channelKey: string; entry: { kind: string; text: string; at: number } };
+
+/** Live event stream; reconnects on its own (EventSource). Returns a close function. */
+export function subscribe(on: (ev: RuntimeEvent) => void, onLive: (live: boolean) => void): () => void {
+  const es = new EventSource("/api/events");
+  const handle = (m: MessageEvent) => { try { on(JSON.parse(m.data) as RuntimeEvent); } catch {} };
+  for (const t of ["state", "turn_start", "turn_end", "transcript"]) es.addEventListener(t, handle as EventListener);
+  es.addEventListener("hello", () => onLive(true));
+  es.onerror = () => onLive(false);
+  return () => es.close();
+}
+
+export const fmtTime = (ms?: number | null) => (ms ? new Date(ms).toLocaleString() : "—");
+export const prettyCode = (c: string) => `${c.slice(0, 4)}-${c.slice(4)}`;

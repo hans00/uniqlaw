@@ -34,7 +34,7 @@ Successor to [ClaudeClaw v2](https://github.com/hans00/claudeclaw2) (Claude-only
 - **Scheduling**: v2-format cron jobs (IANA time zones, optional catch-up) and a heartbeat with quiet hours. By default each runs in its own internal session (`heartbeat`, `cron:<job>`). A job can pin a `profile` or switch the `model` for its turn, and can reach humans or other sessions through the bus (`notify`, `agent_trigger`, `agent_ask`), or set `replyTo: "none"` and decide for itself.
 - **Model routing**: per-turn model choice by keywords/phrases with hysteresis (v2 "agentic modes").
 - **Multiple instances per machine**: per-project lock, auto-assigned ports, per-instance tmux socket, bot-token claims so two instances never poll the same bot.
-- **Web dashboard** on 127.0.0.1: sessions with live transcripts, jobs, logs.
+- **Web console** on 127.0.0.1: sessions with live transcripts, jobs, logs, paired devices. Browsers pair with a code an operator approves (`uniqlaw console approve <code>` or `/pair approve <code>`).
 - **Migration from ClaudeClaw v2**: an agent-readable guide ([`docs/MIGRATE.md`](docs/MIGRATE.md), `/uniqlaw:migrate` in Claude Code) instead of a fixed script.
 
 ## Providers

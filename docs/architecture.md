@@ -1299,3 +1299,55 @@ The flush itself is a scheduler-style silent turn (`silent` origin, `NO_REPLY`) 
 - Semantic memory search (embeddings / hybrid with the current substring search; OpenClaw: LanceDB, Active Memory).
 - Hooks (user handlers on message / `/new` / startup events), inbound webhooks mapped to sessions, and a control UI (settings, pairing, groups, jobs) — the web dashboard is the natural place.
 - Voice replies (TTS) on top of `send_file`.
+
+## 17. Web console (planned, 2026-12-01)
+
+Replaces the vanilla dashboard (`daemon/src/web`) with an operator console. Decisions: **device pairing** for auth, a **hub proxy** for multiple instances, and messages sent from the console **answered in the console only**.
+
+**Stack.** `packages/console`, served by the daemon through Bun HTML imports (`import index from "./index.html"` in `Bun.serve`), so it still runs from source with no build step. Preact + Signals; d3 (graph) and PixiJS (office) as npm deps, no CDN.
+
+Status: M0 and M1 done (2026-12-01).
+
+**M0 — API hardening (before any write route grows).** The loopback API is tokenless and `req.json()` accepts any content type, so any page in the operator's browser can POST to it (CSRF). Planned fixes:
+- a browser request (it carries `Origin` / `Sec-Fetch-*`) is refused when its Origin's host differs from `Host` or Sec-Fetch-Site is `cross-site`; browser writes must be `application/json`, so a form post can't get through without a CORS preflight;
+- tokenless trust (`web.localTrust`, default on, only without `web.token`) covers only non-browser callers: loopback peer, no Origin / Sec-Fetch-*, no `Forwarded` / `X-Forwarded-*` / `X-Real-IP` (a local reverse proxy would otherwise turn the whole internet into a local caller), and a loopback `Host` (DNS rebinding in browsers without Sec-Fetch). The CLI and v2-style curl keep working;
+- SSE goes through the same auth.
+
+**M1 — Device pairing.**
+- A new browser calls `POST /api/console/pair` and gets a short code, a request id and a poll secret (same alphabet as DM pairing; 10 min; at most 5 open, 2 per address; kept in memory only). The operators' chats are told about it. It polls `POST /api/console/pair/poll`; once approved, the token comes back once, as an HttpOnly cookie for browsers or in the body for non-browser clients (`core/console-devices.ts`).
+- An operator approves it with `uniqlaw console approve <code>`, chat `/pair console <code>`, or an already paired console.
+- The device then gets its own random token. Only its hash is stored, in `state.db`. It is sent as an `HttpOnly; SameSite=Strict` cookie, or as a Bearer token for the hub.
+- Devices can be listed, renamed and revoked.
+- `web.token` stays only as a bootstrap for approving the first device.
+- Devices are not operators of chat platforms; the console's own operator rights are separate.
+
+**M2 — Console core.**
+- *Settings*:
+  - `GET/PUT /api/settings`. A PUT is validated with `settingsSchema` + plugin `configSchema`, then written atomically (tmp + rename) with a copy kept under `.uniqlaw/.history/`.
+  - SecretRefs are shown and edited as refs, never resolved. Plain-text `env` values are masked unless revealed.
+  - An edit to `web.*` or to auth that would lock out the current device needs an explicit confirm.
+  - Saving then offers reload or restart (§11.3 coordinator).
+- *Sessions*: the transcript streams live (text deltas, tool cards, permissions). Sending a message uses a new origin `{ kind: "console", deviceId }`:
+  - it counts as operator input for the approval judge and the tool gates;
+  - its reply and its permission requests go to the console only (via SSE), never to the session's chat platform;
+  - in a merged turn, the console origin is treated like a human origin whose target is the console.
+- *Dreams*: `DREAMS.md`, `MEMORY.md` with a diff against `memory/.history/`, the dry-run ranking table, and a manual sweep.
+- Pairing, jobs, workers and logs are ported from the old dashboard.
+
+**M3 — Theme.** CSS custom-property tokens; light / dark / system plus presets and an accent colour. The choice is per browser (localStorage), with `web.theme` as the server default. The office scene has its own palette following the theme (day / night).
+
+**M4 — Hub proxy.**
+- The console the browser loaded is the hub. It proxies `/i/<instanceId>/api/*` (including SSE) to other instances, so the browser holds one credential and no CORS is needed.
+- Local instances are found with `listInstances()` and authenticate to each other with a machine-local secret file (0600, under the claims dir).
+- Remote instances are added by URL and paired once (M1 flow). The hub keeps their device token server-side.
+
+**M5 — Network graph (d3-force).**
+- New `RuntimeEvent` `{ type: "bus", from, to, mode: ask|trigger|notify|result|worker|a2a, taskId?, at }`, emitted from `ChannelManager.ask / trigger / notify / startWorker`, task results and the A2A transport.
+- Nodes are sessions, workers and remote agents. Busy nodes pulse, and packets animate along their edges, coloured by mode.
+- Claude `Task` / `Agent` `tool_start`/`tool_end` produce temporary subagent child nodes; other providers are best-effort.
+
+**M6 — Pixel office (PixiJS).**
+- One room, with a desk per agent. Workers and subagents use desks nearby, arriving and leaving.
+- Character states come from events: typing (text), screen (tool), hand raised (permission), sleeping (idle), walking a document to another desk (bus packet).
+- Clicking a character opens a chat panel (the same API as M2).
+- Sprites are original or CC0, recorded in `THIRD_PARTY_NOTICES.md`; no assets are taken from claude-office / pixel-agents.

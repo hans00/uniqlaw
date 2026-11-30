@@ -280,8 +280,12 @@ export const settingsSchema = z.object({
     enabled: z.boolean().default(true),
     host: z.string().default("127.0.0.1"),
     port: z.number().int().nonnegative().default(0),
-    /** Required (Bearer header or `uq_token` cookie) when host is not loopback. */
+    /** Admin secret (Bearer header or `uq_token` cookie). Optional: browsers pair as devices (docs §17); the
+     *  token also lets a new console approve itself. When set, every caller must present it or a device token. */
     token: secretRef.optional(),
+    /** Without `token`: trust non-browser callers on loopback (the CLI, curl from an agent). Never browsers
+     *  (they send Origin / Sec-Fetch-*), never requests through a proxy (Forwarded / X-Forwarded-*). */
+    localTrust: z.boolean().default(true),
   }).prefault({}),
   /** plugin name → plugin config (must include `enabled`). */
   plugins: z.record(z.string(), z.object({ enabled: z.boolean().default(true) }).passthrough()).prefault({}),

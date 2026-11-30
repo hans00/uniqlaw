@@ -34,16 +34,24 @@ const sendHi = (text = "hello") => instances.at(-1)!.sink!.message({ platform: "
   ref: { platform: "tg", chatId: "100", messageId: "1" }, sender: { id: "7", name: "Hans" }, trusted: true, multiparty: false, text, attachments: [], receivedAt: Date.now() });
 const until = async (c: () => boolean | Promise<boolean>, ms = 3000) => { const e = Date.now() + ms; while (!(await c())) { if (Date.now() > e) throw new Error("timeout"); await Bun.sleep(20); } };
 
-test("dashboard page + static assets are served", async () => {
+test("console page + bundled assets are served (public shell, CSP, immutable chunks)", async () => {
   const d = await start(project());
   const base = `http://127.0.0.1:${d.webPort}`;
-  const page = await fetch(`${base}/`);
+  const page = await fetch(`${base}/`, { headers: { "sec-fetch-site": "none", "sec-fetch-mode": "navigate" } });
+  expect(page.status).toBe(200);
   expect(page.headers.get("content-type")).toContain("text/html");
+  expect(page.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
   const html = await page.text();
   expect(html).toContain("<title>UniQlaw</title>");
-  expect(html).toContain('src="/app.js"');
-  expect((await fetch(`${base}/app.js`)).headers.get("content-type")).toContain("javascript");
-  expect((await fetch(`${base}/style.css`)).status).toBe(200);
+  const js = html.match(/src="\.?\/?(chunk-[\w-]+\.js)"/)?.[1];
+  const css = html.match(/href="\.?\/?(chunk-[\w-]+\.css)"/)?.[1];
+  expect(js && css).toBeTruthy();
+  const jsRes = await fetch(`${base}/${js}`);
+  expect(jsRes.headers.get("content-type")).toContain("javascript");
+  expect(jsRes.headers.get("cache-control")).toContain("immutable");
+  expect(await jsRes.text()).toContain("/api/console/pair");
+  expect((await fetch(`${base}/${css}`)).status).toBe(200);
+  expect((await fetch(`${base}/nope.js`)).status).toBe(404);
 });
 
 test("agents, transcript, jobs, logs, stop/reset; v2 endpoints still work", async () => {
@@ -101,20 +109,95 @@ test("SSE stream emits state, turn and transcript events", async () => {
   expect([...seen].sort()).toEqual(["hello", "state", "transcript", "turn_end", "turn_start"]);
 });
 
-test("web.token: required when set; cookie login; non-loopback without token refuses to start", async () => {
+test("web.token: required when set (no local trust); cookie login; the app shell stays public", async () => {
   process.env.UQ_TEST_WEB_TOKEN = "s3cret";
   const d = await start(project({ web: { token: { env: "UQ_TEST_WEB_TOKEN" } } }));
   const base = `http://127.0.0.1:${d.webPort}`;
   expect((await fetch(`${base}/api/agents`)).status).toBe(401);
-  expect((await fetch(`${base}/`)).status).toBe(401);
+  expect((await fetch(`${base}/`)).status).toBe(200);
   expect((await fetch(`${base}/api/agents`, { headers: { authorization: "Bearer s3cret" } })).status).toBe(200);
   const login = await fetch(`${base}/?token=s3cret`, { redirect: "manual" });
   expect(login.status).toBe(302);
   const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
   expect((await fetch(`${base}/api/agents`, { headers: { cookie } })).status).toBe(200);
   expect((await fetch(`${base}/api/agents`, { headers: { authorization: "Bearer wrong" } })).status).toBe(401);
+  expect((await fetch(`${base}/?token=wrong`, { redirect: "manual" })).status).toBe(200); // no cookie for a wrong token
+});
 
-  await expect(startDaemon(project({ web: { host: "0.0.0.0", port: 0 } }))).rejects.toThrow(/not loopback/);
+// What a browser adds to every same-origin fetch.
+const browser = (base: string, extra: Record<string, string> = {}) => ({ origin: base, "sec-fetch-site": "same-origin", "sec-fetch-mode": "cors", ...extra });
+
+test("CSRF / rebinding: browsers and proxied requests are never local-trusted; cross-site writes are refused", async () => {
+  const d = await start(project());
+  const base = `http://127.0.0.1:${d.webPort}`;
+  const post = (headers: Record<string, string>, body = JSON.stringify({ target: "tg:100", text: "x" })) => fetch(`${base}/api/send`, { method: "POST", headers, body });
+  // The CLI / curl from this machine: trusted (v2 compatible, no content-type needed).
+  expect((await post({})).status).toBe(200);
+  // A page on another site.
+  expect((await post({ origin: "https://evil.example", "content-type": "application/json" })).status).toBe(403);
+  expect((await post({ "sec-fetch-site": "cross-site", "content-type": "application/json" })).status).toBe(403);
+  // Same origin but a form post (no preflight).
+  expect((await post({ ...browser(base), "content-type": "text/plain" })).status).toBe(403);
+  // Same-origin browser without a paired device: not trusted even on loopback.
+  expect((await post({ ...browser(base), "content-type": "application/json" })).status).toBe(401);
+  expect((await fetch(`${base}/api/agents`, { headers: { "sec-fetch-site": "none", "sec-fetch-mode": "navigate" } })).status).toBe(401);
+  // DNS rebinding: a non-loopback Host name.
+  expect((await fetch(`${base}/api/agents`, { headers: { host: "rebind.example:80" } })).status).toBe(401);
+  // Through a local reverse proxy.
+  expect((await fetch(`${base}/api/agents`, { headers: { "x-forwarded-for": "203.0.113.9" } })).status).toBe(401);
+  expect((await fetch(`${base}/api/agents`, { headers: { forwarded: "for=203.0.113.9" } })).status).toBe(401);
+});
+
+test("web.localTrust: false — even the CLI needs a credential", async () => {
+  const d = await start(project({ web: { localTrust: false } }));
+  expect((await fetch(`http://127.0.0.1:${d.webPort}/api/agents`)).status).toBe(401);
+});
+
+test("console pairing over HTTP: request → approve (CLI) → cookie → use → logout revokes", async () => {
+  const d = await start(project());
+  const base = `http://127.0.0.1:${d.webPort}`;
+  const jpost = (path: string, body: unknown, headers: Record<string, string> = {}) =>
+    fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+
+  const req = await (await jpost("/api/console/pair", { name: "Test browser" }, browser(base))).json() as { requestId: string; pollToken: string; code: string };
+  expect(req.code).toMatch(/^[A-HJ-NP-Z2-9]{8}$/);
+  expect(await (await jpost("/api/console/pair/poll", req, browser(base))).json()).toMatchObject({ status: "pending" });
+
+  // The pending list is visible to the CLI (local), not to the unpaired browser.
+  expect((await fetch(`${base}/api/console/devices`, { headers: browser(base) })).status).toBe(401);
+  const list = await (await fetch(`${base}/api/console/devices`)).json() as { pending: { code: string }[] };
+  expect(list.pending.map((p) => p.code)).toEqual([req.code]);
+  const ok = await (await jpost("/api/console/devices", { action: "approve", code: req.code, fromLabel: "cli" })).json() as { device: { id: string; approvedBy: string } };
+  expect(ok.device.approvedBy).toBe("cli");
+
+  const done = await jpost("/api/console/pair/poll", req, browser(base));
+  const body = await done.json() as { status: string; token?: string };
+  expect(body.status).toBe("approved");
+  expect(body.token).toBeUndefined();                                   // browsers only get the HttpOnly cookie
+  const setCookie = done.headers.get("set-cookie")!;
+  expect(setCookie).toContain("HttpOnly");
+  expect(setCookie).toContain("SameSite=Strict");
+  const cookie = setCookie.split(";")[0]!;
+
+  const me = await (await fetch(`${base}/api/console/me`, { headers: { ...browser(base), cookie } })).json() as { auth: string; device: { id: string; name: string } };
+  expect(me).toMatchObject({ auth: "device", device: { id: ok.device.id, name: "Test browser" } });
+  expect((await jpost("/api/send", { target: "tg:100", text: "from console" }, { ...browser(base), cookie })).status).toBe(200);
+  // The cookie does not help a cross-site request.
+  expect((await jpost("/api/send", { target: "tg:100", text: "x" }, { origin: "https://evil.example", cookie })).status).toBe(403);
+
+  const out = await jpost("/api/console/logout", {}, { ...browser(base), cookie });
+  expect(out.headers.getSetCookie().some((c) => c.startsWith("uq_dev=;"))).toBe(true);
+  expect((await fetch(`${base}/api/console/me`, { headers: { ...browser(base), cookie } })).status).toBe(401);
+});
+
+test("console pairing for a non-browser client returns the token in the body; Bearer uqd_ works", async () => {
+  const d = await start(project({ web: { localTrust: false } }));
+  const base = `http://127.0.0.1:${d.webPort}`;
+  const r = await (await fetch(`${base}/api/console/pair`, { method: "POST", body: "{}" })).json() as { requestId: string; pollToken: string; code: string };
+  d.manager.consoleDevices.approve(r.code, "test");
+  const p = await (await fetch(`${base}/api/console/pair/poll`, { method: "POST", body: JSON.stringify(r) })).json() as { token: string };
+  expect(p.token).toMatch(/^uqd_/);
+  expect((await fetch(`${base}/api/agents`, { headers: { authorization: `Bearer ${p.token}` } })).status).toBe(200);
 });
 
 test("transcript is bounded per session", async () => {

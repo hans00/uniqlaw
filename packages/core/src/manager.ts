@@ -9,6 +9,7 @@ import type { Origin } from "./origin.ts";
 import type { GroupMode } from "./config.ts";
 import { ChannelRuntime, type QueuedInput, type RuntimeHost } from "./runtime.ts";
 import { PairingService } from "./pairing.ts";
+import { ConsoleDevices, prettyConsoleCode } from "./console-devices.ts";
 import { resolveToolPolicy, type ToolPolicy } from "./channel-policy.ts";
 import { A2A_TOOL_POLICY, a2aPermissions, a2aSessionDir, a2aSessionKey, isA2ASession } from "./a2a-policy.ts";
 import { formatTimestamp, isPassthroughSlashCommand, renderReplyLine, renderSourceLine } from "./format.ts";
@@ -112,6 +113,8 @@ export class ChannelManager {
   private readonly host: RuntimeHost;
   /** DM pairing (strangers get a code; operators approve). */
   readonly pairing: PairingService;
+  /** Web console devices (browsers pair with a code an operator approves, docs §17). */
+  readonly consoleDevices: ConsoleDevices;
   /** Set while the daemon drains for a restart: new input is persisted (deferred_input) instead of starting turns. */
   private draining?: { since: number; acked: Set<string> };
 
@@ -156,6 +159,7 @@ export class ChannelManager {
     };
     this.events.setMaxListeners(100);
     this.pairing = new PairingService({ store: deps.store, settings: deps.settings, platforms: deps.platforms, log: deps.log });
+    this.consoleDevices = new ConsoleDevices({ store: deps.store, log: deps.log, notify: (t) => this.notifyOperators(t) });
   }
 
   start() {
@@ -321,7 +325,7 @@ export class ChannelManager {
     const prof = msg.text.trim().match(/^\/profile(?:@\S+)?(?:\s+(\S+))?\s*$/i);
     if (prof && msg.trusted) { await reply(await this.profileCommand(sessionKey, prof[1])); return; }
     const pair = msg.text.trim().match(/^\/pair(?:@\S+)?(?:\s+(.+))?$/i);
-    if (pair && msg.trusted) { await reply(await this.pairing.command(pair[1])); return; }
+    if (pair && msg.trusted) { await reply(await this.pairCommand(pair[1], `chat:${msg.platform}:${msg.sender.id}`)); return; }
     const act = msg.text.trim().match(/^\/activation(?:@\S+)?(?:\s+(\S+))?\s*$/i);
     if (act && msg.trusted && msg.multiparty) { await reply(this.activationCommand(msg.channelKey, act[1]?.toLowerCase())); return; }
     const wake = msg.multiparty ? this.wakeCheck(msg) : "wake";
@@ -1224,6 +1228,20 @@ export class ChannelManager {
       if (report && this.deps.store.getSession(t.fromSession)) failed.push({ taskId: t.taskId, from: t.fromSession, to: t.toSession, mode: t.mode });
     }
     return failed;
+  }
+
+  /** `/pair …`: console pairing codes go to the web console, everything else to DM pairing. */
+  private async pairCommand(arg: string | undefined, by: string): Promise<string> {
+    const [action, code] = (arg ?? "").trim().split(/\s+/);
+    if ((action === "approve" || action === "deny") && code && this.consoleDevices.hasCode(code)) {
+      try {
+        if (action === "approve") { const d = this.consoleDevices.approve(code, by); return `✅ Web console paired: ${d.name} (device ${d.id}).`; }
+        const r = this.consoleDevices.deny(code); return `🚫 Denied web console request ${prettyConsoleCode(r.code)} (${r.name}).`;
+      } catch (e) { return `⚠️ ${e instanceof Error ? e.message : String(e)}`; }
+    }
+    const out = await this.pairing.command(arg);
+    const consoles = action ? [] : this.consoleDevices.pending();
+    return consoles.length ? `${out}\n\nWeb console requests:\n${consoles.map((r) => `- ${prettyConsoleCode(r.code)}: ${r.name}${r.ip ? ` from ${r.ip}` : ""}`).join("\n")}` : out;
   }
 
   /** Tell the operators something directly (their own chats), e.g. a restart that failed with no record to report on. */

@@ -1,0 +1,5 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": { "jsx": "react-jsx", "jsxImportSource": "preact", "lib": ["ESNext", "DOM", "DOM.Iterable"] },
+  "include": ["src", "test"]
+}

@@ -17,6 +17,7 @@ export * from "./memory.ts";
 export * from "./recall-hints.ts";
 export * from "./dreaming.ts";
 export * from "./pairing.ts";
+export * from "./console-devices.ts";
 export * from "./channel-policy.ts";
 export * from "./a2a-policy.ts";
 export * from "./restart.ts";

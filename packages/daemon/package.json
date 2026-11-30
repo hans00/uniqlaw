@@ -24,7 +24,8 @@
     "@uniqlaw/provider-opencode": "workspace:*",
     "@uniqlaw/provider-acp": "workspace:*",
     "@uniqlaw/judge-typesafe": "workspace:*",
-    "@uniqlaw/judge-openai": "workspace:*"
+    "@uniqlaw/judge-openai": "workspace:*",
+    "@uniqlaw/console": "workspace:*"
   },
   "devDependencies": {
     "zod": "^4.6.6",
