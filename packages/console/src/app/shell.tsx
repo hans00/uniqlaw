@@ -8,6 +8,7 @@ import { Logs } from "./pages/logs.tsx";
 import { Devices } from "./pages/devices.tsx";
 import { Settings } from "./pages/settings.tsx";
 import { Dreams } from "./pages/dreams.tsx";
+import { ThemePicker } from "./theme-picker.tsx";
 
 const TABS = { sessions: "Sessions", jobs: "Jobs", dreams: "Dreams", settings: "Settings", logs: "Logs", devices: "Devices" } as const;
 type Tab = keyof typeof TABS;
@@ -33,6 +34,7 @@ export function Shell({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) 
         <span class="muted small">v{me.version}</span>
         <nav>{(Object.keys(TABS) as Tab[]).map((t) => <a href={`#${t}`} class={tab.value === t ? "active" : ""}>{TABS[t]}</a>)}</nav>
         <span class="spacer" />
+        <ThemePicker />
         <span class={`pill ${live.value ? "on" : "off"}`} title="live event stream">{live.value ? "live" : "offline"}</span>
         <span class="muted small" title={me.auth === "device" ? `device ${me.device?.id}` : undefined}>{me.auth === "device" ? me.device?.name : me.auth}</span>
         {me.auth !== "local" && <button class="ghost" onClick={logout}>Sign out</button>}

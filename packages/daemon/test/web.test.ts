@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -43,6 +44,10 @@ test("console page + bundled assets are served (public shell, CSP, immutable chu
   expect(page.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
   const html = await page.text();
   expect(html).toContain("<title>UniQlaw</title>");
+  // The theme boot script is inline; the CSP allows exactly it, by hash.
+  const boot = html.match(/<script>([\s\S]*?)<\/script>/)![1]!;
+  const hash = createHash("sha256").update(boot).digest("base64");
+  expect(page.headers.get("content-security-policy")).toContain(`script-src 'self' 'sha256-${hash}'`);
   const js = html.match(/src="\.?\/?(chunk-[\w-]+\.js)"/)?.[1];
   const css = html.match(/href="\.?\/?(chunk-[\w-]+\.css)"/)?.[1];
   expect(js && css).toBeTruthy();
@@ -333,4 +338,26 @@ test("console chat over HTTP and the dreams view", async () => {
   expect(dr.history).toEqual(["MEMORY-2026-11-30T00-00-00-000Z.md"]);
   const h = await (await fetch(`${base}/api/dreams/history/${dr.history[0]}`)).json() as { text: string };
   expect(h.text).toBe("- likes coffee\n");
+});
+
+test("console theme: the server default comes with /me; PUT writes only web.theme and needs no confirm", async () => {
+  const dir = project({ web: { theme: { preset: "slate" } } });
+  const d = await start(dir);
+  const base = `http://127.0.0.1:${d.webPort}`;
+  const me = await (await fetch(`${base}/api/console/me`)).json() as { theme: unknown };
+  expect(me.theme).toEqual({ mode: "system", preset: "slate" });
+  const put = (theme: unknown) => fetch(`${base}/api/console/theme`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ theme }) });
+  expect((await put({ preset: "nope" })).status).toBe(400);
+  expect((await put({ accent: "red" })).status).toBe(400);
+  const ok = await (await put({ mode: "dark", preset: "plum", accent: "#ff8800" })).json() as { ok: boolean; theme: unknown };
+  expect(ok).toEqual({ ok: true, theme: { mode: "dark", preset: "plum", accent: "#ff8800" } });
+  const onDisk = JSON.parse(readFileSync(join(dir, ".uniqlaw", "settings.json"), "utf8"));
+  expect(onDisk.web.theme).toEqual({ mode: "dark", preset: "plum", accent: "#ff8800" });
+  expect(onDisk.plugins.tg).toBeTruthy();                                                      // the rest is untouched
+  expect(((await (await fetch(`${base}/api/console/me`)).json()) as { theme: unknown }).theme).toMatchObject({ preset: "plum" });
+  // In the settings editor a web.theme edit is not a lockout risk.
+  const got = await (await fetch(`${base}/api/settings`)).json() as { settings: Record<string, any> };
+  const v = await (await fetch(`${base}/api/settings/validate`, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ settings: { ...got.settings, web: { ...got.settings.web, theme: { preset: "mono" } } } }) })).json() as { ok: boolean; risky: string[] };
+  expect(v).toMatchObject({ ok: true, risky: [] });
 });

@@ -109,3 +109,19 @@ pre.diff .add { color: var(--accent); display: block; } pre.diff .del { color: v
 pre.diff .same { color: var(--muted); display: block; }
 select { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); max-width: 100%; }
 td.num { text-align: right; font-variant-numeric: tabular-nums; }
+
+/* theme picker (docs §17 M3) */
+.theme-picker { position: relative; }
+.theme-panel { position: absolute; right: 0; top: calc(100% + 6px); width: 300px; display: flex; flex-direction: column; gap: 10px; z-index: 10; box-shadow: 0 8px 24px rgba(0,0,0,0.18); }
+.swatch-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; border: 1px solid color-mix(in srgb, currentColor 25%, transparent); }
+.seg { display: flex; }
+.seg button { flex: 1; border-radius: 0; margin-left: -1px; }
+.seg button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
+.seg button:last-child { border-radius: 0 6px 6px 0; }
+.seg button.on { background: var(--chip); border-color: var(--accent); position: relative; z-index: 1; font-weight: 600; }
+.presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.preset { font-size: 12px; padding: 6px 8px; text-align: left; border-width: 2px; }
+.accent-row { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.accent-row input[type="color"] { width: 40px; height: 28px; padding: 2px; cursor: pointer; }
+button.small { font-size: 12px; padding: 3px 8px; }
+@media (max-width: 500px) { .theme-panel { position: fixed; left: 16px; right: 16px; top: 56px; width: auto; } }

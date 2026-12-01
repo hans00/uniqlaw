@@ -3,13 +3,14 @@ import { signal } from "@preact/signals";
 import { api, ApiError } from "./api.ts";
 import { Pair } from "./pair.tsx";
 import { Shell } from "./shell.tsx";
+import { applyTheme, setServerTheme, type Theme } from "./theme.ts";
 
-export interface Me { auth: "admin" | "device" | "local"; device?: { id: string; name: string }; version: string }
+export interface Me { auth: "admin" | "device" | "local"; device?: { id: string; name: string }; version: string; theme?: Theme }
 
 const me = signal<Me | "loading" | "pair" | { error: string }>("loading");
 
 export async function refreshMe() {
-  try { me.value = await api<Me>("/api/console/me"); }
+  try { const m = await api<Me>("/api/console/me"); setServerTheme(m.theme); me.value = m; }
   catch (e) { me.value = e instanceof ApiError && e.status === 401 ? "pair" : { error: e instanceof Error ? e.message : String(e) }; }
 }
 
@@ -21,5 +22,6 @@ function App() {
   return <Shell me={m} onSignedOut={refreshMe} />;
 }
 
+applyTheme();
 render(<App />, document.getElementById("app")!);
 void refreshMe();

@@ -6,7 +6,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { existsSync, statSync, openSync, readSync, closeSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { parseWhen, type ChannelManager, type ConsoleDevice, type Logger, type RestartCoordinator, type RestartKind, type RuntimeEvent, type StateStore } from "@uniqlaw/core";
+import { parseWhen, themeSchema, type ChannelManager, type ConsoleDevice, type Logger, type RestartCoordinator, type RestartKind, type RuntimeEvent, type StateStore } from "@uniqlaw/core";
 import { loadJobs, nextMatch } from "@uniqlaw/scheduler";
 import { consoleAssets } from "@uniqlaw/console";
 import { MASK, maskSettings, readSettingsFile, readSettingsHistory, riskyChanges, settingsHistory, unmaskSettings, validateSettings, writeSettingsFile, type SchemaCheck } from "./settings-file.ts";
@@ -43,6 +43,16 @@ export interface ApiOptions {
 }
 
 /** Last `max` bytes of a text file ("" if missing). */
+/** web.theme as saved in settings.json (so a new default shows without a reload); defaults when unreadable. */
+function themeFrom(stateDir: string | undefined) {
+  try {
+    const web = stateDir ? (readSettingsFile(stateDir).raw.web as { theme?: unknown } | undefined) : undefined;
+    const t = themeSchema.safeParse(web?.theme ?? {});
+    if (t.success) return t.data;
+  } catch { /* no settings file */ }
+  return themeSchema.parse({});
+}
+
 function readTail(path: string, max = 256 * 1024): string {
   if (!existsSync(path)) return "";
   const t = readFileSync(path, "utf8");
@@ -205,7 +215,8 @@ export function startApi(o: ApiOptions) {
             const asset = (await consoleAssets()).get(path === "/index.html" ? "/" : path);
             if (!asset) return new Response("not found", { status: 404 });
             return new Response(req.method === "HEAD" ? null : asset.body, { headers: { "content-type": asset.type,
-              "cache-control": asset.immutable ? "public, max-age=31536000, immutable" : "no-store", ...PAGE_HEADERS } });
+              "cache-control": asset.immutable ? "public, max-age=31536000, immutable" : "no-store", ...PAGE_HEADERS,
+              ...(asset.scriptHashes?.length ? { "content-security-policy": PAGE_HEADERS["content-security-policy"].replace("script-src 'self'", `script-src 'self' ${asset.scriptHashes.join(" ")}`) } : {}) } });
           }
           if (!path.startsWith("/api/")) return json({ ok: false, error: "not found" }, 404);
           const refused = crossSiteRefusal(req);
@@ -320,7 +331,19 @@ export function startApi(o: ApiOptions) {
           }
           // ── console devices ──
           if (req.method === "GET" && path === "/api/console/me") {
-            return json({ ok: true, auth: who.kind, ...(who.kind === "device" ? { device: who.device } : {}), version: o.version });
+            return json({ ok: true, auth: who.kind, ...(who.kind === "device" ? { device: who.device } : {}), version: o.version, theme: themeFrom(o.stateDir) });
+          }
+          // The server-wide default theme (docs §17 M3): only web.theme is written, so it needs no etag or confirm.
+          if (req.method === "PUT" && path === "/api/console/theme") {
+            if (!o.stateDir) return json({ ok: false, error: "settings editing is not available in this daemon" }, 400);
+            const b = (await req.json()) as { theme?: unknown };
+            const t = themeSchema.safeParse(b.theme ?? {});
+            if (!t.success) return json({ ok: false, error: t.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ") }, 400);
+            const cur = readSettingsFile(o.stateDir).raw;
+            const web = cur.web && typeof cur.web === "object" && !Array.isArray(cur.web) ? cur.web as Record<string, unknown> : {};
+            writeSettingsFile(o.stateDir, { ...cur, web: { ...web, theme: t.data } });
+            log.info("console theme default saved", { by: approver(who), theme: t.data });
+            return json({ ok: true, theme: t.data });
           }
           if (req.method === "POST" && path === "/api/console/logout") {
             if (who.kind === "device") devices.revoke(who.device.id);

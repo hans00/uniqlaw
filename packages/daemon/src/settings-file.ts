@@ -101,10 +101,10 @@ export async function validateSettings(raw: unknown, checkPlugin?: SchemaCheck):
   return errors;
 }
 
-/** Top-level keys of `web` whose change could lock this console out (needs an explicit confirm). */
+/** Top-level keys of `web` whose change could lock this console out (needs an explicit confirm; `theme` can't). */
 export function riskyChanges(cur: Record<string, unknown>, next: Record<string, unknown>): string[] {
   const a = isObj(cur.web) ? cur.web : {}, b = isObj(next.web) ? next.web : {};
-  return [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k])).map((k) => `web.${k}`).sort();
+  return [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => k !== "theme").filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k])).map((k) => `web.${k}`).sort();
 }
 
 /** Keep the current file under .history/, then replace it atomically. Returns the new etag. */

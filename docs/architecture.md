@@ -1306,7 +1306,7 @@ Replaces the vanilla dashboard (`daemon/src/web`) with an operator console. Deci
 
 **Stack.** `packages/console`, served by the daemon through Bun HTML imports (`import index from "./index.html"` in `Bun.serve`), so it still runs from source with no build step. Preact + Signals; d3 (graph) and PixiJS (office) as npm deps, no CDN.
 
-Status: M0, M1 and M2 done (2026-12-01).
+Status: M0, M1 and M2 done (2026-12-01); M3 done (2026-12-02).
 
 **M0 — API hardening (before any write route grows).** The loopback API is tokenless and `req.json()` accepts any content type, so any page in the operator's browser can POST to it (CSRF). Planned fixes:
 - a browser request (it carries `Origin` / `Sec-Fetch-*`) is refused when its Origin's host differs from `Host` or Sec-Fetch-Site is `cross-site`; browser writes must be `application/json`, so a form post can't get through without a CORS preflight;
@@ -1338,6 +1338,9 @@ Status: M0, M1 and M2 done (2026-12-01).
 - Pairing, jobs, workers and logs are ported from the old dashboard (workers show in the session list; DM pairing on the Devices page).
 
 **M3 — Theme.** CSS custom-property tokens; light / dark / system plus presets and an accent colour. The choice is per browser (localStorage), with `web.theme` as the server default. The office scene has its own palette following the theme (day / night).
+- `web.theme` = `{ mode: system|light|dark, preset: stone|slate|forest|plum|ember|mono, accent?: "#rrggbb" }` (core `themeSchema`), sent with `GET /api/console/me` (read from `settings.json`, so a new default shows without a reload). `PUT /api/console/theme` writes only that key (with a history copy); it is not a lockout risk, so neither it nor a `web.theme` edit in the settings editor asks for a confirm.
+- `console/app/theme.ts`: each preset has a light and a dark token set, set as inline custom properties on `<html>` (styles.css keeps Stone as the no-JS fallback). The browser's own choice is a partial theme in localStorage (`uq.theme`); unset fields follow the server. `--accent-fg` is picked by contrast. `scheme` (a signal) and `officePalette()` are for the canvases of M5/M6.
+- No flash on load: the last applied tokens are cached (`uq.theme.vars`) and applied by a one-line inline script in `index.html`. The page CSP stays `script-src 'self'` plus that script's sha256, computed from the built HTML (`ConsoleAsset.scriptHashes`).
 
 **M4 — Hub proxy.**
 - The console the browser loaded is the hub. It proxies `/i/<instanceId>/api/*` (including SSE) to other instances, so the browser holds one credential and no CORS is needed.

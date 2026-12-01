@@ -132,6 +132,15 @@ const channelPolicySchema = z.object({
 });
 export type ChannelPolicyConfig = z.infer<typeof channelPolicySchema>;
 
+/** Web console theme: light/dark/system, a preset palette, an optional accent colour (#rrggbb). */
+export const THEME_PRESETS = ["stone", "slate", "forest", "plum", "ember", "mono"] as const;
+export const themeSchema = z.object({
+  mode: z.enum(["system", "light", "dark"]).default("system"),
+  preset: z.enum(THEME_PRESETS).default("stone"),
+  accent: z.string().regex(/^#[0-9a-fA-F]{6}$/, "a colour like #0f766e").optional(),
+});
+export type ThemeSettings = z.infer<typeof themeSchema>;
+
 export const settingsSchema = z.object({
   instance: z.object({
     id: z.string().regex(/^[a-z0-9-]{1,32}$/).optional(),
@@ -286,6 +295,8 @@ export const settingsSchema = z.object({
     /** Without `token`: trust non-browser callers on loopback (the CLI, curl from an agent). Never browsers
      *  (they send Origin / Sec-Fetch-*), never requests through a proxy (Forwarded / X-Forwarded-*). */
     localTrust: z.boolean().default(true),
+    /** Console look for browsers that have not picked their own (docs §17 M3). */
+    theme: themeSchema.prefault({}),
   }).prefault({}),
   /** plugin name → plugin config (must include `enabled`). */
   plugins: z.record(z.string(), z.object({ enabled: z.boolean().default(true) }).passthrough()).prefault({}),
