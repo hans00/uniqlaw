@@ -6,8 +6,10 @@ import { Sessions } from "./pages/sessions.tsx";
 import { Jobs } from "./pages/jobs.tsx";
 import { Logs } from "./pages/logs.tsx";
 import { Devices } from "./pages/devices.tsx";
+import { Settings } from "./pages/settings.tsx";
+import { Dreams } from "./pages/dreams.tsx";
 
-const TABS = { sessions: "Sessions", jobs: "Jobs", logs: "Logs", devices: "Devices" } as const;
+const TABS = { sessions: "Sessions", jobs: "Jobs", dreams: "Dreams", settings: "Settings", logs: "Logs", devices: "Devices" } as const;
 type Tab = keyof typeof TABS;
 const tabFromHash = (): Tab => { const h = location.hash.slice(1); return h in TABS ? h as Tab : "sessions"; };
 
@@ -38,6 +40,8 @@ export function Shell({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) 
       <main>
         {tab.value === "sessions" && <Sessions />}
         {tab.value === "jobs" && <Jobs />}
+        {tab.value === "dreams" && <Dreams />}
+        {tab.value === "settings" && <Settings />}
         {tab.value === "logs" && <Logs />}
         {tab.value === "devices" && <Devices me={me} />}
       </main>

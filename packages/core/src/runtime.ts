@@ -424,7 +424,8 @@ export class ChannelRuntime {
   }
 
   async enqueue(input: QueuedInput): Promise<void> {
-    if (input.origin.kind === "human") this.rememberTarget(input.origin.replyTarget);
+    // The web console answers in the console, but it is not the session's chat (background output stays there).
+    if (input.origin.kind === "human" && input.origin.platform !== "console") this.rememberTarget(input.origin.replyTarget);
     this.touch();
     // Draining for a restart: no new turn, no steer / interrupt into the running one; replayed after the restart.
     if (this.host.deferInput?.(this.channelKey, input)) return;

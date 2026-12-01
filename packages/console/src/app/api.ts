@@ -18,16 +18,37 @@ export type RuntimeEvent =
   | { type: "state"; channelKey: string; state: string; at: number }
   | { type: "turn_start"; channelKey: string; at: number }
   | { type: "turn_end"; channelKey: string; reason: string; error?: string; at: number }
-  | { type: "transcript"; channelKey: string; entry: { kind: string; text: string; at: number } };
+  | { type: "transcript"; channelKey: string; entry: { kind: string; text: string; at: number } }
+  | { type: "console"; op: "send" | "edit" | "delete" | "typing" | "choice" | "choice_done"; deviceId: string; channelKey: string; id: string;
+      text?: string; title?: string; options?: string[]; index?: number; expiresAt?: number; at: number };
 
 /** Live event stream; reconnects on its own (EventSource). Returns a close function. */
 export function subscribe(on: (ev: RuntimeEvent) => void, onLive: (live: boolean) => void): () => void {
   const es = new EventSource("/api/events");
   const handle = (m: MessageEvent) => { try { on(JSON.parse(m.data) as RuntimeEvent); } catch {} };
-  for (const t of ["state", "turn_start", "turn_end", "transcript"]) es.addEventListener(t, handle as EventListener);
+  for (const t of ["state", "turn_start", "turn_end", "transcript", "console"]) es.addEventListener(t, handle as EventListener);
   es.addEventListener("hello", () => onLive(true));
   es.onerror = () => onLive(false);
   return () => es.close();
+}
+
+/** Line diff (LCS) for small texts: each line marked " " (same), "-" (only in a) or "+" (only in b). */
+export function lineDiff(a: string, b: string): { op: " " | "-" | "+"; line: string }[] {
+  const x = a.split("\n"), y = b.split("\n");
+  if (x.length * y.length > 4_000_000) return [...x.map((line) => ({ op: "-" as const, line })), ...y.map((line) => ({ op: "+" as const, line }))];
+  const n = x.length, m = y.length;
+  const L = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i]![j] = x[i] === y[j] ? L[i + 1]![j + 1]! + 1 : Math.max(L[i + 1]![j]!, L[i]![j + 1]!);
+  const out: { op: " " | "-" | "+"; line: string }[] = [];
+  let i = 0, j = 0;
+  while (i < n && j < m) {
+    if (x[i] === y[j]) { out.push({ op: " ", line: x[i]! }); i++; j++; }
+    else if (L[i + 1]![j]! >= L[i]![j + 1]!) out.push({ op: "-", line: x[i++]! });
+    else out.push({ op: "+", line: y[j++]! });
+  }
+  while (i < n) out.push({ op: "-", line: x[i++]! });
+  while (j < m) out.push({ op: "+", line: y[j++]! });
+  return out;
 }
 
 export const fmtTime = (ms?: number | null) => (ms ? new Date(ms).toLocaleString() : "—");

@@ -1,16 +1,23 @@
-// Paired browsers and open pairing requests (docs §17).
+// Paired browsers and open pairing requests (docs §17), and chat users paired by DM.
 import { useEffect, useState } from "preact/hooks";
 import { api, fmtTime, prettyCode } from "../api.ts";
 import type { Me } from "../main.tsx";
 
 interface Req { id: string; code: string; name: string; ip?: string; userAgent?: string; createdAt: number; expiresAt: number }
+interface ChatReq { code: string; platform: string; userId: string; name: string; username?: string; createdAt: number; expiresAt: number }
+interface ChatUser { platform: string; userId: string; name: string; approvedAt: number }
 interface Device { id: string; name: string; createdAt: number; approvedBy: string; lastSeenAt: number; lastIp?: string; userAgent?: string }
 
 export function Devices({ me }: { me: Me }) {
   const [data, setData] = useState<{ pending: Req[]; devices: Device[] } | null>(null);
   const [err, setErr] = useState("");
   const [editing, setEditing] = useState<{ id: string; name: string } | null>(null);
-  const load = async () => { try { setData(await api("/api/console/devices")); } catch (e) { setErr(String(e)); } };
+  const [chat, setChat] = useState<{ pending: ChatReq[]; paired: ChatUser[] } | null>(null);
+  const load = async () => {
+    try { setData(await api("/api/console/devices")); } catch (e) { setErr(String(e)); }
+    try { setChat(await api("/api/pairing")); } catch {}
+  };
+  const chatAct = async (body: Record<string, unknown>) => { setErr(""); try { await api("/api/pairing", body); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } await load(); };
   useEffect(() => { void load(); const t = setInterval(load, 3000); return () => clearInterval(t); }, []);
   const act = async (body: Record<string, unknown>) => { setErr(""); try { await api("/api/console/devices", body); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } await load(); };
 
@@ -51,6 +58,31 @@ export function Devices({ me }: { me: Me }) {
           </table>
         )}
       </section>
+      {chat && (
+        <section class="card pad">
+          <h2>Chat pairing</h2>
+          <p class="muted small">People who DM the bot without being on an allowlist get a code (settings pairing). Paired users can talk to the agent but are never operators.</p>
+          {chat.pending.length > 0 && (
+            <table>
+              <thead><tr><th>Code</th><th>Who</th><th>Platform</th><th>Expires</th><th /></tr></thead>
+              <tbody>{chat.pending.map((r) => (
+                <tr><td class="mono">{prettyCode(r.code)}</td><td>{r.name}{r.username ? ` (@${r.username})` : ""} <span class="muted small">{r.userId}</span></td><td>{r.platform}</td><td>{fmtTime(r.expiresAt)}</td>
+                  <td class="actions"><button class="primary" onClick={() => chatAct({ action: "approve", code: r.code })}>Approve</button>
+                    <button onClick={() => chatAct({ action: "deny", code: r.code })}>Deny</button></td></tr>
+              ))}</tbody>
+            </table>
+          )}
+          {!chat.paired.length ? <p class="muted">No paired chat users.</p> : (
+            <table>
+              <thead><tr><th>Who</th><th>Platform</th><th>Approved</th><th /></tr></thead>
+              <tbody>{chat.paired.map((u) => (
+                <tr><td>{u.name} <span class="muted small">{u.userId}</span></td><td>{u.platform}</td><td>{fmtTime(u.approvedAt)}</td>
+                  <td class="actions"><button class="danger" onClick={() => { if (confirm(`Revoke ${u.name} on ${u.platform}?`)) void chatAct({ action: "revoke", platform: u.platform, userId: u.userId }); }}>Revoke</button></td></tr>
+              ))}</tbody>
+            </table>
+          )}
+        </section>
+      )}
     </div>
   );
 }

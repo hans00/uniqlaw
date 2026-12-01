@@ -26,7 +26,7 @@ Examples of what we treat as vulnerabilities:
 ## Defaults worth knowing
 
 - `allowedUserIds` is required on every platform; an empty list means nobody can talk to the bot.
-- The web console and MCP gateway bind to `127.0.0.1`. Browsers must pair (a code an operator approves; only a hash of each device token is stored) or present `web.token`. Tokenless local trust covers non-browser callers on loopback only (no Origin / Sec-Fetch-*, no proxy headers, loopback Host); cross-site browser requests are refused. Non-loopback A2A exposure requires bearer tokens.
+- The web console and MCP gateway bind to `127.0.0.1`. Browsers must pair (a code an operator approves; only a hash of each device token is stored) or present `web.token`. Tokenless local trust covers non-browser callers on loopback only (no Origin / Sec-Fetch-*, no proxy headers, loopback Host); cross-site browser requests are refused. Non-loopback A2A exposure requires bearer tokens. A paired console is an operator with full control: it can edit `settings.json` (which can name commands to run, e.g. `{ "command": … }` secret references) and approve agent permissions, so only pair browsers you trust. The settings editor masks plain-text secrets unless asked to reveal them.
 - Settings store only references to secrets (env var, file, or command), never the values.
 - Provider child processes get a minimal environment plus their own profile's credential.
 - `memory/MEMORY.md` is part of every chat's system prompt. Only notes from one-to-one chats with allowed users (or files you edit yourself) can be promoted into it; anything an agent was told in a group chat stays in the searchable daily notes only.

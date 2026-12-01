@@ -295,6 +295,7 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
       const api = startApi({ manager, store, host: settings.web.host, port: settings.web.port, log: log.child("api"), version: VERSION, token, localTrust: settings.web.localTrust, restart,
         sessionForToken: (t) => gateway.sessionForToken(t),
         logFile: join(stateDir, "logs", "daemon.log"), jobsDir: resolve(projectDir, cronDir), timezone: settings.timezone,
+        stateDir, checkPlugin: (name, cfg) => checkPluginConfig(name, cfg, projectDir), ...(memory ? { memoryDir: memory.dir } : {}), dreamingEnabled: schedulers.has("dreaming"),
         ...(memory ? { dream: async ({ dryRun }: { dryRun?: boolean }) => {
           const sch = schedulers.get("dreaming");
           if (sch?.runNow) return sch.runNow({ dryRun });
@@ -339,6 +340,14 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     for (const c of cleanups.reverse()) await withDeadline(CLEANUP_TIMEOUT_MS, "cleanup step", () => Promise.resolve(c())).catch(() => {});
     throw e;
   }
+}
+
+/** A plugin config's problems under its own schema (settings editor). Loads the plugin module to get it. */
+async function checkPluginConfig(name: string, cfg: Record<string, unknown>, projectDir: string): Promise<string[]> {
+  const def = await loadPlugin(name, cfg, projectDir);
+  const { enabled: _e, module: _m, ...rest } = cfg;
+  const r = def.configSchema.safeParse(rest);
+  return r.success ? [] : r.error.issues.map((i: { path: PropertyKey[]; message: string }) => `${i.path.map(String).join(".") || "(root)"}: ${i.message}`);
 }
 
 async function claimSecret(cfg: Record<string, unknown>): Promise<string | undefined> {

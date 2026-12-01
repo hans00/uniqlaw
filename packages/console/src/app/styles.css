@@ -28,8 +28,10 @@ button:disabled { opacity: 0.5; cursor: default; }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
 button.danger { color: var(--danger); }
 button.ghost { border-color: transparent; background: transparent; }
+textarea { font: inherit; padding: 6px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); width: 100%; resize: vertical; }
+textarea.json { font: 12.5px/1.45 var(--mono); tab-size: 2; }
 input { font: inherit; padding: 6px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); width: 100%; }
-input:focus-visible, button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+textarea:focus-visible, input:focus-visible, button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 .muted { color: var(--muted); } .small { font-size: 12px; } .error { color: var(--danger); }
 .pad { padding: 12px 14px; }
@@ -69,13 +71,19 @@ main { padding: 16px; max-width: 1400px; margin: 0 auto; }
 .state.remote { font-style: italic; }
 .detail { padding: 12px 14px; min-height: 60vh; }
 .detail-head { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.transcript { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; max-height: calc(100vh - 220px); overflow: auto; }
+.transcript { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; max-height: calc(100vh - 300px); overflow: auto; }
 .transcript li { border-left: 3px solid var(--line); padding: 4px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .transcript .meta { display: block; font-size: 11px; color: var(--muted); }
 .transcript li.prompt { border-color: var(--muted); }
 .transcript li.assistant { border-color: var(--accent); }
 .transcript li.tool { font-family: var(--mono); font-size: 12.5px; }
 .transcript li.permission { border-color: var(--warn); }
+.transcript li.draft { opacity: 0.75; border-style: dashed; }
+.choice { margin-top: 10px; padding: 10px 12px; border-color: var(--warn); display: flex; flex-direction: column; gap: 6px; }
+.md { white-space: pre-wrap; } .md pre { margin: 4px 0; padding: 6px 8px; background: var(--chip); border-radius: 6px; font: 12px/1.4 var(--mono); white-space: pre-wrap; }
+.choice-body { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }
+.composer { display: flex; gap: 8px; align-items: flex-end; margin-top: 10px; }
+.composer textarea { flex: 1; }
 .transcript li.turn_end { border-color: transparent; font-size: 12px; color: var(--muted); }
 
 /* tables */
@@ -86,3 +94,18 @@ tbody tr:last-child td { border-bottom: 0; }
 th { font-size: 12px; color: var(--muted); font-weight: 600; }
 td.prompt { max-width: 420px; white-space: pre-wrap; color: var(--muted); }
 pre.logs { padding: 10px; font: 12px/1.4 var(--mono); overflow: auto; max-height: calc(100vh - 150px); margin: 0; }
+
+/* settings / dreams */
+.toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+.editor { min-height: 60vh; }
+.errors { margin: 8px 0 0; padding-left: 18px; color: var(--danger); font-size: 13px; }
+.notice { padding: 8px 12px; border-radius: 6px; background: var(--chip); font-size: 13px; }
+.notice.warn { color: var(--warn); }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+@media (max-width: 900px) { .grid2 { grid-template-columns: 1fr; } }
+.prose { font-family: var(--font); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 70vh; overflow: auto; margin: 0; font-size: 13.5px; }
+pre.diff { margin: 0; font: 12px/1.45 var(--mono); max-height: 70vh; overflow: auto; }
+pre.diff .add { color: var(--accent); display: block; } pre.diff .del { color: var(--danger); display: block; text-decoration: line-through; }
+pre.diff .same { color: var(--muted); display: block; }
+select { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); max-width: 100%; }
+td.num { text-align: right; font-variant-numeric: tabular-nums; }

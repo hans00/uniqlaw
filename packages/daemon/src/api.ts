@@ -4,10 +4,12 @@
 //  - local: without web.token, a non-browser caller on loopback (the CLI, curl) — web.localTrust.
 // Browser requests from another origin are refused before auth (CSRF). /api/send and /api/trigger stay v2-compatible.
 import { timingSafeEqual } from "node:crypto";
-import { existsSync, statSync, openSync, readSync, closeSync } from "node:fs";
+import { existsSync, statSync, openSync, readSync, closeSync, readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { parseWhen, type ChannelManager, type ConsoleDevice, type Logger, type RestartCoordinator, type RestartKind, type RuntimeEvent, type StateStore } from "@uniqlaw/core";
 import { loadJobs, nextMatch } from "@uniqlaw/scheduler";
 import { consoleAssets } from "@uniqlaw/console";
+import { MASK, maskSettings, readSettingsFile, readSettingsHistory, riskyChanges, settingsHistory, unmaskSettings, validateSettings, writeSettingsFile, type SchemaCheck } from "./settings-file.ts";
 
 export interface ApiOptions {
   manager: ChannelManager;
@@ -30,6 +32,21 @@ export interface ApiOptions {
   timezone: string;
   /** Manual dreaming sweep (POST /api/dream). */
   dream?: (o: { dryRun?: boolean }) => Promise<unknown>;
+  /** `.uniqlaw` (settings.json and its .history/): enables the settings editor. */
+  stateDir?: string;
+  /** Validate one plugin's config with its own schema (settings editor). */
+  checkPlugin?: SchemaCheck;
+  /** Absolute memory dir (DREAMS.md, MEMORY.md, .history/): enables the dreams view. */
+  memoryDir?: string;
+  /** The dreaming plugin is loaded (a real sweep can run; dry runs work without it). */
+  dreamingEnabled?: boolean;
+}
+
+/** Last `max` bytes of a text file ("" if missing). */
+function readTail(path: string, max = 256 * 1024): string {
+  if (!existsSync(path)) return "";
+  const t = readFileSync(path, "utf8");
+  return t.length > max ? t.slice(-max) : t;
 }
 
 const PAGE_HEADERS = {
@@ -242,7 +259,7 @@ export function startApi(o: ApiOptions) {
             req.signal.addEventListener("abort", () => { sseClients.delete(ctl); try { ctl.close(); } catch {} });
             return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" } });
           }
-          const m = path.match(/^\/api\/sessions\/([^/]+)\/(transcript|stop|reset)$/);
+          const m = path.match(/^\/api\/sessions\/([^/]+)\/(transcript|stop|reset|send|choices)$/);
           if (m) {
             const key = decodeURIComponent(m[1]!);
             if (req.method === "GET" && m[2] === "transcript") {
@@ -254,6 +271,15 @@ export function startApi(o: ApiOptions) {
               const rt = manager.runtimes.get(key);
               return json({ ok: true, stopped: rt ? await rt.stop() : false });
             }
+            // Web console chat (docs §17 M2): the reply and permission prompts come back as "console" events only.
+            if (req.method === "POST" && m[2] === "send") {
+              const b = (await req.json()) as { text?: string };
+              if (typeof b.text !== "string" || !b.text.trim()) return json({ ok: false, error: "text is required" }, 400);
+              const sender = who.kind === "device" ? { deviceId: who.device.id, deviceName: who.device.name } : { deviceId: who.kind, deviceName: who.kind === "admin" ? "Console (admin)" : "Console (local)" };
+              await manager.consoleSend({ channelKey: key, text: b.text.slice(0, 100_000), ...sender });
+              return json({ ok: true });
+            }
+            if (req.method === "GET" && m[2] === "choices") return json({ ok: true, choices: manager.console.openChoices(key) });
             if (req.method === "POST" && m[2] === "reset") {
               if (!store.getSession(key) && !manager.runtimes.has(key)) return json({ ok: false, error: "unknown session" }, 404);
               await manager.runtime(key).reset();
@@ -316,6 +342,51 @@ export function startApi(o: ApiOptions) {
             } catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 404); }
             return json({ ok: false, error: "action approve|deny (code) or revoke|rename (id[, name]) is required" }, 400);
           }
+          if (req.method === "POST" && path === "/api/console/choice") {
+            const b = (await req.json()) as { id?: string; index?: number };
+            if (typeof b.id !== "string" || typeof b.index !== "number") return json({ ok: false, error: "id and index are required" }, 400);
+            return manager.console.answer(b.id, b.index) ? json({ ok: true }) : json({ ok: false, error: "that question is no longer open" }, 404);
+          }
+          // ── settings editor (docs §17 M2) ──
+          if (path === "/api/settings" || path === "/api/settings/validate" || path.startsWith("/api/settings/history")) {
+            if (!o.stateDir) return json({ ok: false, error: "settings editing is not available in this daemon" }, 400);
+            const stateDir = o.stateDir;
+            if (req.method === "GET" && path === "/api/settings") {
+              const f = readSettingsFile(stateDir);
+              const reveal = url.searchParams.get("reveal") === "1";
+              const v = reveal ? { settings: f.raw, masked: [] } : maskSettings(f.raw);
+              return json({ ok: true, ...v, mask: MASK, etag: f.etag, path: f.path, mtime: f.mtime });
+            }
+            if (req.method === "GET" && path === "/api/settings/history") return json({ ok: true, entries: settingsHistory(stateDir) });
+            const hm = path.match(/^\/api\/settings\/history\/([^/]+)$/);
+            if (req.method === "GET" && hm) return json({ ok: true, ...maskSettings(readSettingsHistory(stateDir, decodeURIComponent(hm[1]!))), mask: MASK });
+            if ((req.method === "PUT" && path === "/api/settings") || (req.method === "POST" && path === "/api/settings/validate")) {
+              const b = (await req.json()) as { settings?: unknown; etag?: string; confirm?: boolean };
+              const cur = readSettingsFile(stateDir);
+              if (!b.settings || typeof b.settings !== "object" || Array.isArray(b.settings)) return json({ ok: false, errors: ["settings must be a JSON object"] }, 400);
+              let next: Record<string, unknown>;
+              try { next = unmaskSettings(b.settings as Record<string, unknown>, cur.raw); }
+              catch (e) { return json({ ok: false, errors: [e instanceof Error ? e.message : String(e)] }, 400); }
+              const errors = await validateSettings(next, o.checkPlugin);
+              const risky = riskyChanges(cur.raw, next);
+              if (path === "/api/settings/validate") return json({ ok: errors.length === 0, errors, risky });
+              if (errors.length) return json({ ok: false, errors }, 400);
+              if (b.etag !== cur.etag) return json({ ok: false, conflict: true, error: "settings.json changed since you loaded it; reload it and apply your edit again" }, 409);
+              if (risky.length && !b.confirm) return json({ ok: false, needsConfirm: risky, error: `this changes ${risky.join(", ")}, which can lock this console out` }, 409);
+              const etag = writeSettingsFile(stateDir, next);
+              log.info("settings.json saved from the console", { by: approver(who), risky });
+              return json({ ok: true, etag });
+            }
+          }
+          // ── dreams (docs §17 M2) ──
+          if (req.method === "GET" && path === "/api/dreams") {
+            if (!o.memoryDir) return json({ ok: false, error: "UniQlaw memory is disabled (settings.memory.enabled)" }, 400);
+            const h = join(o.memoryDir, ".history");
+            const history = existsSync(h) ? readdirSync(h).filter((f) => /^MEMORY-.*\.md$/.test(f)).sort().reverse() : [];
+            return json({ ok: true, diary: readTail(join(o.memoryDir, "DREAMS.md")), memory: readTail(join(o.memoryDir, "MEMORY.md")), history, dreaming: !!o.dreamingEnabled });
+          }
+          const dh = path.match(/^\/api\/dreams\/history\/(MEMORY-[\w-]+\.md)$/);
+          if (req.method === "GET" && dh && o.memoryDir) return json({ ok: true, name: dh[1], text: readTail(join(o.memoryDir, ".history", dh[1]!)) });
           if (req.method === "GET" && path === "/api/pairing") {
             return json({ ok: true, pending: manager.pairing.pending(), paired: manager.pairing.paired() });
           }

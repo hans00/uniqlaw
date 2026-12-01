@@ -10,6 +10,7 @@ import type { GroupMode } from "./config.ts";
 import { ChannelRuntime, type QueuedInput, type RuntimeHost } from "./runtime.ts";
 import { PairingService } from "./pairing.ts";
 import { ConsoleDevices, prettyConsoleCode } from "./console-devices.ts";
+import { CONSOLE_PLATFORM, ConsolePlatform } from "./console-platform.ts";
 import { resolveToolPolicy, type ToolPolicy } from "./channel-policy.ts";
 import { A2A_TOOL_POLICY, a2aPermissions, a2aSessionDir, a2aSessionKey, isA2ASession } from "./a2a-policy.ts";
 import { formatTimestamp, isPassthroughSlashCommand, renderReplyLine, renderSourceLine } from "./format.ts";
@@ -115,6 +116,9 @@ export class ChannelManager {
   readonly pairing: PairingService;
   /** Web console devices (browsers pair with a code an operator approves, docs §17). */
   readonly consoleDevices: ConsoleDevices;
+  /** The web console as a reply channel for messages sent from it (docs §17 M2). Not in deps.platforms: it is
+   *  not supervised, has no operators, and agents can't address it. */
+  readonly console: ConsolePlatform;
   /** Set while the daemon drains for a restart: new input is persisted (deferred_input) instead of starting turns. */
   private draining?: { since: number; acked: Set<string> };
 
@@ -125,7 +129,7 @@ export class ChannelManager {
     this.host = {
       ...deps,
       beforeFirstTurn: (k) => this.healthMonitor?.beforeFirstTurn(k) ?? Promise.resolve(),
-      platform: (n) => deps.platforms.get(n),
+      platform: (n) => this.platformOf(n),
       operatorTargets: () => [...deps.platforms.values()].flatMap((p) => p.operatorTargets()),
       onTaskResult: (id, ok, text, opts) => this.completeTask(id, ok, text, opts?.mergedInto),
       onUsageLimit: (key, failed) => this.onUsageLimit(key, failed),
@@ -159,6 +163,7 @@ export class ChannelManager {
     };
     this.events.setMaxListeners(100);
     this.pairing = new PairingService({ store: deps.store, settings: deps.settings, platforms: deps.platforms, log: deps.log });
+    this.console = new ConsolePlatform((ev) => this.events.emit("event", ev));
     this.consoleDevices = new ConsoleDevices({ store: deps.store, log: deps.log, notify: (t) => this.notifyOperators(t) });
   }
 
@@ -221,7 +226,7 @@ export class ChannelManager {
     const owner = this.workerMeta(key)?.owner;
     const chat = owner && this.targetForChannel(owner) ? owner : this.targetForChannel(key) ? key : undefined;
     const target = chat ? this.targetForChannel(chat) : undefined;
-    const p = target ? this.deps.platforms.get(target.platform) : undefined;
+    const p = target ? this.platformOf(target.platform) : undefined;
     if (target && p) { await p.send(target, text); return; }
     await this.notifyOperators(text);
   }
@@ -298,8 +303,24 @@ export class ChannelManager {
 
   // ── inbound ──────────────────────────────────────────────────────────────
 
+  private platformOf(name: string): PlatformAdapter | undefined {
+    return name === CONSOLE_PLATFORM ? this.console : this.deps.platforms.get(name);
+  }
+
+  /** A message typed in the web console (docs §17 M2): a trusted human message to `channelKey` whose reply, live
+   *  output and permission prompts go back to the console only. */
+  async consoleSend(o: { channelKey: string; text: string; deviceId: string; deviceName: string }): Promise<void> {
+    if (!o.text.trim()) throw new Error("empty message");
+    if (o.channelKey.startsWith(`${CONSOLE_PLATFORM}:`)) throw new Error("not a session");
+    if (!this.deps.store.getSession(o.channelKey) && !this.runtimes.has(o.channelKey)) throw new Error(`unknown session ${o.channelKey}`);
+    const replyTarget = { platform: CONSOLE_PLATFORM, chatId: o.deviceId, threadId: o.channelKey };
+    await this.handleInbound({ platform: CONSOLE_PLATFORM, channelKey: o.channelKey, replyTarget,
+      ref: { ...replyTarget, messageId: `in${Date.now().toString(36)}` }, sender: { id: o.deviceId, name: o.deviceName },
+      trusted: true, multiparty: false, text: o.text, attachments: [], receivedAt: Date.now() });
+  }
+
   async handleInbound(msg: InboundMessage): Promise<void> {
-    const platform = this.deps.platforms.get(msg.platform);
+    const platform = this.platformOf(msg.platform);
     const reply = (t: string) => platform?.send({ ...msg.replyTarget, replyToMessageId: msg.ref.messageId }, t);
     const att = msg.text.trim().match(/^\/(attach|detach)(?:@\S+)?(?:\s+(\S+))?\s*$/i);
     if (att && msg.trusted) { await reply(this.chatAttachCommand(msg.channelKey, att[1]!.toLowerCase(), att[2])); return; }
@@ -469,7 +490,7 @@ export class ChannelManager {
     if (open && open.until > Date.now()) { open.failed.push(failed); return true; } // already asked; re-send this one too
     const ttl = 30 * 60_000;
     this.pendingSwitch.set(channelKey, { failed: [failed], until: Date.now() + ttl });
-    const platform = this.deps.platforms.get(human.platform);
+    const platform = this.platformOf(human.platform);
     const title = `⛔ Profile "${cur.name}" (${cur.provider}) hit its usage limit${failed.limit?.resets ? `; resets ${failed.limit.resets}` : ""}.`;
     if (!platform?.askChoice) {
       await platform?.send(human.replyTarget, `${title} Switch this chat with /profile <name> (${candidates.join(", ")}); your message is re-sent there.`);
@@ -1151,7 +1172,7 @@ export class ChannelManager {
     const o = input.origin;
     if (o.kind === "human" && !this.draining.acked.has(channelKey)) {
       this.draining.acked.add(channelKey);
-      void this.deps.platforms.get(o.platform)?.send({ ...o.replyTarget, replyToMessageId: o.ref.messageId },
+      void this.platformOf(o.platform)?.send({ ...o.replyTarget, replyToMessageId: o.ref.messageId },
         "⏳ UniQlaw is restarting. Your message is saved and will be answered right after.").catch(() => {});
     }
     return true;

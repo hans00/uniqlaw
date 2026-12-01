@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startDaemon, type Daemon } from "../src/index.ts";
@@ -265,4 +265,72 @@ test("a start takes nothing over from the previous process before runtime.json i
   cleanups.push(() => d.stop());
   expect(peek()).toEqual({ record: true, deferred: 1 });   // still there for the process that takes over
   expect(JSON.parse(readFileSync(join(dir, ".uniqlaw", "runtime.json"), "utf8")).pid).toBe(process.pid);
+});
+
+test("settings editor: secrets masked, validated (core + plugin schema), etag, lockout confirm, atomic write with history", async () => {
+  const dir = project({ env: { API_KEY: "sk-plain", FROM_ENV: { env: "HOME" } } }, "bot-secret");
+  const d = await start(dir);
+  const base = `http://127.0.0.1:${d.webPort}`;
+  const put = (body: unknown, method = "PUT", path = "/api/settings") => fetch(`${base}${path}`, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  type Got = { settings: Record<string, any>; masked: string[]; mask: string; etag: string };
+  const got = await (await fetch(`${base}/api/settings`)).json() as Got;
+  expect(got.settings.env).toEqual({ API_KEY: got.mask, FROM_ENV: { env: "HOME" } });   // refs stay visible
+  expect(got.settings.plugins.tg.token).toBe(got.mask);
+  expect(got.masked.sort()).toEqual(["env.API_KEY", "plugins.tg.token"]);
+  expect(JSON.stringify(got)).not.toContain("bot-secret");
+
+  // Invalid: core schema, then a plugin's own schema.
+  const bad = await (await put({ settings: { ...got.settings, queue: { mode: "nope" } }, etag: got.etag })).json() as { errors: string[] };
+  expect(bad.errors.join()).toContain("queue.mode");
+  const badPlugin = await (await put({ settings: { ...got.settings, plugins: { ...got.settings.plugins, tg: { ...got.settings.plugins.tg, token: 5 } } } }, "POST", "/api/settings/validate")).json() as { ok: boolean; errors: string[] };
+  expect(badPlugin.ok).toBe(false);
+  expect(badPlugin.errors.join()).toContain("plugins.tg: token");
+
+  // Stale etag → 409; web.* change → needs confirm.
+  const edit = { ...got.settings, timezone: "Asia/Taipei" };
+  expect((await put({ settings: edit, etag: "stale" })).status).toBe(409);
+  const risky = await (await put({ settings: { ...edit, web: { localTrust: false } }, etag: got.etag })).json() as { needsConfirm?: string[] };
+  expect(risky.needsConfirm).toEqual(["web.localTrust"]);
+  const saved = await (await put({ settings: edit, etag: got.etag })).json() as { ok: boolean; etag: string };
+  expect(saved.ok).toBe(true);
+
+  const onDisk = JSON.parse(readFileSync(join(dir, ".uniqlaw", "settings.json"), "utf8"));
+  expect(onDisk).toMatchObject({ timezone: "Asia/Taipei", env: { API_KEY: "sk-plain" }, plugins: { tg: { token: "bot-secret" } } });   // masked values kept
+  expect(statSync(join(dir, ".uniqlaw", "settings.json")).mode & 0o777).toBe(0o600);
+  const hist = await (await fetch(`${base}/api/settings/history`)).json() as { entries: { name: string }[] };
+  expect(hist.entries).toHaveLength(1);
+  const old = await (await fetch(`${base}/api/settings/history/${hist.entries[0]!.name}`)).json() as { settings: Record<string, any> };
+  expect(old.settings.timezone).toBeUndefined();
+  expect(JSON.stringify(old)).not.toContain("bot-secret");
+  expect((await fetch(`${base}/api/settings/history/..%2Fsettings.json`)).status).toBe(400);
+  // A masked value with nothing behind it is refused.
+  const ghost = await (await put({ settings: { ...edit, env: { NEW: got.mask } }, etag: saved.etag })).json() as { errors: string[] };
+  expect(ghost.errors[0]).toContain("env.NEW");
+});
+
+test("console chat over HTTP and the dreams view", async () => {
+  const dir = project({ memory: { enabled: true } });
+  mkdirSync(join(dir, "memory", ".history"), { recursive: true });
+  writeFileSync(join(dir, "memory", "DREAMS.md"), "# Dream diary\n\n## 2026-11-30\n\nI dreamt of tests.\n");
+  writeFileSync(join(dir, "memory", "MEMORY.md"), "- likes tea\n");
+  writeFileSync(join(dir, "memory", ".history", "MEMORY-2026-11-30T00-00-00-000Z.md"), "- likes coffee\n");
+  const d = await start(dir);
+  const base = `http://127.0.0.1:${d.webPort}`;
+  const events: { type: string; op?: string; text?: string }[] = [];
+  d.manager.events.on("event", (e) => events.push(e));
+  sendHi("first");
+  await until(() => events.some((e) => e.type === "turn_end"));
+  const post = (path: string, body: unknown) => fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  expect((await post("/api/sessions/tg%3A100/send", { text: "" })).status).toBe(400);
+  expect((await post("/api/sessions/tg%3A100/send", { text: "from the console" })).status).toBe(200);
+  await until(() => events.some((e) => e.type === "console" && !!e.text?.includes("from the console")));
+  expect(instances.at(-1)!.sent.some((m) => m.text.includes("from the console"))).toBe(false);
+  expect((await post("/api/console/choice", { id: "nope", index: 0 })).status).toBe(404);
+
+  const dr = await (await fetch(`${base}/api/dreams`)).json() as { diary: string; memory: string; history: string[] };
+  expect(dr.diary).toContain("I dreamt of tests.");
+  expect(dr.memory).toBe("- likes tea\n");
+  expect(dr.history).toEqual(["MEMORY-2026-11-30T00-00-00-000Z.md"]);
+  const h = await (await fetch(`${base}/api/dreams/history/${dr.history[0]}`)).json() as { text: string };
+  expect(h.text).toBe("- likes coffee\n");
 });

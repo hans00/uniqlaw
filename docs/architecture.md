@@ -1306,7 +1306,7 @@ Replaces the vanilla dashboard (`daemon/src/web`) with an operator console. Deci
 
 **Stack.** `packages/console`, served by the daemon through Bun HTML imports (`import index from "./index.html"` in `Bun.serve`), so it still runs from source with no build step. Preact + Signals; d3 (graph) and PixiJS (office) as npm deps, no CDN.
 
-Status: M0 and M1 done (2026-12-01).
+Status: M0, M1 and M2 done (2026-12-01).
 
 **M0 — API hardening (before any write route grows).** The loopback API is tokenless and `req.json()` accepts any content type, so any page in the operator's browser can POST to it (CSRF). Planned fixes:
 - a browser request (it carries `Origin` / `Sec-Fetch-*`) is refused when its Origin's host differs from `Host` or Sec-Fetch-Site is `cross-site`; browser writes must be `application/json`, so a form post can't get through without a CORS preflight;
@@ -1327,12 +1327,15 @@ Status: M0 and M1 done (2026-12-01).
   - SecretRefs are shown and edited as refs, never resolved. Plain-text `env` values are masked unless revealed.
   - An edit to `web.*` or to auth that would lock out the current device needs an explicit confirm.
   - Saving then offers reload or restart (§11.3 coordinator).
-- *Sessions*: the transcript streams live (text deltas, tool cards, permissions). Sending a message uses a new origin `{ kind: "console", deviceId }`:
-  - it counts as operator input for the approval judge and the tool gates;
-  - its reply and its permission requests go to the console only (via SSE), never to the session's chat platform;
-  - in a merged turn, the console origin is treated like a human origin whose target is the console.
-- *Dreams*: `DREAMS.md`, `MEMORY.md` with a diff against `memory/.history/`, the dry-run ranking table, and a manual sweep.
-- Pairing, jobs, workers and logs are ported from the old dashboard.
+  - Implemented in `daemon/settings-file.ts`: masked values are a fixed string put back from the file at the same path; a save carries the file's etag (409 if it changed); `POST /api/settings/validate`; `GET /api/settings/history[/<name>]` (masked).
+- *Sessions*: a chat box under the live transcript (`POST /api/sessions/<key>/send`). Instead of a new origin kind, the console is a virtual platform (`core/console-platform.ts`, `ChannelManager.console`, not in `deps.platforms`): the message enters the session as a trusted human message whose reply target is `{ platform: "console", chatId: <deviceId>, threadId: <session> }`. So:
+  - it counts as operator input for the approval judge and the tool gates (trusted human);
+  - its reply, live edits (text deltas) and permission prompts go to the console only, as `console` runtime events on SSE (`op: send|edit|delete|typing|choice|choice_done`), never to the session's chat platform. Open choices: `GET /api/sessions/<key>/choices`; answered with `POST /api/console/choice` by any paired console;
+  - the session's remembered chat target is not changed, so background output still goes to its chat;
+  - in a merged turn the newest human origin decides the target, as for chat messages;
+  - agents can't address it (`parseTarget` resolves nothing, no operator targets).
+- *Dreams*: `DREAMS.md`, `MEMORY.md` with a diff against `memory/.history/`, the dry-run ranking table, and a manual sweep (`GET /api/dreams`, `GET /api/dreams/history/<name>`, `POST /api/dream`).
+- Pairing, jobs, workers and logs are ported from the old dashboard (workers show in the session list; DM pairing on the Devices page).
 
 **M3 — Theme.** CSS custom-property tokens; light / dark / system plus presets and an accent colour. The choice is per browser (localStorage), with `web.theme` as the server default. The office scene has its own palette following the theme (day / night).
 

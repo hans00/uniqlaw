@@ -49,4 +49,8 @@ export type RuntimeEvent =
   | { type: "state"; channelKey: string; state: string; at: number }
   | { type: "turn_start"; channelKey: string; at: number }
   | { type: "turn_end"; channelKey: string; reason: string; error?: string; at: number }
-  | { type: "transcript"; channelKey: string; entry: Omit<TranscriptEntry, "id"> };
+  | { type: "transcript"; channelKey: string; entry: Omit<TranscriptEntry, "id"> }
+  /** Output for the web console (console-platform.ts): a reply message and its live edits, typing, and
+   *  permission choices. `deviceId` sent the message; `channelKey` is the session. */
+  | { type: "console"; op: "send" | "edit" | "delete" | "typing" | "choice" | "choice_done"; deviceId: string; channelKey: string; id: string;
+      text?: string; title?: string; options?: string[]; index?: number; expiresAt?: number; at: number };
