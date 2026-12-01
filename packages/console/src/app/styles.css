@@ -125,3 +125,8 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .accent-row input[type="color"] { width: 40px; height: 28px; padding: 2px; cursor: pointer; }
 button.small { font-size: 12px; padding: 3px 8px; }
 @media (max-width: 500px) { .theme-panel { position: fixed; left: 16px; right: 16px; top: 56px; width: auto; } }
+
+/* hub (docs §17 M4) */
+select.instance-pick { max-width: 220px; }
+.via-bar { padding: 6px 16px; font-size: 13px; background: color-mix(in srgb, var(--accent) 14%, var(--card)); border-bottom: 1px solid var(--line); }
+tr.sel td { background: var(--chip); }

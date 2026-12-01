@@ -11,6 +11,8 @@ export interface RuntimeInfo {
   projectDir: string;
   startedAt: number;
   webPort?: number;
+  /** web.host (the hub connects there, or to 127.0.0.1 for a wildcard). */
+  webHost?: string;
   gatewayPort?: number;
   /** Ports opened by transport plugins (A2A HTTP / gRPC …). */
   transportPorts?: Record<string, number>;

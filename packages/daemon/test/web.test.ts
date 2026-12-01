@@ -361,3 +361,59 @@ test("console theme: the server default comes with /me; PUT writes only web.them
     body: JSON.stringify({ settings: { ...got.settings, web: { ...got.settings.web, theme: { preset: "mono" } } } }) })).json() as { ok: boolean; risky: string[] };
   expect(v).toMatchObject({ ok: true, risky: [] });
 });
+
+test("console hub: local instances via the machine secret, SSE through the proxy, remote instances paired by URL", async () => {
+  const hubDir = project({}, `hub-${Math.random()}`);
+  const a = await start(hubDir);
+  const bDir = project({ web: { localTrust: false } }, `b-${Math.random()}`);
+  const b = await start(bDir);
+  const A = `http://127.0.0.1:${a.webPort}`, B = `http://127.0.0.1:${b.webPort}`;
+  const meOf = async (base: string, headers: Record<string, string> = {}) => (await fetch(`${base}/api/console/me`, { headers })).json() as Promise<{ instanceId: string }>;
+  const aId = (await meOf(A)).instanceId;
+  const bId = (await (await fetch(`${A}/api/hub/instances`)).json() as { instances: { id: string; kind: string }[] }).instances.find((i) => i.kind === "local")!.id;
+  const list = (await (await fetch(`${A}/api/hub/instances`)).json() as { instances: { id: string; kind: string; online: boolean }[] }).instances;
+  expect(list.find((i) => i.kind === "self")!.id).toBe(aId);
+  expect(list.find((i) => i.id === bId)).toMatchObject({ kind: "local", online: true });
+
+  // B trusts nobody locally (localTrust: false), but takes the hub's secret.
+  expect((await fetch(`${B}/api/agents`)).status).toBe(401);
+  expect((await fetch(`${B}/api/agents`, { headers: { "x-uniqlaw-hub": "f".repeat(64) } })).status).toBe(401);
+  const agents = await fetch(`${A}/i/${bId}/api/agents`);
+  expect(agents.status).toBe(200);
+  expect(((await agents.json()) as { agents: unknown[] }).agents).toBeArray();
+  expect((await fetch(`${A}/i/nope/api/agents`)).status).toBe(404);
+  // Browser rules apply at the hub: cross-site is refused before anything is forwarded.
+  expect((await fetch(`${A}/i/${bId}/api/send`, { method: "POST", headers: { origin: "https://evil.example", "content-type": "application/json" }, body: "{}" })).status).toBe(403);
+
+  // SSE through the proxy.
+  const ctl = new AbortController();
+  const es = await fetch(`${A}/i/${bId}/api/events`, { signal: ctl.signal });
+  expect(es.headers.get("content-type")).toContain("text/event-stream");
+  const reader = es.body!.getReader();
+  const first = new TextDecoder().decode((await reader.read()).value);
+  expect(first).toContain("hello");
+  ctl.abort();
+
+  // Console chat through the hub names who sent it.
+  instances.at(-1)!.sink!.message({ platform: "tg", channelKey: "tg:100", replyTarget: { platform: "tg", chatId: "100" }, ref: { platform: "tg", chatId: "100", messageId: "1" },
+    sender: { id: "7", name: "Hans" }, trusted: true, multiparty: false, text: "hello", attachments: [], receivedAt: Date.now() });
+  await until(() => b.manager.runtimes.get("tg:100")?.state === "idle");
+  const sent = await fetch(`${A}/i/${bId}/api/sessions/tg%3A100/send`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "via hub" }) });
+  expect(sent.status).toBe(200);
+
+  // Remote: A pairs with B by URL (as a non-browser client); B's operator approves.
+  const start1 = await (await fetch(`${A}/api/hub/remotes`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ url: `${B}/`, name: "Bee" }) })).json() as { requestId: string; code: string };
+  expect(start1.code).toMatch(/^[A-HJ-NP-Z2-9]{8}$/);
+  const poll = async () => (await fetch(`${A}/api/hub/remotes/poll`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ requestId: start1.requestId }) })).json() as Promise<{ status: string; instance?: { id: string } }>;
+  expect((await poll()).status).toBe("pending");
+  b.manager.consoleDevices.approve(start1.code, "test");
+  expect(await poll()).toMatchObject({ status: "approved", instance: { id: bId } });
+  const saved = JSON.parse(readFileSync(join(hubDir, ".uniqlaw", "hub-remotes.json"), "utf8")) as { url: string; token: string }[];
+  expect(saved[0]!.url).toBe(B);
+  expect(saved[0]!.token).toMatch(/^uqd_/);
+  expect(statSync(join(hubDir, ".uniqlaw", "hub-remotes.json")).mode & 0o777).toBe(0o600);
+  const listed = await (await fetch(`${A}/api/hub/instances`)).json() as { instances: unknown[] };
+  expect(JSON.stringify(listed)).not.toContain(saved[0]!.token);                     // the token never leaves the hub
+  expect((await fetch(`${A}/api/hub/remotes/${bId}`, { method: "DELETE" })).status).toBe(200);
+  expect(b.manager.consoleDevices.list()).toHaveLength(0);                            // signed out there too
+});

@@ -9,10 +9,15 @@ import { join } from "node:path";
 import { parseWhen, themeSchema, type ChannelManager, type ConsoleDevice, type Logger, type RestartCoordinator, type RestartKind, type RuntimeEvent, type StateStore } from "@uniqlaw/core";
 import { loadJobs, nextMatch } from "@uniqlaw/scheduler";
 import { consoleAssets } from "@uniqlaw/console";
+import { HUB_HEADER, VIA_ID_HEADER, VIA_NAME_HEADER, isHubSecret, type Hub } from "./hub.ts";
 import { MASK, maskSettings, readSettingsFile, readSettingsHistory, riskyChanges, settingsHistory, unmaskSettings, validateSettings, writeSettingsFile, type SchemaCheck } from "./settings-file.ts";
 
 export interface ApiOptions {
   manager: ChannelManager;
+  /** This instance's id (sent with /api/console/me; the hub keys instances by it). */
+  instanceId?: string;
+  /** Console hub (docs §17 M4): proxies /i/<instanceId>/api/* to other instances. */
+  hub?: Hub;
   /** Graceful restart / reload (POST /api/restart, /api/reload). */
   restart?: RestartCoordinator;
   /** Gateway token → session (lets a caller prove it speaks for a session without web.token). */
@@ -68,7 +73,9 @@ export function isLoopback(host: string) {
   return host === "127.0.0.1" || host === "::1" || host === "localhost" || host.startsWith("127.") || host === "::ffff:127.0.0.1" || host.startsWith("::ffff:127.");
 }
 
-export type Principal = { kind: "admin" } | { kind: "device"; device: ConsoleDevice } | { kind: "local" };
+/** "hub": another local instance's console, proving itself with the machine's hub secret; `via` names who it acts
+ *  for there (a label, not a credential). */
+export type Principal = { kind: "admin" } | { kind: "device"; device: ConsoleDevice } | { kind: "local" } | { kind: "hub"; via: { id: string; name: string } };
 
 /** Hostname of a Host header value ("[::1]:80" → "::1"). */
 export function hostnameOf(host: string): string {
@@ -160,6 +167,12 @@ export function startApi(o: ApiOptions) {
     const h = req.headers.get("authorization");
     const bearer = h?.startsWith("Bearer ") ? h.slice(7).trim() : undefined;
     if (o.token && ((bearer && safeEqual(bearer, o.token)) || safeEqual(cookieOf(req, "uq_token") ?? "", o.token))) return { kind: "admin" };
+    if (isHubSecret(req.headers.get(HUB_HEADER))) {
+      const label = (v: string | null, max: number) => (v ?? "").replace(/[^\w .:@()-]/g, "").slice(0, max) || "unknown";
+      let name = req.headers.get(VIA_NAME_HEADER);
+      try { name = name ? decodeURIComponent(name) : name; } catch { /* keep raw */ }
+      return { kind: "hub", via: { id: label(req.headers.get(VIA_ID_HEADER), 64), name: label(name, 64) } };
+    }
     for (const t of [bearer, cookieOf(req, "uq_dev")]) {
       if (!t?.startsWith("uqd_")) continue;
       const ip = peerOf(req);
@@ -169,7 +182,7 @@ export function startApi(o: ApiOptions) {
     if (!o.token && localTrust && isLocalCaller(req, peerOf(req))) return { kind: "local" };
     return undefined;
   };
-  const approver = (p: Principal, label?: string) => p.kind === "device" ? `device:${p.device.id}` : p.kind === "admin" ? "admin" : (label && /^[\w.:@-]{1,64}$/.test(label) ? label : "local");
+  const approver = (p: Principal, label?: string) => p.kind === "device" ? `device:${p.device.id}` : p.kind === "admin" ? "admin" : p.kind === "hub" ? `hub:${p.via.id}` : (label && /^[\w.:@-]{1,64}$/.test(label) ? label : "local");
 
   const sseClients = new Set<ReadableStreamDefaultController<Uint8Array>>();
   const enc = new TextEncoder();
@@ -206,7 +219,7 @@ export function startApi(o: ApiOptions) {
         const path = url.pathname;
         try {
           // The app shell is public (it holds no data; without a device it shows the pairing screen).
-          if ((req.method === "GET" || req.method === "HEAD") && !path.startsWith("/api/")) {
+          if ((req.method === "GET" || req.method === "HEAD") && !path.startsWith("/api/") && !path.startsWith("/i/")) {
             // Admin login: /?token=<web.token> sets the cookie.
             const qt = url.searchParams.get("token");
             if (path === "/" && o.token && qt && safeEqual(qt, o.token)) {
@@ -218,9 +231,18 @@ export function startApi(o: ApiOptions) {
               "cache-control": asset.immutable ? "public, max-age=31536000, immutable" : "no-store", ...PAGE_HEADERS,
               ...(asset.scriptHashes?.length ? { "content-security-policy": PAGE_HEADERS["content-security-policy"].replace("script-src 'self'", `script-src 'self' ${asset.scriptHashes.join(" ")}`) } : {}) } });
           }
-          if (!path.startsWith("/api/")) return json({ ok: false, error: "not found" }, 404);
+          const proxied = path.match(/^\/i\/([\w-]{1,64})(\/api\/.*)$/);
+          if (!path.startsWith("/api/") && !proxied) return json({ ok: false, error: "not found" }, 404);
           const refused = crossSiteRefusal(req);
           if (refused) return json({ ok: false, error: refused }, 403);
+          if (proxied) {
+            const who = identify(req);
+            if (!who) return json({ ok: false, error: "unauthorized", pair: true }, 401);
+            if (!o.hub) return json({ ok: false, error: "the console hub is not available in this daemon" }, 404);
+            if (who.kind === "hub") return json({ ok: false, error: "a hub does not proxy for another hub" }, 403);
+            const via = who.kind === "device" ? { id: who.device.id, name: who.device.name } : { id: who.kind, name: who.kind === "admin" ? "Console (admin)" : "Console (local)" };
+            return o.hub.proxy(req, proxied[1]!, `${proxied[2]}${url.search}`, via);
+          }
 
           // Pairing a new browser: the only routes open without credentials.
           if (req.method === "POST" && path === "/api/console/pair") {
@@ -286,7 +308,7 @@ export function startApi(o: ApiOptions) {
             if (req.method === "POST" && m[2] === "send") {
               const b = (await req.json()) as { text?: string };
               if (typeof b.text !== "string" || !b.text.trim()) return json({ ok: false, error: "text is required" }, 400);
-              const sender = who.kind === "device" ? { deviceId: who.device.id, deviceName: who.device.name } : { deviceId: who.kind, deviceName: who.kind === "admin" ? "Console (admin)" : "Console (local)" };
+              const sender = who.kind === "device" ? { deviceId: who.device.id, deviceName: who.device.name } : who.kind === "hub" ? { deviceId: who.via.id, deviceName: `${who.via.name} (via hub)` } : { deviceId: who.kind, deviceName: who.kind === "admin" ? "Console (admin)" : "Console (local)" };
               await manager.consoleSend({ channelKey: key, text: b.text.slice(0, 100_000), ...sender });
               return json({ ok: true });
             }
@@ -331,7 +353,40 @@ export function startApi(o: ApiOptions) {
           }
           // ── console devices ──
           if (req.method === "GET" && path === "/api/console/me") {
-            return json({ ok: true, auth: who.kind, ...(who.kind === "device" ? { device: who.device } : {}), version: o.version, theme: themeFrom(o.stateDir) });
+            return json({ ok: true, auth: who.kind, ...(who.kind === "device" ? { device: who.device } : {}), version: o.version, theme: themeFrom(o.stateDir), ...(o.instanceId ? { instanceId: o.instanceId } : {}) });
+          }
+          // ── console hub (docs §17 M4) ──
+          if (path.startsWith("/api/hub/")) {
+            if (!o.hub) return json({ ok: false, error: "the console hub is not available in this daemon" }, 404);
+            if (who.kind === "hub") return json({ ok: false, error: "a hub does not manage another hub" }, 403);
+            if (req.method === "GET" && path === "/api/hub/instances") return json({ ok: true, instances: await o.hub.instances() });
+            if (req.method === "POST" && path === "/api/hub/remotes") {
+              const b = (await req.json()) as { url?: string; name?: string };
+              if (typeof b.url !== "string") return json({ ok: false, error: "url is required" }, 400);
+              try { return json({ ok: true, ...await o.hub.startPairing(b.url, typeof b.name === "string" ? b.name : undefined) }); }
+              catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 502); }
+            }
+            if (req.method === "POST" && path === "/api/hub/remotes/poll") {
+              const b = (await req.json()) as { requestId?: string };
+              if (typeof b.requestId !== "string") return json({ ok: false, error: "requestId is required" }, 400);
+              try {
+                const r = await o.hub.pollPairing(b.requestId);
+                if (r.status === "approved") log.info("remote instance added to the hub", { by: approver(who), id: r.instance?.id });
+                return json({ ok: true, ...r });
+              } catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 502); }
+            }
+            const rm = path.match(/^\/api\/hub\/remotes\/([\w-]{1,64})(\/rename)?$/);
+            if (rm && req.method === "DELETE" && !rm[2]) {
+              if (!await o.hub.removeRemote(rm[1]!)) return json({ ok: false, error: "no such remote" }, 404);
+              log.info("remote instance removed from the hub", { by: approver(who), id: rm[1] });
+              return json({ ok: true });
+            }
+            if (rm && req.method === "POST" && rm[2]) {
+              const b = (await req.json()) as { name?: string };
+              if (typeof b.name !== "string" || !o.hub.renameRemote(rm[1]!, b.name)) return json({ ok: false, error: "no such remote, or an empty name" }, 400);
+              return json({ ok: true });
+            }
+            return json({ ok: false, error: "not found" }, 404);
           }
           // The server-wide default theme (docs §17 M3): only web.theme is written, so it needs no etag or confirm.
           if (req.method === "PUT" && path === "/api/console/theme") {

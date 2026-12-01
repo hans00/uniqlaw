@@ -1,4 +1,16 @@
 // Same-origin JSON API client. Auth rides on the HttpOnly device cookie.
+import { signal } from "@preact/signals";
+
+/** The instance the pages show ("" = the one serving this console). Others go through the hub: /i/<id>/api/*. */
+export const instance = signal<string>((() => { try { return localStorage.getItem("uq.instance") ?? ""; } catch { return ""; } })());
+export function selectInstance(id: string) {
+  instance.value = id;
+  try { if (id) localStorage.setItem("uq.instance", id); else localStorage.removeItem("uq.instance"); } catch { /* private mode */ }
+}
+/** Console-level routes (this browser's pairing, the theme, the hub itself) always stay on the hub. */
+const hubOnly = (path: string) => path.startsWith("/api/console/") || path.startsWith("/api/hub/");
+export const routed = (path: string) => (instance.value && !hubOnly(path) ? `/i/${encodeURIComponent(instance.value)}${path}` : path);
+
 export class ApiError extends Error {
   constructor(readonly status: number, message: string, readonly body?: Record<string, unknown>) { super(message); }
 }
@@ -6,7 +18,7 @@ export class ApiError extends Error {
 export async function api<T = Record<string, unknown>>(path: string, body?: unknown, method?: string): Promise<T> {
   const init: RequestInit = { credentials: "same-origin", method: method ?? (body === undefined ? "GET" : "POST") };
   if (body !== undefined) { init.headers = { "content-type": "application/json" }; init.body = JSON.stringify(body); }
-  const r = await fetch(path, init);
+  const r = await fetch(routed(path), init);
   let data: Record<string, unknown> = {};
   try { data = await r.json(); } catch {}
   if (!r.ok || data.ok === false) throw new ApiError(r.status, String(data.error ?? `${path}: HTTP ${r.status}`), data);
@@ -24,7 +36,7 @@ export type RuntimeEvent =
 
 /** Live event stream; reconnects on its own (EventSource). Returns a close function. */
 export function subscribe(on: (ev: RuntimeEvent) => void, onLive: (live: boolean) => void): () => void {
-  const es = new EventSource("/api/events");
+  const es = new EventSource(routed("/api/events"));
   const handle = (m: MessageEvent) => { try { on(JSON.parse(m.data) as RuntimeEvent); } catch {} };
   for (const t of ["state", "turn_start", "turn_end", "transcript", "console"]) es.addEventListener(t, handle as EventListener);
   es.addEventListener("hello", () => onLive(true));

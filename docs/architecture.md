@@ -1306,7 +1306,7 @@ Replaces the vanilla dashboard (`daemon/src/web`) with an operator console. Deci
 
 **Stack.** `packages/console`, served by the daemon through Bun HTML imports (`import index from "./index.html"` in `Bun.serve`), so it still runs from source with no build step. Preact + Signals; d3 (graph) and PixiJS (office) as npm deps, no CDN.
 
-Status: M0, M1 and M2 done (2026-12-01); M3 done (2026-12-02).
+Status: M0, M1 and M2 done (2026-12-01); M3 and M4 done (2026-12-02).
 
 **M0 — API hardening (before any write route grows).** The loopback API is tokenless and `req.json()` accepts any content type, so any page in the operator's browser can POST to it (CSRF). Planned fixes:
 - a browser request (it carries `Origin` / `Sec-Fetch-*`) is refused when its Origin's host differs from `Host` or Sec-Fetch-Site is `cross-site`; browser writes must be `application/json`, so a form post can't get through without a CORS preflight;
@@ -1346,6 +1346,12 @@ Status: M0, M1 and M2 done (2026-12-01); M3 done (2026-12-02).
 - The console the browser loaded is the hub. It proxies `/i/<instanceId>/api/*` (including SSE) to other instances, so the browser holds one credential and no CORS is needed.
 - Local instances are found with `listInstances()` and authenticate to each other with a machine-local secret file (0600, under the claims dir).
 - Remote instances are added by URL and paired once (M1 flow). The hub keeps their device token server-side.
+- Implemented in `daemon/hub.ts`:
+  - Local instances come from `listInstances()`; `runtime.json` now records `webHost` (a wildcard host is reached on 127.0.0.1). The secret is `<XDG_STATE_HOME>/uniqlaw/hub.secret` (32 random bytes, 0600, created on first use with `wx`), sent as `x-uniqlaw-hub`. An instance that sees it makes the caller a `hub` principal, which works even with `web.token` set or `web.localTrust: false`. `x-uniqlaw-via-id/name` name who the hub acts for (labels only: console chat shows "<device> (via hub)", logs show `hub:<id>`).
+  - Remote instances: `POST /api/hub/remotes {url, name?}` starts the M1 pairing there as a non-browser client and returns the code; `POST /api/hub/remotes/poll {requestId}` stores `{id, url, name, token}` in `.uniqlaw/hub-remotes.json` (0600) once approved (the id comes from the remote's `/api/console/me`, which now carries `instanceId`). `DELETE /api/hub/remotes/<id>` signs the hub out there and forgets it; `POST …/<id>/rename`. A remote that is also running locally is listed and reached as local.
+  - `GET /api/hub/instances` lists self, local and remote instances, each probed (1.5 s).
+  - The proxy runs after the hub's own CSRF check and auth. It forwards only `content-type`, `accept`, `last-event-id` and the body (no cookies, Origin or Sec-Fetch-*), streams the response (SSE included; aborted with the browser request), passes back only `content-type` and `cache-control`, and turns an instance's 401 into a 502, so a failing hub credential does not send the browser to the pairing screen. A `hub` principal can neither proxy nor manage the hub (no chains).
+  - Console: `routed()` in `api.ts` prefixes every call with `/i/<id>` while another instance is picked, except `/api/console/*` and `/api/hub/*`, which belong to this console. The pick is per browser (localStorage) and remounts the pages and the event stream.
 
 **M5 — Network graph (d3-force).**
 - New `RuntimeEvent` `{ type: "bus", from, to, mode: ask|trigger|notify|result|worker|a2a, taskId?, at }`, emitted from `ChannelManager.ask / trigger / notify / startWorker`, task results and the A2A transport.

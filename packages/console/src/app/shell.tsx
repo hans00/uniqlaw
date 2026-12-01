@@ -1,6 +1,6 @@
 import { signal } from "@preact/signals";
-import { useEffect } from "preact/hooks";
-import { api, subscribe, type RuntimeEvent } from "./api.ts";
+import { useEffect, useState } from "preact/hooks";
+import { api, instance, selectInstance, subscribe, type RuntimeEvent } from "./api.ts";
 import type { Me } from "./main.tsx";
 import { Sessions } from "./pages/sessions.tsx";
 import { Jobs } from "./pages/jobs.tsx";
@@ -9,8 +9,9 @@ import { Devices } from "./pages/devices.tsx";
 import { Settings } from "./pages/settings.tsx";
 import { Dreams } from "./pages/dreams.tsx";
 import { ThemePicker } from "./theme-picker.tsx";
+import { Instances, loadInstances, type HubInstance } from "./pages/instances.tsx";
 
-const TABS = { sessions: "Sessions", jobs: "Jobs", dreams: "Dreams", settings: "Settings", logs: "Logs", devices: "Devices" } as const;
+const TABS = { sessions: "Sessions", jobs: "Jobs", dreams: "Dreams", settings: "Settings", logs: "Logs", devices: "Devices", instances: "Instances" } as const;
 type Tab = keyof typeof TABS;
 const tabFromHash = (): Tab => { const h = location.hash.slice(1); return h in TABS ? h as Tab : "sessions"; };
 
@@ -21,7 +22,14 @@ const listeners = new Set<(ev: RuntimeEvent) => void>();
 export function onEvent(fn: (ev: RuntimeEvent) => void) { listeners.add(fn); return () => { listeners.delete(fn); }; }
 
 export function Shell({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) {
-  useEffect(() => subscribe((ev) => { for (const l of listeners) l(ev); }, (v) => { live.value = v; }), []);
+  const inst = instance.value;
+  useEffect(() => { live.value = false; return subscribe((ev) => { for (const l of listeners) l(ev); }, (v) => { live.value = v; }); }, [inst]);
+  const [others, setOthers] = useState<HubInstance[]>([]);
+  const refreshInstances = () => loadInstances().then((l) => {
+    setOthers(l);
+    if (instance.value && !l.some((i) => i.id === instance.value)) selectInstance("");   // gone: back to this one
+  }).catch(() => {});
+  useEffect(() => { void refreshInstances(); }, []);
   useEffect(() => { const f = () => { tab.value = tabFromHash(); }; addEventListener("hashchange", f); return () => removeEventListener("hashchange", f); }, []);
   const logout = async () => {
     if (!confirm("Sign this browser out? It will need to be paired again.")) return;
@@ -34,18 +42,27 @@ export function Shell({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) 
         <span class="muted small">v{me.version}</span>
         <nav>{(Object.keys(TABS) as Tab[]).map((t) => <a href={`#${t}`} class={tab.value === t ? "active" : ""}>{TABS[t]}</a>)}</nav>
         <span class="spacer" />
+        {others.length > 1 && (
+          <select class="instance-pick" title="Instance shown by the pages" value={inst || others.find((i) => i.kind === "self")?.id}
+            onFocus={() => void refreshInstances()}
+            onChange={(e) => { const id = (e.target as HTMLSelectElement).value; selectInstance(others.find((i) => i.id === id)?.kind === "self" ? "" : id); }}>
+            {others.map((i) => <option value={i.id} disabled={!i.online}>{i.name}{i.kind === "self" ? " (this)" : i.kind === "remote" ? " (remote)" : ""}{i.online ? "" : " — offline"}</option>)}
+          </select>
+        )}
         <ThemePicker />
         <span class={`pill ${live.value ? "on" : "off"}`} title="live event stream">{live.value ? "live" : "offline"}</span>
         <span class="muted small" title={me.auth === "device" ? `device ${me.device?.id}` : undefined}>{me.auth === "device" ? me.device?.name : me.auth}</span>
         {me.auth !== "local" && <button class="ghost" onClick={logout}>Sign out</button>}
       </header>
-      <main>
+      {inst && <div class="via-bar">Showing <strong>{others.find((i) => i.id === inst)?.name ?? inst}</strong> through this console. <a href="#instances" onClick={() => selectInstance("")}>Back to this instance</a></div>}
+      <main key={inst}>
         {tab.value === "sessions" && <Sessions />}
         {tab.value === "jobs" && <Jobs />}
         {tab.value === "dreams" && <Dreams />}
         {tab.value === "settings" && <Settings />}
         {tab.value === "logs" && <Logs />}
         {tab.value === "devices" && <Devices me={me} />}
+        {tab.value === "instances" && <Instances onChange={() => void refreshInstances()} />}
       </main>
     </>
   );
