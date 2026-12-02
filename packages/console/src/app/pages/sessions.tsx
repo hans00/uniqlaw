@@ -114,7 +114,7 @@ function SessionDetail({ a, reload }: { a: AgentRow; reload: () => void }) {
           ? <button class="linkish mono" onClick={copyId} title={a.providerSessionId}>{a.providerSessionId.slice(0, 8)}… <span class="muted">{copied ? t("copied") : t("copy")}</span></button>
           : <span class="muted">{t("not started")}</span>}</dd></div>
       </dl>
-      <SessionChat key={a.name} channelKey={a.name} />
+      <SessionChat key={a.name} channelKey={a.name} agentName={a.profile} busy={busy} />
     </>
   );
 }

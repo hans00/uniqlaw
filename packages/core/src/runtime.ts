@@ -19,7 +19,7 @@ import {
   type ApprovalAuditRecord, type ApprovalDecisionRecord, type ApprovalJudge, type JudgeResult, type SessionKind,
 } from "./approval-judge.ts";
 import {
-  extractReactions, formatPendingForPrompt, formatToolStatus, isPassthroughSlashCommand, isSilentReplyText,
+  extractReactions, formatPendingForPrompt, formatToolStatus, toolReason, isPassthroughSlashCommand, isSilentReplyText,
   mergeQueued, stripSilentToken, type PendingNote, type PromptItem,
 } from "./format.ts";
 
@@ -225,6 +225,27 @@ type JudgeStageResult = { id: string; outcome: ReturnType<typeof decideOutcome>[
 
 /** Tools that run a subagent (Claude Code: Task, newer versions: Agent). */
 const SUBAGENT_TOOLS = new Set(["Task", "Agent"]);
+
+/** A queued message as the console shows it (docs §17 M8): who sent it, what they wrote, what it replies to. */
+function promptMsg(q: QueuedInput): Record<string, unknown> {
+  const o = q.origin;
+  const from = o.kind === "human" ? { kind: "human", platform: o.platform, name: o.sender.name, ...(o.sender.username ? { username: o.sender.username } : {}), id: o.sender.id }
+    : o.kind === "peer" ? { kind: "peer", session: o.fromSession, mode: o.mode }
+    : o.kind === "scheduler" ? { kind: "scheduler", job: o.job }
+    : o.kind === "a2a" ? { kind: "a2a", remote: o.remote }
+    : { kind: "system", reason: o.reason };
+  return { at: q.item.receivedAt, text: q.item.text, from, ...(q.item.reply ? { reply: q.item.reply } : {}),
+    ...(q.attachments.length ? { files: q.attachments.map((a) => ({ kind: a.kind, name: a.name ?? a.path.split("/").pop() })) } : {}) };
+}
+
+/** Tool call details for the console: the input (capped) and the agent's own reason for the call, if it gave one. */
+function toolMeta(ev: { id: string; name: string; input: unknown }): Record<string, unknown> {
+  let input: string | undefined;
+  try { input = typeof ev.input === "string" ? ev.input : JSON.stringify(ev.input, null, 2); } catch { /* unserializable */ }
+  if (input && input.length > 8000) input = input.slice(0, 8000) + "…";
+  const reason = toolReason(ev.name, ev.input);
+  return { id: ev.id, name: ev.name, ...(input && input !== "{}" ? { input } : {}), ...(reason ? { reason } : {}) };
+}
 
 export class ChannelRuntime {
   private _state: RuntimeState = "closed";
@@ -850,7 +871,7 @@ export class ChannelRuntime {
     this.toolsInFlight.clear();
     this.armStall();
     this.state = "running";
-    this.record("prompt", input.text, { origins: origins.map((o) => o.kind), retry: retries || undefined });
+    this.record("prompt", input.text, { origins: origins.map((o) => o.kind), retry: retries || undefined, ...(inputs?.length ? { msgs: inputs.map(promptMsg) } : {}) });
     this.host.emit?.({ type: "turn_start", channelKey: this.channelKey, at: Date.now() });
     this.startTyping();
     try {
@@ -929,16 +950,18 @@ export class ChannelRuntime {
         if (ev.final !== undefined) await this.onFinalText(ev.final, ev.segmentId);
         return;
       case "thinking":
+        if (ev.text.trim()) this.record("thinking", ev.text.trim());
         if (this.host.settings.output.thinking && ev.text.trim()) await this.postVisible(`_${ev.text.trim()}_`);
         return;
       case "tool_start":
         this.observeTool(ev);
-        this.record("tool", formatToolStatus(ev.name, ev.input));
+        this.record("tool", formatToolStatus(ev.name, ev.input), toolMeta(ev));
         this.noteProgress({ line: `tool: ${ev.name}` }); // name only: inputs may belong to another asker's work
         await this.postToolStatus(formatToolStatus(ev.name, ev.input));
         return;
       case "tool_end":
         this.observeTool(ev);
+        try { this.host.transcript?.finishTool(this.channelKey, ev.id, ev.ok, ev.summary); } catch { /* transcript is best effort */ }
         return;
       case "permission_request":
         this.startPermission(ev);
@@ -1752,7 +1775,7 @@ export class ChannelRuntime {
     }
     try {
       this.host.emit({ type: "tool", channelKey: this.channelKey, op: ev.type === "tool_start" ? "start" : "end", id: ev.id, name,
-        ...(label ? { label } : {}), ...(ev.type === "tool_end" ? { ok: ev.ok } : {}), at: Date.now() });
+        ...(label ? { label } : {}), ...(ev.type === "tool_end" ? { ok: ev.ok, ...(ev.summary ? { summary: ev.summary.slice(0, 4000) } : {}) } : {}), at: Date.now() });
     } catch { /* a listener failing must not break the turn */ }
   }
 

@@ -372,7 +372,8 @@ export class ChannelManager {
     await rt.enqueue({
       origin,
       item: { text: [msg.text, transcript].filter(Boolean).join("\n\n"), receivedAt: msg.receivedAt, sourceLine: renderSourceLine(msg.platform, msg.sender),
-        ...(msg.replyTo ? { context: [renderReplyLine(msg.replyTo, this.deps.settings.timezone)] } : {}) },
+        ...(msg.replyTo ? { context: [renderReplyLine(msg.replyTo, this.deps.settings.timezone)],
+          reply: { author: msg.replyTo.author, fromBot: msg.replyTo.fromBot, snippet: msg.replyTo.snippet } } : {}) },
       attachments: msg.attachments,
     });
   }

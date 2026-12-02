@@ -61,7 +61,7 @@ export function Office() {
           <aside class="card pad office-side">
             <div class="toolbar"><h2 style="margin:0;overflow-wrap:anywhere">{cur.name}</h2><span class="spacer" /><button class="ghost" onClick={() => setSel(null)} aria-label="Close">✕</button></div>
             <p class="muted small" style="margin:4px 0 0">{cur.kind} · {cur.profile} · {cur.provider} · {cur.state}</p>
-            <SessionChat key={cur.name} channelKey={cur.name} compact />
+            <SessionChat key={cur.name} channelKey={cur.name} compact agentName={cur.profile} busy={cur.state === "running" || cur.state === "interrupting"} />
           </aside>
         )}
       </div>

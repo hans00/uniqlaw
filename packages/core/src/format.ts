@@ -63,23 +63,48 @@ const TOOL_MAP: Record<string, ToolSpec> = {
   toolsearch: { emoji: "🔌", title: "ToolSearch", detailKeys: ["query"] },
   askuserquestion: { emoji: "❓", title: "AskUser", detailKeys: [] },
 };
-export function formatToolStatus(toolName: string, input: unknown): string {
+/** Input fields where agents say why they make a call (Claude's Bash `description`, Codex `justification`, …). */
+const REASON_KEYS = ["description", "reason", "justification", "explanation", "purpose"];
+
+function toolSpec(toolName: string) {
   // MCP tools arrive as mcp__<server>__<tool>; show the tool part.
   const display = toolName.startsWith("mcp__") ? toolName.split("__").slice(2).join("__") || toolName : toolName;
-  const spec = TOOL_MAP[display.toLowerCase().replace(/[^a-z0-9]/g, "")] ?? FALLBACK;
-  const title = spec.title ?? display;
-  let detail = "";
+  return { display, spec: TOOL_MAP[display.toLowerCase().replace(/[^a-z0-9]/g, "")] ?? FALLBACK };
+}
+function toolDetail(spec: ToolSpec, input: unknown): { detail: string; key?: string } {
   if (input && typeof input === "object") {
     const o = input as Record<string, unknown>;
     for (const k of spec.detailKeys) {
       const v = o[k];
-      if (typeof v === "string" && v) { detail = v; break; }
-      if (typeof v === "number" || typeof v === "boolean") { detail = String(v); break; }
+      if (typeof v === "string" && v) return { detail: v, key: k };
+      if (typeof v === "number" || typeof v === "boolean") return { detail: String(v), key: k };
     }
-  } else if (typeof input === "string") detail = input;
-  detail = detail.replace(/\s+/g, " ").trim();
-  if (detail.length > 180) detail = detail.slice(0, 179) + "…";
-  return detail ? `${spec.emoji} ${title} · ${detail}` : `${spec.emoji} ${title}`;
+  } else if (typeof input === "string") return { detail: input };
+  return { detail: "" };
+}
+const oneLine = (s: string, max: number) => { const t = s.replace(/\s+/g, " ").trim(); return t.length > max ? t.slice(0, max - 1) + "…" : t; };
+
+/** The agent's own summary of why it makes this call, when its input carries one (not when that field is
+ *  already the call's detail, like Task's description). */
+export function toolReason(toolName: string, input: unknown): string | undefined {
+  if (!input || typeof input !== "object") return undefined;
+  const { spec } = toolSpec(toolName);
+  const { key } = toolDetail(spec, input);
+  for (const k of REASON_KEYS) {
+    const v = (input as Record<string, unknown>)[k];
+    if (k !== key && typeof v === "string" && v.trim()) return oneLine(v, 200);
+  }
+  return undefined;
+}
+
+/** "🛠️ Bash · git status", or with the agent's reason "🛠️ Bash: Show working tree status · git status". */
+export function formatToolStatus(toolName: string, input: unknown): string {
+  const { display, spec } = toolSpec(toolName);
+  const title = spec.title ?? display;
+  const reason = toolReason(toolName, input);
+  const detail = oneLine(toolDetail(spec, input).detail, reason ? 100 : 180);
+  const head = reason ? `${spec.emoji} ${title}: ${reason}` : `${spec.emoji} ${title}`;
+  return detail ? `${head} · ${detail}` : head;
 }
 
 // ── time ───────────────────────────────────────────────────────────────────
@@ -162,6 +187,8 @@ export interface PromptItem {
   raw?: boolean;
   /** Lines between the source line and "Message:" (e.g. the reply context). */
   context?: string[];
+  /** The message this one replies to (shown by the console; the agent gets it through `context`). */
+  reply?: { author: string; fromBot: boolean; snippet: string };
 }
 
 const header = (it: PromptItem) => [it.sourceLine, ...(it.raw ? [] : it.context ?? [])].join("\n");
