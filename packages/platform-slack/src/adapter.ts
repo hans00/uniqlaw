@@ -5,11 +5,13 @@ import { randomBytes } from "node:crypto";
 import type {
   Attachment, ChoiceRequest, InboundMessage, InboundSink, Logger, MsgRef, OutboundFile, PlatformAdapter, PlatformCapabilities, Target,
 } from "@uniqlaw/core";
-import { fetchImage, type PlatformImage } from "@uniqlaw/core";
+import { BotMessageSettler, STREAM_CURSOR, endsWithStreamCursor, fetchImage, type PlatformImage } from "@uniqlaw/core";
 import { chunkText, downloadTo, extFromName, kindFromMime, sleep } from "./download.ts";
 import { markdownToMrkdwn, slackReactionName } from "./format.ts";
 
 export const SLACK_MSG_LIMIT = 3500;
+/** A bot message still ending with the stream cursor is handled anyway after this long. */
+const BOT_SETTLE_MAX_MS = 120_000;
 
 export type SlackChannelMode = "channel" | "thread-per-message";
 
@@ -19,6 +21,8 @@ export interface SlackAdapterOptions {
   webApiBase: string;
   allowedUserIds: string[];
   allowedBotIds: string[];
+  /** Hold bots' messages until no edit came for this long (0 = no holding). */
+  botSettleMs?: number;
   operatorUserIds: string[];
   defaultMode: SlackChannelMode;
   channelModes: Record<string, SlackChannelMode | undefined>;
@@ -58,8 +62,17 @@ export class SlackAdapter implements PlatformAdapter {
   private readonly botThreads = new Set<string>();
   private connectedResolve: (() => void) | null = null;
 
+  /** Bots' messages waiting for their streamed edits to finish (keyed "<channel>:<ts>"). */
+  private readonly botSettler: BotMessageSettler<any> | null;
+
   constructor(private readonly opts: SlackAdapterOptions) {
     this.log = opts.log;
+    this.botSettler = opts.botSettleMs ? new BotMessageSettler<any>({
+      quietMs: opts.botSettleMs, maxMs: BOT_SETTLE_MAX_MS,
+      streaming: (e) => endsWithStreamCursor(String(e?.text ?? "")),
+      deliver: (e) => this.acceptMessage(e),
+      onError: (err) => this.log.warn("slack: bot message failed", { err: String(err) }),
+    }) : null;
     if (opts.allowedUserIds.length === 0 && opts.allowedBotIds.length === 0) {
       this.log.warn("slack: allowedUserIds is empty — every inbound message will be rejected");
     }
@@ -83,6 +96,7 @@ export class SlackAdapter implements PlatformAdapter {
 
   async stop(): Promise<void> {
     this.running = false;
+    this.botSettler?.dispose();
     try { this.ws?.close(1000, "shutdown"); } catch {}
     this.ws = null;
     for (const [token, p] of this.pending) {
@@ -143,6 +157,13 @@ export class SlackAdapter implements PlatformAdapter {
 
   /** Exposed for tests; normally driven by Socket Mode. */
   async handleMessage(e: any): Promise<void> {
+    // Edits and deletes matter only for bot messages still being held (see below).
+    if (e.subtype === "message_changed") {
+      const m = e.message;
+      if (m?.ts) this.botSettler?.update(`${e.channel}:${m.ts}`, (prev) => ({ ...prev, text: m.text ?? prev.text, ...(m.files ? { files: m.files } : {}) }));
+      return;
+    }
+    if (e.subtype === "message_deleted") { if (e.deleted_ts) this.botSettler?.drop(`${e.channel}:${e.deleted_ts}`); return; }
     if (e.subtype && e.subtype !== "bot_message" && e.subtype !== "file_share" && e.subtype !== "thread_broadcast") return;
     const isBot = !!e.bot_id && !e.user;
     const senderId: string | undefined = e.user ?? e.bot_id;
@@ -158,9 +179,19 @@ export class SlackAdapter implements PlatformAdapter {
       }
       return;
     }
+    // Another bot may be streaming this message (posting early, then editing): wait for its final text, so a peer's
+    // half-written reply doesn't start a turn here, and two streaming bots don't keep setting each other off.
+    if (e.bot_id && this.botSettler) { this.botSettler.hold(`${e.channel}:${e.ts}`, e); return; }
+    return this.acceptMessage(e);
+  }
+
+  private async acceptMessage(e: any): Promise<void> {
+    const isBot = !!e.bot_id && !e.user;
+    const senderId: string = e.user ?? e.bot_id;
     const channel = String(e.channel);
     const isDM = e.channel_type === "im";
     let text = String(e.text ?? "");
+    if (e.bot_id && endsWithStreamCursor(text)) text = text.trimEnd().slice(0, -STREAM_CURSOR.length).trimEnd();
     const mentioned = !!this.botUserId && text.includes(`<@${this.botUserId}>`);
     const mentionsOthers = !mentioned && [...text.matchAll(/<@([A-Z0-9]+)(?:\|[^>]*)?>/g)].some((m) => m[1] !== this.botUserId);
     const inBotThread = !!e.thread_ts && this.botThreads.has(`${channel}:${e.thread_ts}`);

@@ -28,7 +28,7 @@ beforeEach(async () => {
   adapter = (await plugin.create({ log: silentLogger, instanceId: "t", projectDir: dir, stateDir: dir, timezone: "UTC" },
     plugin.configSchema.parse({
       token: "TEST-DC", apiBase: fake.apiBase, gatewayUrl: fake.gatewayUrl, cdnBase: fake.cdnBase,
-      allowedUserIds: [OWNER, FRIEND], allowedBotIds: [BOT_FRIEND], operatorUserIds: [OWNER],
+      allowedUserIds: [OWNER, FRIEND], allowedBotIds: [BOT_FRIEND], operatorUserIds: [OWNER], botSettleMs: 100,
       channels: { [CH]: { enabled: true, requireMention: false, ignoreOtherMentions: true }, [MENTION_CH]: { enabled: true, requireMention: true, ignoreOtherMentions: false }, [OFF_CH]: { enabled: false, requireMention: false, ignoreOtherMentions: false } },
       messageStream: { mode: "off" }, // v2 key, must be tolerated
     }))) as DiscordAdapter;
@@ -38,6 +38,26 @@ beforeEach(async () => {
 afterEach(async () => { await adapter.stop(); fake.stop(); rmSync(dir, { recursive: true, force: true }); });
 
 describe("gateway + routing", () => {
+  test("a streamed bot message is handled once, with its final text; a deleted one never", async () => {
+    const bot = { author: { id: BOT_FRIEND, bot: true, username: "b" } };
+    const first = msg(BOT_FRIEND, "Let me check the deploy ▍", bot);
+    fake.dispatch("MESSAGE_CREATE", first);
+    await Bun.sleep(60);
+    fake.dispatch("MESSAGE_UPDATE", { id: first.id, channel_id: CH, content: "Let me check the deploy log, it ▍" });
+    await Bun.sleep(60);
+    fake.dispatch("MESSAGE_UPDATE", { id: first.id, channel_id: CH, content: "Let me check the deploy log, it looks fine." });
+    const gone = msg(BOT_FRIEND, "NO_REPLY might be ▍", bot);
+    fake.dispatch("MESSAGE_CREATE", gone);
+    fake.dispatch("MESSAGE_DELETE", { id: gone.id, channel_id: CH });
+    fake.dispatch("MESSAGE_CREATE", msg(OWNER, "human, at once"));
+    await waitFor(() => inbox.length === 1);
+    expect(inbox[0]!.text).toBe("human, at once");
+    await waitFor(() => inbox.length === 2);
+    await Bun.sleep(250);
+    expect(inbox.map((m) => m.text)).toEqual(["human, at once", "Let me check the deploy log, it looks fine."]);
+    expect(inbox[1]!.sender).toMatchObject({ id: BOT_FRIEND, isBot: true });
+  });
+
   test("identifies with intents and becomes READY", () => {
     expect(fake.identifies[0]).toMatchObject({ token: "TEST-DC" });
     expect(fake.identifies[0].intents & (1 << 15)).toBeTruthy(); // MESSAGE_CONTENT

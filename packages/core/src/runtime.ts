@@ -10,6 +10,7 @@ import type { RuntimeEvent, TranscriptKind, TranscriptStore } from "./transcript
 import { ModelRouter, agenticSchema } from "./model-router.ts";
 import { resolveToolStatus, restrictsNativeTools, type ToolPolicy } from "./channel-policy.ts";
 import { isA2ASession } from "./a2a-policy.ts";
+import { STREAM_CURSOR } from "./settle.ts";
 import { describeTargets, SessionLedger, type TargetReport } from "./targets.ts";
 import { requestDialect } from "./shell.ts";
 import { DEFAULT_LOCAL_TOOLS, compileToolPatterns, detectTaint, writtenPaths, type TaintSource } from "./taint.ts";
@@ -1028,7 +1029,7 @@ export class ChannelRuntime {
     if (!seg || !st) return;
     const view = this.liveView(seg.buf);
     if (!view) return;
-    const text = view + " ▍";
+    const text = `${view} ${STREAM_CURSOR}`;
     const run = async () => {
       if (!seg.ref) {
         seg.target = st.target;
@@ -1054,7 +1055,12 @@ export class ChannelRuntime {
     const p = this.host.platform(seg.ref.platform);
     if (!finalView) { if (p?.delete) await p.delete(seg.ref).catch(() => false); return true; }
     const ok = await p?.edit?.(seg.ref, finalView).catch(() => false);
-    if (!ok && seg.target) await p?.send(seg.target, finalView).catch(() => {});
+    if (!ok && seg.target) {
+      // Too long to edit in place: drop the partial (it still ends with the stream cursor; a peer bot holding it for
+      // the final version would otherwise get half a reply) and post the whole text.
+      if (p?.delete) await p.delete(seg.ref).catch(() => false);
+      await p?.send(seg.target, finalView).catch(() => {});
+    }
     if (this.turn) this.turn.delivered = true;
     return true;
   }

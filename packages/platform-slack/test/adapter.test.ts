@@ -25,7 +25,7 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "uq-sl-"));
   adapter = (await plugin.create({ log: silentLogger, instanceId: "t", projectDir: dir, stateDir: dir, timezone: "UTC" },
     plugin.configSchema.parse({ appToken: "xapp-test", botToken: "xoxb-test", webApiBase: fake.webApiBase,
-      allowedUserIds: [OWNER, FRIEND], allowedBotIds: ["BOK"], operatorUserIds: [OWNER], defaultMode: "channel",
+      allowedUserIds: [OWNER, FRIEND], allowedBotIds: ["BOK"], operatorUserIds: [OWNER], botSettleMs: 100, defaultMode: "channel",
       channels: { CT: { mode: "thread-per-message" } }, messageStream: { mode: "replace" } }))) as SlackAdapter;
   inbox = [];
   await adapter.start({ message: (m) => inbox.push(m) });
@@ -33,6 +33,22 @@ beforeEach(async () => {
 afterEach(async () => { await adapter.stop(); fake.stop(); rmSync(dir, { recursive: true, force: true }); });
 
 describe("routing", () => {
+  test("a streamed bot message is handled once, with its final text; a deleted one never", async () => {
+    const bot = { user: undefined, bot_id: "BOK", subtype: "bot_message", username: "helper" };
+    const first = { ...ev("", "Let me check the deploy ▍"), ...bot };
+    fake.event(first);
+    await Bun.sleep(60);
+    fake.event({ type: "message", subtype: "message_changed", channel: "C1", message: { ...first, text: "Let me check the deploy log, it ▍" } });
+    await Bun.sleep(60);
+    fake.event({ type: "message", subtype: "message_changed", channel: "C1", message: { ...first, text: "Let me check the deploy log, it looks fine." } });
+    const gone = { ...ev("", "might be silent ▍"), ...bot };
+    fake.event(gone);
+    fake.event({ type: "message", subtype: "message_deleted", channel: "C1", deleted_ts: gone.ts });
+    await waitFor(() => inbox.length === 1);
+    await Bun.sleep(250);
+    expect(inbox.map((m) => m.text)).toEqual(["Let me check the deploy log, it looks fine."]);
+  });
+
   test("auth + socket; IM → slack:dm:<userId>; channel → slack:<ch>; envelopes acked; names looked up", async () => {
     expect(adapter.botUser).toBe("UBOT");
     const id = fake.event(ev(OWNER, "hello", { channel: "D9", channel_type: "im" }));
@@ -69,9 +85,10 @@ describe("routing", () => {
     fake.event(ev(OWNER, "", { subtype: "file_share", files: [{ url_private_download: `${fake.fileBase}/a.png`, mimetype: "image/png", name: "a.png" }] }));
     await waitFor(() => inbox.length === 2);
     await Bun.sleep(50);
-    expect(inbox[0]).toMatchObject({ text: "ok bot", sender: { id: "BOK", isBot: true, name: "helper" } });
-    expect(inbox[1]!.attachments[0]!.kind).toBe("image");
-    expect(existsSync(inbox[1]!.attachments[0]!.path)).toBe(true);
+    // The bot's message is held briefly in case it is being streamed, so the file share lands first.
+    expect(inbox[1]).toMatchObject({ text: "ok bot", sender: { id: "BOK", isBot: true, name: "helper" } });
+    expect(inbox[0]!.attachments[0]!.kind).toBe("image");
+    expect(existsSync(inbox[0]!.attachments[0]!.path)).toBe(true);
   });
 });
 

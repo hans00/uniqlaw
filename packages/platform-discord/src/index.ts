@@ -13,6 +13,9 @@ export const discordConfigSchema = z.object({
   /** Users whose messages are accepted. Empty = nobody (fail closed; v2 allowed everyone). */
   allowedUserIds: z.array(id).default([]),
   allowedBotIds: z.array(id).default([]),
+  /** Messages from allowed bots are held until they stop being edited for this long (bots often stream a reply by
+   *  editing one message), then handled once with their final text. 0 = handle each bot message as soon as it is posted. */
+  botSettleMs: z.number().int().nonnegative().default(2500),
   /** Who may answer approvals / receives operator DMs. Default = allowedUserIds. */
   operatorUserIds: z.array(id).optional(),
   /** Guild channels the bot participates in (keyed by channel id). Unlisted guild channels are ignored. */
@@ -42,6 +45,7 @@ export default definePlugin({
       cdnBase: cfg.cdnBase.replace(/\/+$/, ""),
       allowedUserIds: cfg.allowedUserIds,
       allowedBotIds: cfg.allowedBotIds,
+      botSettleMs: cfg.botSettleMs,
       operatorUserIds: cfg.operatorUserIds ?? cfg.allowedUserIds,
       channels: Object.fromEntries(Object.entries(cfg.channels).map(([k, v]) => [k, { enabled: v.enabled,
         ...(v.requireMention !== undefined ? { requireMention: v.requireMention } : {}),

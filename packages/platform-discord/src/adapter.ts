@@ -5,13 +5,15 @@ import type {
   Attachment, ChoiceRequest, InboundMessage, InboundSink, Logger, MsgRef, PlatformAdapter,
   OutboundFile, PlatformCapabilities, PlatformCommand, ReplyContext, Target,
 } from "@uniqlaw/core";
-import { fetchImage, replySnippet, type PlatformImage } from "@uniqlaw/core";
+import { BotMessageSettler, STREAM_CURSOR, endsWithStreamCursor, fetchImage, replySnippet, type PlatformImage } from "@uniqlaw/core";
 import { chunkText, downloadTo, extFromName, kindFromMime, sleep } from "./download.ts";
 
 export const DISCORD_MSG_LIMIT = 1900;
 
 const INTENTS = (1 << 0) | (1 << 9) | (1 << 12) | (1 << 15); // GUILDS | GUILD_MESSAGES | DIRECT_MESSAGES | MESSAGE_CONTENT
 const FLAG_VOICE_MESSAGE = 1 << 13;
+/** A bot message still ending with the stream cursor is handled anyway after this long. */
+const BOT_SETTLE_MAX_MS = 120_000;
 const FATAL_CLOSE = new Set([4004, 4010, 4011, 4012, 4013, 4014]);
 
 export interface DiscordChannelOptions { enabled: boolean; requireMention?: boolean; ignoreOtherMentions?: boolean }
@@ -24,6 +26,8 @@ export interface DiscordAdapterOptions {
   cdnBase: string;
   allowedUserIds: string[];
   allowedBotIds: string[];
+  /** Hold allowed bots' messages until no edit came for this long (0 = no holding). */
+  botSettleMs?: number;
   operatorUserIds: string[];
   channels: Record<string, DiscordChannelOptions>;
   attachmentsDir: string;
@@ -68,9 +72,17 @@ export class DiscordAdapter implements PlatformAdapter {
   private readonly pending = new Map<string, PendingChoice>();
   /** user id → DM channel id (operator targets; DM session key "discord:dm:<userId>"). */
   private readonly dmByUser = new Map<string, string>();
+  /** Allowed bots' messages waiting for their streamed edits to finish. */
+  private readonly botSettler: BotMessageSettler<any> | null;
 
   constructor(private readonly opts: DiscordAdapterOptions) {
     this.log = opts.log;
+    this.botSettler = opts.botSettleMs ? new BotMessageSettler<any>({
+      quietMs: opts.botSettleMs, maxMs: BOT_SETTLE_MAX_MS,
+      streaming: (m) => endsWithStreamCursor(String(m?.content ?? "")),
+      deliver: (m) => this.acceptMessage(m),
+      onError: (e) => this.log.warn("discord: bot message failed", { err: String(e) }),
+    }) : null;
     if (opts.allowedUserIds.length === 0 && opts.allowedBotIds.length === 0) {
       this.log.warn("discord: allowedUserIds is empty — every inbound message will be rejected");
     }
@@ -90,6 +102,7 @@ export class DiscordAdapter implements PlatformAdapter {
 
   async stop(): Promise<void> {
     this.running = false;
+    this.botSettler?.dispose();
     this.cleanupHeartbeat();
     try { this.ws?.close(1000, "shutdown"); } catch {}
     this.ws = null;
@@ -200,6 +213,9 @@ export class DiscordAdapter implements PlatformAdapter {
       return;
     }
     if (t === "MESSAGE_CREATE") return this.handleMessage(d);
+    // Edits and deletes matter only for bot messages still being held (see handleMessage).
+    if (t === "MESSAGE_UPDATE" && d?.id) { this.botSettler?.update(String(d.id), (prev) => ({ ...prev, ...d, author: prev.author })); return; }
+    if (t === "MESSAGE_DELETE" && d?.id) { this.botSettler?.drop(String(d.id)); return; }
     if (t === "INTERACTION_CREATE") return this.handleInteraction(d);
   }
 
@@ -222,7 +238,14 @@ export class DiscordAdapter implements PlatformAdapter {
       }
       return;
     }
+    // Another bot may be streaming this message (posting early, then editing): wait for its final text, so a peer's
+    // half-written reply doesn't start a turn here, and two streaming bots don't keep setting each other off.
+    if (author.bot && this.botSettler) { this.botSettler.hold(String(m.id), m); return; }
+    return this.acceptMessage(m);
+  }
 
+  private async acceptMessage(m: any): Promise<void> {
+    const author = m.author as { id: string; bot?: boolean; username?: string; global_name?: string };
     const guildId: string | null = m.guild_id ?? null;
     const channelId = String(m.channel_id);
     const isDM = guildId === null;
@@ -237,6 +260,7 @@ export class DiscordAdapter implements PlatformAdapter {
     }
 
     let text = String(m.content ?? "");
+    if (author.bot && endsWithStreamCursor(text)) text = text.trimEnd().slice(0, -STREAM_CURSOR.length);
     if (this.botUserId) text = text.replace(new RegExp(`<@!?${this.botUserId}>`, "g"), "").replace(/\s{2,}/g, " ").trim();
     const attachments = await this.collectAttachments(m, channelId);
     if (!text && !attachments.length) return;

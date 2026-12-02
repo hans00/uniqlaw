@@ -17,6 +17,9 @@ export const slackConfigSchema = z.object({
   /** Users whose messages are accepted. Empty = nobody (fail closed; v2 allowed everyone). */
   allowedUserIds: z.array(z.string()).default([]),
   allowedBotIds: z.array(z.string()).default([]),
+  /** Messages from bots are held until they stop being edited for this long (bots often stream a reply by editing one
+   *  message), then handled once with their final text. 0 = handle each bot message as soon as it is posted. */
+  botSettleMs: z.number().int().nonnegative().default(2500),
   /** Who may answer approvals / receives operator DMs. Default = allowedUserIds. */
   operatorUserIds: z.array(z.string()).optional(),
   defaultMode: mode.default("channel"),
@@ -41,6 +44,7 @@ export default definePlugin({
       webApiBase: cfg.webApiBase.replace(/\/+$/, ""),
       allowedUserIds: cfg.allowedUserIds,
       allowedBotIds: cfg.allowedBotIds,
+      botSettleMs: cfg.botSettleMs,
       operatorUserIds: cfg.operatorUserIds ?? cfg.allowedUserIds,
       defaultMode: cfg.defaultMode,
       channelModes: Object.fromEntries(Object.entries(cfg.channels).map(([k, v]) => [k, v.mode])),
