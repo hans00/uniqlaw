@@ -15,7 +15,7 @@ import { resolveToolPolicy, type ToolPolicy } from "./channel-policy.ts";
 import { A2A_TOOL_POLICY, a2aPermissions, a2aSessionDir, a2aSessionKey, isA2ASession } from "./a2a-policy.ts";
 import { formatTimestamp, isPassthroughSlashCommand, renderReplyLine, renderSourceLine } from "./format.ts";
 import { EventEmitter } from "node:events";
-import type { RuntimeEvent, TranscriptStore } from "./transcript.ts";
+import type { BusMode, RuntimeEvent, TranscriptStore } from "./transcript.ts";
 import { realpathSync, statSync } from "node:fs";
 import { expandHome } from "./credentials.ts";
 import { basename, extname, isAbsolute, resolve, sep } from "node:path";
@@ -605,6 +605,11 @@ export class ChannelManager {
 
   // ── bus ──────────────────────────────────────────────────────────────────
 
+  /** Bus traffic for live UIs (docs §17 M5). */
+  private bus(from: string, to: string, mode: BusMode, taskId?: string, ok?: boolean) {
+    this.events.emit("event", { type: "bus", from, to, mode, ...(taskId ? { taskId } : {}), ...(ok !== undefined ? { ok } : {}), at: Date.now() } satisfies RuntimeEvent);
+  }
+
   listAgents(): AgentInfo[] {
     const keys = new Set([...this.deps.store.listSessions().map((s) => s.channelKey), ...this.runtimes.keys(),
       ...this.listWorkers().map((w) => w.key)]);
@@ -690,7 +695,7 @@ export class ChannelManager {
   }
 
   /** agent_ask: peer answers the caller. Returns the answer (wait) or the task id. */
-  async ask(from: string, to: string, message: string, wait: boolean): Promise<{ taskId: string; result?: { ok: boolean; text: string } }> {
+  async ask(from: string, to: string, message: string, wait: boolean, busMode: "ask" | "worker" = "ask"): Promise<{ taskId: string; result?: { ok: boolean; text: string } }> {
     const remote = this.remotes.get(to);
     if (remote) return this.askRemote(from, remote, message, wait);
     const target = this.resolveAgent(to);
@@ -716,6 +721,7 @@ export class ChannelManager {
       });
     } catch (e) { fan.release(); throw e; }
     this.deps.store.updateTask(taskId, "working");
+    this.bus(from, target, busMode, taskId);
     if (!done) return { taskId };
     const timeout = this.deps.settings.bus.askTimeoutSec * 1000;
     const result = await Promise.race([done, new Promise<{ ok: boolean; text: string }>((r) => setTimeout(() => r({ ok: false, text: `timed out after ${timeout / 1000}s; the task keeps running — check task_status(${taskId})` }), timeout))]);
@@ -731,8 +737,9 @@ export class ChannelManager {
     this.deps.store.createTask({ taskId, fromSession: from, toSession: remote.name, mode: "ask", request: message });
     fan.commit();
     this.deps.store.updateTask(taskId, "working");
+    this.bus(from, remote.name, "a2a", taskId);
     const run = remote.ask({ from, message, hop }).catch((e) => ({ ok: false, text: e instanceof Error ? e.message : String(e) }))
-      .then((r) => { this.deps.store.updateTask(taskId, r.ok ? "completed" : "failed", r.text); return r; });
+      .then((r) => { this.deps.store.updateTask(taskId, r.ok ? "completed" : "failed", r.text); this.bus(remote.name, from, "result", taskId, r.ok); return r; });
     if (wait) return { taskId, result: await run };
     void run.then((r) => { fan.release(); this.deliverAsyncResult(from, remote.name, taskId, { hop: hop - 1, rounds, chain }, r); });
     return { taskId };
@@ -762,6 +769,7 @@ export class ChannelManager {
       attachments: [],
     });
     this.deps.store.updateTask(o.taskId, "working");
+    this.bus(`a2a:${o.remote}`, key, "a2a", o.taskId);
     return done;
   }
 
@@ -787,6 +795,7 @@ export class ChannelManager {
         attachments: [],
       });
     } catch (e) { fan.release(); throw e; }
+    this.bus(from, target, "trigger", taskId);
     return { taskId };
   }
 
@@ -799,6 +808,7 @@ export class ChannelManager {
     await platform.send(target, text);
     const owner = platform.channelKeyForTarget(target);
     if (owner !== from) this.deps.store.pushPending(owner, "notify-echo", { label: `sent on your behalf by ${from}`, text });
+    this.bus(from, owner, "notify");
     return { target: targetStr, owner };
   }
 
@@ -818,6 +828,7 @@ export class ChannelManager {
     const label = `${target.platform}:${target.chatId}${target.threadId ? `:${target.threadId}` : ""}`;
     const owner = platform.channelKeyForTarget(target);
     if (owner !== from) this.deps.store.pushPending(owner, "notify-echo", { label: `sent on your behalf by ${from}`, text: `[${kind}: ${name}]${o.caption ? ` ${o.caption}` : ""}` });
+    this.bus(from, owner, "notify");
     return { target: label, file: name };
   }
 
@@ -1003,7 +1014,7 @@ export class ChannelManager {
       if (!this.heldBy(key)) await this.runtime(key).ensureOpen();
       return base;
     }
-    const r = await this.ask(from, key, o.task, o.wait ?? false);
+    const r = await this.ask(from, key, o.task, o.wait ?? false, "worker");
     return { ...base, ...r };
   }
 
@@ -1344,6 +1355,8 @@ export class ChannelManager {
 
   private completeTask(taskId: string, ok: boolean, text: string, mergedInto?: string) {
     this.deps.store.updateTask(taskId, ok ? "completed" : "failed", text);
+    const t = this.deps.store.getTask(taskId);
+    if (t) this.bus(t.toSession, t.fromSession, "result", taskId, ok);
     const w = this.waiters.get(taskId);
     this.waiters.delete(taskId);
     if (mergedInto && w?.merged) { w.merged(); return; }

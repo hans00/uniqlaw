@@ -32,13 +32,15 @@ export type RuntimeEvent =
   | { type: "turn_end"; channelKey: string; reason: string; error?: string; at: number }
   | { type: "transcript"; channelKey: string; entry: { kind: string; text: string; at: number } }
   | { type: "console"; op: "send" | "edit" | "delete" | "typing" | "choice" | "choice_done"; deviceId: string; channelKey: string; id: string;
-      text?: string; title?: string; options?: string[]; index?: number; expiresAt?: number; at: number };
+      text?: string; title?: string; options?: string[]; index?: number; expiresAt?: number; at: number }
+  | { type: "bus"; from: string; to: string; mode: "ask" | "trigger" | "notify" | "result" | "worker" | "a2a"; taskId?: string; ok?: boolean; at: number }
+  | { type: "tool"; channelKey: string; op: "start" | "end"; id: string; name: string; label?: string; ok?: boolean; at: number };
 
 /** Live event stream; reconnects on its own (EventSource). Returns a close function. */
 export function subscribe(on: (ev: RuntimeEvent) => void, onLive: (live: boolean) => void): () => void {
   const es = new EventSource(routed("/api/events"));
   const handle = (m: MessageEvent) => { try { on(JSON.parse(m.data) as RuntimeEvent); } catch {} };
-  for (const t of ["state", "turn_start", "turn_end", "transcript", "console"]) es.addEventListener(t, handle as EventListener);
+  for (const t of ["state", "turn_start", "turn_end", "transcript", "console", "bus", "tool"]) es.addEventListener(t, handle as EventListener);
   es.addEventListener("hello", () => onLive(true));
   es.onerror = () => onLive(false);
   return () => es.close();

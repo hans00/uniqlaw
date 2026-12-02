@@ -130,3 +130,39 @@ button.small { font-size: 12px; padding: 3px 8px; }
 select.instance-pick { max-width: 220px; }
 .via-bar { padding: 6px 16px; font-size: 13px; background: color-mix(in srgb, var(--accent) 14%, var(--card)); border-bottom: 1px solid var(--line); }
 tr.sel td { background: var(--chip); }
+
+/* network graph (docs §17 M5) */
+.graph-wrap { display: grid; grid-template-columns: 1fr; gap: 16px; align-items: start; }
+.graph-wrap:has(.graph-side) { grid-template-columns: 1fr 300px; }
+@media (max-width: 900px) { .graph-wrap:has(.graph-side) { grid-template-columns: 1fr; } }
+.graph-card { overflow: hidden; position: relative; min-width: 0; }
+svg.graph { display: block; width: 100%; touch-action: none; cursor: grab; user-select: none; }
+svg.graph:active { cursor: grabbing; }
+.graph-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; margin: 0; pointer-events: none; }
+.edge { stroke: var(--muted); stroke-width: 1.4; transition: opacity 0.6s ease, stroke 0.3s ease, stroke-width 0.3s ease; }
+.edge.owner { stroke-dasharray: 5 4; }
+.edge.sub { stroke-dasharray: 2 3; stroke: var(--accent); }
+.edge.active { stroke: var(--accent); stroke-width: 2.4; opacity: 1 !important; }
+.node { cursor: pointer; }
+.node .pop { animation: node-in 0.45s cubic-bezier(.2,1.4,.4,1) both; transition: opacity 0.6s ease, transform 0.6s ease; }
+.node.leaving .pop { opacity: 0; transform: scale(0.4); }
+@keyframes node-in { from { transform: scale(0); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+.node .body { fill: var(--card); stroke: var(--line); stroke-width: 2; transition: stroke 0.4s ease, fill 0.4s ease, stroke-width 0.3s ease; }
+.node.s-idle .body { stroke: var(--muted); }
+.node.busy .body { stroke: var(--accent); stroke-width: 3; fill: color-mix(in srgb, var(--accent) 14%, var(--card)); }
+.node.s-closed .body { stroke-dasharray: 3 3; }
+.node.k-remote .body, .node.k-external .body { stroke-dasharray: 2 2; }
+.node.k-subagent .body { fill: color-mix(in srgb, var(--accent) 22%, var(--card)); stroke: var(--accent); }
+.node.s-done .body { stroke: #22c55e; } .node.s-failed .body { stroke: var(--danger); }
+.node.sel .body { stroke-width: 4; stroke: var(--fg); }
+.node .pulse { fill: none; stroke: var(--accent); stroke-width: 2; animation: pulse 1.6s ease-out infinite; transform-box: fill-box; transform-origin: center; }
+@keyframes pulse { from { transform: scale(1); opacity: 0.8; } to { transform: scale(1.9); opacity: 0; } }
+.node text { text-anchor: middle; pointer-events: none; }
+.node .label { font-size: 11px; fill: var(--fg); paint-order: stroke; stroke: var(--bg); stroke-width: 3px; }
+.node .tool { font: 10px var(--mono); fill: var(--accent); paint-order: stroke; stroke: var(--bg); stroke-width: 3px; }
+.packet line { stroke-width: 3; stroke-linecap: round; opacity: 0.45; }
+.packet circle { filter: drop-shadow(0 0 4px currentColor); }
+.legend { display: flex; gap: 10px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+.legend i, .bus-log i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; vertical-align: -1px; }
+.bus-log { list-style: none; margin: 0; padding: 0; font-size: 12.5px; display: flex; flex-direction: column; gap: 4px; max-height: 50vh; overflow: auto; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) { .node .pulse { animation: none; } .node .pop { animation: none; } }

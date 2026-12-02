@@ -223,6 +223,9 @@ const TAINT_FOUND_CAP = 500;
 
 type JudgeStageResult = { id: string; outcome: ReturnType<typeof decideOutcome>["outcome"]; pSafe?: number; note?: string; audit: boolean };
 
+/** Tools that run a subagent (Claude Code: Task, newer versions: Agent). */
+const SUBAGENT_TOOLS = new Set(["Task", "Agent"]);
+
 export class ChannelRuntime {
   private _state: RuntimeState = "closed";
   get state(): RuntimeState { return this._state; }
@@ -891,6 +894,7 @@ export class ChannelRuntime {
   }
 
   private async onEvent(ev: AgentEvent): Promise<void> {
+    if (ev.type === "tool_start" || ev.type === "tool_end") this.emitTool(ev);
     if (ev.type === "tool_start") this.toolsInFlight.set(ev.id, ev.name);
     else if (ev.type === "tool_end") this.toolsInFlight.delete(ev.id);
     if (ev.type !== "session" && ev.type !== "turn_end") this.armStall();
@@ -1732,6 +1736,22 @@ export class ChannelRuntime {
   }
 
   // ── misc ─────────────────────────────────────────────────────────────────
+
+  /** Live tool activity for the console's graph and office (docs §17 M5/M6). */
+  private emitTool(ev: Extract<AgentEvent, { type: "tool_start" | "tool_end" }>) {
+    if (!this.host.emit) return;
+    const name = ev.type === "tool_start" ? ev.name : this.toolsInFlight.get(ev.id) ?? "tool";
+    let label: string | undefined;
+    if (ev.type === "tool_start" && SUBAGENT_TOOLS.has(ev.name) && ev.input && typeof ev.input === "object") {
+      const i = ev.input as { description?: unknown; subagent_type?: unknown };
+      const d = typeof i.description === "string" ? i.description : typeof i.subagent_type === "string" ? i.subagent_type : undefined;
+      if (d) label = d.slice(0, 80);
+    }
+    try {
+      this.host.emit({ type: "tool", channelKey: this.channelKey, op: ev.type === "tool_start" ? "start" : "end", id: ev.id, name,
+        ...(label ? { label } : {}), ...(ev.type === "tool_end" ? { ok: ev.ok } : {}), at: Date.now() });
+    } catch { /* a listener failing must not break the turn */ }
+  }
 
   private record(kind: TranscriptKind, text: string, meta?: Record<string, unknown>) {
     if (!this.host.transcript && !this.host.emit) return;

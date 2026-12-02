@@ -53,4 +53,13 @@ export type RuntimeEvent =
   /** Output for the web console (console-platform.ts): a reply message and its live edits, typing, and
    *  permission choices. `deviceId` sent the message; `channelKey` is the session. */
   | { type: "console"; op: "send" | "edit" | "delete" | "typing" | "choice" | "choice_done"; deviceId: string; channelKey: string; id: string;
-      text?: string; title?: string; options?: string[]; index?: number; expiresAt?: number; at: number };
+      text?: string; title?: string; options?: string[]; index?: number; expiresAt?: number; at: number }
+  /** Message-bus traffic between sessions (docs §17 M5): an ask, trigger, notify, worker task, A2A request, or a
+   *  task's result travelling back. `from`/`to` are session keys, remote agent names, `a2a:<remote>` or a caller
+   *  label ("cli", "api"). No message text: the graph only draws the packet. */
+  | { type: "bus"; from: string; to: string; mode: BusMode; taskId?: string; ok?: boolean; at: number }
+  /** A tool call starting or ending in a session (the graph shows Claude's Task / Agent calls as subagents).
+   *  `label` is set for subagent tools only (their description). */
+  | { type: "tool"; channelKey: string; op: "start" | "end"; id: string; name: string; label?: string; ok?: boolean; at: number };
+
+export type BusMode = "ask" | "trigger" | "notify" | "result" | "worker" | "a2a";

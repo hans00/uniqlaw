@@ -149,6 +149,11 @@ export class StateStore {
     const r = this.db.query("SELECT * FROM tasks WHERE task_id = ?").get(taskId) as Record<string, unknown> | null;
     return r ? rowToTask(r) : undefined;
   }
+  /** Who asked whom since `since` (newest first): routes only, for the console's graph. */
+  recentTaskRoutes(since: number, limit = 300): { fromSession: string; toSession: string; mode: TaskRow["mode"]; state: TaskRow["state"]; updatedAt: number }[] {
+    return (this.db.query("SELECT from_session, to_session, mode, state, updated_at FROM tasks WHERE updated_at >= ? ORDER BY updated_at DESC LIMIT ?").all(since, limit) as Record<string, unknown>[])
+      .map((r) => ({ fromSession: r.from_session as string, toSession: r.to_session as string, mode: r.mode as TaskRow["mode"], state: r.state as TaskRow["state"], updatedAt: r.updated_at as number }));
+  }
   /** Tasks nobody has answered yet (submitted / working). */
   openTasks(): TaskRow[] {
     return (this.db.query("SELECT * FROM tasks WHERE state IN ('submitted', 'working') ORDER BY created_at").all() as Record<string, unknown>[]).map(rowToTask);

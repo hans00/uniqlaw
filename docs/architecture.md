@@ -1306,7 +1306,7 @@ Replaces the vanilla dashboard (`daemon/src/web`) with an operator console. Deci
 
 **Stack.** `packages/console`, served by the daemon through Bun HTML imports (`import index from "./index.html"` in `Bun.serve`), so it still runs from source with no build step. Preact + Signals; d3 (graph) and PixiJS (office) as npm deps, no CDN.
 
-Status: M0, M1 and M2 done (2026-12-01); M3 and M4 done (2026-12-02).
+Status: M0, M1 and M2 done (2026-12-01); M3, M4 and M5 done (2026-12-02).
 
 **M0 — API hardening (before any write route grows).** The loopback API is tokenless and `req.json()` accepts any content type, so any page in the operator's browser can POST to it (CSRF). Planned fixes:
 - a browser request (it carries `Origin` / `Sec-Fetch-*`) is refused when its Origin's host differs from `Host` or Sec-Fetch-Site is `cross-site`; browser writes must be `application/json`, so a form post can't get through without a CORS preflight;
@@ -1357,6 +1357,8 @@ Status: M0, M1 and M2 done (2026-12-01); M3 and M4 done (2026-12-02).
 - New `RuntimeEvent` `{ type: "bus", from, to, mode: ask|trigger|notify|result|worker|a2a, taskId?, at }`, emitted from `ChannelManager.ask / trigger / notify / startWorker`, task results and the A2A transport.
 - Nodes are sessions, workers and remote agents. Busy nodes pulse, and packets animate along their edges, coloured by mode.
 - Claude `Task` / `Agent` `tool_start`/`tool_end` produce temporary subagent child nodes; other providers are best-effort.
+- Implemented: `ChannelManager.bus()` emits after the task is queued (ask / trigger / worker task via `startWorker` → `ask(…, "worker")`), on notify and send_file (`to` = the owning session), for outgoing A2A asks and inbound A2A requests (`a2a:<remote>`), and for every result (`completeTask`, from the task row; remote asks on their reply). No text travels. The runtime emits `{ type: "tool", op: start|end, name, label? }` for every tool call; `label` (the description) only for `Task` / `Agent`, so the graph can draw subagents without seeing tool inputs.
+- `console/app/pages/graph.tsx`: d3-force (`d3-force` only; Preact draws the SVG, one render per animation frame while the layout or a packet moves). Nodes grow out of their parent or peer and shrink away when they leave; bus edges fade over two minutes and are dropped after ten; callers with no edge left leave. On load the edges come from `GET /api/bus/recent` (task routes of the last 10 minutes). Pan, zoom, drag, fit (also once after the first layout). Subagents of a turn that ends are removed even if their `tool_end` never came; ones started before the page loaded are not shown.
 
 **M6 — Pixel office (PixiJS).**
 - One room, with a desk per agent. Workers and subagents use desks nearby, arriving and leaving.

@@ -8,15 +8,18 @@ import { Logs } from "./pages/logs.tsx";
 import { Devices } from "./pages/devices.tsx";
 import { Settings } from "./pages/settings.tsx";
 import { Dreams } from "./pages/dreams.tsx";
+import { Graph } from "./pages/graph.tsx";
 import { ThemePicker } from "./theme-picker.tsx";
 import { Instances, loadInstances, type HubInstance } from "./pages/instances.tsx";
 
-const TABS = { sessions: "Sessions", jobs: "Jobs", dreams: "Dreams", settings: "Settings", logs: "Logs", devices: "Devices", instances: "Instances" } as const;
+const TABS = { sessions: "Sessions", graph: "Graph", jobs: "Jobs", dreams: "Dreams", settings: "Settings", logs: "Logs", devices: "Devices", instances: "Instances" } as const;
 type Tab = keyof typeof TABS;
 const tabFromHash = (): Tab => { const h = location.hash.slice(1); return h in TABS ? h as Tab : "sessions"; };
 
 export const tab = signal<Tab>(tabFromHash());
 export const live = signal(false);
+/** A session another page asked the Sessions page to open. */
+export const openSession = signal<string | null>(null);
 /** Every runtime event, for pages to react to. */
 const listeners = new Set<(ev: RuntimeEvent) => void>();
 export function onEvent(fn: (ev: RuntimeEvent) => void) { listeners.add(fn); return () => { listeners.delete(fn); }; }
@@ -57,6 +60,7 @@ export function Shell({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) 
       {inst && <div class="via-bar">Showing <strong>{others.find((i) => i.id === inst)?.name ?? inst}</strong> through this console. <a href="#instances" onClick={() => selectInstance("")}>Back to this instance</a></div>}
       <main key={inst}>
         {tab.value === "sessions" && <Sessions />}
+        {tab.value === "graph" && <Graph />}
         {tab.value === "jobs" && <Jobs />}
         {tab.value === "dreams" && <Dreams />}
         {tab.value === "settings" && <Settings />}

@@ -274,6 +274,11 @@ export function startApi(o: ApiOptions) {
             return json({ ok: true, channels: manager.channelHealth(), sessions: manager.sessionHealth() });
           }
           if (req.method === "GET" && path === "/api/agents") return json({ ok: true, agents: agentsDetail() });
+          // Recent bus routes (no text) so the graph starts with its edges (docs §17 M5).
+          if (req.method === "GET" && path === "/api/bus/recent") {
+            const minutes = Math.min(Math.max(Number(url.searchParams.get("minutes") ?? 10) || 10, 1), 24 * 60);
+            return json({ ok: true, routes: store.recentTaskRoutes(Date.now() - minutes * 60_000) });
+          }
           if (req.method === "GET" && path === "/api/jobs") {
             const jobs = loadJobs(o.jobsDir).map((j) => ({ name: j.name, schedule: j.schedule, recurring: j.recurring, target: j.target,
               replyTo: j.replyTo ?? null, timezone: j.timezone ?? o.timezone, next: nextMatch(j.schedule, new Date(), j.timezone ?? o.timezone)?.toISOString() ?? null, prompt: j.body }));

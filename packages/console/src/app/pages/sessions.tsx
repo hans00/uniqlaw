@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, fmtTime } from "../api.ts";
-import { onEvent } from "../shell.tsx";
+import { onEvent, openSession } from "../shell.tsx";
 import { Md } from "../md.tsx";
 
 interface Agent { name: string; profile: string; provider: string; state: string; kind?: string; queue?: number; lastActivityAt?: number;
@@ -10,7 +10,7 @@ interface Choice { id: string; title: string; body?: string; options: string[]; 
 
 export function Sessions() {
   const [agents, setAgents] = useState<Agent[]>([]);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(() => { const k = openSession.value; openSession.value = null; return k; });
   const [entries, setEntries] = useState<Entry[]>([]);
   const lastId = useRef(0);
   const listRef = useRef<HTMLOListElement>(null);
