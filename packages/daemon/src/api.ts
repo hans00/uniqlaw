@@ -5,7 +5,7 @@
 // Browser requests from another origin are refused before auth (CSRF). /api/send and /api/trigger stay v2-compatible.
 import { timingSafeEqual } from "node:crypto";
 import { existsSync, statSync, openSync, readSync, closeSync, readFileSync, readdirSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 import { parseWhen, themeSchema, type ChannelManager, type ConsoleDevice, type Logger, type RestartCoordinator, type RestartKind, type RuntimeEvent, type StateStore } from "@uniqlaw/core";
 import { defaultJobTarget, deleteJob, isValidCron, isValidJobName, loadJobs, nextMatch, saveJob, type Job } from "@uniqlaw/scheduler";
 import { consoleAssets } from "@uniqlaw/console";
@@ -60,7 +60,7 @@ export interface ApiOptions {
 
 /** The agent's identity as saved now (settings.json `identity` over the identity prompt file). */
 function identityFrom(projectDir: string | undefined, stateDir: string | undefined) {
-  let raw: { identity?: IdentityFields; prompts?: { files?: string[] } } = {};
+  let raw: { identity?: IdentityFields & { file?: string }; prompts?: { files?: string[] } } = {};
   try { if (stateDir) raw = readSettingsFile(stateDir).raw as typeof raw; } catch { /* no settings file */ }
   const files = Array.isArray(raw.prompts?.files) ? raw.prompts.files : ["prompts/IDENTITY.md"];
   return projectDir ? loadIdentity(projectDir, files, raw.identity) : { source: {} };
@@ -314,6 +314,7 @@ export function startApi(o: ApiOptions) {
             const avatar = id.avatar && o.projectDir ? await avatarImage(o.projectDir, id.avatar) : undefined;
             const name = id.name ?? (o.projectDir ? basename(resolve(o.projectDir)) : "UniQlaw");
             return json({ ok: true, identity: { name, ...(id.emoji ? { emoji: id.emoji } : {}), source: id.source,
+              ...(id.file && o.projectDir ? { file: relative(o.projectDir, id.file) || id.file } : {}),
               ...(avatar && "body" in avatar ? { avatar: `v=${Bun.hash(avatar.body).toString(36)}` } : {}),
               ...(avatar && "error" in avatar ? { avatarError: avatar.error } : {}) } });
           }

@@ -22,7 +22,7 @@ test("settings override the file field by field; avatars stay inside the project
     writeFileSync(join(dir, "img", "a.png"), PNG);
     writeFileSync(join(outside, "b.png"), PNG);
     symlinkSync(join(outside, "b.png"), join(dir, "img", "link.png"));
-    expect(loadIdentity(dir, ["prompts/IDENTITY.md"], { name: "Molty" })).toEqual({ name: "Molty", emoji: "🦞", avatar: "img/a.png", source: { name: "settings", emoji: "file", avatar: "file" } });
+    expect(loadIdentity(dir, ["prompts/IDENTITY.md"], { name: "Molty" })).toEqual({ name: "Molty", emoji: "🦞", avatar: "img/a.png", source: { name: "settings", emoji: "file", avatar: "file" }, file: join(dir, "prompts", "IDENTITY.md") });
     expect(await avatarImage(dir, "img/a.png")).toMatchObject({ type: "image/png" });
     expect(await avatarImage(dir, join(outside, "b.png"))).toEqual({ error: "the avatar file must be inside the project" });
     expect(await avatarImage(dir, "img/link.png")).toEqual({ error: "the avatar file must be inside the project" });
@@ -34,4 +34,18 @@ test("settings override the file field by field; avatars stay inside the project
     const html = (async () => new Response("<html>", { headers: { "content-type": "text/html" } })) as unknown as typeof fetch;
     expect(await avatarImage(dir, "https://ex.com/page", html)).toEqual({ error: "avatar URL is not an image" });
   } finally { rmSync(dir, { recursive: true, force: true }); rmSync(outside, { recursive: true, force: true }); }
+});
+
+test("with no IDENTITY.md the agent's own CLAUDE.md is read; only its first field block counts", () => {
+  const dir = mkdtempSync(join(tmpdir(), "uq-id-claude-"));
+  try {
+    writeFileSync(join(dir, "CLAUDE.md"), "<!-- managed:start -->\n- **Name:** Mira (米拉)\n- **Creature:** familiar\n- **Emoji:** 🌸\n- **Language:** English\n\n---\n\n- **Name:** Sam\n- **Timezone:** UTC\n\n## Notes\nName: not this either\n");
+    expect(loadIdentity(dir, [], undefined)).toMatchObject({ name: "Mira (米拉)", emoji: "🌸", source: { name: "file", emoji: "file" }, file: join(dir, "CLAUDE.md") });
+    // A named file wins; settings still override field by field.
+    mkdirSync(join(dir, "persona"));
+    writeFileSync(join(dir, "persona", "me.md"), "Name: Other\n");
+    expect(loadIdentity(dir, [], { file: "persona/me.md", avatar: "a.png" })).toMatchObject({ name: "Other", avatar: "a.png", source: { name: "file", avatar: "settings" } });
+    // A configured IDENTITY.md that does not exist falls back too.
+    expect(loadIdentity(dir, ["prompts/IDENTITY.md"], undefined).name).toBe("Mira (米拉)");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -1,39 +1,62 @@
-// The agent's identity for the console (docs §17): name, emoji and avatar. Read like OpenClaw does from the
-// identity prompt file (`- **Name:** …`, `- **Emoji:** …`, `- **Avatar:** …`), and overridden by `identity` in
+// The agent's identity for the console (docs §17): name, emoji and avatar. Read like OpenClaw does from an identity
+// file (`- **Name:** …`, `- **Emoji:** …`, `- **Avatar:** …`) and overridden field by field by `identity` in
 // settings.json (so the settings form can change it without editing markdown). Both are read on each request, so
 // a saved edit shows without a reload.
+//
+// Which file: settings `identity.file`, else an IDENTITY.md among the prompt files, else the agent's own
+// instruction file in the project root (CLAUDE.md, AGENTS.md), where many setups keep the persona together with
+// everything else. Only the first block of `- **Key:** value` lines that names one of the fields counts, so a
+// later block about the human ("- **Name:** Hans") is not taken for the agent.
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { extname, isAbsolute, resolve, sep } from "node:path";
 
 export interface IdentityFields { name?: string; emoji?: string; avatar?: string }
-export interface Identity extends IdentityFields { source: { name?: "settings" | "file"; emoji?: "settings" | "file"; avatar?: "settings" | "file" } }
+export interface Identity extends IdentityFields { source: { name?: "settings" | "file"; emoji?: "settings" | "file"; avatar?: "settings" | "file" }; file?: string }
 
 const FIELD = /^\s*(?:[-*+]\s*)?(?:\*\*|__)?\s*(name|emoji|avatar)\s*(?::\s*(?:\*\*|__)|(?:\*\*|__)\s*:|:)\s*(.*?)\s*$/i;
+/** Any `Key: value` line, list item or not, bold or not. */
+const KEY_LINE = /^\s*(?:[-*+]\s+)?(?:\*\*|__)?[^:*_\n]{1,40}?(?:\*\*|__)?\s*:/;
 
-/** OpenClaw-style fields in an identity markdown file. Template hints (`_(…)_`, `(…)`) and blanks count as unset. */
+/** OpenClaw-style fields from the first block of `Key: value` lines that has any of them. Template hints
+ *  (`_(…)_`, `(…)`) and blanks count as unset. */
 export function parseIdentityMd(text: string): IdentityFields {
-  const out: IdentityFields = {};
-  for (const line of text.split(/\r?\n/)) {
-    const m = line.match(FIELD);
-    if (!m) continue;
-    const key = m[1]!.toLowerCase() as keyof IdentityFields;
-    const v = m[2]!.replace(/^[_*]*\(.*\)[_*]*$/, "").replace(/^[`"']|[`"']$/g, "").trim();
-    if (v && !out[key]) out[key] = v;
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    if (!KEY_LINE.test(lines[i]!)) continue;
+    let j = i;
+    while (j < lines.length && KEY_LINE.test(lines[j]!)) j++;
+    const block = lines.slice(i, j);
+    i = j;
+    if (!block.some((l) => FIELD.test(l))) continue;
+    const out: IdentityFields = {};
+    for (const line of block) {
+      const m = line.match(FIELD);
+      if (!m) continue;
+      const key = m[1]!.toLowerCase() as keyof IdentityFields;
+      const v = m[2]!.replace(/^[_*]*\(.*\)[_*]*$/, "").replace(/^[`"']|[`"']$/g, "").trim();
+      if (v && !out[key]) out[key] = v;
+    }
+    return out;
   }
-  return out;
+  return {};
 }
 
-/** The identity file: the first configured prompt file named IDENTITY.md (any case). */
-export function identityFile(projectDir: string, promptFiles: string[]): string | undefined {
+/** Agent instruction files tried in the project root when no identity file is named. */
+export const IDENTITY_FALLBACKS = ["CLAUDE.md", "AGENTS.md"];
+
+/** The identity file: the named one, an IDENTITY.md among the prompt files, else the first agent instruction file there is. */
+export function identityFile(projectDir: string, promptFiles: string[], named?: string): string | undefined {
+  if (named?.trim()) return resolve(projectDir, named.trim());
   const f = promptFiles.find((p) => /(^|\/)identity\.md$/i.test(p));
-  return f ? resolve(projectDir, f) : undefined;
+  if (f && existsSync(resolve(projectDir, f))) return resolve(projectDir, f);
+  return IDENTITY_FALLBACKS.map((n) => resolve(projectDir, n)).find((p) => existsSync(p));
 }
 
-export function loadIdentity(projectDir: string, promptFiles: string[], fromSettings: IdentityFields | undefined): Identity {
+export function loadIdentity(projectDir: string, promptFiles: string[], fromSettings: (IdentityFields & { file?: string }) | undefined): Identity {
   let file: IdentityFields = {};
-  const path = identityFile(projectDir, promptFiles);
+  const path = identityFile(projectDir, promptFiles, fromSettings?.file);
   try { if (path && existsSync(path)) file = parseIdentityMd(readFileSync(path, "utf8")); } catch { /* unreadable: no fields */ }
-  const out: Identity = { source: {} };
+  const out: Identity = { source: {}, ...(path && Object.keys(file).length ? { file: path } : {}) };
   for (const k of ["name", "emoji", "avatar"] as const) {
     const s = fromSettings?.[k]?.trim();
     if (s) { out[k] = s; out.source[k] = "settings"; }

@@ -5,7 +5,7 @@ import { signal } from "@preact/signals";
 import { api, routed } from "./api.ts";
 
 export interface Identity { name: string; emoji?: string; /** Cache key of the avatar image ("v=…"); absent = none. */ avatar?: string; avatarError?: string;
-  source?: { name?: string; emoji?: string; avatar?: string } }
+  source?: { name?: string; emoji?: string; avatar?: string }; /** The file the fields came from, relative to the project. */ file?: string }
 
 export const identity = signal<Identity | null>(null);
 const DEFAULT_ICON = typeof document !== "undefined" ? document.getElementById("favicon")?.getAttribute("href") ?? "" : "";

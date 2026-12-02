@@ -256,7 +256,6 @@ export default {
   "Save": "儲存",
   "General": "一般",
   "Identity": "身分",
-  "The agent's name, emoji and avatar in the console. Each field overrides the same field in prompts/IDENTITY.md.": "agent 在主控台的名稱、Emoji 和頭像。每個欄位都會覆寫 prompts/IDENTITY.md 的同名欄位。",
   "Instance": "Instance",
   "This UniQlaw instance's id and name.": "這個 UniQlaw instance 的 id 和名稱。",
   "Used for timestamps in prompts, cron jobs and dreaming (IANA name like Asia/Taipei, or an offset like +08:00).": "用於 prompt 中的時間戳、排程和夢境（IANA 名稱如 Asia/Taipei，或時差如 +08:00）。",
@@ -403,4 +402,7 @@ export default {
   "No chats in this window.": "這段時間內沒有對話。",
   "{name} is another instance. Open it to chat.": "{name} 是另一個 instance，開啟它才能對話。",
   "Open {chat}": "開啟 {chat}",
+  "The agent's name, emoji and avatar in the console. Each field here overrides the same field in the identity file: an IDENTITY.md among the prompt files, else CLAUDE.md or AGENTS.md in the project.": "agent 在主控台的名稱、Emoji 和頭像。這裡的每個欄位會覆寫身分檔中的同名欄位：prompt 檔裡的 IDENTITY.md，沒有的話就是專案裡的 CLAUDE.md 或 AGENTS.md。",
+  "Now read from {file}: name {name}, emoji {emoji}, avatar {avatar}.": "目前讀自 {file}：名稱 {name}、Emoji {emoji}、頭像 {avatar}。",
+  "No identity file found: the name is the project folder's ({name}).": "找不到身分檔：名稱用專案資料夾名（{name}）。",
 } satisfies Record<string, string> as Record<string, string>;

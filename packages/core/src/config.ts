@@ -160,9 +160,12 @@ export const settingsSchema = z.object({
     channels: z.record(z.string(), z.string()).prefault({}),
   }).prefault({}),
   /** Who the agent is, for the web console (favicon, avatars, titles). Each field overrides the same field in the
-   *  identity prompt file (`- **Name:** …`, `- **Emoji:** …`, `- **Avatar:** …`, as in OpenClaw's IDENTITY.md).
+   *  identity file (`- **Name:** …`, `- **Emoji:** …`, `- **Avatar:** …`, as in OpenClaw's IDENTITY.md).
    *  avatar: an image file in the project (path relative to it), an https URL (fetched by the daemon) or a data URI. */
   identity: z.object({
+    /** The file to read those fields from (relative to the project). Default: an IDENTITY.md among prompts.files,
+     *  else CLAUDE.md or AGENTS.md in the project root (the first block of `- **Key:** value` lines). */
+    file: z.string().optional(),
     name: z.string().max(80).optional(),
     emoji: z.string().max(16).optional(),
     avatar: z.string().max(3_000_000).optional(),

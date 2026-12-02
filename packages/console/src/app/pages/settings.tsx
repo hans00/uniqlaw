@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import { api, ApiError, fmtTime } from "../api.ts";
 import { N, t } from "../i18n.ts";
 import { Control, setIn, type Obj, type Schema } from "../settings-form.tsx";
+import { identity } from "../identity.tsx";
 
 interface Loaded { settings: Obj; masked: string[]; mask: string; etag: string; path: string; mtime: number }
 interface HistoryEntry { name: string; at: string; size: number }
@@ -12,7 +13,7 @@ interface HistoryEntry { name: string; at: string; size: number }
 /** Sections of settings.json, grouped as the form shows them. Keys not listed land in "Other". */
 const GROUPS: { title: string; sections: { key: string; title: string; desc: string }[] }[] = [
   { title: N("General"), sections: [
-    { key: "identity", title: N("Identity"), desc: N("The agent's name, emoji and avatar in the console. Each field overrides the same field in prompts/IDENTITY.md.") },
+    { key: "identity", title: N("Identity"), desc: N("The agent's name, emoji and avatar in the console. Each field here overrides the same field in the identity file: an IDENTITY.md among the prompt files, else CLAUDE.md or AGENTS.md in the project.") },
     { key: "instance", title: N("Instance"), desc: N("This UniQlaw instance's id and name.") },
     { key: "timezone", title: N("Time zone"), desc: N("Used for timestamps in prompts, cron jobs and dreaming (IANA name like Asia/Taipei, or an offset like +08:00).") },
     { key: "web", title: N("Web console"), desc: N("Address, port and access of this console. Changing these can lock you out: saving asks to confirm.") },
@@ -221,6 +222,11 @@ export function Settings() {
                 <>
                   <h2>{meta ? t(meta.title) : section} <code class="f-key">{section}</code></h2>
                   {meta && <p class="muted section-desc">{t(meta.desc)}</p>}
+                  {section === "identity" && identity.value && (
+                    <p class="notice small">{identity.value.file
+                      ? t("Now read from {file}: name {name}, emoji {emoji}, avatar {avatar}.", { file: identity.value.file, name: identity.value.name, emoji: identity.value.emoji ?? "—", avatar: identity.value.avatar ? "✓" : "—" })
+                      : t("No identity file found: the name is the project folder's ({name}).", { name: identity.value.name })}</p>
+                  )}
                   {props[section]!.description && <p class="f-desc">{props[section]!.description}</p>}
                   <Control schema={props[section]!} value={obj[section]} path={section} mask={loaded.mask} onChange={(v) => edit(setIn(obj, [section], v))} />
                 </>

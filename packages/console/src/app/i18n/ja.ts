@@ -256,7 +256,6 @@ export default {
   "Save": "保存",
   "General": "一般",
   "Identity": "アイデンティティ",
-  "The agent's name, emoji and avatar in the console. Each field overrides the same field in prompts/IDENTITY.md.": "コンソールでの agent の名前、絵文字、アバター。各項目は prompts/IDENTITY.md の同じ項目を上書きします。",
   "Instance": "インスタンス",
   "This UniQlaw instance's id and name.": "この UniQlaw インスタンスの id と名前。",
   "Used for timestamps in prompts, cron jobs and dreaming (IANA name like Asia/Taipei, or an offset like +08:00).": "プロンプトのタイムスタンプ、定期ジョブ、ドリームに使います（Asia/Taipei のような IANA 名、または +08:00 のようなオフセット）。",
@@ -403,4 +402,7 @@ export default {
   "No chats in this window.": "この期間にチャットはありません。",
   "{name} is another instance. Open it to chat.": "{name} は別のインスタンスです。開くと話せます。",
   "Open {chat}": "{chat} を開く",
+  "The agent's name, emoji and avatar in the console. Each field here overrides the same field in the identity file: an IDENTITY.md among the prompt files, else CLAUDE.md or AGENTS.md in the project.": "コンソールでの agent の名前、絵文字、アバター。ここの各項目はアイデンティティファイルの同じ項目を上書きします：プロンプトファイル内の IDENTITY.md、なければプロジェクトの CLAUDE.md か AGENTS.md。",
+  "Now read from {file}: name {name}, emoji {emoji}, avatar {avatar}.": "現在は {file} から読んでいます：名前 {name}、絵文字 {emoji}、アバター {avatar}。",
+  "No identity file found: the name is the project folder's ({name}).": "アイデンティティファイルがありません：名前はプロジェクトのフォルダー名（{name}）です。",
 } satisfies Record<string, string> as Record<string, string>;
