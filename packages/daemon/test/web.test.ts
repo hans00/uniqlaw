@@ -111,7 +111,8 @@ test("SSE stream emits state, turn and transcript events", async () => {
   sendHi();
   await Promise.race([pump, Bun.sleep(3000)]);
   await reader.cancel();
-  expect([...seen].sort()).toEqual(["hello", "state", "transcript", "turn_end", "turn_start"]);
+  expect([...seen].filter((e) => e !== "message").sort()).toEqual(["hello", "state", "transcript", "turn_end", "turn_start"]);
+  expect(seen.has("message")).toBe(true);                                             // the chat message that came in
 });
 
 test("web.token: required when set (no local trust); cookie login; the app shell stays public", async () => {
@@ -396,6 +397,20 @@ test("console hub: local instances via the machine secret, SSE through the proxy
   const first = new TextDecoder().decode((await reader.read()).value);
   expect(first).toContain("hello");
   ctl.abort();
+
+  // Every instance's events in one stream, tagged with where they came from.
+  const fctl = new AbortController();
+  const fleet = await fetch(`${A}/api/hub/events?ids=${aId},${bId}`, { signal: fctl.signal });
+  const freader = fleet.body!.pipeThrough(new TextDecoderStream()).getReader();
+  let fbuf = "";
+  const fleetUntil = async (pred: (s: string) => boolean) => { const end = Date.now() + 3000; while (!pred(fbuf)) { if (Date.now() > end) throw new Error(`timeout: ${fbuf.slice(-400)}`); const r = await freader.read(); fbuf += r.value ?? ""; } };
+  await fleetUntil((x) => x.includes(`"instance":"${bId}","live":true`) && x.includes(`"instance":"${aId}","live":true`));
+  b.manager.events.emit("event", { type: "state", channelKey: "tg:555", state: "idle", at: Date.now() });
+  a.manager.events.emit("event", { type: "state", channelKey: "tg:777", state: "idle", at: Date.now() });
+  await fleetUntil((x) => /"channelKey":"tg:555"[^\n]*"instance":"/.test(x) && /"channelKey":"tg:777"[^\n]*"instance":"/.test(x));
+  expect(fbuf).toMatch(new RegExp(`"channelKey":"tg:555"[^\\n]*"instance":"${bId}"`));
+  expect(fbuf).toMatch(new RegExp(`"channelKey":"tg:777"[^\\n]*"instance":"${aId}"`));
+  fctl.abort();
 
   // Console chat through the hub names who sent it.
   instances.at(-1)!.sink!.message({ platform: "tg", channelKey: "tg:100", replyTarget: { platform: "tg", chatId: "100" }, ref: { platform: "tg", chatId: "100", messageId: "1" },

@@ -28,6 +28,7 @@ export const chatLabel = (c: ChatInfo) => `${platformName(c.platform)}: ${chatNa
 /** A target or session key ("telegram:123", "discord:dm:42", "slack:C1:171.2") as a readable label. */
 export function keyLabel(key: string, chats?: Iterable<ChatInfo>): string {
   for (const c of chats ?? []) if (c.channelKey === key) return chatLabel(c);
+  if (key.startsWith("worker:")) return `🛠 ${key.slice(7)}`;
   const m = key.match(/^([a-z0-9-]+):(?:(dm):)?(.+)$/i);
   if (!m || !(m[1]!.toLowerCase() in PLATFORMS)) return key;
   return `${platformName(m[1]!.toLowerCase())}: ${m[2] ? t("DM {id}", { id: m[3]! }) : m[3]}`;

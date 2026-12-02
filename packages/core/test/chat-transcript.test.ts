@@ -49,3 +49,25 @@ test("prompts record their messages; tools their reason, input and result; think
   // The chat's tool status line shows the reason as well.
   expect(platform.sent.some((m) => m.text.includes("Bash: List files"))).toBe(true);
 });
+
+test("chat messages crossing the boundary are counted: in on arrival, out per send (not per edit)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "uq-msgev-"));
+  const store = new StateStore(join(dir, "state.db"));
+  const settings = parseSettings({ profiles: { main: { provider: "fake" } }, queue: { debounceMs: 0 }, output: { toolStatus: false } });
+  const provider = new FakeProvider((_i, s) => s.emit({ type: "text", segmentId: "a", final: "hi back" }, { type: "turn_end", turnId: s.turnId(), reason: "done" }), CAPS);
+  const platform = new FakePlatform();
+  const profile: Profile = { name: "main", provider: "fake", options: {}, permissions: DEFAULT_PERMISSIONS };
+  const mgr = new ChannelManager({ log: silentLogger, settings, store, projectDir: dir, instanceId: "t",
+    providers: new Map([["fake", provider]]), platforms: new Map([["tg", platform]]), profiles: new Map([["main", profile]]),
+    gatewayFor: () => undefined, systemPrompt: async () => ({ fragments: [] }), providerEnv: async () => ({}) });
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }), () => store.close(), () => mgr.stop());
+  const seen: { type: string; dir?: string; platform?: string; chat?: string }[] = [];
+  mgr.events.on("event", (e) => seen.push(e));
+  await mgr.handleInbound({ platform: "tg", channelKey: "tg:100", replyTarget: { platform: "tg", chatId: "100" }, ref: { platform: "tg", chatId: "100", messageId: "m1" },
+    sender: { id: "7", name: "Hans" }, trusted: true, multiparty: false, text: "hello", attachments: [], receivedAt: Date.now() });
+  await until(() => platform.sent.some((m) => m.text.includes("hi back")));
+  const msgs = seen.filter((e) => e.type === "message");
+  expect(msgs[0]).toMatchObject({ dir: "in", platform: "tg", chat: "tg:100" });
+  expect(msgs.filter((m) => m.dir === "out").length).toBe(platform.sent.length);
+  expect(msgs.at(-1)).toMatchObject({ dir: "out", platform: "tg", chat: "tg:100" });
+});

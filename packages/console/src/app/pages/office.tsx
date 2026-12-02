@@ -1,67 +1,105 @@
-// Pixel office page (docs §17 M6): the scene, plus a chat panel for the agent you click.
+// Pixel office (docs §17 M6, M11): a room per agent (instance), with the chats active in the chosen window. Click
+// a desk to talk: the main desk lists the agent's chats, a double or a worker desk opens that session.
 import { useEffect, useRef, useState } from "preact/hooks";
-import { api } from "../api.ts";
-import { OfficeEngine, type OfficeAgent } from "../office/engine.ts";
+import { instance, selectInstance } from "../api.ts";
+import { activeSessions, avatarOf, isBusy, isWorker, loadWindow, nameOf, saveWindow, useFleet, WINDOWS, type FleetInstance } from "../fleet.ts";
+import { t } from "../i18n.ts";
+import { ago, sessionTitle } from "../labels.ts";
+import { OfficeEngine, type Hit, type OfficeRoomInput } from "../office/engine.ts";
 import { SessionChat } from "../session-chat.tsx";
-import { onEvent } from "../shell.tsx";
+import { openSession } from "../shell.tsx";
 import { localTheme, officePalette, scheme, serverTheme } from "../theme.ts";
+
+const roomsOf = (fleet: FleetInstance[], windowMs: number): OfficeRoomInput[] => fleet.map((f) => ({
+  id: f.id, name: nameOf(f), online: f.online, ...(avatarOf(f) ? { avatar: avatarOf(f) } : {}), ...(f.identity?.emoji ? { emoji: f.identity.emoji } : {}),
+  sessions: activeSessions(f.agents, windowMs).map((a) => ({ key: a.name, label: sessionTitle(a), state: a.state, worker: isWorker(a), lastActivityAt: a.lastActivityAt ?? 0 })),
+}));
 
 export function Office() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const engine = useRef<OfficeEngine>();
-  const [agents, setAgents] = useState<OfficeAgent[]>([]);
-  const [sel, setSel] = useState<string | null>(null);
-
-  const load = () => api<{ agents: OfficeAgent[] }>("/api/agents").then((r) => { setAgents(r.agents); engine.current?.setAgents(r.agents); }).catch(() => {});
+  const [sel, setSel] = useState<Hit | null>(null);
+  const [chat, setChat] = useState<string | null>(null);
+  const [windowMs, setWindowMs] = useState(loadWindow);
+  const fleet = useFleet((ev) => engine.current?.event(ev.instance, ev));
 
   useEffect(() => {
     const e = new OfficeEngine(canvas.current!, officePalette(scheme.value), scheme.value);
     engine.current = e;
     e.start();
-    void load();
-    const t = setInterval(load, 15_000);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const off = onEvent((ev) => {
-      e.event(ev);
-      if (ev.type === "state") { clearTimeout(timer); timer = setTimeout(load, 400); }
-    });
     const ro = new ResizeObserver(() => e.refit());
     ro.observe(canvas.current!.parentElement!);
-    return () => { off(); clearInterval(t); clearTimeout(timer); ro.disconnect(); e.stop(); };
+    return () => { ro.disconnect(); e.stop(); };
   }, []);
+  useEffect(() => { engine.current?.setRooms(roomsOf(fleet, windowMs)); }, [fleet, windowMs]);
 
   // Day and night follow the theme.
   const sch = scheme.value;
   useEffect(() => { const e = engine.current; if (e) { e.scheme = sch; e.palette = officePalette(sch); } }, [sch, localTheme.value, serverTheme.value]);
-  useEffect(() => { if (engine.current) engine.current.selected = sel ?? undefined; }, [sel]);
+  useEffect(() => { if (engine.current) engine.current.selected = sel?.desk; }, [sel]);
 
   const pos = (ev: MouseEvent) => { const r = canvas.current!.getBoundingClientRect(); return [ev.clientX - r.left, ev.clientY - r.top] as const; };
-  const cur = agents.find((a) => a.name === sel);
-  const busy = agents.filter((a) => a.state === "running" || a.state === "interrupting").length;
+  const room = sel ? fleet.find((f) => f.id === sel.room) : undefined;
+  const sessions = room ? activeSessions(room.agents, windowMs) : [];
+  const chats = sessions.filter((a) => !isWorker(a)).sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0));
+  // The page's API calls go to the instance the header shows; chatting inline needs that to be this room's.
+  const shown = room ? (room.kind === "self" ? instance.value === "" || instance.value === room.id : instance.value === room.id) : false;
+  const current = chat ?? sel?.session ?? chats[0]?.name ?? null;
+  const cur = sessions.find((a) => a.name === current);
+  const working = fleet.reduce((n, f) => n + activeSessions(f.agents, windowMs).filter((a) => isBusy(a.state)).length, 0);
+  const open = (key: string) => { if (!room) return; selectInstance(room.kind === "self" ? "" : room.id); openSession.value = key; location.hash = "#sessions"; };
 
   return (
     <div class="stack">
       <div class="toolbar">
-        <h1 style="margin:0">Office</h1>
-        <span class="muted small">{agents.filter((a) => a.kind !== "remote").length} desks · {busy} working</span>
+        <h1 style="margin:0">{t("Office")}</h1>
+        <span class="muted small">{t("{n} agents · {m} working", { n: fleet.filter((f) => f.online).length, m: working })}</span>
         <span class="spacer" />
-        <span class="muted small">Click someone to talk to them.</span>
+        <label class="small muted inline">{t("Active within")}
+          <select value={windowMs} onChange={(e) => { const v = Number((e.target as HTMLSelectElement).value); setWindowMs(v); saveWindow(v); }}>
+            {WINDOWS.map((w) => <option value={w.ms}>{w.ms ? w.label : t("all time")}</option>)}
+          </select></label>
+        <span class="muted small">{t("Click a desk to talk.")}</span>
       </div>
-      <div class={`office-wrap ${cur ? "with-side" : ""}`}>
+      <div class={`office-wrap ${sel ? "with-side" : ""}`}>
         <section class="card office-card">
-          <canvas ref={canvas} class="office" role="img" aria-label="Pixel office: one desk per agent"
-            onMouseMove={(e) => { const [x, y] = pos(e as unknown as MouseEvent); const id = engine.current?.hit(x, y); engine.current?.setHover(id); canvas.current!.style.cursor = id ? "pointer" : "default"; }}
+          <canvas ref={canvas} class="office" role="img" aria-label={t("Pixel office: a room per agent")}
+            onMouseMove={(e) => { const [x, y] = pos(e as unknown as MouseEvent); const h = engine.current?.hit(x, y); engine.current?.setHover(h?.desk); canvas.current!.style.cursor = h ? "pointer" : "default"; }}
             onMouseLeave={() => engine.current?.setHover(undefined)}
-            onClick={(e) => { const [x, y] = pos(e as unknown as MouseEvent); const id = engine.current?.hit(x, y); setSel(id ?? null); }} />
+            onClick={(e) => { const [x, y] = pos(e as unknown as MouseEvent); const h = engine.current?.hit(x, y); setSel(h ?? null); setChat(null); }} />
           <ul class="office-key small muted">
-            <li>⌨ typing</li><li>🖥 using a tool</li><li>✋ waiting for permission</li><li>💤 idle a while</li><li>🪑 empty chair: no open session</li><li>📄 a message walked over</li><li>⛑ a subagent helping</li>
+            <li>⌨ {t("typing")}</li><li>🖥 {t("using a tool")}</li><li>✋ {t("waiting for permission")}</li><li>💤 {t("idle a while")}</li>
+            <li>✨ {t("a double: another chat working at the same time")}</li><li>📮 {t("mail from a chat platform")}</li><li>📤 {t("replies going out")}</li>
+            <li>📄 {t("a message between desks")}</li><li>⛑ {t("a subagent helping")}</li>
           </ul>
         </section>
-        {cur && (
+        {sel && room && (
           <aside class="card pad office-side">
-            <div class="toolbar"><h2 style="margin:0;overflow-wrap:anywhere">{cur.name}</h2><span class="spacer" /><button class="ghost" onClick={() => setSel(null)} aria-label="Close">✕</button></div>
-            <p class="muted small" style="margin:4px 0 0">{cur.kind} · {cur.profile} · {cur.provider} · {cur.state}</p>
-            <SessionChat key={cur.name} channelKey={cur.name} compact profile={cur.profile} busy={cur.state === "running" || cur.state === "interrupting"} />
+            <div class="toolbar">
+              {avatarOf(room) ? <img class="avatar sm" src={avatarOf(room)} alt="" /> : room.identity?.emoji ? <span class="avatar sm emoji">{room.identity.emoji}</span> : null}
+              <h2 style="margin:0;overflow-wrap:anywhere">{nameOf(room)}</h2><span class="spacer" />
+              <button class="ghost" onClick={() => setSel(null)} aria-label={t("Close")}>✕</button>
+            </div>
+            {sel.kind === "main" && (
+              <ul class="side-list">
+                {chats.map((a) => (
+                  <li class={a.name === current ? "sel" : ""}><button class="linkish" onClick={() => setChat(a.name)}><span class={`dot s-${a.state}`} />{sessionTitle(a)}</button>
+                    <span class="muted small">{isBusy(a.state) ? t("working") : ago(a.lastActivityAt)}</span></li>
+                ))}
+                {!chats.length && <li class="muted small">{t("No chats in this window.")}</li>}
+              </ul>
+            )}
+            {cur && (shown ? (
+              <>
+                <p class="muted small" style="margin:6px 0 0">{sessionTitle(cur)} · {cur.profile}</p>
+                <SessionChat key={`${room.id}:${cur.name}`} channelKey={cur.name} compact profile={cur.profile} busy={isBusy(cur.state)} />
+              </>
+            ) : (
+              <div class="notice small" style="margin-top:8px">
+                {t("{name} is another instance. Open it to chat.", { name: nameOf(room) })}{" "}
+                <button class="small primary" onClick={() => open(cur.name)}>{t("Open {chat}", { chat: sessionTitle(cur) })}</button>
+              </div>
+            ))}
           </aside>
         )}
       </div>

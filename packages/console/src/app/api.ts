@@ -15,6 +15,15 @@ export class ApiError extends Error {
   constructor(readonly status: number, message: string, readonly body?: Record<string, unknown>) { super(message); }
 }
 
+/** GET from a given instance (`base` = "" for this console's own, "/i/<id>" for another), whatever the pages show. */
+export async function apiAt<T = Record<string, unknown>>(base: string, path: string): Promise<T> {
+  const r = await fetch(`${base}${path}`, { credentials: "same-origin" });
+  let data: Record<string, unknown> = {};
+  try { data = await r.json(); } catch {}
+  if (!r.ok || data.ok === false) throw new ApiError(r.status, String(data.error ?? `${path}: HTTP ${r.status}`), data);
+  return data as T;
+}
+
 export async function api<T = Record<string, unknown>>(path: string, body?: unknown, method?: string): Promise<T> {
   const init: RequestInit = { credentials: "same-origin", method: method ?? (body === undefined ? "GET" : "POST") };
   if (body !== undefined) { init.headers = { "content-type": "application/json" }; init.body = JSON.stringify(body); }
@@ -35,13 +44,18 @@ export type RuntimeEvent =
       text?: string; title?: string; options?: string[]; index?: number; expiresAt?: number; at: number }
   | { type: "bus"; from: string; to: string; mode: "ask" | "trigger" | "notify" | "result" | "worker" | "a2a"; taskId?: string; ok?: boolean; at: number }
   | { type: "tool"; channelKey: string; op: "start" | "end"; id: string; name: string; label?: string; ok?: boolean; summary?: string; at: number }
-  | { type: "permission"; channelKey: string; op: "ask" | "done"; id: string; tool: string; at: number };
+  | { type: "permission"; channelKey: string; op: "ask" | "done"; id: string; tool: string; at: number }
+  | { type: "message"; dir: "in" | "out"; platform: string; chat: string; at: number };
 
 /** Live event stream; reconnects on its own (EventSource). Returns a close function. */
 export function subscribe(on: (ev: RuntimeEvent) => void, onLive: (live: boolean) => void): () => void {
-  const es = new EventSource(routed("/api/events"));
+  return subscribeAt(routed("/api/events"), on, onLive);
+}
+/** The same for a given URL (another instance's stream through the hub: /i/<id>/api/events). */
+export function subscribeAt(url: string, on: (ev: RuntimeEvent) => void, onLive: (live: boolean) => void = () => {}): () => void {
+  const es = new EventSource(url);
   const handle = (m: MessageEvent) => { try { on(JSON.parse(m.data) as RuntimeEvent); } catch {} };
-  for (const t of ["state", "turn_start", "turn_end", "transcript", "console", "bus", "tool", "permission"]) es.addEventListener(t, handle as EventListener);
+  for (const t of ["state", "turn_start", "turn_end", "transcript", "console", "bus", "tool", "permission", "message"]) es.addEventListener(t, handle as EventListener);
   es.addEventListener("hello", () => onLive(true));
   es.onerror = () => onLive(false);
   return () => es.close();

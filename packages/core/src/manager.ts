@@ -304,8 +304,24 @@ export class ChannelManager {
   // ── inbound ──────────────────────────────────────────────────────────────
 
   private platformOf(name: string): PlatformAdapter | undefined {
-    return name === CONSOLE_PLATFORM ? this.console : this.deps.platforms.get(name);
+    const p = name === CONSOLE_PLATFORM ? this.console : this.deps.platforms.get(name);
+    if (!p) return undefined;
+    // Outgoing messages are counted for the console (a "message" event); everything else passes through untouched.
+    let w = this.counted.get(p);
+    if (!w) {
+      const emit = (t: Target) => { try { this.events.emit("event", { type: "message", dir: "out", platform: name, chat: `${t.platform}:${t.chatId}`, at: Date.now() } satisfies RuntimeEvent); } catch { /* listeners */ } };
+      w = new Proxy(p, { get: (target, key, recv) => {
+        const v = Reflect.get(target, key, recv);
+        if ((key === "send" || key === "sendFile") && typeof v === "function") {
+          return async (t: Target, ...rest: unknown[]) => { const r = await (v as (...a: unknown[]) => Promise<unknown>).call(target, t, ...rest); if (r !== undefined) emit(t); return r; };
+        }
+        return typeof v === "function" ? v.bind(target) : v;
+      } });
+      this.counted.set(p, w);
+    }
+    return w;
   }
+  private counted = new WeakMap<PlatformAdapter, PlatformAdapter>();
 
   /** A message typed in the web console (docs §17 M2): a trusted human message to `channelKey` whose reply, live
    *  output and permission prompts go back to the console only. */
@@ -320,6 +336,7 @@ export class ChannelManager {
   }
 
   async handleInbound(msg: InboundMessage): Promise<void> {
+    this.events.emit("event", { type: "message", dir: "in", platform: msg.platform, chat: msg.channelKey, at: Date.now() } satisfies RuntimeEvent);
     if (msg.platform !== CONSOLE_PLATFORM) {
       try {
         this.deps.store.noteChat({ channelKey: msg.channelKey, platform: msg.platform, chatId: msg.replyTarget.chatId, dm: !msg.multiparty,

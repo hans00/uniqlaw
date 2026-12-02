@@ -67,6 +67,9 @@ export type RuntimeEvent =
    *  task's result travelling back. `from`/`to` are session keys, remote agent names, `a2a:<remote>` or a caller
    *  label ("cli", "api"). No message text: the graph only draws the packet. */
   | { type: "bus"; from: string; to: string; mode: BusMode; taskId?: string; ok?: boolean; at: number }
+  /** A chat message crossing the boundary (docs §17 M11): one that came in from a platform, or one UniQlaw sent
+   *  out (send / sendFile; edits are not counted). No text: the console only animates it. `chat` is the chat key. */
+  | { type: "message"; dir: "in" | "out"; platform: string; chat: string; at: number }
   /** A tool call starting or ending in a session (the graph shows Claude's Task / Agent calls as subagents).
    *  `label` is set for subagent tools only (their description). */
   | { type: "tool"; channelKey: string; op: "start" | "end"; id: string; name: string; label?: string; ok?: boolean;

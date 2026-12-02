@@ -33,31 +33,64 @@ function crossings(from: Pt, path: Pt[], desks: Desk[]): string[] {
   return out;
 }
 
-test("walks between every pair of desks, from the door, and helpers' routes avoid all desks", async () => {
+test("walks between every pair of desks, from the door, couriers and helpers' routes avoid all desks, in every room", async () => {
   const { OfficeEngine } = await import("../src/app/office/engine.ts");
   const e = new OfficeEngine(document.createElement("canvas") as unknown as HTMLCanvasElement, { floor: "#d9c7a7", wall: "#efe6d6", window: "#bfe3ff", desk: "#9a6b43", screen: "#1f2937", glow: "#0f766e", shade: "#000", text: "#000" }, "light");
-  const names = ["tg:1", "tg:2", "tg:3", "tg:4", "tg:5", "tg:6", "tg:7"];
-  e.setAgents([...names.map((name) => ({ name, kind: "chat", state: "idle" })), { name: "worker:a", kind: "worker", state: "idle" }, { name: "worker:b", kind: "worker", state: "idle" }]);
-  const E = e as unknown as { desks: Map<string, Desk & { walking: boolean }>; walkers: { x: number; y: number; path: Pt[]; back?: Pt[] }[];
-    interns: Map<string, { x: number; y: number; path: Pt[] }>; door(): Pt; internRoute(d: Desk, slot: number): Pt[] };
+  // Two agents: one with five chats working at once (main desk + four doubles, over two rows) and two workers.
+  const chats = ["tg:1", "tg:2", "tg:3", "tg:4", "tg:5", "tg:6", "tg:7"].map((key, i) => ({ key, label: key, state: i < 7 ? "running" : "idle", worker: false, lastActivityAt: i }));
+  const workers = ["worker:a", "worker:b"].map((key) => ({ key, label: key, state: "idle", worker: true }));
+  e.setRooms([{ id: "A", name: "Alpha", online: true, sessions: [...chats, ...workers] }, { id: "B", name: "Beta", online: true, sessions: [{ key: "tg:9", label: "tg:9", state: "idle", worker: false }] }]);
+  const E = e as unknown as { desks: Map<string, Desk & { walking: boolean; room: string; kind: string; session?: string }>; rooms: Map<string, { ry: number }>;
+    walkers: { x: number; y: number; path: Pt[]; back?: Pt[] }[]; door(r: unknown): Pt; internRoute(d: Desk, slot: number): Pt[] };
   const desks = [...E.desks.values()];
-  expect(new Set(desks.map((d) => d.oy)).size).toBeGreaterThan(1);                 // more than one row, plus the workshop
+  const inA = desks.filter((d) => d.room === "A");
+  expect(inA.filter((d) => d.kind === "clone").length).toBe(6);                       // the other working chats got doubles
+  expect(new Set(inA.map((d) => d.oy)).size).toBeGreaterThan(2);                     // two front rows plus the workshop
+  expect(E.rooms.get("B")!.ry).toBeGreaterThan(E.rooms.get("A")!.ry);                 // rooms stack
+  const keyOf = (d: { kind: string; session?: string }) => d.session ?? "tg:1";
   const bad: string[] = [];
-  for (const a of desks) for (const b of desks) {
+  for (const a of inA) for (const b of inA) {
     if (a === b) continue;
     E.walkers.length = 0; for (const d of desks) d.walking = false;
-    e.event({ type: "bus", from: a.id, to: b.id, mode: "ask", at: 0 });
-    const w = E.walkers[0]!;
-    expect(w).toBeTruthy();
+    e.event("A", { type: "bus", from: keyOf(a), to: keyOf(b), mode: "ask", at: 0 });
+    const w = E.walkers[0];
+    if (!w) { bad.push(`${a.id}→${b.id}: nobody walked`); continue; }
     bad.push(...crossings({ x: w.x, y: w.y }, w.path, desks).map((c) => `${a.id}→${b.id}: ${c}`));
     bad.push(...crossings(w.path.at(-1)!, w.back!, desks).map((c) => `${a.id}→${b.id} back: ${c}`));
   }
-  for (const b of desks) {
-    E.walkers.length = 0;
-    e.event({ type: "bus", from: "cli", to: b.id, mode: "trigger", at: 0 });
-    const w = E.walkers[0]!;
-    bad.push(...crossings({ x: w.x, y: w.y }, w.path, desks).map((c) => `door→${b.id}: ${c}`));
-    for (const slot of [0, 1, 2]) bad.push(...crossings(E.door(), E.internRoute(b, slot), desks).map((c) => `helper ${slot} → ${b.id}: ${c}`));
+  for (const room of ["A", "B"]) {
+    const r = E.rooms.get(room)!;
+    for (const b of desks.filter((d) => d.room === room)) {
+      E.walkers.length = 0;
+      e.event(room, { type: "bus", from: "cli", to: keyOf(b), mode: "trigger", at: 0 });
+      const w = E.walkers[0]!;
+      bad.push(...crossings({ x: w.x, y: w.y }, w.path, desks).map((c) => `door→${b.id}: ${c}`));
+      for (const slot of [0, 1, 2]) bad.push(...crossings(E.door(r), E.internRoute(b, slot), desks).map((c) => `helper ${slot} → ${b.id}: ${c}`));
+    }
+    for (const dir of ["in", "out"] as const) {
+      E.walkers.length = 0;
+      e.event(room, { type: "message", dir, platform: "telegram", chat: "telegram:1", at: 0 });
+      const w = E.walkers[0]!;
+      expect(w).toBeTruthy();
+      bad.push(...crossings({ x: w.x, y: w.y }, [...w.path, ...(w.back ?? [])], desks).map((c) => `courier ${dir} in ${room}: ${c}`));
+    }
   }
   expect(bad).toEqual([]);
+});
+
+test("a double sits down while a second chat works, and leaves once it is quiet", async () => {
+  const { OfficeEngine } = await import("../src/app/office/engine.ts");
+  const e = new OfficeEngine(document.createElement("canvas") as unknown as HTMLCanvasElement, { floor: "#d9c7a7", wall: "#efe6d6", window: "#bfe3ff", desk: "#9a6b43", screen: "#1f2937", glow: "#0f766e", shade: "#000", text: "#000" }, "light");
+  const E = e as unknown as { desks: Map<string, { kind: string; session?: string; leaving?: number; quietSince?: number }> };
+  e.setRooms([{ id: "A", name: "Alpha", online: true, sessions: [{ key: "tg:1", label: "one", state: "idle", worker: false }, { key: "tg:2", label: "two", state: "idle", worker: false }] }]);
+  expect([...E.desks.values()].map((d) => d.kind)).toEqual(["main"]);
+  e.event("A", { type: "state", channelKey: "tg:1", state: "running", at: 0 });
+  e.event("A", { type: "state", channelKey: "tg:2", state: "running", at: 0 });
+  expect(E.desks.get("A::main")!.session).toBe("tg:1");
+  expect(E.desks.get("A::clone:tg:2")).toBeTruthy();
+  e.event("A", { type: "state", channelKey: "tg:2", state: "idle", at: 0 });
+  expect(E.desks.get("A::clone:tg:2")!.quietSince).toBeNumber();                     // lingers a moment
+  E.desks.get("A::clone:tg:2")!.quietSince = Date.now() - 10_000;
+  e.event("A", { type: "state", channelKey: "tg:1", state: "idle", at: 0 });
+  expect(E.desks.get("A::clone:tg:2")!.leaving).toBeNumber();
 });

@@ -207,12 +207,18 @@ export function startApi(o: ApiOptions) {
 
   const sseClients = new Set<ReadableStreamDefaultController<Uint8Array>>();
   const enc = new TextEncoder();
+  /** Merged streams (/api/hub/events) that include this instance: its events, tagged with its id. */
+  const fleetClients = new Set<ReadableStreamDefaultController<Uint8Array>>();
   const onEvent = (ev: RuntimeEvent) => {
     const frame = enc.encode(`event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`);
     for (const c of sseClients) { try { c.enqueue(frame); } catch { sseClients.delete(c); } }
+    if (fleetClients.size) {
+      const tagged = enc.encode(`event: ${ev.type}\ndata: ${JSON.stringify({ ...ev, instance: o.instanceId ?? "self" })}\n\n`);
+      for (const c of fleetClients) { try { c.enqueue(tagged); } catch { fleetClients.delete(c); } }
+    }
   };
   manager.events.on("event", onEvent);
-  const keepAlive = setInterval(() => { for (const c of sseClients) { try { c.enqueue(enc.encode(": ping\n\n")); } catch { sseClients.delete(c); } } }, 20_000);
+  const keepAlive = setInterval(() => { for (const set of [sseClients, fleetClients]) for (const c of set) { try { c.enqueue(enc.encode(": ping\n\n")); } catch { set.delete(c); } } }, 20_000);
 
   /** Who asked for a restart. Naming a session (it gets the notice turn, routed to its chat) needs proof: web.token
    *  was presented, or the session's own gateway token (0600 in .uniqlaw/gateway.json, which the CLI reads). Any
@@ -465,6 +471,57 @@ export function startApi(o: ApiOptions) {
             if (!o.hub) return json({ ok: false, error: "the console hub is not available in this daemon" }, 404);
             if (who.kind === "hub") return json({ ok: false, error: "a hub does not manage another hub" }, 403);
             if (req.method === "GET" && path === "/api/hub/instances") return json({ ok: true, instances: await o.hub.instances() });
+            // Every instance's live events in one stream (docs §17 M11), each tagged with `instance`, so the graph and
+            // the office can show all of them without a connection per instance (browsers allow ~6 per host).
+            // `link` events say when an instance's stream comes and goes.
+            if (req.method === "GET" && path === "/api/hub/events") {
+              const ids = (url.searchParams.get("ids") ?? "").split(",").map((x) => x.trim()).filter(Boolean).slice(0, 32);
+              const hub = o.hub;
+              const abort = new AbortController();
+              req.signal.addEventListener("abort", () => abort.abort());
+              let ctl!: ReadableStreamDefaultController<Uint8Array>;
+              const send = (type: string, data: unknown) => { try { ctl.enqueue(enc.encode(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`)); } catch { abort.abort(); } };
+              const relay = async (id: string) => {
+                while (!abort.signal.aborted) {
+                  try {
+                    const up = await hub.forward(id, "/api/events", { method: "GET", headers: { accept: "text/event-stream" }, signal: abort.signal });
+                    if (!up.ok || !up.body) throw new Error(`HTTP ${up.status}`);
+                    send("link", { instance: id, live: true });
+                    const reader = up.body.pipeThrough(new TextDecoderStream()).getReader();
+                    let buf = "";
+                    for (;;) {
+                      const { value, done } = await reader.read();
+                      if (done) break;
+                      buf += value;
+                      let cut: number;
+                      while ((cut = buf.indexOf("\n\n")) >= 0) {
+                        const frame = buf.slice(0, cut); buf = buf.slice(cut + 2);
+                        const type = frame.match(/^event: (.+)$/m)?.[1];
+                        const data = frame.match(/^data: (.*)$/m)?.[1];
+                        if (!type || !data || type === "hello") continue;
+                        try { send(type, { ...JSON.parse(data), instance: id }); } catch { /* not JSON */ }
+                      }
+                    }
+                  } catch { /* unreachable or dropped: retry below */ }
+                  if (abort.signal.aborted) break;
+                  send("link", { instance: id, live: false });
+                  await Bun.sleep(3000);
+                }
+              };
+              const stream = new ReadableStream<Uint8Array>({
+                start(c) {
+                  ctl = c;
+                  c.enqueue(enc.encode(`event: hello\ndata: ${JSON.stringify({ at: Date.now() })}\n\n`));
+                  for (const id of ids) {
+                    if (id === o.instanceId || id === "self") { fleetClients.add(c); send("link", { instance: id, live: true }); }
+                    else void relay(id);
+                  }
+                },
+                cancel() { fleetClients.delete(ctl); abort.abort(); },
+              });
+              abort.signal.addEventListener("abort", () => { fleetClients.delete(ctl); try { ctl.close(); } catch {} });
+              return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" } });
+            }
             if (req.method === "POST" && path === "/api/hub/remotes") {
               const b = (await req.json()) as { url?: string; name?: string };
               if (typeof b.url !== "string") return json({ ok: false, error: "url is required" }, 400);
@@ -638,8 +695,8 @@ export function startApi(o: ApiOptions) {
     stop: () => {
       manager.events.off("event", onEvent);
       clearInterval(keepAlive);
-      for (const c of sseClients) { try { c.close(); } catch {} }
-      sseClients.clear();
+      for (const c of [...sseClients, ...fleetClients]) { try { c.close(); } catch {} }
+      sseClients.clear(); fleetClients.clear();
       server.stop(true);
     },
   };
