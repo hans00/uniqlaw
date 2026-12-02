@@ -1,12 +1,18 @@
 // Office walkers must never cross furniture (docs §17 M6): every route stays on lanes (behind a row, the gaps
 // between desks, the aisles, the corridor), and depth order follows where people stand.
-import { beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 
+const KEYS = ["document", "devicePixelRatio", "innerHeight"] as const;
+const saved = new Map<string, PropertyDescriptor | undefined>();
 beforeAll(() => {
-  // Just enough DOM for the engine (it never draws in these tests).
+  for (const k of KEYS) saved.set(k, Object.getOwnPropertyDescriptor(globalThis, k));
+  // Just enough DOM for the engine (it never draws in these tests). Removed again afterwards: test files share a process.
   const ctx = new Proxy({}, { get: () => () => ({ addColorStop() {} }) });
   const canvas = () => ({ width: 0, height: 0, style: {}, getContext: () => ctx, parentElement: { clientWidth: 1200 } });
   Object.assign(globalThis, { document: { createElement: canvas, hidden: false }, devicePixelRatio: 1, innerHeight: 900 });
+});
+afterAll(() => {
+  for (const k of KEYS) { const d = saved.get(k); if (d) Object.defineProperty(globalThis, k, d); else delete (globalThis as Record<string, unknown>)[k]; }
 });
 
 interface Pt { x: number; y: number }
