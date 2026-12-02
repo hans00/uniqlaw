@@ -3,6 +3,7 @@ import { signal } from "@preact/signals";
 import { api, ApiError } from "./api.ts";
 import { Pair } from "./pair.tsx";
 import { Shell } from "./shell.tsx";
+import { applyLang, t } from "./i18n.ts";
 import { applyTheme, setServerTheme, type Theme } from "./theme.ts";
 
 export interface Me { auth: "admin" | "device" | "local"; device?: { id: string; name: string }; version: string; theme?: Theme }
@@ -16,12 +17,13 @@ export async function refreshMe() {
 
 function App() {
   const m = me.value;
-  if (m === "loading") return <div class="center muted">Loading…</div>;
+  if (m === "loading") return <div class="center muted">{t("Loading…")}</div>;
   if (m === "pair") return <Pair onPaired={refreshMe} />;
-  if ("error" in m) return <div class="center"><p class="error">{m.error}</p><button onClick={refreshMe}>Retry</button></div>;
+  if ("error" in m) return <div class="center"><p class="error">{m.error}</p><button onClick={refreshMe}>{t("Retry")}</button></div>;
   return <Shell me={m} onSignedOut={refreshMe} />;
 }
 
 applyTheme();
+applyLang();
 render(<App />, document.getElementById("app")!);
 void refreshMe();

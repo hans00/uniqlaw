@@ -362,6 +362,7 @@ export class TelegramAdapter implements PlatformAdapter {
       text,
       attachments,
       ...(msg.reply_to_message ? { replyTo: this.replyContext(msg, msg.reply_to_message) } : {}),
+      ...(!isDM && msg.chat.title ? { chatTitle: msg.chat.title } : {}),
       addressed,
       ...(!isDM && !addressed && this.mentionsOthers(msg) ? { mentionsOthers: true } : {}),
       receivedAt: Date.now(),

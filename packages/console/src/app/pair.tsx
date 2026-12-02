@@ -1,5 +1,6 @@
 // "Pair this browser": ask for a code, show it, poll until an operator approves it.
 import { useEffect, useState } from "preact/hooks";
+import { t } from "./i18n.ts";
 import { api, prettyCode } from "./api.ts";
 
 interface Pending { requestId: string; pollToken: string; code: string; expiresAt: number }
@@ -32,7 +33,7 @@ export function Pair({ onPaired }: { onPaired: () => void }) {
       try {
         const r = await api<{ status: string }>("/api/console/pair/poll", { requestId: pending.requestId, pollToken: pending.pollToken });
         if (r.status === "approved") { save(); onPaired(); return; }
-        if (r.status !== "pending") { save(); setPending(undefined); setStatus(r.status === "denied" ? "The request was denied." : "The request expired. Ask again."); return; }
+        if (r.status !== "pending") { save(); setPending(undefined); setStatus(r.status === "denied" ? t("The request was denied.") : t("The request expired. Ask again.")); return; }
       } catch {}
       if (!stop) setTimeout(tick, 2000);
     };
@@ -47,22 +48,22 @@ export function Pair({ onPaired }: { onPaired: () => void }) {
         <h1>UniQlaw</h1>
         {!pending ? (
           <>
-            <p>This browser is not paired with this UniQlaw instance yet.</p>
-            <label class="field">Device name <input value={name} placeholder="e.g. Work laptop" maxLength={64} onInput={(e) => setName((e.target as HTMLInputElement).value)} /></label>
-            <button class="primary" disabled={busy} onClick={request}>Pair this browser</button>
+            <p>{t("This browser is not paired with this UniQlaw instance yet.")}</p>
+            <label class="field">{t("Device name")} <input value={name} placeholder={t("e.g. Work laptop")} maxLength={64} onInput={(e) => setName((e.target as HTMLInputElement).value)} /></label>
+            <button class="primary" disabled={busy} onClick={request}>{t("Pair this browser")}</button>
             {status && <p class="muted">{status}</p>}
           </>
         ) : (
           <>
-            <p>Ask an operator to approve this code:</p>
+            <p>{t("Ask an operator to approve this code:")}</p>
             <div class="code" aria-live="polite">{prettyCode(pending.code)}</div>
             <ul class="how">
-              <li>Terminal: <code>uniqlaw console approve {prettyCode(pending.code)}</code></li>
-              <li>Chat with the bot: <code>/pair approve {prettyCode(pending.code)}</code></li>
-              <li>Or from another paired console: Devices</li>
+              <li>{t("Terminal:")} <code>uniqlaw console approve {prettyCode(pending.code)}</code></li>
+              <li>{t("Chat with the bot:")} <code>/pair approve {prettyCode(pending.code)}</code></li>
+              <li>{t("Or from another paired console: Devices")}</li>
             </ul>
-            <p class="muted">Waiting for approval… expires in {Math.floor(left / 60)}:{String(left % 60).padStart(2, "0")}</p>
-            <button onClick={() => { save(); setPending(undefined); }}>Cancel</button>
+            <p class="muted">{t("Waiting for approval… expires in {time}", { time: `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}` })}</p>
+            <button onClick={() => { save(); setPending(undefined); }}>{t("Cancel")}</button>
           </>
         )}
       </div>

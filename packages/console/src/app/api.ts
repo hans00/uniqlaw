@@ -66,5 +66,5 @@ export function lineDiff(a: string, b: string): { op: " " | "-" | "+"; line: str
   return out;
 }
 
-export const fmtTime = (ms?: number | null) => (ms ? new Date(ms).toLocaleString() : "—");
+export const fmtTime = (ms?: number | null) => (ms ? new Date(ms).toLocaleString(document.documentElement.lang || undefined) : "—");
 export const prettyCode = (c: string) => `${c.slice(0, 4)}-${c.slice(4)}`;

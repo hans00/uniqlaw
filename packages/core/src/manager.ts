@@ -320,6 +320,12 @@ export class ChannelManager {
   }
 
   async handleInbound(msg: InboundMessage): Promise<void> {
+    if (msg.platform !== CONSOLE_PLATFORM) {
+      try {
+        this.deps.store.noteChat({ channelKey: msg.channelKey, platform: msg.platform, chatId: msg.replyTarget.chatId, dm: !msg.multiparty,
+          ...(msg.chatTitle ? { title: msg.chatTitle } : {}), sender: { id: msg.sender.id, name: msg.sender.name, ...(msg.sender.username ? { username: msg.sender.username } : {}) } });
+      } catch (e) { this.deps.log.warn("chat directory update failed", { e: String(e) }); }
+    }
     const platform = this.platformOf(msg.platform);
     const reply = (t: string) => platform?.send({ ...msg.replyTarget, replyToMessageId: msg.ref.messageId }, t);
     const att = msg.text.trim().match(/^\/(attach|detach)(?:@\S+)?(?:\s+(\S+))?\s*$/i);

@@ -69,6 +69,17 @@ CREATE TABLE IF NOT EXISTS tasks (
   updated_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS chats (
+  channel_key TEXT PRIMARY KEY,
+  platform TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  dm INTEGER NOT NULL,
+  title TEXT,
+  sender_id TEXT,
+  sender_name TEXT,
+  sender_username TEXT,
+  updated_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS deferred_input (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   channel_key TEXT NOT NULL,
@@ -81,6 +92,10 @@ CREATE TABLE IF NOT EXISTS deferred_input (
 /** Input held back while the daemon drains for a restart (replayed after it). A row stays until the turn that
  *  consumes it starts (at-least-once); `claimed` = handed to a session queue by this process. */
 export interface DeferredInput { id: number; channelKey: string; payload: string; createdAt: number; claimed: boolean }
+
+/** Who a chat is, as last seen on an inbound message (the console shows "Telegram: Hans <@HansX>" instead of the key). */
+export interface ChatInfo { channelKey: string; platform: string; chatId: string; dm: boolean; title?: string;
+  sender?: { id: string; name: string; username?: string }; updatedAt: number }
 
 export class StateStore {
   readonly db: Database;
@@ -112,6 +127,25 @@ export class StateStore {
     if (cur) this.upsertSession({ ...cur, ...patch });
   }
   deleteSession(key: string) { this.db.query("DELETE FROM sessions WHERE channel_key = ?").run(key); }
+
+  // ── chat directory (display names) ──
+  /** Remember a chat's name: a DM's person, or a group's title and its latest sender. */
+  noteChat(c: Omit<ChatInfo, "updatedAt">) {
+    this.db.query(`INSERT INTO chats (channel_key, platform, chat_id, dm, title, sender_id, sender_name, sender_username, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(channel_key) DO UPDATE SET platform=excluded.platform, chat_id=excluded.chat_id, dm=excluded.dm,
+        title=COALESCE(excluded.title, chats.title), sender_id=excluded.sender_id, sender_name=excluded.sender_name,
+        sender_username=excluded.sender_username, updated_at=excluded.updated_at`)
+      .run(c.channelKey, c.platform, c.chatId, c.dm ? 1 : 0, c.title ?? null, c.sender?.id ?? null, c.sender?.name ?? null, c.sender?.username ?? null, Date.now());
+  }
+  listChats(): ChatInfo[] {
+    return (this.db.query("SELECT * FROM chats ORDER BY updated_at DESC").all() as Record<string, unknown>[]).map((r) => ({
+      channelKey: r.channel_key as string, platform: r.platform as string, chatId: r.chat_id as string, dm: !!r.dm,
+      ...(r.title ? { title: r.title as string } : {}),
+      ...(r.sender_id ? { sender: { id: r.sender_id as string, name: (r.sender_name as string) ?? "", ...(r.sender_username ? { username: r.sender_username as string } : {}) } } : {}),
+      updatedAt: r.updated_at as number,
+    }));
+  }
 
   // ── pending input (replaces v2 inbox/*.jsonl) ──
   pushPending(channelKey: string, kind: PendingInput["kind"], payload: unknown) {

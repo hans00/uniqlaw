@@ -11,9 +11,10 @@ import { Dreams } from "./pages/dreams.tsx";
 import { Graph } from "./pages/graph.tsx";
 import { Office } from "./pages/office.tsx";
 import { ThemePicker } from "./theme-picker.tsx";
+import { LANGS, N, lang, langChosen, setLang, t, type Lang } from "./i18n.ts";
 import { Instances, loadInstances, type HubInstance } from "./pages/instances.tsx";
 
-const TABS = { sessions: "Sessions", graph: "Graph", office: "Office", jobs: "Jobs", dreams: "Dreams", settings: "Settings", logs: "Logs", devices: "Devices", instances: "Instances" } as const;
+const TABS = { sessions: N("Sessions"), graph: N("Graph"), office: N("Office"), jobs: N("Jobs"), dreams: N("Dreams"), settings: N("Settings"), logs: N("Logs"), devices: N("Devices"), instances: N("Instances") } as const;
 type Tab = keyof typeof TABS;
 const tabFromHash = (): Tab => { const h = location.hash.slice(1); return h in TABS ? h as Tab : "sessions"; };
 
@@ -36,7 +37,7 @@ export function Shell({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) 
   useEffect(() => { void refreshInstances(); }, []);
   useEffect(() => { const f = () => { tab.value = tabFromHash(); }; addEventListener("hashchange", f); return () => removeEventListener("hashchange", f); }, []);
   const logout = async () => {
-    if (!confirm("Sign this browser out? It will need to be paired again.")) return;
+    if (!confirm(t("Sign this browser out? It will need to be paired again."))) return;
     await api("/api/console/logout", {}); onSignedOut();
   };
   return (
@@ -44,21 +45,26 @@ export function Shell({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) 
       <header class="top">
         <strong class="brand">UniQlaw</strong>
         <span class="muted small">v{me.version}</span>
-        <nav>{(Object.keys(TABS) as Tab[]).map((t) => <a href={`#${t}`} class={tab.value === t ? "active" : ""}>{TABS[t]}</a>)}</nav>
+        <nav>{(Object.keys(TABS) as Tab[]).map((k) => <a href={`#${k}`} class={tab.value === k ? "active" : ""}>{t(TABS[k])}</a>)}</nav>
         <span class="spacer" />
         {others.length > 1 && (
-          <select class="instance-pick" title="Instance shown by the pages" value={inst || others.find((i) => i.kind === "self")?.id}
+          <select class="instance-pick" title={t("Instance shown by the pages")} value={inst || others.find((i) => i.kind === "self")?.id}
             onFocus={() => void refreshInstances()}
             onChange={(e) => { const id = (e.target as HTMLSelectElement).value; selectInstance(others.find((i) => i.id === id)?.kind === "self" ? "" : id); }}>
-            {others.map((i) => <option value={i.id} disabled={!i.online}>{i.name}{i.kind === "self" ? " (this)" : i.kind === "remote" ? " (remote)" : ""}{i.online ? "" : " — offline"}</option>)}
+            {others.map((i) => <option value={i.id} disabled={!i.online}>{i.name}{i.kind === "self" ? ` (${t("this")})` : i.kind === "remote" ? ` (${t("remote")})` : ""}{i.online ? "" : ` — ${t("offline")}`}</option>)}
           </select>
         )}
+        <select class="lang-pick" aria-label={t("Language")} title={t("Language")} value={langChosen() ? lang.value : ""}
+          onChange={(e) => { const v = (e.target as HTMLSelectElement).value; setLang(v ? v as Lang : null); }}>
+          <option value="">🌐 {t("Browser language")}</option>
+          {(Object.keys(LANGS) as Lang[]).map((l) => <option value={l}>{LANGS[l]}</option>)}
+        </select>
         <ThemePicker />
-        <span class={`pill ${live.value ? "on" : "off"}`} title="live event stream">{live.value ? "live" : "offline"}</span>
+        <span class={`pill ${live.value ? "on" : "off"}`} title={t("live event stream")}>{live.value ? t("live") : t("offline")}</span>
         <span class="muted small" title={me.auth === "device" ? `device ${me.device?.id}` : undefined}>{me.auth === "device" ? me.device?.name : me.auth}</span>
-        {me.auth !== "local" && <button class="ghost" onClick={logout}>Sign out</button>}
+        {me.auth !== "local" && <button class="ghost" onClick={logout}>{t("Sign out")}</button>}
       </header>
-      {inst && <div class="via-bar">Showing <strong>{others.find((i) => i.id === inst)?.name ?? inst}</strong> through this console. <a href="#instances" onClick={() => selectInstance("")}>Back to this instance</a></div>}
+      {inst && <div class="via-bar">{t("Showing {name} through this console.", { name: others.find((i) => i.id === inst)?.name ?? inst })} <a href="#instances" onClick={() => selectInstance("")}>{t("Back to this instance")}</a></div>}
       <main key={inst}>
         {tab.value === "sessions" && <Sessions />}
         {tab.value === "graph" && <Graph />}

@@ -47,7 +47,9 @@ export interface ApiOptions {
   dreamingEnabled?: boolean;
 }
 
-/** Last `max` bytes of a text file ("" if missing). */
+/** Internal sessions UniQlaw runs itself (the dreaming sweep): hidden from the console, no messages from it. */
+export const SYSTEM_SESSIONS = new Set(["dream"]);
+
 /** web.theme as saved in settings.json (so a new default shows without a reload); defaults when unreadable. */
 function themeFrom(stateDir: string | undefined) {
   try {
@@ -205,11 +207,19 @@ export function startApi(o: ApiOptions) {
     return b.fromToken && o.sessionForToken?.(b.fromToken) === name ? name : "api";
   };
 
-  const agentsDetail = () => manager.listAgents().map((a) => {
-    const row = store.getSession(a.name);
-    return { ...a, providerSessionId: row?.providerSessionId ?? null, lastTarget: row?.lastTarget ? JSON.parse(row.lastTarget) : null,
-      pending: row ? store.countPending(a.name) : 0, createdAt: row?.createdAt ?? null };
-  });
+  // role: what the console groups sessions by. channel = a chat; job = cron jobs / heartbeat (no chat of its own).
+  // System sessions (the dreaming sweep's) are not listed and take no console messages.
+  const agentsDetail = () => {
+    const chats = new Map(store.listChats().map((c) => [c.channelKey, c]));
+    return manager.listAgents().filter((a) => !SYSTEM_SESSIONS.has(a.name)).map((a) => {
+      const row = store.getSession(a.name);
+      const lastTarget = row?.lastTarget ? JSON.parse(row.lastTarget) as { platform: string; chatId: string } : null;
+      const role = a.kind === "chat" ? "channel" : a.kind === "internal" ? "job" : a.kind;
+      const chat = chats.get(a.name) ?? (lastTarget ? [...chats.values()].find((c) => c.platform === lastTarget.platform && c.chatId === lastTarget.chatId) : undefined);
+      return { ...a, role, ...(chat ? { chat } : {}), providerSessionId: row?.providerSessionId ?? null, lastTarget,
+        pending: row ? store.countPending(a.name) : 0, createdAt: row?.createdAt ?? null };
+    });
+  };
 
   try {
     server = Bun.serve({
@@ -274,6 +284,8 @@ export function startApi(o: ApiOptions) {
             return json({ ok: true, channels: manager.channelHealth(), sessions: manager.sessionHealth() });
           }
           if (req.method === "GET" && path === "/api/agents") return json({ ok: true, agents: agentsDetail() });
+          // Known chats with their display names (session labels, job target pickers).
+          if (req.method === "GET" && path === "/api/chats") return json({ ok: true, chats: store.listChats() });
           // Recent bus routes (no text) so the graph starts with its edges (docs §17 M5).
           if (req.method === "GET" && path === "/api/bus/recent") {
             const minutes = Math.min(Math.max(Number(url.searchParams.get("minutes") ?? 10) || 10, 1), 24 * 60);
@@ -300,6 +312,7 @@ export function startApi(o: ApiOptions) {
           const m = path.match(/^\/api\/sessions\/([^/]+)\/(transcript|stop|reset|send|choices)$/);
           if (m) {
             const key = decodeURIComponent(m[1]!);
+            if (SYSTEM_SESSIONS.has(key)) return json({ ok: false, error: "not a session you can open" }, 404);
             if (req.method === "GET" && m[2] === "transcript") {
               const limit = Math.min(Number(url.searchParams.get("limit") ?? 200) || 200, 500);
               const after = Number(url.searchParams.get("after") ?? 0) || 0;

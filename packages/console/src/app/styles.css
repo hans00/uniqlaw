@@ -176,3 +176,27 @@ canvas.office { display: block; margin: 0 auto; image-rendering: pixelated; bord
 .office-key { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 8px 4px 2px; padding: 0; }
 .office-side { display: flex; flex-direction: column; gap: 8px; max-height: calc(100vh - 140px); }
 .transcript.compact { max-height: 46vh; font-size: 13px; }
+
+/* sessions list and header (docs §17 M7) */
+.list-filter { display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+button.chip { font-size: 12px; padding: 2px 9px; border-radius: 99px; }
+button.chip.on { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--card)); }
+.row { justify-content: flex-start; }
+.row .row-main { flex: 1; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--line); flex: none; margin-right: 6px; }
+.dot.s-idle { background: var(--muted); }
+.dot.s-running, .dot.s-interrupting { background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+.dot.s-closed { background: transparent; border: 1px solid var(--muted); }
+.session-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.session-title h2 { font-size: 18px; margin: 0 0 6px; overflow-wrap: anywhere; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.chips .state { display: inline-flex; align-items: center; }
+.chip-static { font-size: 12px; padding: 1px 8px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
+.chip-static.warn { color: var(--warn); border-color: currentColor; }
+dl.facts { display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 12px 0 0; padding: 10px 0 0; border-top: 1px solid var(--line); font-size: 13px; }
+dl.facts > div { display: flex; flex-direction: column; min-width: 0; }
+dl.facts dt { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+dl.facts dd { margin: 0; overflow-wrap: anywhere; }
+button.linkish { border: 0; background: none; padding: 0; color: inherit; cursor: pointer; }
+button.linkish:hover .muted { color: var(--accent); }
+.lang-pick { max-width: 190px; }

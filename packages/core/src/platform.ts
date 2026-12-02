@@ -58,6 +58,8 @@ export interface InboundMessage {
   attachments: Attachment[];
   /** The message this one replies to, if any. */
   replyTo?: ReplyContext;
+  /** Group/channel name, when the platform says it (shown in the console instead of the chat id). */
+  chatTitle?: string;
   /** Bot was explicitly addressed (@mention / reply-to-bot) in a multiparty chat. */
   addressed?: boolean;
   /** Message @mentions someone other than the bot (and not the bot). */

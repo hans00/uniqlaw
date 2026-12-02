@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
+import { t } from "../i18n.ts";
 import { api } from "../api.ts";
 
 export function Logs() {
@@ -12,7 +13,7 @@ export function Logs() {
   useEffect(() => { void load(); }, []);
   return (
     <>
-      <div class="actions"><button onClick={load}>Refresh</button></div>
+      <div class="actions"><button onClick={load}>{t("Refresh")}</button></div>
       <pre class="card logs" ref={pre}>{lines.join("\n")}</pre>
     </>
   );

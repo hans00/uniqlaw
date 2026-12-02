@@ -417,3 +417,24 @@ test("console hub: local instances via the machine secret, SSE through the proxy
   expect((await fetch(`${A}/api/hub/remotes/${bId}`, { method: "DELETE" })).status).toBe(200);
   expect(b.manager.consoleDevices.list()).toHaveLength(0);                            // signed out there too
 });
+
+test("sessions carry a role and the chat's display name; the dream session is hidden and takes no messages", async () => {
+  const d = await start(project());
+  const base = `http://127.0.0.1:${d.webPort}`;
+  instances.at(-1)!.sink!.message({ platform: "tg", channelKey: "tg:100", replyTarget: { platform: "tg", chatId: "100" },
+    ref: { platform: "tg", chatId: "100", messageId: "1" }, sender: { id: "7", name: "Hans", username: "HansX" }, trusted: true, multiparty: false,
+    text: "hi", attachments: [], receivedAt: Date.now() });
+  instances.at(-1)!.sink!.message({ platform: "tg", channelKey: "tg:-5", replyTarget: { platform: "tg", chatId: "-5" }, chatTitle: "Ops room",
+    ref: { platform: "tg", chatId: "-5", messageId: "2" }, sender: { id: "7", name: "Hans" }, trusted: true, multiparty: true,
+    text: "hi all", attachments: [], receivedAt: Date.now() });
+  d.manager.runtime("dream");
+  await until(async () => ((await (await fetch(`${base}/api/chats`)).json()) as { chats: unknown[] }).chats.length === 2);
+  const chats = ((await (await fetch(`${base}/api/chats`)).json()) as { chats: { channelKey: string; dm: boolean; title?: string; sender?: { username?: string } }[] }).chats;
+  expect(chats.find((c) => c.channelKey === "tg:100")).toMatchObject({ dm: true, sender: { username: "HansX" } });
+  expect(chats.find((c) => c.channelKey === "tg:-5")).toMatchObject({ dm: false, title: "Ops room" });
+  const agents = ((await (await fetch(`${base}/api/agents`)).json()) as { agents: { name: string; role: string; chat?: { channelKey: string } }[] }).agents;
+  expect(agents.find((a) => a.name === "tg:100")).toMatchObject({ role: "channel", chat: { channelKey: "tg:100" } });
+  expect(agents.some((a) => a.name === "dream")).toBe(false);
+  const send = await fetch(`${base}/api/sessions/dream/send`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "wake up" }) });
+  expect(send.status).toBe(404);
+});
