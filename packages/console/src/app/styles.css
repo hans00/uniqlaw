@@ -273,3 +273,59 @@ img.avatar { object-fit: cover; background: var(--chip); }
 .avatar.sm { width: 26px; height: 26px; font-size: 13px; margin: 0; }
 .avatar.sm.emoji { font-size: 16px; }
 .who-cell { display: inline-flex; align-items: center; gap: 8px; }
+
+/* jobs (docs §17 M9) */
+.job-list { display: flex; flex-direction: column; gap: 12px; }
+.card.job { padding: 12px 14px; }
+.card.job.paused { opacity: 0.75; border-style: dashed; }
+.job-head { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: flex-start; }
+.job-title h2 { font-size: 16px; margin: 0 0 4px; overflow-wrap: anywhere; }
+.job-prompt { margin-top: 10px; font-size: 13px; }
+.job-prompt summary { cursor: pointer; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.job-prompt[open] summary { white-space: normal; }
+.job-prompt .md { margin-top: 6px; padding: 8px 10px; background: var(--chip); border-radius: 6px; }
+.empty-state { text-align: center; padding: 28px; }
+dialog.job-editor { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; padding: 18px 20px; color: var(--fg); }
+dialog::backdrop { background: rgba(0, 0, 0, 0.35); }
+.form { display: flex; flex-direction: column; gap: 12px; }
+.form h2 { font-size: 17px; margin: 0; }
+.form .field { color: var(--fg); }
+.form .field > span:first-child, .form legend { font-size: 12.5px; color: var(--muted); font-weight: 600; }
+fieldset.field { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.hint { font-size: 12px; color: var(--muted); }
+.hint.error { color: var(--danger); }
+.row-fields { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.row-fields select, .row-fields input { width: auto; }
+.cron-input { flex: 1; min-width: 140px; }
+label.inline { display: inline-flex; align-items: center; gap: 6px; }
+label.inline input[type="checkbox"] { width: auto; }
+label.inline input[type="number"] { width: 70px; }
+.grid2.tight { gap: 12px; }
+.place-picker { display: flex; flex-direction: column; gap: 6px; }
+.actions.end { justify-content: flex-end; }
+
+/* dreams (docs §17 M9) */
+.dream-hero { display: flex; gap: 18px; align-items: center; padding: 18px 20px; overflow: hidden; position: relative;
+  background: linear-gradient(135deg, color-mix(in srgb, #312e81 70%, var(--card)), color-mix(in srgb, #0f172a 85%, var(--card))); color: #e0e7ff; border-color: transparent; }
+.dream-hero.off { background: var(--card); color: var(--fg); border-color: var(--line); }
+.dream-hero::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+  background-image: radial-gradient(1.5px 1.5px at 20% 30%, #fff8, transparent), radial-gradient(1px 1px at 70% 20%, #fff9, transparent), radial-gradient(1.5px 1.5px at 85% 70%, #fff6, transparent), radial-gradient(1px 1px at 40% 80%, #fff7, transparent), radial-gradient(1px 1px at 60% 50%, #fff5, transparent); }
+.dream-hero.off::after { display: none; }
+.moon { font-size: 44px; line-height: 1; animation: float 6s ease-in-out infinite; }
+@keyframes float { 50% { transform: translateY(-4px); } }
+.dream-state h1 { margin: 0 0 4px; font-size: 20px; }
+.dream-state p { margin: 2px 0; }
+.dream-hero.on .muted { color: #c7d2fe; } .dream-hero.on a { color: #a5b4fc; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.tile { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; }
+.tile strong { font-size: 24px; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.tile span { font-size: 13px; font-weight: 600; }
+.tile small { font-size: 11.5px; }
+.tile.accent strong { color: var(--accent); }
+ol.diary { list-style: none; margin: 0; padding: 0 0 0 14px; border-left: 2px solid var(--line); display: flex; flex-direction: column; gap: 14px; }
+ol.diary > li { position: relative; }
+ol.diary > li::before { content: ""; position: absolute; left: -20px; top: 5px; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
+.diary-day { font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 2px; }
+.diary-prose { font-style: italic; }
+.memory-md { max-height: 70vh; overflow: auto; font-size: 13.5px; }
+@media (prefers-reduced-motion: reduce) { .moon { animation: none; } }

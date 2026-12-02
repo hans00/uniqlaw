@@ -61,7 +61,7 @@ const COMMANDS: [string, string[]][] = [
   ["restart", []], ["status", []], ["ls", []], ["send", ["telegram:1", "hi"]], ["trigger", ["telegram:1", "hi"]],
   ["pairing", []], ["pairing", ["approve", "ABCD1234"]], ["pairing", ["deny", "ABCD1234"]], ["pairing", ["revoke", "telegram", "1"]],
   ["workers", []], ["worker", ["start", "w1", "--profile", "main", "do", "it"]], ["worker", ["stop", "w1"]],
-  ["attach", ["w1"]], ["release", ["w1"]], ["dream", []], ["mcp-shim", []],
+  ["attach", ["w1"]], ["release", ["w1"]], ["mcp-shim", []],
 ];
 
 for (const [cmd, extra] of COMMANDS) {
@@ -96,7 +96,7 @@ test("`uniqlaw`, `uniqlaw --help`, `-h`, `help` print the global usage and exit 
 
 test("unknown options are rejected with exit 2 before anything runs", async () => {
   for (const args of [["stop", "--bogus"], ["restart", "--in", "1m", "--foce"], ["send", "telegram:1", "hi", "--bogus", "x"],
-    ["worker", "stop", "w1", "--forgett"], ["pairing", "approve", "ABCD1234", "--yes"], ["start", "--project=."], ["dream", "--dryrun"], ["stop", "-x"], ["send", "telegram:1", "-v"]]) {
+    ["worker", "stop", "w1", "--forgett"], ["pairing", "approve", "ABCD1234", "--yes"], ["start", "--project=."], ["stop", "-x"], ["send", "telegram:1", "-v"]]) {
     hits.length = 0;
     const before = snapshot();
     const r = await cli(args);

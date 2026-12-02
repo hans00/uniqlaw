@@ -3,7 +3,7 @@
 // in the internal session "dream" (fresh context each time, optional profile/model).
 import { z } from "zod";
 import { DEFAULT_DREAMING, definePlugin, runDreamSweep, type DreamReport, type DreamingThresholds, type Logger, type Scheduler, type SchedulerApi } from "@uniqlaw/core";
-import { isValidCron, cronMatches } from "./cron.ts";
+import { isValidCron, cronMatches, nextMatch } from "./cron.ts";
 
 export const DREAM_SESSION = "dream";
 
@@ -38,6 +38,11 @@ export function thresholdsOf(c: DreamingConfig): DreamingThresholds {
   return { lookbackDays, minScore, minRecallCount, minUniqueQueries, recurrenceDays, minImportance, maxCandidates, maxLossFraction, maxEntryChars, historyKeep };
 }
 
+export interface DreamingStatus {
+  schedule: string; timezone: string; next?: number; running: boolean; scheduled: boolean; diary: boolean; thresholds: DreamingThresholds;
+  last?: { at: number; day: string; candidates: number; deep: DreamReport["deep"] };
+}
+
 export class DreamingScheduler implements Scheduler {
   private timer?: ReturnType<typeof setInterval>;
   private api?: SchedulerApi;
@@ -63,6 +68,16 @@ export class DreamingScheduler implements Scheduler {
     return true;
   }
 
+  /** For the console's Dreams page: when it runs, when it last ran and what that did. */
+  status(): DreamingStatus {
+    const tz = this.cfg.timezone ?? this.tz;
+    let last: DreamingStatus["last"];
+    try { const v = this.api?.kvGet("lastReport"); if (v) last = JSON.parse(v); } catch { /* unreadable */ }
+    return { schedule: this.cfg.schedule, timezone: tz, next: nextMatch(this.cfg.schedule, this.now(), tz)?.getTime(), running: !!this.running,
+      scheduled: !!this.timer, diary: this.cfg.diary, thresholds: thresholdsOf(this.cfg), ...(last ? { last } : {}) };
+  }
+
+  /** One sweep (the schedule calls it; tests too). Not exposed as a manual action: dreaming runs on its schedule only. */
   async runNow(opts: { dryRun?: boolean } = {}): Promise<DreamReport> {
     const api = this.api;
     if (!api?.memory) throw new Error("UniQlaw memory is disabled (settings.memory.enabled)");

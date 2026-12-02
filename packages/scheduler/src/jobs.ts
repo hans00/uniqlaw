@@ -1,6 +1,6 @@
 // Job files: `<dir>/<name>.md` with frontmatter (v2-compatible format).
 //   schedule: "0 9 * * *"   recurring: true|false   target: "cron:<name>" (default) | "telegram:<chatId>" | any session
-//   replyTo: "telegram:<chatId>" | "none"   timezone: "+08:00"   profile: "<profile>"   model: "<model>"
+//   replyTo: "telegram:<chatId>" | "none"   timezone: "+08:00"   profile: "<profile>"   model: "<model>"   paused: true
 import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { isValidCron } from "./cron.ts";
@@ -17,6 +17,8 @@ export interface Job {
   profile?: string;
   /** Run the job's turns on this model (live switch, then back). */
   model?: string;
+  /** Kept but not fired on schedule (it can still be run by hand). */
+  paused?: boolean;
   body: string;
 }
 
@@ -55,6 +57,7 @@ export function parseJob(filePath: string, content: string): Job | { error: stri
     timezone: meta.timezone?.trim() || undefined,
     profile: meta.profile?.trim() || undefined,
     model: meta.model?.trim() || undefined,
+    ...(meta.paused?.toLowerCase() === "true" ? { paused: true } : {}),
     body,
   };
 }
@@ -83,6 +86,7 @@ export function saveJob(dir: string, name: string, f: Omit<Job, "name" | "filePa
   if (f.timezone) lines.push(`timezone: ${q(f.timezone)}`);
   if (f.profile) lines.push(`profile: ${q(f.profile)}`);
   if (f.model) lines.push(`model: ${q(f.model)}`);
+  if (f.paused) lines.push("paused: true");
   lines.push("---", "", f.body.trim(), "");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, `${name}.md`), lines.join("\n"));

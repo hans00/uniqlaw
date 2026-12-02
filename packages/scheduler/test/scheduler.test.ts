@@ -175,3 +175,24 @@ describe("HeartbeatScheduler", () => {
     expect(inExcludeWindow(new Date("2026-11-02T13:00:00Z"), [{ start: "11:00", end: "13:00" }], "UTC")).toBe(false);
   });
 });
+
+describe("job management (console)", () => {
+  test("a paused job is kept but not fired; run by hand it fires, and a one-shot stays", async () => {
+    const d = tmp();
+    saveJob(d, "nightly", { schedule: "* * * * *", recurring: true, target: "cron:nightly", body: "go", paused: true });
+    saveJob(d, "once", { schedule: "* * * * *", recurring: false, target: "cron:once", body: "only once" });
+    expect(loadJobs(d).find((j) => j.name === "nightly")?.paused).toBe(true);
+    const s = new CronScheduler(d, { dir: d, catchUpHours: 0 }, "UTC", silentLogger, () => new Date("2026-11-02T10:00:00Z"));
+    const { api, fired } = fakeApi();
+    s.start(api); s.stop();
+    expect(await s.tick(new Date("2026-11-02T10:00:00Z"))).toEqual(["once"]);   // the paused one did not fire
+    saveJob(d, "once", { schedule: "* * * * *", recurring: false, target: "cron:once", body: "only once" });
+    await s.runJob("once");
+    expect(existsSync(join(d, "once.md"))).toBe(true);                             // a hand run is not its run
+    await s.runJob("nightly");                                                       // paused jobs can still run by hand
+    expect(fired.map((f) => f.job)).toEqual(["once", "once", "nightly"]);
+    expect(fired.at(-1)!.sourceLine).toContain("run by hand");
+    expect(s.lastRun("nightly")).toBe(new Date("2026-11-02T10:00:00Z").getTime());
+    await expect(s.runJob("nope")).rejects.toThrow(/unknown job/);
+  });
+});

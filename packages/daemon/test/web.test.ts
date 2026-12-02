@@ -338,6 +338,9 @@ test("console chat over HTTP and the dreams view", async () => {
   expect(dr.history).toEqual(["MEMORY-2026-11-30T00-00-00-000Z.md"]);
   const h = await (await fetch(`${base}/api/dreams/history/${dr.history[0]}`)).json() as { text: string };
   expect(h.text).toBe("- likes coffee\n");
+  // What the next sweep will look at; dreaming has no manual trigger.
+  expect((dr as unknown as { stats: Record<string, number> }).stats).toMatchObject({ shortTerm: expect.any(Number), ready: expect.any(Number) });
+  expect((await post("/api/dream", {})).status).toBe(404);
 });
 
 test("console theme: the server default comes with /me; PUT writes only web.theme and needs no confirm", async () => {
@@ -451,4 +454,37 @@ test("identity API: name and emoji for the console, the avatar served as a sandb
   const img = await fetch(`${base}/api/identity/avatar`);
   expect(img.headers.get("content-type")).toBe("image/svg+xml");
   expect(img.headers.get("content-security-policy")).toContain("sandbox");
+});
+
+test("jobs API: create, preview, edit with rename, pause, run now, delete", async () => {
+  const dir = project();
+  const d = await start(dir);
+  const base = `http://127.0.0.1:${d.webPort}`;
+  const call = async (method: string, path: string, body?: unknown) => {
+    const r = await fetch(`${base}${path}`, { method, headers: { "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    return { status: r.status, body: await r.json() as Record<string, unknown> };
+  };
+  const pv = await call("POST", "/api/jobs/preview", { schedule: "0 9 * * 1-5", timezone: "UTC" });
+  expect((pv.body.runs as string[]).length).toBe(3);
+  expect((await call("POST", "/api/jobs/preview", { schedule: "nope" })).status).toBe(400);
+
+  const made = await call("PUT", "/api/jobs/digest", { schedule: "30 8 * * *", prompt: "Summarise the news.", target: "own", replyTo: "tg:100", create: true });
+  expect(made.body.job).toMatchObject({ name: "digest", ownSession: true, replyTo: "tg:100", paused: false });
+  expect((await call("PUT", "/api/jobs/digest", { schedule: "30 8 * * *", prompt: "x", create: true })).status).toBe(409);
+  expect((await call("PUT", "/api/jobs/bad", { schedule: "every day", prompt: "x" })).status).toBe(400);
+  expect((await call("PUT", "/api/jobs/..%2Fescape", { schedule: "0 9 * * *", prompt: "x" })).status).toBe(400);
+
+  const renamed = await call("PUT", "/api/jobs/morning", { schedule: "0 7 * * *", prompt: "Summarise the news.", target: "tg:100", paused: true, renameFrom: "digest" });
+  expect(renamed.body.job).toMatchObject({ name: "morning", target: "tg:100", ownSession: false, paused: true, next: null });
+  const list = (await call("GET", "/api/jobs")).body as { jobs: { name: string }[]; canRun: boolean };
+  expect(list.jobs.map((j) => j.name)).toEqual(["morning", "standup"]);
+  expect(readFileSync(join(dir, ".uniqlaw", "jobs", "morning.md"), "utf8")).toContain("paused: true");
+
+  expect(list.canRun).toBe(true);
+  expect((await call("POST", "/api/jobs/morning/run")).body).toMatchObject({ started: true });
+  await until(() => d.manager.transcript!.list("tg:100").some((e) => e.kind === "prompt" && e.text.includes("Summarise the news.")));
+  expect((await call("POST", "/api/jobs/nope/run")).status).toBe(404);
+
+  expect((await call("DELETE", "/api/jobs/morning")).status).toBe(200);
+  expect((await call("DELETE", "/api/jobs/morning")).status).toBe(404);
 });

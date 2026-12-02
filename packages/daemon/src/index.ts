@@ -1,9 +1,10 @@
 // Daemon bootstrap: settings → instance lock → plugins → manager → gateway → HTTP API.
 import { existsSync, readFileSync } from "node:fs";
+import type { CronScheduler, DreamingScheduler } from "@uniqlaw/scheduler";
 import { basename, join, resolve } from "node:path";
 import {
   BRAND_PROMPT, ChannelManager, channelPolicyWarnings, ISOLATED_SCOPE_PROMPT, McpGateway, REACTION_PROMPT, SILENT_REPLY_PROMPT, StateStore, TranscriptStore, busToolsPrompt, internalSessionPrompt, expandHome, workerSessionPrompt, workersPrompt,
-  createLogger, dirScopePrompt, memoryPrompt, runDreamSweep, DEFAULT_DREAMING, parseSettings, resolveEnvLayers, resolveSecret, MemoryStore, RecallHinter, RestartCoordinator, type MemoryOriginKind, type RestartKind,
+  createLogger, dirScopePrompt, memoryPrompt, rankCandidates, DEFAULT_DREAMING, parseSettings, resolveEnvLayers, resolveSecret, MemoryStore, RecallHinter, RestartCoordinator, type MemoryOriginKind, type RestartKind,
   ApprovalAudit, type ApprovalJudge, type ApprovalJudgeConfig, ChannelSupervisor, withDeadline, type SupervisorOptions,
   HealthMonitor, type HealthOptions,
   type AgentProvider, type Credential, type Logger, type PlatformAdapter, type PluginContext, type PluginDef,
@@ -300,12 +301,15 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
         sessionForToken: (t) => gateway.sessionForToken(t),
         logFile: join(stateDir, "logs", "daemon.log"), jobsDir: resolve(projectDir, cronDir), timezone: settings.timezone,
         projectDir, stateDir, checkPlugin: (name, cfg) => checkPluginConfig(name, cfg, projectDir), ...(memory ? { memoryDir: memory.dir } : {}), dreamingEnabled: schedulers.has("dreaming"),
-        ...(memory ? { dream: async ({ dryRun }: { dryRun?: boolean }) => {
+        ...(() => { const cron = schedulers.get("cron") as Partial<Pick<CronScheduler, "runJob" | "lastRun">> | undefined;
+          return cron?.runJob && cron.lastRun ? { runJob: (n: string) => cron.runJob!(n), jobLastRun: (n: string) => cron.lastRun!(n) } : {}; })(),
+        ...(memory ? { dreamStatus: () => {
           const sch = schedulers.get("dreaming");
-          if (sch?.runNow) return sch.runNow({ dryRun });
-          // Not enabled: a dry run (ranking only, no model, no writes) still works with default thresholds.
-          if (dryRun) return runDreamSweep({ memory, maxMemoryBytes: memory.maxInjectBytes, complete: async () => ({ ok: false, text: "dry run" }) }, DEFAULT_DREAMING, { dryRun: true });
-          throw new Error("dreaming is not enabled: add \"dreaming\": {} under plugins in settings.json");
+          const st = (sch as Partial<Pick<DreamingScheduler, "status">> | undefined)?.status?.();
+          // What the next sweep would look at (ranking only: no model, no writes).
+          const ranked = rankCandidates(memory, st?.thresholds ?? DEFAULT_DREAMING, new Date());
+          return { ...(st ? { status: st } : {}), stats: { shortTerm: ranked.all.length, ready: ranked.all.filter((c) => c.passed.length).length,
+            recalled: ranked.all.filter((c) => c.recallCount > 0).length, recurring: ranked.rem.recurring.length, reinforced: ranked.rem.reinforced.length } };
         } } : {}) });
       webPort = api.port;
       cleanups.push(() => api.stop());

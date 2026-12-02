@@ -93,7 +93,6 @@ As a Claude Code plugin: `/plugin marketplace add hans00/uniqlaw`, then `/plugin
 | `uniqlaw pairing [list]` / `pairing approve <code>` / `deny <code>` / `revoke <platform> <userId>` | DM pairing: open requests, approve or deny a code, remove a paired user |
 | `uniqlaw workers` / `worker start <name> --profile P [--cwd DIR] [task]` / `worker stop <name> [--forget]` | list / start / stop worker sessions |
 | `uniqlaw attach <worker\|session>` / `release <…>` | take a session over in this terminal / end a takeover that didn't hand back |
-| `uniqlaw dream [--dry-run]` | run the memory consolidation sweep now; `--dry-run` explains which notes would be promoted and why, without a model or writes |
 | `uniqlaw mcp-shim` | stdio⇄HTTP bridge to the MCP gateway (used by providers that only accept file-configured MCP) |
 
 All commands take `--project DIR` (default: current directory). The daemon's HTTP API keeps v2's `POST /api/send` and `/api/trigger`.

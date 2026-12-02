@@ -7,7 +7,7 @@ import { timingSafeEqual } from "node:crypto";
 import { existsSync, statSync, openSync, readSync, closeSync, readFileSync, readdirSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { parseWhen, themeSchema, type ChannelManager, type ConsoleDevice, type Logger, type RestartCoordinator, type RestartKind, type RuntimeEvent, type StateStore } from "@uniqlaw/core";
-import { loadJobs, nextMatch } from "@uniqlaw/scheduler";
+import { defaultJobTarget, deleteJob, isValidCron, isValidJobName, loadJobs, nextMatch, saveJob, type Job } from "@uniqlaw/scheduler";
 import { consoleAssets } from "@uniqlaw/console";
 import { avatarImage, loadIdentity, type IdentityFields } from "./identity.ts";
 import { HUB_HEADER, VIA_ID_HEADER, VIA_NAME_HEADER, isHubSecret, type Hub } from "./hub.ts";
@@ -36,8 +36,11 @@ export interface ApiOptions {
   /** Absolute cron jobs dir. */
   jobsDir: string;
   timezone: string;
-  /** Manual dreaming sweep (POST /api/dream). */
-  dream?: (o: { dryRun?: boolean }) => Promise<unknown>;
+  /** Run a cron job now (POST /api/jobs/<name>/run) and when each last ran. */
+  runJob?: (name: string) => Promise<void>;
+  jobLastRun?: (name: string) => number | undefined;
+  /** Dreaming schedule, last sweep and what the next one would look at (Dreams page). Never runs a sweep. */
+  dreamStatus?: () => unknown;
   /** Project directory (identity file and avatar). */
   projectDir?: string;
   /** `.uniqlaw` (settings.json and its .history/): enables the settings editor. */
@@ -319,10 +322,61 @@ export function startApi(o: ApiOptions) {
             const minutes = Math.min(Math.max(Number(url.searchParams.get("minutes") ?? 10) || 10, 1), 24 * 60);
             return json({ ok: true, routes: store.recentTaskRoutes(Date.now() - minutes * 60_000) });
           }
-          if (req.method === "GET" && path === "/api/jobs") {
-            const jobs = loadJobs(o.jobsDir).map((j) => ({ name: j.name, schedule: j.schedule, recurring: j.recurring, target: j.target,
-              replyTo: j.replyTo ?? null, timezone: j.timezone ?? o.timezone, next: nextMatch(j.schedule, new Date(), j.timezone ?? o.timezone)?.toISOString() ?? null, prompt: j.body }));
-            return json({ ok: true, jobs });
+          // ── jobs (docs §17 M9): list, create / edit / pause, delete, run now, preview a schedule ──
+          if (path === "/api/jobs" || path.startsWith("/api/jobs/")) {
+            const jobView = (j: Job) => ({ name: j.name, schedule: j.schedule, recurring: j.recurring, target: j.target, ownSession: j.target === defaultJobTarget(j.name),
+              replyTo: j.replyTo ?? null, timezone: j.timezone ?? null, profile: j.profile ?? null, model: j.model ?? null, paused: !!j.paused,
+              next: j.paused ? null : nextMatch(j.schedule, new Date(), j.timezone ?? o.timezone)?.toISOString() ?? null,
+              lastRun: o.jobLastRun?.(j.name) ?? null, prompt: j.body });
+            if (req.method === "GET" && path === "/api/jobs") {
+              const bad: { file: string; error: string }[] = [];
+              const jobs = loadJobs(o.jobsDir, (file, error) => bad.push({ file, error })).sort((a, b) => a.name.localeCompare(b.name)).map(jobView);
+              return json({ ok: true, jobs, invalid: bad, timezone: o.timezone, canRun: !!o.runJob });
+            }
+            if (req.method === "POST" && path === "/api/jobs/preview") {
+              const b = (await req.json()) as { schedule?: string; timezone?: string };
+              const schedule = String(b.schedule ?? "").trim();
+              if (!isValidCron(schedule)) return json({ ok: false, error: `invalid schedule "${schedule}" (5 fields: minute hour day month weekday)` }, 400);
+              const runs: string[] = [];
+              let at = new Date();
+              for (let i = 0; i < 3; i++) { const n = nextMatch(schedule, at, b.timezone || o.timezone); if (!n) break; runs.push(n.toISOString()); at = new Date(n.getTime() + 60_000); }
+              return json({ ok: true, runs });
+            }
+            const jm = path.match(/^\/api\/jobs\/([^/]+)(\/run)?$/);
+            const name = jm ? decodeURIComponent(jm[1]!) : "";
+            if (!jm || !isValidJobName(name)) return json({ ok: false, error: "invalid job name (letters, digits, . _ -)" }, 400);
+            const existing = () => loadJobs(o.jobsDir).find((j) => j.name === name);
+            if (req.method === "POST" && jm[2]) {
+              if (!o.runJob) return json({ ok: false, error: "the cron plugin is not loaded" }, 400);
+              if (!existing()) return json({ ok: false, error: `unknown job "${name}"` }, 404);
+              void o.runJob(name).catch((e) => log.warn("job run failed", { job: name, e: String(e) }));
+              log.info("job run by hand from the console", { job: name, by: approver(who) });
+              return json({ ok: true, started: true });
+            }
+            if (req.method === "DELETE" && !jm[2]) {
+              if (!deleteJob(o.jobsDir, name)) return json({ ok: false, error: `unknown job "${name}"` }, 404);
+              log.info("job deleted from the console", { job: name, by: approver(who) });
+              return json({ ok: true });
+            }
+            if (req.method === "PUT" && !jm[2]) {
+              const b = (await req.json()) as { schedule?: string; prompt?: string; recurring?: boolean; target?: string; replyTo?: string; timezone?: string;
+                profile?: string; model?: string; paused?: boolean; renameFrom?: string; create?: boolean };
+              const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+              const schedule = str(b.schedule) ?? "";
+              if (!isValidCron(schedule)) return json({ ok: false, error: `invalid schedule "${schedule}" (5 fields: minute hour day month weekday)` }, 400);
+              if (!str(b.prompt)) return json({ ok: false, error: "the prompt is empty" }, 400);
+              const from = str(b.renameFrom);
+              if (from && !isValidJobName(from)) return json({ ok: false, error: "invalid job name" }, 400);
+              if ((b.create || (from && from !== name)) && existing()) return json({ ok: false, error: `a job named "${name}" already exists` }, 409);
+              const target = str(b.target);
+              saveJob(o.jobsDir, name, { schedule, body: b.prompt!, recurring: b.recurring !== false,
+                target: !target || target === "own" ? defaultJobTarget(name) : target, replyTo: str(b.replyTo), timezone: str(b.timezone),
+                profile: str(b.profile), model: str(b.model), ...(b.paused ? { paused: true } : {}) });
+              if (from && from !== name) deleteJob(o.jobsDir, from);
+              log.info("job saved from the console", { job: name, by: approver(who) });
+              return json({ ok: true, job: jobView(existing()!) });
+            }
+            return json({ ok: false, error: "not found" }, 404);
           }
           if (req.method === "GET" && path === "/api/logs") {
             const n = Math.min(Math.max(Number(url.searchParams.get("lines") ?? 200) || 200, 1), 5000);
@@ -507,7 +561,10 @@ export function startApi(o: ApiOptions) {
             if (!o.memoryDir) return json({ ok: false, error: "UniQlaw memory is disabled (settings.memory.enabled)" }, 400);
             const h = join(o.memoryDir, ".history");
             const history = existsSync(h) ? readdirSync(h).filter((f) => /^MEMORY-.*\.md$/.test(f)).sort().reverse() : [];
-            return json({ ok: true, diary: readTail(join(o.memoryDir, "DREAMS.md")), memory: readTail(join(o.memoryDir, "MEMORY.md")), history, dreaming: !!o.dreamingEnabled });
+            let status: unknown;
+            try { status = o.dreamStatus?.(); } catch (e) { log.warn("dream status failed", { e: String(e) }); }
+            return json({ ok: true, diary: readTail(join(o.memoryDir, "DREAMS.md")), memory: readTail(join(o.memoryDir, "MEMORY.md")), history, dreaming: !!o.dreamingEnabled,
+              ...(status && typeof status === "object" ? status : {}) });
           }
           const dh = path.match(/^\/api\/dreams\/history\/(MEMORY-[\w-]+\.md)$/);
           if (req.method === "GET" && dh && o.memoryDir) return json({ ok: true, name: dh[1], text: readTail(join(o.memoryDir, ".history", dh[1]!)) });
@@ -544,11 +601,6 @@ export function startApi(o: ApiOptions) {
             const b = (await req.json()) as { key?: string };
             if (!b.key) return json({ ok: false, error: "key is required" }, 400);
             return json({ ok: true, released: manager.release(b.key) });
-          }
-          if (req.method === "POST" && path === "/api/dream") {
-            if (!o.dream) return json({ ok: false, error: "UniQlaw memory is disabled (settings.memory.enabled)" }, 400);
-            const b = (await req.json().catch(() => ({}))) as { dryRun?: boolean };
-            return json({ ok: true, report: await o.dream({ dryRun: !!b.dryRun }) });
           }
           return json({ ok: false, error: "not found" }, 404);
         } catch (e) {

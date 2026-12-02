@@ -1,8 +1,8 @@
-// Dreaming e2e: the nightly sweep run on demand (POST /api/dream) with a real Claude model deciding
+// Dreaming e2e: the sweep, scheduled every minute here (it has no manual trigger), with a real Claude model deciding
 // how a recurring daily-note entry goes into MEMORY.md (it should replace the stale entry it contradicts),
 // plus the dream diary. Gated: UNIQLAW_E2E=1 bun test test/dreaming-e2e.test.ts
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readRuntime, startDaemon, type Daemon } from "../src/index.ts";
@@ -30,7 +30,7 @@ beforeAll(async () => {
       main: { provider: PROVIDER, model: "haiku" },
       dreamer: { provider: PROVIDER, model: "haiku", permissions: { level: "locked", approval: { mode: "auto-deny" } } },
     },
-    plugins: { dreaming: { profile: "dreamer" } },
+    plugins: { dreaming: { profile: "dreamer", schedule: "* * * * *" } },
   }));
   daemon = await startDaemon(dir);
 });
@@ -44,17 +44,19 @@ afterAll(async () => {
 
 test.skipIf(!E2E)("a real model consolidates: the recurring entry replaces the stale one; the diary gets an entry", async () => {
   const port = readRuntime(dir)!.webPort;
-  const dry = await (await fetch(`http://127.0.0.1:${port}/api/dream`, { method: "POST", body: JSON.stringify({ dryRun: true }) })).json() as { report: { candidates: { text: string; passed: string[] }[] } };
-  expect(dry.report.candidates.map((c) => [c.text, c.passed])).toEqual([["Hans's cat is now Mochi (Tama was rehomed in October).", ["recurring"]]]);
-
-  const r = await (await fetch(`http://127.0.0.1:${port}/api/dream`, { method: "POST", body: "{}" })).json() as { ok: boolean; report: { deep: Record<string, unknown>; diary?: string } };
-  if (process.env.UNIQLAW_E2E_VERBOSE) console.log(JSON.stringify(r, null, 1), readFileSync(join(dir, "memory", "MEMORY.md"), "utf8"));
-  expect(r.ok).toBe(true);
-  expect(r.report.deep.mode).toBe("consolidated"); // the model's JSON was valid and passed validation
+  // What the sweep will look at: the recurring entry is the one candidate.
+  const before = await (await fetch(`http://127.0.0.1:${port}/api/dreams`)).json() as { stats: { ready: number } };
+  expect(before.stats.ready).toBe(1);
+  const diary = join(dir, "memory", "DREAMS.md");
+  for (let i = 0; i < 300 && !existsSync(diary); i++) await Bun.sleep(1000);
+  type Status = { status: { last?: { deep: Record<string, unknown> } } };
+  let st = await (await fetch(`http://127.0.0.1:${port}/api/dreams`)).json() as Status;
+  for (let i = 0; i < 30 && !st.status.last; i++) { await Bun.sleep(1000); st = await (await fetch(`http://127.0.0.1:${port}/api/dreams`)).json() as Status; }
+  if (process.env.UNIQLAW_E2E_VERBOSE) console.log(JSON.stringify(st, null, 1), readFileSync(join(dir, "memory", "MEMORY.md"), "utf8"));
+  expect(st.status.last?.deep.mode).toBe("consolidated"); // the model's JSON was valid and passed validation
   const m = readFileSync(join(dir, "memory", "MEMORY.md"), "utf8");
   expect(m).toContain("Hans's cat is now Mochi");
   expect(m).not.toContain("Hans's cat is called Tama."); // superseded/merged, not appended next to it
   expect(m).toContain("Deploys happen on Fridays."); // unrelated entries untouched
-  expect(r.report.diary?.length ?? 0).toBeGreaterThan(20);
-  expect(readFileSync(join(dir, "memory", "DREAMS.md"), "utf8")).toContain(r.report.diary!.slice(0, 20));
+  expect(readFileSync(diary, "utf8").length).toBeGreaterThan(40);
 }, 400_000);

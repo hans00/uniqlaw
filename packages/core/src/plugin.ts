@@ -61,7 +61,7 @@ export interface Scheduler {
   stop(): void | Promise<void>;
   /** Optional MCP tools for agents (e.g. cron job management). */
   tools?(): GatewayTool[];
-  /** Optional manual run (`uniqlaw dream`, POST /api/scheduler/<name>/run). */
+  /** Optional run outside the schedule (in-process callers and tests; not exposed over the API). */
   runNow?(opts: Record<string, unknown>): Promise<unknown>;
 }
 

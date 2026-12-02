@@ -56,7 +56,7 @@ export class CronScheduler implements Scheduler {
     return [
       { name: "cron_list", description: "List scheduled jobs (name, schedule, target, replyTo, profile, model, next run).", inputSchema: {},
         handler: async () => this.jobs().map((j) => ({ name: j.name, schedule: j.schedule, recurring: j.recurring, target: j.target,
-          replyTo: j.replyTo, profile: j.profile, model: j.model, timezone: j.timezone ?? this.tz, next: nextMatch(j.schedule, this.now(), j.timezone ?? this.tz)?.toISOString(), prompt: j.body })) },
+          replyTo: j.replyTo, profile: j.profile, model: j.model, ...(j.paused ? { paused: true } : {}), timezone: j.timezone ?? this.tz, next: nextMatch(j.schedule, this.now(), j.timezone ?? this.tz)?.toISOString(), prompt: j.body })) },
       { name: "cron_save",
         description: "Create or replace a scheduled job. schedule = 5-field cron. target = session that runs it: default you; \"own\" = a separate internal session \"cron:<name>\" (clean context, no chat). replyTo = chat target for its final reply, e.g. \"telegram:<chatId>\", or \"none\" (deliver with notify/agent_trigger yourself); default: background-notify policy. model = run the job on this model; profile = pin the job's session to a configured profile.",
         inputSchema: { name: z.string().regex(/^[a-zA-Z0-9._-]+$/), schedule: z.string(), prompt: z.string(), recurring: z.boolean().optional(),
@@ -83,7 +83,7 @@ export class CronScheduler implements Scheduler {
     const minute = Math.floor(at.getTime() / 60_000);
     this.api!.kvSet(LAST_TICK_KEY, String(minute));
     for (const job of this.jobs()) {
-      if (!cronMatches(job.schedule, at, job.timezone ?? this.tz)) continue;
+      if (job.paused || !cronMatches(job.schedule, at, job.timezone ?? this.tz)) continue;
       if (Number(this.api!.kvGet(`cron:${job.name}:minute`)) === minute) continue; // already fired this minute
       this.api!.kvSet(`cron:${job.name}:minute`, String(minute));
       await this.fire(job, false);
@@ -96,6 +96,7 @@ export class CronScheduler implements Scheduler {
     const fired: string[] = [];
     const windowStart = new Date(at.getTime() - this.cfg.catchUpHours * 3600_000);
     for (const job of this.jobs()) {
+      if (job.paused) continue;
       const last = Number(this.api!.kvGet(`cron:${job.name}:minute`) ?? 0) * 60_000;
       const from = new Date(Math.max(last, windowStart.getTime()));
       const missed = occurrencesBetween(job.schedule, from, new Date(at.getTime() - 60_000), job.timezone ?? this.tz);
@@ -112,6 +113,7 @@ export class CronScheduler implements Scheduler {
   async catchUpGap(lastTick: Date, at = this.now()): Promise<string[]> {
     const fired: string[] = [];
     for (const job of this.jobs()) {
+      if (job.paused) continue;
       const last = Number(this.api!.kvGet(`cron:${job.name}:minute`) ?? 0) * 60_000;
       const missed = occurrencesBetween(job.schedule, new Date(Math.max(last, lastTick.getTime())), at, job.timezone ?? this.tz);
       if (!missed.length) continue;
@@ -122,15 +124,32 @@ export class CronScheduler implements Scheduler {
     return fired;
   }
 
-  private async fire(job: Job, catchUp: boolean, missed = 0) {
-    this.log.info("firing job", { job: job.name, target: job.target, catchUp });
-    const tag = catchUp ? `catch-up · cron (missed ${missed}× while UniQlaw was down)` : "scheduled · cron";
+  /** When a job last fired (scheduled, caught up or by hand), epoch ms. */
+  lastRun(name: string): number | undefined {
+    const m = Number(this.api?.kvGet(`cron:${name}:minute`) ?? 0);
+    const manual = Number(this.api?.kvGet(`cron:${name}:manual`) ?? 0);
+    const at = Math.max(m * 60_000, manual);
+    return at || undefined;
+  }
+
+  /** Run a job now, by hand (the console's "Run now"). A one-shot job stays: running it by hand is not its run. */
+  async runJob(name: string): Promise<void> {
+    const job = this.jobs().find((j) => j.name === name);
+    if (!job) throw new Error(`unknown job "${name}"`);
+    if (!this.api) throw new Error("the cron scheduler is not running");
+    this.api.kvSet(`cron:${name}:manual`, String(this.now().getTime()));
+    await this.fire(job, false, 0, true);
+  }
+
+  private async fire(job: Job, catchUp: boolean, missed = 0, manual = false) {
+    this.log.info("firing job", { job: job.name, target: job.target, catchUp, manual });
+    const tag = manual ? "run by hand · cron" : catchUp ? `catch-up · cron (missed ${missed}× while UniQlaw was down)` : "scheduled · cron";
     try {
       await this.api!.fire({ channelKey: job.target, job: job.name, text: job.body, deliverTo: job.replyTo,
         sourceLine: `[${tag} · ${job.name} (${job.schedule})]`,
         ...(job.profile ? { profile: job.profile } : {}), ...(job.model ? { model: job.model } : {}) });
     } catch (e) { this.log.error("job fire failed", { job: job.name, e: String(e) }); }
-    if (!job.recurring) { try { unlinkSync(job.filePath); this.log.info("one-shot job removed", { job: job.name }); } catch {} }
+    if (!job.recurring && !manual) { try { unlinkSync(job.filePath); this.log.info("one-shot job removed", { job: job.name }); } catch {} }
   }
 }
 
