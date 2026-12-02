@@ -166,3 +166,13 @@ svg.graph:active { cursor: grabbing; }
 .legend i, .bus-log i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; vertical-align: -1px; }
 .bus-log { list-style: none; margin: 0; padding: 0; font-size: 12.5px; display: flex; flex-direction: column; gap: 4px; max-height: 50vh; overflow: auto; overflow-wrap: anywhere; }
 @media (prefers-reduced-motion: reduce) { .node .pulse { animation: none; } .node .pop { animation: none; } }
+
+/* pixel office (docs §17 M6) */
+.office-wrap { display: grid; grid-template-columns: 1fr; gap: 16px; align-items: start; }
+.office-wrap.with-side { grid-template-columns: 1fr 360px; }
+@media (max-width: 900px) { .office-wrap.with-side { grid-template-columns: 1fr; } }
+.office-card { padding: 8px; min-width: 0; overflow: hidden; }
+canvas.office { display: block; margin: 0 auto; image-rendering: pixelated; border-radius: 4px; max-width: 100%; }
+.office-key { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 8px 4px 2px; padding: 0; }
+.office-side { display: flex; flex-direction: column; gap: 8px; max-height: calc(100vh - 140px); }
+.transcript.compact { max-height: 46vh; font-size: 13px; }

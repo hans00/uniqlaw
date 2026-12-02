@@ -1304,9 +1304,9 @@ The flush itself is a scheduler-style silent turn (`silent` origin, `NO_REPLY`) 
 
 Replaces the vanilla dashboard (`daemon/src/web`) with an operator console. Decisions: **device pairing** for auth, a **hub proxy** for multiple instances, and messages sent from the console **answered in the console only**.
 
-**Stack.** `packages/console`, served by the daemon through Bun HTML imports (`import index from "./index.html"` in `Bun.serve`), so it still runs from source with no build step. Preact + Signals; d3 (graph) and PixiJS (office) as npm deps, no CDN.
+**Stack.** `packages/console`, served by the daemon through Bun HTML imports (`import index from "./index.html"` in `Bun.serve`), so it still runs from source with no build step. Preact + Signals; `d3-force` (graph) as an npm dep, no CDN. The office is a plain 2D canvas (see M6).
 
-Status: M0, M1 and M2 done (2026-12-01); M3, M4 and M5 done (2026-12-02).
+Status: M0, M1 and M2 done (2026-12-01); M3, M4, M5 and M6 done (2026-12-02).
 
 **M0 — API hardening (before any write route grows).** The loopback API is tokenless and `req.json()` accepts any content type, so any page in the operator's browser can POST to it (CSRF). Planned fixes:
 - a browser request (it carries `Origin` / `Sec-Fetch-*`) is refused when its Origin's host differs from `Host` or Sec-Fetch-Site is `cross-site`; browser writes must be `application/json`, so a form post can't get through without a CORS preflight;
@@ -1365,3 +1365,8 @@ Status: M0, M1 and M2 done (2026-12-01); M3, M4 and M5 done (2026-12-02).
 - Character states come from events: typing (text), screen (tool), hand raised (permission), sleeping (idle), walking a document to another desk (bus packet).
 - Clicking a character opens a chat panel (the same API as M2).
 - Sprites are original or CC0, recorded in `THIRD_PARTY_NOTICES.md`; no assets are taken from claude-office / pixel-agents.
+- Implemented with a 2D canvas instead of PixiJS: the room is small and every sprite is drawn in code (`console/app/office/engine.ts`), so a WebGL scene graph would add weight without buying anything. The scene is drawn at 16-px-tile resolution into an offscreen canvas and scaled up (integer factor when it is 2× or more); names and bubbles are drawn afterwards at screen resolution. There are no image assets, so nothing goes into `THIRD_PARTY_NOTICES.md`.
+- Layout: main agents in rows of 3–8 desks (the count that shows the room largest in the space available), workers in a workshop row; remote agents get no desk (their messages come through the door, as do the CLI's and API's).
+- States: `running` without a tool → typing; with a tool → at the screen (code scrolls, the tool name shows); a pending permission → hand raised (new runtime event `{ type: "permission", op: ask|done, id, tool }`, emitted around the human prompt on any platform); `idle` for 90 s → asleep; `closed` → empty chair. A `bus` event makes the sender walk the sheet over and back (one walk per sender at a time, at most 10 walkers; otherwise a paper plane). `Task` / `Agent` tool calls bring an intern to the desk until the call or the turn ends.
+- The day/night palette is `officePalette()` from `theme.ts`; in the dark scheme the room is multiplied darker and each open session's screen adds light.
+- Clicking a desk opens `SessionChat` (shared with the Sessions page, `console/app/session-chat.tsx`).

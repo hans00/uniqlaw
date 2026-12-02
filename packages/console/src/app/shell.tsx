@@ -9,10 +9,11 @@ import { Devices } from "./pages/devices.tsx";
 import { Settings } from "./pages/settings.tsx";
 import { Dreams } from "./pages/dreams.tsx";
 import { Graph } from "./pages/graph.tsx";
+import { Office } from "./pages/office.tsx";
 import { ThemePicker } from "./theme-picker.tsx";
 import { Instances, loadInstances, type HubInstance } from "./pages/instances.tsx";
 
-const TABS = { sessions: "Sessions", graph: "Graph", jobs: "Jobs", dreams: "Dreams", settings: "Settings", logs: "Logs", devices: "Devices", instances: "Instances" } as const;
+const TABS = { sessions: "Sessions", graph: "Graph", office: "Office", jobs: "Jobs", dreams: "Dreams", settings: "Settings", logs: "Logs", devices: "Devices", instances: "Instances" } as const;
 type Tab = keyof typeof TABS;
 const tabFromHash = (): Tab => { const h = location.hash.slice(1); return h in TABS ? h as Tab : "sessions"; };
 
@@ -61,6 +62,7 @@ export function Shell({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) 
       <main key={inst}>
         {tab.value === "sessions" && <Sessions />}
         {tab.value === "graph" && <Graph />}
+        {tab.value === "office" && <Office />}
         {tab.value === "jobs" && <Jobs />}
         {tab.value === "dreams" && <Dreams />}
         {tab.value === "settings" && <Settings />}

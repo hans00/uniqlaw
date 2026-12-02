@@ -60,6 +60,8 @@ export type RuntimeEvent =
   | { type: "bus"; from: string; to: string; mode: BusMode; taskId?: string; ok?: boolean; at: number }
   /** A tool call starting or ending in a session (the graph shows Claude's Task / Agent calls as subagents).
    *  `label` is set for subagent tools only (their description). */
-  | { type: "tool"; channelKey: string; op: "start" | "end"; id: string; name: string; label?: string; ok?: boolean; at: number };
+  | { type: "tool"; channelKey: string; op: "start" | "end"; id: string; name: string; label?: string; ok?: boolean; at: number }
+  /** A permission prompt put to a human (any platform, or the console) and its end, however it was decided. */
+  | { type: "permission"; channelKey: string; op: "ask" | "done"; id: string; tool: string; at: number };
 
 export type BusMode = "ask" | "trigger" | "notify" | "result" | "worker" | "a2a";

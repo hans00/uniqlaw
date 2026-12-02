@@ -1412,11 +1412,14 @@ export class ChannelRuntime {
     const detail = cleanDialogText(typeof ev.input === "string" ? ev.input : JSON.stringify(ev.input, null, 2));
     const title = cleanDialogText(ev.title || "Permission request").split("\n")[0]!.slice(0, 120);
     const body = [...(judged?.note ? [`🤖 ${judged.note}`] : []), `**${this.channelKey}** wants to run **${ev.tool}**`, "```", truncate(detail, 1200), "```"].join("\n");
+    // A human is being asked: live UIs show it (the office raises a hand) until it is decided.
+    const live = (op: "ask" | "done") => { try { this.host.emit?.({ type: "permission", channelKey: this.channelKey, op, id: ev.id, tool: ev.tool, at: Date.now() }); } catch { /* listener */ } };
+    live("ask");
     const choice = await platform.askChoice({ platform: target.platform, chatId: target.chatId, threadId: target.threadId }, {
       title, body, options, approverIds: [],
       timeoutMs: this.profile.permissions.approval.timeoutSec * 1000,
       ...(signal ? { signal } : {}),
-    }).catch(() => null);
+    }).catch(() => null).finally(() => live("done"));
     // Withdrawn while the human was deciding: the provider moved on, there is nothing left to answer.
     if (signal?.aborted) { decided("cancelled"); this.record("permission", `${ev.tool}: cancelled (resolved elsewhere)`, { decision: "cancelled" }); return; }
     if (choice === null) { decided("timeout"); return this.deny(s, ev, "approval timed out"); }

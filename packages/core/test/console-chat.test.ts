@@ -63,11 +63,14 @@ test("permission prompts of a console turn are asked in the console; any console
   expect(ask.text).toContain("rm -rf build");
   expect(r.platform.choices).toHaveLength(0);                                                // not asked on Telegram
   expect(r.mgr.console.openChoices("tg:100").map((c) => c.id)).toEqual([ask.id]);
+  // Live UIs see the prompt open (the office raises a hand) …
+  expect(r.events.filter((e) => e.type === "permission")).toMatchObject([{ channelKey: "tg:100", op: "ask", id: "p1", tool: "Bash" }]);
   expect(r.mgr.console.answer(ask.id, 5)).toBe(false);
   expect(r.mgr.console.answer(ask.id, 0)).toBe(true);
   await until(() => [...r.provider.sessions.values()].at(-1)!.permissions.length > 0);
   expect([...r.provider.sessions.values()].at(-1)!.permissions[0]).toMatchObject({ id: "p1", d: { behavior: "allow" } });
   expect(consoleOut(r.events).some((e) => e.op === "choice_done" && e.id === ask.id && e.index === 0)).toBe(true);
   expect(r.mgr.console.openChoices()).toHaveLength(0);
+  expect(r.events.filter((e) => e.type === "permission").map((e) => (e as { op: string }).op)).toEqual(["ask", "done"]);   // … and close
   expect(r.mgr.console.answer(ask.id, 0)).toBe(false);
 });
