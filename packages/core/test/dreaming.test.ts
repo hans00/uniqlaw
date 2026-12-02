@@ -129,7 +129,7 @@ describe("deep phase", () => {
       return { ok: true, text: JSON.stringify({ operations: [{ candidate: c["Everything changed"], action: "merged", replaces: [e["a one"], e["b two"], e["c three"]] }] }) };
     });
     const r = await runDreamSweep(t.deps());
-    expect(r.deep.mode).toBe("append-only");
+    expect(r.deep).toMatchObject({ mode: "consolidated", added: 1, merged: 0, waiting: 0 }); // the blocked merge goes in as an addition
     expect(r.deep.reason).toContain("would replace 3 of 4 entries (limit 1)");
     expect(t.readMemory()).toStartWith("- a one\n- b two\n- c three\n- d four\n- Everything changed");
 
@@ -142,6 +142,57 @@ describe("deep phase", () => {
     expect(u.readMemory()).toBe("- already quite a long entry here\n");
     // still eligible next time
     expect((await runDreamSweep(u.deps(), DEFAULT_DREAMING, { dryRun: true })).candidates).toHaveLength(1);
+  });
+
+  test("near the budget: what fits is applied, the rest waits; the model sees the budget and can remove stale entries", async () => {
+    const t = setup();
+    t.setMemory("- Deploys happen on Thursdays after the weekly sync with the platform and release teams\n- Hans uses vim\n");
+    t.mem.write("Prefers short replies", { origin: "chat", source: "telegram:1", importance: 9 });
+    t.mem.write("Works at Acme on the infra team", { origin: "chat", source: "telegram:1", importance: 9 });
+    t.script(() => ({ ok: true, text: "{\"operations\":[]}" }));
+    const before = Buffer.byteLength(t.readMemory());
+    // Room for exactly one candidate line (each is ~80 bytes with its source comment).
+    const r = await runDreamSweep(t.deps({ maxMemoryBytes: before + 120 }));
+    expect(r.deep).toMatchObject({ mode: "consolidated", added: 1, waiting: 1 });
+    expect(r.deep.reason).toContain("1 candidate(s) wait for a later sweep");
+    const prompt = t.calls.find((c) => c.kind === "consolidate")!.prompt;
+    expect(prompt).toContain(`"budget":{"currentBytes":${before},"limitBytes":${before + 120}}`);
+    expect(prompt).toContain('"remove"');
+    // the one that waited is still eligible; the promoted one is not
+    expect((await runDreamSweep(t.deps(), DEFAULT_DREAMING, { dryRun: true })).candidates).toHaveLength(1);
+
+    // Next night the model removes a stale entry to make room.
+    t.calls.length = 0;
+    t.script((p) => {
+      const { e } = candidateIds(p);
+      return { ok: true, text: JSON.stringify({ operations: [], remove: [e["Deploys happen on Thursdays after the weekly sync with the platform and release teams"], "E99"] }) };
+    });
+    const r2 = await runDreamSweep(t.deps({ maxMemoryBytes: before + 120 }));
+    expect(r2.deep).toMatchObject({ mode: "consolidated", added: 1, removed: 1, waiting: 0, removedEntries: ["Deploys happen on Thursdays after the weekly sync with the platform and release teams"] });
+    const m = t.readMemory();
+    expect(m).not.toContain("Thursdays");
+    expect(m).toContain("Prefers short replies");
+    expect(m).toContain("Works at Acme");
+    expect(readFileSync(join(t.dir, "memory", "DREAMS.md"), "utf8")).toContain("1 removed, 0 waiting");
+  });
+
+  test("candidates stuck from earlier days are not retold in the diary", async () => {
+    const t = setup();
+    t.setMemory("- already quite a long entry here\n");
+    t.mem.write("The NAS lives at nas.local", { origin: "chat", source: "telegram:1", importance: 9 });
+    t.script(() => ({ ok: true, text: "{\"operations\":[]}" }));
+    t.setNow(new Date("2026-11-10T04:00:00Z"));
+    t.mem.write("Walked by the river", { origin: "chat", source: "telegram:1" });
+    const r = await runDreamSweep(t.deps({ maxMemoryBytes: 50 }));
+    expect(r.deep).toMatchObject({ mode: "unchanged", waiting: 1 });
+    const diary = t.calls.find((c) => c.kind === "diary")!.prompt;
+    expect(diary).toContain("- Walked by the river");
+    expect(diary).not.toContain("NAS");
+    // with nothing new at all, no diary turn
+    t.calls.length = 0;
+    t.setNow(new Date("2026-11-12T04:00:00Z"));
+    await runDreamSweep(t.deps({ maxMemoryBytes: 50 }));
+    expect(t.calls.map((c) => c.kind)).toEqual(["consolidate"]);
   });
 
   test("MEMORY.md edited during the sweep → no rewrite; a failed diary leaves a visible note", async () => {

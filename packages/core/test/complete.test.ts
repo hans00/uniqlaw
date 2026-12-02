@@ -43,6 +43,21 @@ test("complete() returns the reply, posts nothing, and fresh starts a new provid
   await expect(mgr.complete({ channelKey: "tg:1", job: "x", text: "y" })).rejects.toThrow("internal sessions only");
 });
 
+test("discard closes the provider session after the turn and forgets it", async () => {
+  const { mgr, provider } = setup(reply);
+  const r = await mgr.complete({ channelKey: "dream", job: "dreaming:diary", text: "go", fresh: true, discard: true });
+  expect(r.text).toBe("answer to: go");
+  expect(provider.sessions.get("dream")!.closed).toBe(true);
+  expect(store.getSession("dream")).toBeUndefined();
+  expect(mgr.isBusy("dream")).toBe(false);
+  // a timed-out turn is discarded too
+  const { mgr: m2, provider: p2 } = setup(() => {});
+  const t = await m2.complete({ channelKey: "dream", job: "dreaming:diary", text: "go", discard: true, timeoutMs: 30 });
+  expect(t).toEqual({ ok: false, text: "timed out after 0.03s" });
+  expect(p2.sessions.get("dream")!.closed).toBe(true);
+  await m2.stop();
+});
+
 test("a failed turn resolves ok:false and doesn't message the operator", async () => {
   const { mgr, platform } = setup((_i, s) => s.emit({ type: "turn_end", turnId: s.turnId(), reason: "error", error: "boom" }));
   const r = await mgr.complete({ channelKey: "dream", job: "dreaming:consolidate", text: "go" });

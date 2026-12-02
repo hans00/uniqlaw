@@ -14,7 +14,7 @@ function setup(cfg: Record<string, unknown> = {}, now = new Date("2026-11-08T19:
   const store = new StateStore(join(dir, "state.db"));
   const memory = new MemoryStore(dir, store, { timezone: "Asia/Taipei", now: () => now });
   const kv = new Map<string, string>();
-  const calls: { channelKey: string; job: string; profile?: string; fresh?: boolean }[] = [];
+  const calls: { channelKey: string; job: string; profile?: string; fresh?: boolean; discard?: boolean }[] = [];
   const notes: string[] = [];
   const api: SchedulerApi = {
     fire: async () => {}, isBusy: () => false, kvGet: (k) => kv.get(k), kvSet: (k, v) => void kv.set(k, v), memory,
@@ -32,16 +32,16 @@ test("defaults: 03:00 nightly, diary on, OpenClaw-like gates with UniQlaw's lowe
   expect(() => dreamingConfigSchema.parse({ schedule: "every night" })).toThrow();
 });
 
-test("fires once at 03:00 in the configured timezone; runs both turns in the fresh dream session; tells open chats", async () => {
+test("fires once at 03:00 in the configured timezone; runs both turns in a clean dream session that is discarded after; tells open chats", async () => {
   const t = setup({ profile: "cheap" });
   t.memory.write("Hans' cat is called Mochi", { origin: "chat", source: "tg:1", importance: 9 });
   t.sch.stop();
   expect(await t.sch.tick(new Date("2026-11-08T18:59:00Z"))).toBe(false); // 02:59 Taipei
   expect(await t.sch.tick(new Date("2026-11-08T19:00:00Z"))).toBe(true);  // 03:00 Taipei
   expect(await t.sch.tick(new Date("2026-11-08T19:00:30Z"))).toBe(false); // same minute
-  expect(t.calls.map((c) => [c.channelKey, c.job, c.profile, c.fresh])).toEqual([
-    ["dream", "dreaming:consolidate", "cheap", true],
-    ["dream", "dreaming:diary", "cheap", true],
+  expect(t.calls.map((c) => [c.channelKey, c.job, c.profile, c.fresh, c.discard])).toEqual([
+    ["dream", "dreaming:consolidate", "cheap", true, true],
+    ["dream", "dreaming:diary", "cheap", true, true],
   ]);
   expect(readFileSync(join(t.dir, "memory", "MEMORY.md"), "utf8")).toContain("Hans' cat is called Mochi");
   expect(readFileSync(join(t.dir, "memory", "DREAMS.md"), "utf8")).toContain("Dreamt of tidy shelves.");

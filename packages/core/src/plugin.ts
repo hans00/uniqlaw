@@ -38,7 +38,7 @@ export interface SchedulerApi {
   kvGet(key: string): string | undefined;
   kvSet(key: string, value: string): void;
   /** Run one turn in an internal session and get its final reply (ChannelManager.complete). */
-  complete?(o: { channelKey: string; text: string; job: string; profile?: string; model?: string; timeoutMs?: number; fresh?: boolean }): Promise<{ ok: boolean; text: string }>;
+  complete?(o: { channelKey: string; text: string; job: string; profile?: string; model?: string; timeoutMs?: number; fresh?: boolean; discard?: boolean }): Promise<{ ok: boolean; text: string }>;
   /** UniQlaw memory, when enabled. */
   memory?: MemoryStore;
   /** Leave a note for every open chat session (delivered with its next turn). */

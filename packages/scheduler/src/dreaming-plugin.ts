@@ -1,6 +1,6 @@
 // Dreaming: nightly consolidation of UniQlaw memory (daily notes → MEMORY.md) plus a dream diary.
 // The engine lives in core (runDreamSweep); this plugin schedules it and runs its two model turns
-// in the internal session "dream" (fresh context each time, optional profile/model).
+// in the internal session "dream" (a clean session for each turn, closed and forgotten after it; optional profile/model).
 import { z } from "zod";
 import { DEFAULT_DREAMING, definePlugin, runDreamSweep, type DreamReport, type DreamingThresholds, type Logger, type Scheduler, type SchedulerApi } from "@uniqlaw/core";
 import { isValidCron, cronMatches, nextMatch } from "./cron.ts";
@@ -88,7 +88,7 @@ export class DreamingScheduler implements Scheduler {
       memory: api.memory, maxMemoryBytes: api.memory.maxInjectBytes, log: this.log, now: this.now,
       complete: async (kind, prompt) => {
         if (kind === "diary" && !this.cfg.diary) return { ok: false, text: "diary disabled" };
-        return complete({ channelKey: DREAM_SESSION, job: `dreaming:${kind}`, text: prompt, fresh: true, timeoutMs: this.cfg.timeoutSec * 1000,
+        return complete({ channelKey: DREAM_SESSION, job: `dreaming:${kind}`, text: prompt, fresh: true, discard: true, timeoutMs: this.cfg.timeoutSec * 1000,
           ...(this.cfg.profile ? { profile: this.cfg.profile } : {}), ...(this.cfg.model ? { model: this.cfg.model } : {}) });
       },
     }, thresholdsOf(this.cfg), opts);

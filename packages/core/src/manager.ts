@@ -931,8 +931,9 @@ export class ChannelManager {
 
   /** Run one turn in an internal session and return its final reply (no chat sees it). Used by plugins that
    *  need a model's answer, e.g. the dreaming sweep. fresh: start a new provider session first, so earlier
-   *  turns don't leak into this one. */
-  async complete(o: { channelKey: string; text: string; job: string; profile?: string; model?: string; timeoutMs?: number; fresh?: boolean }): Promise<{ ok: boolean; text: string }> {
+   *  turns don't leak into this one. discard: when the turn is over (answered or timed out), close the provider
+   *  session and forget it, so nothing of it stays open or is reattached after a restart. */
+  async complete(o: { channelKey: string; text: string; job: string; profile?: string; model?: string; timeoutMs?: number; fresh?: boolean; discard?: boolean }): Promise<{ ok: boolean; text: string }> {
     if (this.kindOf(o.channelKey) !== "internal") throw new Error(`complete() runs in internal sessions only, not ${o.channelKey}`);
     if (this.isBusy(o.channelKey)) return { ok: false, text: `${o.channelKey} is busy` };
     if (this.draining) return { ok: false, text: "UniQlaw is restarting" };
@@ -948,7 +949,21 @@ export class ChannelManager {
     });
     this.deps.store.updateTask(taskId, "working");
     const ms = o.timeoutMs ?? this.deps.settings.bus.askTimeoutSec * 1000;
-    return Promise.race([done, new Promise<{ ok: boolean; text: string }>((r) => setTimeout(() => r({ ok: false, text: `timed out after ${ms / 1000}s` }), ms))]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const result = await Promise.race([done, new Promise<{ ok: boolean; text: string }>((r) => { timer = setTimeout(() => r({ ok: false, text: `timed out after ${ms / 1000}s` }), ms); })]);
+    clearTimeout(timer);
+    if (o.discard) await this.discardSession(o.channelKey);
+    return result;
+  }
+
+  /** Close an internal session's provider session and forget it (runtime, stored session id, session row). */
+  private async discardSession(channelKey: string) {
+    const rt = this.runtimes.get(channelKey);
+    if (rt) {
+      await rt.reset().catch((e) => this.deps.log.warn("discarding session failed", { key: channelKey, e: String(e) }));
+      this.runtimes.delete(channelKey);
+    }
+    this.deps.store.deleteSession(channelKey);
   }
 
   /** Leave a note for every open chat session (shown with its next turn), e.g. "MEMORY.md changed". */
