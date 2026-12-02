@@ -66,7 +66,7 @@ export function Dreams() {
             <p>{t("{when} ({tz})", { when: describeCron(st.schedule) ?? st.schedule, tz: st.timezone })}
               {st.next && !st.running && <> · {t("next dream {time}", { time: fmtTime(st.next) })}</>}</p>
           ) : (
-            <p class="muted">{t("Every night it can promote notes that keep coming up into long-term memory and write a diary entry. Turn it on with plugins.dreaming in Settings.")} <a href="#settings">{t("Open settings")}</a></p>
+            <p class="muted">{t("Every night it can promote notes that keep coming up into long-term memory and write a diary entry. Turn it on with plugins.dreaming in Settings.")} <a href="#settings/plugins">{t("Open settings")}</a></p>
           )}
           {last && <p class="muted small">{t("Last dream {ago}: {n} candidates; {added} added, {merged} merged, {superseded} superseded, {skipped} skipped.", {
             ago: ago(last.at), n: last.candidates, added: last.deep.added, merged: last.deep.merged, superseded: last.deep.superseded, skipped: last.deep.skipped })}</p>}

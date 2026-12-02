@@ -45,6 +45,11 @@ export interface ApiOptions {
   projectDir?: string;
   /** `.uniqlaw` (settings.json and its .history/): enables the settings editor. */
   stateDir?: string;
+  /** JSON Schema of settings.json (settings form) and of one plugin's config (loaded on demand). */
+  settingsSchema?: () => unknown;
+  pluginSchema?: (name: string, cfg: Record<string, unknown>) => Promise<unknown>;
+  /** Built-in plugin names (the settings form offers them). */
+  builtinPlugins?: string[];
   /** Validate one plugin's config with its own schema (settings editor). */
   checkPlugin?: SchemaCheck;
   /** Absolute memory dir (DREAMS.md, MEMORY.md, .history/): enables the dreams view. */
@@ -526,7 +531,7 @@ export function startApi(o: ApiOptions) {
             return manager.console.answer(b.id, b.index) ? json({ ok: true }) : json({ ok: false, error: "that question is no longer open" }, 404);
           }
           // ── settings editor (docs §17 M2) ──
-          if (path === "/api/settings" || path === "/api/settings/validate" || path.startsWith("/api/settings/history")) {
+          if (path === "/api/settings" || path === "/api/settings/validate" || path.startsWith("/api/settings/history") || path.startsWith("/api/settings/schema")) {
             if (!o.stateDir) return json({ ok: false, error: "settings editing is not available in this daemon" }, 400);
             const stateDir = o.stateDir;
             if (req.method === "GET" && path === "/api/settings") {
@@ -536,6 +541,16 @@ export function startApi(o: ApiOptions) {
               return json({ ok: true, ...v, mask: MASK, etag: f.etag, path: f.path, mtime: f.mtime });
             }
             if (req.method === "GET" && path === "/api/settings/history") return json({ ok: true, entries: settingsHistory(stateDir) });
+            if (req.method === "GET" && path === "/api/settings/schema") {
+              return json({ ok: true, schema: o.settingsSchema?.() ?? null, builtinPlugins: o.builtinPlugins ?? [], mask: MASK });
+            }
+            const ps = path.match(/^\/api\/settings\/schema\/plugin\/([\w.-]+)$/);
+            if (req.method === "GET" && ps) {
+              const name = ps[1]!;
+              const raw = (readSettingsFile(stateDir).raw.plugins as Record<string, Record<string, unknown>> | undefined)?.[name] ?? {};
+              try { return json({ ok: true, schema: await o.pluginSchema?.(name, raw) ?? null }); }
+              catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 404); }
+            }
             const hm = path.match(/^\/api\/settings\/history\/([^/]+)$/);
             if (req.method === "GET" && hm) return json({ ok: true, ...maskSettings(readSettingsHistory(stateDir, decodeURIComponent(hm[1]!))), mask: MASK });
             if ((req.method === "PUT" && path === "/api/settings") || (req.method === "POST" && path === "/api/settings/validate")) {

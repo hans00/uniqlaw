@@ -1,10 +1,11 @@
 // Daemon bootstrap: settings → instance lock → plugins → manager → gateway → HTTP API.
 import { existsSync, readFileSync } from "node:fs";
 import type { CronScheduler, DreamingScheduler } from "@uniqlaw/scheduler";
+import { z } from "zod";
 import { basename, join, resolve } from "node:path";
 import {
   BRAND_PROMPT, ChannelManager, channelPolicyWarnings, ISOLATED_SCOPE_PROMPT, McpGateway, REACTION_PROMPT, SILENT_REPLY_PROMPT, StateStore, TranscriptStore, busToolsPrompt, internalSessionPrompt, expandHome, workerSessionPrompt, workersPrompt,
-  createLogger, dirScopePrompt, memoryPrompt, rankCandidates, DEFAULT_DREAMING, parseSettings, resolveEnvLayers, resolveSecret, MemoryStore, RecallHinter, RestartCoordinator, type MemoryOriginKind, type RestartKind,
+  createLogger, dirScopePrompt, memoryPrompt, rankCandidates, DEFAULT_DREAMING, parseSettings, settingsSchema, describeSchema, resolveEnvLayers, resolveSecret, MemoryStore, RecallHinter, RestartCoordinator, type MemoryOriginKind, type RestartKind,
   ApprovalAudit, type ApprovalJudge, type ApprovalJudgeConfig, ChannelSupervisor, withDeadline, type SupervisorOptions,
   HealthMonitor, type HealthOptions,
   type AgentProvider, type Credential, type Logger, type PlatformAdapter, type PluginContext, type PluginDef,
@@ -52,6 +53,9 @@ export const JUDGE_PROVIDERS: Record<string, (cfg: ApprovalJudgeConfig) => Promi
   "typesafe-compatible": async (cfg) => (await import("@uniqlaw/judge-typesafe")).createTypeSafeJudge("typesafe-compatible", judgeOptions(cfg), (r) => resolveSecret(r)),
   "openai-decision": async (cfg) => (await import("@uniqlaw/judge-openai")).createOpenAIDecisionJudge(judgeOptions(cfg), (r) => resolveSecret(r)),
 };
+
+/** settings.json as JSON Schema (the console's settings form); built once. */
+let coreSchemaJson: unknown;
 
 /** Built-ins that load unless explicitly disabled. */
 const DEFAULT_ON = ["cron"];
@@ -300,7 +304,10 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
         host: settings.web.host, port: settings.web.port, log: log.child("api"), version: VERSION, token, localTrust: settings.web.localTrust, restart,
         sessionForToken: (t) => gateway.sessionForToken(t),
         logFile: join(stateDir, "logs", "daemon.log"), jobsDir: resolve(projectDir, cronDir), timezone: settings.timezone,
-        projectDir, stateDir, checkPlugin: (name, cfg) => checkPluginConfig(name, cfg, projectDir), ...(memory ? { memoryDir: memory.dir } : {}), dreamingEnabled: schedulers.has("dreaming"),
+        projectDir, stateDir, checkPlugin: (name, cfg) => checkPluginConfig(name, cfg, projectDir),
+        settingsSchema: () => (coreSchemaJson ??= describeSchema(z.toJSONSchema(settingsSchema, { io: "input", unrepresentable: "any" }))),
+        pluginSchema: async (name, cfg) => z.toJSONSchema((await loadPlugin(name, cfg, projectDir)).configSchema, { io: "input", unrepresentable: "any" }),
+        builtinPlugins: Object.keys(BUILTIN), ...(memory ? { memoryDir: memory.dir } : {}), dreamingEnabled: schedulers.has("dreaming"),
         ...(() => { const cron = schedulers.get("cron") as Partial<Pick<CronScheduler, "runJob" | "lastRun">> | undefined;
           return cron?.runJob && cron.lastRun ? { runJob: (n: string) => cron.runJob!(n), jobLastRun: (n: string) => cron.lastRun!(n) } : {}; })(),
         ...(memory ? { dreamStatus: () => {

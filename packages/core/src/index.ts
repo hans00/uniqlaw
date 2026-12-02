@@ -28,3 +28,4 @@ export * from "./targets.ts";
 export * from "./taint.ts";
 export * from "./channel-supervisor.ts";
 export * from "./health.ts";
+export * from "./settings-docs.ts";

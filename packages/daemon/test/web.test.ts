@@ -488,3 +488,15 @@ test("jobs API: create, preview, edit with rename, pause, run now, delete", asyn
   expect((await call("DELETE", "/api/jobs/morning")).status).toBe(200);
   expect((await call("DELETE", "/api/jobs/morning")).status).toBe(404);
 });
+
+test("settings schema for the form: core settings described from config.ts, plugin schemas on demand", async () => {
+  const d = await start(project());
+  const base = `http://127.0.0.1:${d.webPort}`;
+  const r = await (await fetch(`${base}/api/settings/schema`)).json() as { schema: { properties: Record<string, { properties?: Record<string, { description?: string; default?: unknown }> }> }; builtinPlugins: string[] };
+  expect(r.schema.properties.queue!.properties!.debounceMs!.default).toBe(1500);
+  expect(r.schema.properties.turn!.properties!.stallTimeoutSec!.description).toContain("no provider events");
+  expect(r.builtinPlugins).toContain("telegram");
+  const p = await (await fetch(`${base}/api/settings/schema/plugin/dreaming`)).json() as { schema: { properties: Record<string, { default?: unknown }> } };
+  expect(p.schema.properties.schedule!.default).toBe("0 3 * * *");
+  expect((await fetch(`${base}/api/settings/schema/plugin/nope`)).status).toBe(404);
+});

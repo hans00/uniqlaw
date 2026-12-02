@@ -17,7 +17,7 @@ import { Instances, loadInstances, type HubInstance } from "./pages/instances.ts
 
 const TABS = { sessions: N("Sessions"), graph: N("Graph"), office: N("Office"), jobs: N("Jobs"), dreams: N("Dreams"), settings: N("Settings"), logs: N("Logs"), devices: N("Devices"), instances: N("Instances") } as const;
 type Tab = keyof typeof TABS;
-const tabFromHash = (): Tab => { const h = location.hash.slice(1); return h in TABS ? h as Tab : "sessions"; };
+const tabFromHash = (): Tab => { const h = location.hash.slice(1).split("/")[0]!; return h in TABS ? h as Tab : "sessions"; };
 
 export const tab = signal<Tab>(tabFromHash());
 export const live = signal(false);
@@ -47,7 +47,7 @@ export function Shell({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) 
     <>
       <header class="top">
         <span class="brand" title={`UniQlaw v${me.version}`}><AgentFace class="sm" /><strong>{identity.value?.name ?? "UniQlaw"}</strong></span>
-        <nav>{(Object.keys(TABS) as Tab[]).map((k) => <a href={`#${k}`} class={tab.value === k ? "active" : ""}>{t(TABS[k])}</a>)}</nav>
+        <nav>{(Object.keys(TABS) as Tab[]).map((k) => <a href={`#${k}`} class={tab.value === k ? "active" : ""} aria-current={tab.value === k ? "page" : undefined}>{t(TABS[k])}</a>)}</nav>
         <span class="spacer" />
         {others.length > 1 && (
           <select class="instance-pick" title={t("Instance shown by the pages")} value={inst || others.find((i) => i.kind === "self")?.id}
