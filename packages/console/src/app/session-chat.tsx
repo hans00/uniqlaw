@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api } from "./api.ts";
 import { toChat, type Entry, type From, type Item, type ToolCall } from "./chat-model.ts";
 import { t } from "./i18n.ts";
+import { AgentFace, identity } from "./identity.tsx";
 import { keyLabel, platformName } from "./labels.ts";
 import { Md } from "./md.tsx";
 import { onEvent } from "./shell.tsx";
@@ -35,6 +36,7 @@ function who(f: From): { name: string; sub?: string; icon?: string; seed: string
 }
 function hue(seed: string) { let h = 0; for (const c of seed) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h % 360; }
 function Avatar({ seed, name, icon, agent }: { seed: string; name: string; icon?: string; agent?: boolean }) {
+  if (agent) return <AgentFace />;
   const letter = [...name.replace(/^[^\p{L}\p{N}]+/u, "")][0]?.toUpperCase() ?? "?";
   return <span class={`avatar ${agent ? "agent" : ""}`} style={agent ? undefined : `--h:${hue(seed)}`} aria-hidden="true">{icon ?? letter}</span>;
 }
@@ -77,7 +79,7 @@ function Tools({ calls, live }: { calls: ToolCall[]; live: Record<string, { ok: 
   );
 }
 
-export function SessionChat({ channelKey, disabled, compact, agentName, busy: busyAtStart }: { channelKey: string; disabled?: boolean; compact?: boolean; agentName?: string; busy?: boolean }) {
+export function SessionChat({ channelKey, disabled, compact, profile, busy: busyAtStart }: { channelKey: string; disabled?: boolean; compact?: boolean; profile?: string; busy?: boolean }) {
   const [entries, setEntries] = useState<Entry[]>([]);
   const lastId = useRef(0);
   const listRef = useRef<HTMLDivElement>(null);
@@ -147,7 +149,7 @@ export function SessionChat({ channelKey, disabled, compact, agentName, busy: bu
   };
 
   const items = useMemo(() => toChat(entries), [entries]);
-  const agent = agentName ?? t("Agent");
+  const agent = identity.value?.name ?? t("Agent");
   const rows: preact.JSX.Element[] = [];
   let prevDay = "", prevSender = "", prevAt = 0;
   const header = (sender: string, at: number) => {
@@ -176,7 +178,7 @@ export function SessionChat({ channelKey, disabled, compact, agentName, busy: bu
       ];
     }
     const first = header("agent", it.at);
-    const head = first && <div class="msg-head"><strong>{agent}</strong><time class="muted small" title={fullTime(it.at)}>{timeOf(it.at)}</time></div>;
+    const head = first && <div class="msg-head"><strong>{agent}</strong>{profile && <span class="muted small">{profile}</span>}<time class="muted small" title={fullTime(it.at)}>{timeOf(it.at)}</time></div>;
     const body = it.type === "agent"
       ? (it.silent ? <p class="muted small silent">{t("(chose not to reply)")}</p> : <Md text={it.text} />)
       : it.type === "tools" ? <Tools calls={it.calls} live={toolEnds} />

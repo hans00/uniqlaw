@@ -5,10 +5,11 @@
 // Browser requests from another origin are refused before auth (CSRF). /api/send and /api/trigger stay v2-compatible.
 import { timingSafeEqual } from "node:crypto";
 import { existsSync, statSync, openSync, readSync, closeSync, readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { parseWhen, themeSchema, type ChannelManager, type ConsoleDevice, type Logger, type RestartCoordinator, type RestartKind, type RuntimeEvent, type StateStore } from "@uniqlaw/core";
 import { loadJobs, nextMatch } from "@uniqlaw/scheduler";
 import { consoleAssets } from "@uniqlaw/console";
+import { avatarImage, loadIdentity, type IdentityFields } from "./identity.ts";
 import { HUB_HEADER, VIA_ID_HEADER, VIA_NAME_HEADER, isHubSecret, type Hub } from "./hub.ts";
 import { MASK, maskSettings, readSettingsFile, readSettingsHistory, riskyChanges, settingsHistory, unmaskSettings, validateSettings, writeSettingsFile, type SchemaCheck } from "./settings-file.ts";
 
@@ -37,6 +38,8 @@ export interface ApiOptions {
   timezone: string;
   /** Manual dreaming sweep (POST /api/dream). */
   dream?: (o: { dryRun?: boolean }) => Promise<unknown>;
+  /** Project directory (identity file and avatar). */
+  projectDir?: string;
   /** `.uniqlaw` (settings.json and its .history/): enables the settings editor. */
   stateDir?: string;
   /** Validate one plugin's config with its own schema (settings editor). */
@@ -45,6 +48,14 @@ export interface ApiOptions {
   memoryDir?: string;
   /** The dreaming plugin is loaded (a real sweep can run; dry runs work without it). */
   dreamingEnabled?: boolean;
+}
+
+/** The agent's identity as saved now (settings.json `identity` over the identity prompt file). */
+function identityFrom(projectDir: string | undefined, stateDir: string | undefined) {
+  let raw: { identity?: IdentityFields; prompts?: { files?: string[] } } = {};
+  try { if (stateDir) raw = readSettingsFile(stateDir).raw as typeof raw; } catch { /* no settings file */ }
+  const files = Array.isArray(raw.prompts?.files) ? raw.prompts.files : ["prompts/IDENTITY.md"];
+  return projectDir ? loadIdentity(projectDir, files, raw.identity) : { source: {} };
 }
 
 /** Internal sessions UniQlaw runs itself (the dreaming sweep): hidden from the console, no messages from it. */
@@ -282,6 +293,23 @@ export function startApi(o: ApiOptions) {
           if (req.method === "GET" && path === "/api/health") {
             if (url.searchParams.get("refresh") === "1") await manager.health?.refresh();
             return json({ ok: true, channels: manager.channelHealth(), sessions: manager.sessionHealth() });
+          }
+          // The agent's name, emoji and avatar (favicon, header, chat avatars).
+          if (req.method === "GET" && path === "/api/identity") {
+            const id = identityFrom(o.projectDir, o.stateDir);
+            const avatar = id.avatar && o.projectDir ? await avatarImage(o.projectDir, id.avatar) : undefined;
+            const name = id.name ?? (o.projectDir ? basename(resolve(o.projectDir)) : "UniQlaw");
+            return json({ ok: true, identity: { name, ...(id.emoji ? { emoji: id.emoji } : {}), source: id.source,
+              ...(avatar && "body" in avatar ? { avatar: `v=${Bun.hash(avatar.body).toString(36)}` } : {}),
+              ...(avatar && "error" in avatar ? { avatarError: avatar.error } : {}) } });
+          }
+          if (req.method === "GET" && path === "/api/identity/avatar") {
+            const id = identityFrom(o.projectDir, o.stateDir);
+            const img = id.avatar && o.projectDir ? await avatarImage(o.projectDir, id.avatar) : undefined;
+            if (!img || "error" in img) return json({ ok: false, error: img?.error ?? "no avatar" }, 404);
+            // An SVG opened on its own must not run script in this origin.
+            return new Response(img.body as Uint8Array<ArrayBuffer>, { headers: { "content-type": img.type, "cache-control": "private, max-age=300",
+              "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox", "x-content-type-options": "nosniff" } });
           }
           if (req.method === "GET" && path === "/api/agents") return json({ ok: true, agents: agentsDetail() });
           // Known chats with their display names (session labels, job target pickers).

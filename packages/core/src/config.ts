@@ -159,6 +159,14 @@ export const settingsSchema = z.object({
     /** channelKey → profile name */
     channels: z.record(z.string(), z.string()).prefault({}),
   }).prefault({}),
+  /** Who the agent is, for the web console (favicon, avatars, titles). Each field overrides the same field in the
+   *  identity prompt file (`- **Name:** …`, `- **Emoji:** …`, `- **Avatar:** …`, as in OpenClaw's IDENTITY.md).
+   *  avatar: an image file in the project (path relative to it), an https URL (fetched by the daemon) or a data URI. */
+  identity: z.object({
+    name: z.string().max(80).optional(),
+    emoji: z.string().max(16).optional(),
+    avatar: z.string().max(3_000_000).optional(),
+  }).prefault({}),
   prompts: z.object({
     /** Default prompt fragments for all profiles (relative paths). */
     files: z.array(z.string()).default(["prompts/IDENTITY.md", "prompts/USER.md", "prompts/SOUL.md"]),

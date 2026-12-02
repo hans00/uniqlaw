@@ -265,3 +265,11 @@ details.thinking .md { padding: 2px 10px 6px 24px; font-size: 13px; font-style: 
 .md table { width: auto; border: 1px solid var(--line); border-radius: 6px; font-size: 13px; }
 .md th, .md td { padding: 4px 10px; border: 1px solid var(--line); }
 .md a { overflow-wrap: anywhere; }
+
+/* identity (docs §17) */
+.brand { display: inline-flex; align-items: center; gap: 8px; }
+img.avatar { object-fit: cover; background: var(--chip); }
+.avatar.emoji { background: var(--chip); font-size: 19px; }
+.avatar.sm { width: 26px; height: 26px; font-size: 13px; margin: 0; }
+.avatar.sm.emoji { font-size: 16px; }
+.who-cell { display: inline-flex; align-items: center; gap: 8px; }

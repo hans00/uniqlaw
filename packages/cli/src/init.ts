@@ -119,7 +119,7 @@ export function buildSettings(a: InitAnswers): Record<string, unknown> {
 }
 
 export const PROMPT_TEMPLATES: Record<string, string> = {
-  "IDENTITY.md": "# Identity\n\nWho you are in this deployment: name, role, tone. Edit me.\n",
+  "IDENTITY.md": "# Identity\n\n- **Name:**\n- **Emoji:**\n- **Avatar:** _(an image in this project, an https URL or a data URI; the web console shows it)_\n\nWho you are in this deployment: role, tone. Edit me.\n",
   "USER.md": "# User\n\nWho you are talking to: names, preferences, time zone, what they care about. Edit me.\n",
   "SOUL.md": "# Soul\n\nValues and boundaries: how you behave when unsure, what you never do. Edit me.\n",
 };

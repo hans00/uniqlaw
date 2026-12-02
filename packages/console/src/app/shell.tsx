@@ -11,6 +11,7 @@ import { Dreams } from "./pages/dreams.tsx";
 import { Graph } from "./pages/graph.tsx";
 import { Office } from "./pages/office.tsx";
 import { ThemePicker } from "./theme-picker.tsx";
+import { AgentFace, identity, loadIdentity } from "./identity.tsx";
 import { LANGS, N, lang, langChosen, setLang, t, type Lang } from "./i18n.ts";
 import { Instances, loadInstances, type HubInstance } from "./pages/instances.tsx";
 
@@ -29,6 +30,8 @@ export function onEvent(fn: (ev: RuntimeEvent) => void) { listeners.add(fn); ret
 export function Shell({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) {
   const inst = instance.value;
   useEffect(() => { live.value = false; return subscribe((ev) => { for (const l of listeners) l(ev); }, (v) => { live.value = v; }); }, [inst]);
+  // Identity of the shown instance (favicon, title, header, chat); re-read when the tab comes back (settings may have changed).
+  useEffect(() => { void loadIdentity(); const f = () => { if (document.visibilityState === "visible") void loadIdentity(); }; document.addEventListener("visibilitychange", f); return () => document.removeEventListener("visibilitychange", f); }, [inst]);
   const [others, setOthers] = useState<HubInstance[]>([]);
   const refreshInstances = () => loadInstances().then((l) => {
     setOthers(l);
@@ -43,8 +46,7 @@ export function Shell({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) 
   return (
     <>
       <header class="top">
-        <strong class="brand">UniQlaw</strong>
-        <span class="muted small">v{me.version}</span>
+        <span class="brand" title={`UniQlaw v${me.version}`}><AgentFace class="sm" /><strong>{identity.value?.name ?? "UniQlaw"}</strong></span>
         <nav>{(Object.keys(TABS) as Tab[]).map((k) => <a href={`#${k}`} class={tab.value === k ? "active" : ""}>{t(TABS[k])}</a>)}</nav>
         <span class="spacer" />
         {others.length > 1 && (

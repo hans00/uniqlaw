@@ -2,6 +2,7 @@
 // own) and for remote ones, paired once by URL. Picking one points every page at it.
 import { useEffect, useState } from "preact/hooks";
 import { t } from "../i18n.ts";
+import { AgentFace, identityOf, type Identity } from "../identity.tsx";
 import { api, fmtTime, instance, prettyCode, selectInstance } from "../api.ts";
 
 export interface HubInstance { id: string; name: string; kind: "self" | "local" | "remote"; url?: string; projectDir?: string; version?: string; online: boolean; error?: string }
@@ -18,7 +19,12 @@ export function Instances({ onChange }: { onChange: () => void }) {
   const [pairing, setPairing] = useState<{ requestId: string; code: string; expiresAt: number; url: string; status: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const load = () => loadInstances().then((l) => { setList(l); onChange(); }).catch((e) => setError(e instanceof Error ? e.message : String(e)));
+  const [faces, setFaces] = useState<Record<string, Identity | null>>({});
+  const baseOf = (i: HubInstance) => (i.kind === "self" ? "" : `/i/${encodeURIComponent(i.id)}`);
+  const load = () => loadInstances().then((l) => {
+    setList(l); onChange();
+    for (const i of l) if (i.online) void identityOf(baseOf(i)).then((id) => setFaces((f) => ({ ...f, [i.id]: id })));
+  }).catch((e) => setError(e instanceof Error ? e.message : String(e)));
   useEffect(() => { void load(); }, []);
 
   // Poll the remote while its operator approves.
@@ -71,7 +77,7 @@ export function Instances({ onChange }: { onChange: () => void }) {
                 const cur = (instance.value || list.find((x) => x.kind === "self")?.id) === i.id;
                 return (
                   <tr key={i.id} class={cur ? "sel" : ""}>
-                    <td><strong>{i.name}</strong> <span class="muted small mono">{i.id}</span></td>
+                    <td><span class="who-cell"><AgentFace id={faces[i.id] ?? { name: i.name }} base={baseOf(i)} class="sm" /><span><strong>{faces[i.id]?.name ?? i.name}</strong>{faces[i.id] && faces[i.id]!.name !== i.name && <span class="muted small"> · {i.name}</span>} <span class="muted small mono">{i.id}</span></span></span></td>
                     <td class="small">{i.kind === "self" ? t("this console") : i.kind === "local" ? <span class="mono">{i.projectDir}</span> : <span class="mono">{i.url}</span>}</td>
                     <td class="small">{i.version ?? "—"}</td>
                     <td><span class={`state ${i.online ? "running" : ""}`} title={i.error}>{i.online ? t("online") : i.error ?? t("offline")}</span></td>

@@ -15,6 +15,7 @@ import { startApi } from "./api.ts";
 
 export * from "./instance.ts";
 export * from "./hub.ts";
+export * from "./identity.ts";
 
 export const VERSION = "0.1.0";
 
@@ -298,7 +299,7 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
         host: settings.web.host, port: settings.web.port, log: log.child("api"), version: VERSION, token, localTrust: settings.web.localTrust, restart,
         sessionForToken: (t) => gateway.sessionForToken(t),
         logFile: join(stateDir, "logs", "daemon.log"), jobsDir: resolve(projectDir, cronDir), timezone: settings.timezone,
-        stateDir, checkPlugin: (name, cfg) => checkPluginConfig(name, cfg, projectDir), ...(memory ? { memoryDir: memory.dir } : {}), dreamingEnabled: schedulers.has("dreaming"),
+        projectDir, stateDir, checkPlugin: (name, cfg) => checkPluginConfig(name, cfg, projectDir), ...(memory ? { memoryDir: memory.dir } : {}), dreamingEnabled: schedulers.has("dreaming"),
         ...(memory ? { dream: async ({ dryRun }: { dryRun?: boolean }) => {
           const sch = schedulers.get("dreaming");
           if (sch?.runNow) return sch.runNow({ dryRun });

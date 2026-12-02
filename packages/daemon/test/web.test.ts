@@ -438,3 +438,17 @@ test("sessions carry a role and the chat's display name; the dream session is hi
   const send = await fetch(`${base}/api/sessions/dream/send`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "wake up" }) });
   expect(send.status).toBe(404);
 });
+
+test("identity API: name and emoji for the console, the avatar served as a sandboxed image", async () => {
+  const dir = project({ identity: { emoji: "🦞", avatar: "me.svg" } });
+  mkdirSync(join(dir, "prompts"), { recursive: true });
+  writeFileSync(join(dir, "prompts", "IDENTITY.md"), "- **Name:** Clawd\n");
+  writeFileSync(join(dir, "me.svg"), '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+  const d = await start(dir);
+  const base = `http://127.0.0.1:${d.webPort}`;
+  const id = ((await (await fetch(`${base}/api/identity`)).json()) as { identity: Record<string, unknown> }).identity;
+  expect(id).toMatchObject({ name: "Clawd", emoji: "🦞", avatar: expect.stringMatching(/^v=/), source: { name: "file", emoji: "settings", avatar: "settings" } });
+  const img = await fetch(`${base}/api/identity/avatar`);
+  expect(img.headers.get("content-type")).toBe("image/svg+xml");
+  expect(img.headers.get("content-security-policy")).toContain("sandbox");
+});
