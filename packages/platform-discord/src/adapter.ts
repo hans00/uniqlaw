@@ -5,7 +5,7 @@ import type {
   Attachment, ChoiceRequest, InboundMessage, InboundSink, Logger, MsgRef, PlatformAdapter,
   OutboundFile, PlatformCapabilities, PlatformCommand, ReplyContext, Target,
 } from "@uniqlaw/core";
-import { replySnippet } from "@uniqlaw/core";
+import { fetchImage, replySnippet, type PlatformImage } from "@uniqlaw/core";
 import { chunkText, downloadTo, extFromName, kindFromMime, sleep } from "./download.ts";
 
 export const DISCORD_MSG_LIMIT = 1900;
@@ -256,6 +256,7 @@ export class DiscordAdapter implements PlatformAdapter {
       addressed: isDM || mentionsBot || repliesToBot,
       mentionsOthers: !mentionsBot && mentions.some((u) => u?.id !== this.botUserId),
       ...(isDM ? {} : groupPolicyOf(this.opts.channels[channelId])),
+      ...(isDM ? {} : await this.channelTitle(channelId).then((t) => (t ? { chatTitle: t } : {}))),
       receivedAt: Date.now(),
     };
     this.sink?.message(inbound);
@@ -485,6 +486,38 @@ export class DiscordAdapter implements PlatformAdapter {
   parseTarget(s: string): Target | undefined {
     const m = /^discord:((?:dm:)?\d+)$/.exec(s.trim());
     return m ? { platform: "discord", chatId: m[1]! } : undefined;
+  }
+
+  /** "Server / #channel", looked up once an hour per channel (the console shows it instead of the id). */
+  private titles = new Map<string, { at: number; title?: string; guild?: { id: string; icon?: string } }>();
+  private async channelInfo(channelId: string) {
+    const hit = this.titles.get(channelId);
+    if (hit && Date.now() - hit.at < 3600_000) return hit;
+    const ch = await this.rest("GET", `/channels/${channelId}`);
+    let entry: { at: number; title?: string; guild?: { id: string; icon?: string } } = { at: Date.now() };
+    if (ch.ok && ch.json) {
+      const name = ch.json.name ? `#${ch.json.name}` : undefined;
+      if (ch.json.guild_id) {
+        const g = await this.rest("GET", `/guilds/${ch.json.guild_id}`);
+        const gname = g.ok ? String(g.json?.name ?? "") : "";
+        entry = { at: Date.now(), ...(gname || name ? { title: [gname, name].filter(Boolean).join(" / ") } : {}),
+          guild: { id: String(ch.json.guild_id), ...(g.ok && g.json?.icon ? { icon: String(g.json.icon) } : {}) } };
+      } else if (name) entry = { at: Date.now(), title: name };
+    }
+    this.titles.set(channelId, entry);
+    return entry;
+  }
+  private async channelTitle(channelId: string): Promise<string | undefined> { return (await this.channelInfo(channelId).catch(() => undefined))?.title; }
+
+  /** A user's avatar, or the server icon of a channel (from Discord's media proxy; no token needed for the image). */
+  async picture(o: { userId: string } | { chatId: string }): Promise<PlatformImage | undefined> {
+    if ("userId" in o) {
+      const u = await this.rest("GET", `/users/${o.userId}`);
+      return u.ok && u.json?.avatar ? fetchImage(`${this.opts.cdnBase}/avatars/${o.userId}/${u.json.avatar}.png?size=128`) : undefined;
+    }
+    if (o.chatId.startsWith("dm:")) return this.picture({ userId: o.chatId.slice(3) });
+    const info = await this.channelInfo(o.chatId).catch(() => undefined);
+    return info?.guild?.icon ? fetchImage(`${this.opts.cdnBase}/icons/${info.guild.id}/${info.guild.icon}.png?size=128`) : undefined;
   }
 
   channelKeyForTarget(t: Target): string {

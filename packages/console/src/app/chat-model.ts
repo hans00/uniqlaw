@@ -15,7 +15,8 @@ export type From =
   | { kind: "system"; reason: string; label?: string };
 
 export interface Reply { author: string; fromBot: boolean; snippet: string }
-export interface ToolCall { id: string; key: string; name: string; line: string; reason?: string; input?: string; ok?: boolean; result?: string; at: number }
+/** `ended`: its turn is over but no result ever came (the provider sends none for this tool): not running. */
+export interface ToolCall { id: string; key: string; name: string; line: string; reason?: string; input?: string; ok?: boolean; result?: string; ended?: boolean; at: number }
 
 export type Item =
   | { type: "msg"; key: string; at: number; from: From; text: string; reply?: Reply; files?: { kind: string; name?: string }[] }
@@ -119,6 +120,7 @@ export function toChat(entries: Entry[]): Item[] {
         break;
       }
       case "turn_end": {
+        for (const it of out) if (it.type === "tools") for (const c of it.calls) if (c.ok === undefined) c.ended = true;
         const reason = (e.meta?.reason as string | undefined) ?? e.text.split(":")[0]!;
         const n = TURN_END[reason];
         if (n) out.push({ type: "note", key: String(e.id), at: e.at, text: e.meta?.error ? `${n.text} ${String(e.meta.error)}` : n.text, tone: n.tone });

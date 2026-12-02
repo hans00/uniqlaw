@@ -105,7 +105,7 @@ describe("line ↔ official OpenAPI (messaging-api.yml, webhook.yml)", () => {
   test("every Messaging API call hits a documented endpoint with a valid body", () => {
     const keys = new Set(fake.calls.map(checkCall));
     expect([...keys].sort()).toEqual([
-      "GET /v2/bot/group/{groupId}/member/{userId}", "GET /v2/bot/info", "GET /v2/bot/message/{messageId}/content",
+      "GET /v2/bot/group/{groupId}/member/{userId}", "GET /v2/bot/group/{groupId}/summary", "GET /v2/bot/info", "GET /v2/bot/message/{messageId}/content",
       "GET /v2/bot/profile/{userId}", "POST /v2/bot/chat/loading/start", "POST /v2/bot/message/push", "POST /v2/bot/message/reply",
     ]);
   });

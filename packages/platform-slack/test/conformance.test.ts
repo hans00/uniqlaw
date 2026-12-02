@@ -20,7 +20,7 @@ const ajv = new Ajv({ allErrors: true, strict: false });
 ajv.addSchema(schema, "sl");
 const METHOD_TYPE: Record<string, string | null> = {
   "chat.postMessage": "ChatPostMessage", "chat.update": "ChatUpdate", "chat.delete": "ChatDelete", "chat.postEphemeral": "ChatPostEphemeral",
-  "reactions.add": "ReactionsAdd", "users.info": "UsersInfo", "conversations.open": "ConversationsOpen",
+  "reactions.add": "ReactionsAdd", "users.info": "UsersInfo", "conversations.open": "ConversationsOpen", "conversations.info": "ConversationsInfo",
   "auth.test": null, "apps.connections.open": null, // take no arguments
 };
 function check(type: string, value: unknown) {

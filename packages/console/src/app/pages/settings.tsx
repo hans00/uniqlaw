@@ -6,6 +6,7 @@ import { api, ApiError, fmtTime } from "../api.ts";
 import { N, t } from "../i18n.ts";
 import { Control, setIn, type Obj, type Schema } from "../settings-form.tsx";
 import { identity } from "../identity.tsx";
+import { Md } from "../md.tsx";
 
 interface Loaded { settings: Obj; masked: string[]; mask: string; etag: string; path: string; mtime: number }
 interface HistoryEntry { name: string; at: string; size: number }
@@ -227,7 +228,7 @@ export function Settings() {
                       ? t("Now read from {file}: name {name}, emoji {emoji}, avatar {avatar}.", { file: identity.value.file, name: identity.value.name, emoji: identity.value.emoji ?? "—", avatar: identity.value.avatar ? "✓" : "—" })
                       : t("No identity file found: the name is the project folder's ({name}).", { name: identity.value.name })}</p>
                   )}
-                  {props[section]!.description && <p class="f-desc">{props[section]!.description}</p>}
+                  {props[section]!.description && <Md class="f-desc" text={props[section]!.description!} />}
                   <Control schema={props[section]!} value={obj[section]} path={section} mask={loaded.mask} onChange={(v) => edit(setIn(obj, [section], v))} />
                 </>
               ) : <p class="muted">{t("Pick a section.")}</p>}

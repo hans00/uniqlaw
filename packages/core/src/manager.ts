@@ -48,6 +48,8 @@ export interface AgentInfo {
   heldBy?: string;
   /** Last health check (docs §11.4): process alive/dead, what blocks it, MCP link, problems. */
   health?: { process: string; blocked?: string; mcp?: string; issues: string[] };
+  /** Remote agents: where they are reached. */
+  url?: string;
 }
 
 /** A worker: a session running some coding agent (profile) in some directory, started by another session. */
@@ -322,6 +324,12 @@ export class ChannelManager {
     return w;
   }
   private counted = new WeakMap<PlatformAdapter, PlatformAdapter>();
+
+  /** A chat user's or group's picture from its platform (the web console's avatars). */
+  async platformPicture(platform: string, o: { userId: string } | { chatId: string }) {
+    const p = this.deps.platforms.get(platform);
+    return p?.picture ? p.picture(o).catch(() => undefined) : undefined;
+  }
 
   /** A message typed in the web console (docs §17 M2): a trusted human message to `channelKey` whose reply, live
    *  output and permission prompts go back to the console only. */
@@ -649,7 +657,7 @@ export class ChannelManager {
         ...(w ? { cwd: w.cwd, ...(w.owner ? { owner: w.owner } : {}), ...(held ? { heldBy: held } : {}) } : {}),
         ...this.healthField(k) };
     }).concat([...this.remotes.values()].map((r): AgentInfo => ({ name: r.name, kind: "remote", profile: r.description ?? "remote", provider: r.name.split(":")[0] ?? "remote",
-      state: "remote", multiparty: false, lastActivityAt: 0, queue: 0 })));
+      state: "remote", multiparty: false, lastActivityAt: 0, queue: 0, ...(r.endpoint ? { url: r.endpoint } : {}) })));
   }
 
   private healthField(k: string): { health?: AgentInfo["health"] } {

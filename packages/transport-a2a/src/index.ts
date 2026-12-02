@@ -142,6 +142,7 @@ class A2ARemote implements RemoteAgent {
     this.name = `a2a:${short}`;
   }
   get description() { return this.cfg.description; }
+  get endpoint() { return this.cfg.url; }
 
   private async fetchImpl(): Promise<typeof fetch> {
     const token = this.cfg.bearer ? await resolveSecret(this.cfg.bearer as SecretRef) : undefined;
@@ -235,6 +236,10 @@ export class A2ATransport implements Transport {
     if (this.server?.port) out.a2a = this.server.port;
     if (this.grpc?.port) out["a2a-grpc"] = this.grpc.port;
     return out;
+  }
+  endpoints(): string[] {
+    if (!this.server?.port) return [];
+    return [...new Set([this.baseUrl, `http://${this.cfg.host}:${this.server.port}`])];
   }
   get baseUrl() { return this.cfg.publicUrl?.replace(/\/$/, "") ?? `http://${this.cfg.host}:${this.server?.port}`; }
   remoteAgents(): RemoteAgent[] { return this.remotes; }

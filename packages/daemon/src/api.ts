@@ -45,6 +45,8 @@ export interface ApiOptions {
   projectDir?: string;
   /** `.uniqlaw` (settings.json and its .history/): enables the settings editor. */
   stateDir?: string;
+  /** URLs other agents reach this instance at (A2A), sent with /api/identity. */
+  endpoints?: () => string[];
   /** JSON Schema of settings.json (settings form) and of one plugin's config (loaded on demand). */
   settingsSchema?: () => unknown;
   pluginSchema?: (name: string, cfg: Record<string, unknown>) => Promise<unknown>;
@@ -207,6 +209,7 @@ export function startApi(o: ApiOptions) {
 
   const sseClients = new Set<ReadableStreamDefaultController<Uint8Array>>();
   const enc = new TextEncoder();
+  const pictures = new Map<string, { at: number; img: { body: Uint8Array; type: string } | null }>();
   /** Merged streams (/api/hub/events) that include this instance: its events, tagged with its id. */
   const fleetClients = new Set<ReadableStreamDefaultController<Uint8Array>>();
   const onEvent = (ev: RuntimeEvent) => {
@@ -315,6 +318,7 @@ export function startApi(o: ApiOptions) {
             const name = id.name ?? (o.projectDir ? basename(resolve(o.projectDir)) : "UniQlaw");
             return json({ ok: true, identity: { name, ...(id.emoji ? { emoji: id.emoji } : {}), source: id.source,
               ...(id.file && o.projectDir ? { file: relative(o.projectDir, id.file) || id.file } : {}),
+              ...(o.endpoints?.().length ? { endpoints: o.endpoints() } : {}),
               ...(avatar && "body" in avatar ? { avatar: `v=${Bun.hash(avatar.body).toString(36)}` } : {}),
               ...(avatar && "error" in avatar ? { avatarError: avatar.error } : {}) } });
           }
@@ -327,6 +331,23 @@ export function startApi(o: ApiOptions) {
               "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox", "x-content-type-options": "nosniff" } });
           }
           if (req.method === "GET" && path === "/api/agents") return json({ ok: true, agents: agentsDetail() });
+          // Profile pictures of chat users and groups, fetched from the platform by the daemon (a Telegram file URL
+          // carries the bot token) and kept for a while.
+          const pic = path.match(/^\/api\/pictures\/([\w.-]+)\/(user|chat)\/([^/]+)$/);
+          if (req.method === "GET" && pic) {
+            const key = `${pic[1]}|${pic[2]}|${decodeURIComponent(pic[3]!)}`;
+            let hit = pictures.get(key);
+            if (!hit || Date.now() - hit.at > (hit.img ? 6 * 3600_000 : 30 * 60_000)) {
+              const id = decodeURIComponent(pic[3]!);
+              const img = await manager.platformPicture(pic[1]!, pic[2] === "user" ? { userId: id } : { chatId: id });
+              hit = { at: Date.now(), img: img ?? null };
+              pictures.set(key, hit);
+              if (pictures.size > 500) pictures.delete(pictures.keys().next().value!);
+            }
+            if (!hit.img) return json({ ok: false, error: "no picture" }, 404);
+            return new Response(hit.img.body as Uint8Array<ArrayBuffer>, { headers: { "content-type": hit.img.type, "cache-control": "private, max-age=3600",
+              "content-security-policy": "default-src 'none'; sandbox", "x-content-type-options": "nosniff" } });
+          }
           // Known chats with their display names (session labels, job target pickers).
           if (req.method === "GET" && path === "/api/chats") return json({ ok: true, chats: store.listChats() });
           // Recent bus routes (no text) so the graph starts with its edges (docs §17 M5).

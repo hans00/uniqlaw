@@ -307,7 +307,8 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
         projectDir, stateDir, checkPlugin: (name, cfg) => checkPluginConfig(name, cfg, projectDir),
         settingsSchema: () => (coreSchemaJson ??= describeSchema(z.toJSONSchema(settingsSchema, { io: "input", unrepresentable: "any" }))),
         pluginSchema: async (name, cfg) => z.toJSONSchema((await loadPlugin(name, cfg, projectDir)).configSchema, { io: "input", unrepresentable: "any" }),
-        builtinPlugins: Object.keys(BUILTIN), ...(memory ? { memoryDir: memory.dir } : {}), dreamingEnabled: schedulers.has("dreaming"),
+        builtinPlugins: Object.keys(BUILTIN),
+        endpoints: () => [...transports.values()].flatMap((t) => t.endpoints?.() ?? []), ...(memory ? { memoryDir: memory.dir } : {}), dreamingEnabled: schedulers.has("dreaming"),
         ...(() => { const cron = schedulers.get("cron") as Partial<Pick<CronScheduler, "runJob" | "lastRun">> | undefined;
           return cron?.runJob && cron.lastRun ? { runJob: (n: string) => cron.runJob!(n), jobLastRun: (n: string) => cron.lastRun!(n) } : {}; })(),
         ...(memory ? { dreamStatus: () => {

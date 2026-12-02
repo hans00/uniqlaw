@@ -171,4 +171,26 @@ export interface PlatformAdapter {
   parseTarget(s: string): Target | undefined;
   /** Inbox owner (channelKey) for messages sent to this target (v2 /api/send rule). */
   channelKeyForTarget(t: Target): string;
+  /** A user's profile picture, or a group's picture (shown in the web console). Undefined when there is none or
+   *  the platform won't say. The daemon caches the result. */
+  picture?(o: { userId: string } | { chatId: string }): Promise<PlatformImage | undefined>;
+}
+
+export interface PlatformImage { body: Uint8Array; type: string }
+export const PICTURE_MAX_BYTES = 2 * 1024 * 1024;
+
+/** GET an image (avatars, group pictures): undefined unless it is an image of at most PICTURE_MAX_BYTES. */
+export async function fetchImage(url: string, headers?: Record<string, string>): Promise<PlatformImage | undefined> {
+  try {
+    const r = await fetch(url, { ...(headers ? { headers } : {}), signal: AbortSignal.timeout(10_000) });
+    const type = (r.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
+    if (!r.ok) return undefined;
+    const body = new Uint8Array(await r.arrayBuffer());
+    if (body.length > PICTURE_MAX_BYTES) return undefined;
+    // Telegram serves files as application/octet-stream: sniff the common image signatures.
+    const sniff = body[0] === 0xff && body[1] === 0xd8 ? "image/jpeg" : body[0] === 0x89 && body[1] === 0x50 ? "image/png"
+      : body[0] === 0x52 && body[8] === 0x57 ? "image/webp" : body[0] === 0x47 && body[1] === 0x49 ? "image/gif" : undefined;
+    const t = type.startsWith("image/") ? type : sniff;
+    return t ? { body, type: t } : undefined;
+  } catch { return undefined; }
 }

@@ -58,7 +58,7 @@ main { padding: 16px; max-width: 1400px; margin: 0 auto; }
 .how { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
 
 /* sessions */
-.split { display: grid; grid-template-columns: minmax(240px, 340px) 1fr; gap: 16px; align-items: start; }
+.split { display: grid; grid-template-columns: minmax(240px, 340px) minmax(0, 1fr); gap: 16px; align-items: start; }
 @media (max-width: 760px) { .split { grid-template-columns: 1fr; } }
 .list { display: flex; flex-direction: column; overflow: hidden; max-height: calc(100vh - 100px); overflow-y: auto; }
 .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; text-align: left; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; padding: 8px 12px; background: transparent; }
@@ -91,7 +91,7 @@ pre.logs { padding: 10px; font: 12px/1.4 var(--mono); overflow: auto; max-height
 .errors { margin: 8px 0 0; padding-left: 18px; color: var(--danger); font-size: 13px; }
 .notice { padding: 8px 12px; border-radius: 6px; background: var(--chip); font-size: 13px; }
 .notice.warn { color: var(--warn); }
-.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+.grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
 @media (max-width: 900px) { .grid2 { grid-template-columns: 1fr; } }
 .prose { font-family: var(--font); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 70vh; overflow: auto; margin: 0; font-size: 13.5px; }
 pre.diff { margin: 0; font: 12px/1.45 var(--mono); max-height: 70vh; overflow: auto; }
@@ -123,7 +123,7 @@ tr.sel td { background: var(--chip); }
 
 /* network graph (docs §17 M5) */
 .graph-wrap { display: grid; grid-template-columns: 1fr; gap: 16px; align-items: start; }
-.graph-wrap:has(.graph-side) { grid-template-columns: 1fr 300px; }
+.graph-wrap:has(.graph-side) { grid-template-columns: minmax(0, 1fr) 300px; }
 @media (max-width: 900px) { .graph-wrap:has(.graph-side) { grid-template-columns: 1fr; } }
 .graph-card { overflow: hidden; position: relative; min-width: 0; }
 svg.graph { display: block; width: 100%; touch-action: none; cursor: grab; user-select: none; }
@@ -159,7 +159,7 @@ svg.graph:active { cursor: grabbing; }
 
 /* pixel office (docs §17 M6) */
 .office-wrap { display: grid; grid-template-columns: 1fr; gap: 16px; align-items: start; }
-.office-wrap.with-side { grid-template-columns: 1fr 360px; }
+.office-wrap.with-side { grid-template-columns: minmax(0, 1fr) 360px; }
 @media (max-width: 900px) { .office-wrap.with-side { grid-template-columns: 1fr; } }
 .office-card { padding: 8px; min-width: 0; overflow: hidden; }
 canvas.office { display: block; margin: 0 auto; image-rendering: pixelated; border-radius: 4px; max-width: 100%; }
@@ -331,7 +331,7 @@ ol.diary > li::before { content: ""; position: absolute; left: -20px; top: 5px; 
 @media (prefers-reduced-motion: reduce) { .moon { animation: none; } }
 
 /* settings form (docs §17 M10) */
-.settings-layout { display: grid; grid-template-columns: 220px 1fr; gap: 16px; align-items: start; }
+.settings-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 16px; align-items: start; }
 @media (max-width: 800px) { .settings-layout { grid-template-columns: 1fr; } }
 .settings-nav { display: block; margin: 0; padding: 8px; position: sticky; top: 64px; max-height: calc(100vh - 80px); overflow: auto; }
 .nav-group { margin-bottom: 8px; }
@@ -406,3 +406,17 @@ textarea.f-json.bad { border-color: var(--danger); }
 .side-list .linkish:hover { color: var(--accent); }
 .legend { margin-top: -6px; }
 .side-list li.sel .linkish { color: var(--accent); font-weight: 600; }
+
+/* keep wide markdown (tables, code, long lists) inside its column */
+.detail, .office-side, .graph-side, .settings-section, .msg-body, .chat, .chat-scroll { min-width: 0; }
+.md { max-width: 100%; }
+.md .table-wrap, .md pre.codeblock { max-width: 100%; }
+.md li, .md p, .md td, .md th { overflow-wrap: anywhere; }
+.md img { max-width: 100%; }
+.chat-scroll { overflow-x: hidden; }
+.f-desc p { margin: 0 0 4px; } .f-desc > :last-child { margin-bottom: 0; }
+.node .logo { pointer-events: none; }
+.row-pic { position: relative; flex: none; margin-right: 8px; display: inline-flex; }
+.row-pic .dot { position: absolute; right: -2px; bottom: -2px; margin: 0; border: 2px solid var(--card); width: 10px; height: 10px; }
+.row-pic .dot.s-closed { background: var(--card); border: 2px solid var(--card); box-shadow: inset 0 0 0 1px var(--muted); }
+.session-title h2 { display: flex; align-items: center; gap: 8px; }

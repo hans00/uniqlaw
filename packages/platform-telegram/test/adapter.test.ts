@@ -328,3 +328,19 @@ describe("askChoice", () => {
     expect(await p).toBeNull();
   });
 });
+
+test("profile and group pictures are fetched by the adapter (the token stays in the daemon)", async () => {
+  const { startFakeBotApi } = await import("./fake-api.ts");
+  const { TelegramAdapter } = await import("../src/adapter.ts");
+  const api = startFakeBotApi();
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  api.addFile("pic-big", "photos/big.jpg", png);
+  api.addFile("pic-small", "photos/small.jpg", png);
+  const a = new TelegramAdapter({ token: api.token, apiBase: api.apiBase, allowedUserIds: ["1"], allowedGroupIds: [], operatorUserIds: ["1"],
+    pollSeconds: 1, attachmentsDir: "/tmp", log: silentLogger } as never);
+  try {
+    expect(await a.picture({ userId: "1" })).toEqual({ body: png, type: "image/png" });   // the 160-px size, sniffed (Telegram says octet-stream)
+    expect(api.callsOf("getFile").at(-1)!.body.file_id).toBe("pic-big");
+    expect(await a.picture({ chatId: "-100" })).toMatchObject({ type: "image/png" });
+  } finally { api.stop(); }
+});

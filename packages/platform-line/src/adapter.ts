@@ -6,6 +6,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type {
   Attachment, ChoiceRequest, InboundMessage, InboundSink, Logger, MsgRef, PlatformAdapter, PlatformCapabilities, Target,
 } from "@uniqlaw/core";
+import { fetchImage, type PlatformImage } from "@uniqlaw/core";
 import { chunkText, downloadTo } from "./download.ts";
 import { markdownToPlain } from "./format.ts";
 
@@ -186,9 +187,32 @@ export class LineAdapter implements PlatformAdapter {
       attachments,
       addressed: isDM || mentioned,
       ...(!isDM && !mentioned && mentionees.length ? { mentionsOthers: true } : {}),
+      ...(src.type === "group" ? await this.groupSummary(src.id).then((g) => (g?.name ? { chatTitle: g.name } : {})) : {}),
       receivedAt: Date.now(),
     };
     this.sink?.message(inbound);
+  }
+
+  /** A group's name and picture, looked up once an hour per group. */
+  private groups = new Map<string, { at: number; name?: string; picture?: string }>();
+  private async groupSummary(groupId: string) {
+    const hit = this.groups.get(groupId);
+    if (hit && Date.now() - hit.at < 3600_000) return hit;
+    const r = await this.api("GET", `/v2/bot/group/${groupId}/summary`).catch(() => undefined);
+    const v = { at: Date.now(), ...(r?.ok && r.json?.groupName ? { name: String(r.json.groupName) } : {}), ...(r?.ok && r.json?.pictureUrl ? { picture: String(r.json.pictureUrl) } : {}) };
+    this.groups.set(groupId, v);
+    return v;
+  }
+
+  /** A user's profile picture (users who added the bot), or a group's picture. */
+  async picture(o: { userId: string } | { chatId: string }): Promise<PlatformImage | undefined> {
+    if ("userId" in o) {
+      const r = await this.api("GET", `/v2/bot/profile/${o.userId}`).catch(() => undefined);
+      return r?.ok && r.json?.pictureUrl ? fetchImage(String(r.json.pictureUrl)) : undefined;
+    }
+    if (o.chatId.startsWith("U")) return this.picture({ userId: o.chatId });
+    const g = await this.groupSummary(o.chatId);
+    return g.picture ? fetchImage(g.picture) : undefined;
   }
 
   private async displayName(src: { type: string; id: string }, userId: string): Promise<string> {

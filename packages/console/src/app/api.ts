@@ -25,8 +25,11 @@ export async function apiAt<T = Record<string, unknown>>(base: string, path: str
 }
 
 export async function api<T = Record<string, unknown>>(path: string, body?: unknown, method?: string): Promise<T> {
-  const init: RequestInit = { credentials: "same-origin", method: method ?? (body === undefined ? "GET" : "POST") };
-  if (body !== undefined) { init.headers = { "content-type": "application/json" }; init.body = JSON.stringify(body); }
+  const m = method ?? (body === undefined ? "GET" : "POST");
+  const init: RequestInit = { credentials: "same-origin", method: m };
+  // Every browser write is JSON (the API refuses anything else from a browser, against cross-site requests), so a
+  // DELETE without a body still sends "{}".
+  if (body !== undefined || (m !== "GET" && m !== "HEAD")) { init.headers = { "content-type": "application/json" }; init.body = JSON.stringify(body ?? {}); }
   const r = await fetch(routed(path), init);
   let data: Record<string, unknown> = {};
   try { data = await r.json(); } catch {}

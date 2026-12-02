@@ -104,6 +104,9 @@ beforeAll(async () => {
   await adapter.delete(ref);
   await adapter.typing({ platform: "discord", chatId: CH });
   await adapter.send({ platform: "discord", chatId: `dm:${OWNER}` }, "dm via REST-opened channel");
+  expect(await adapter.picture({ userId: OWNER })).toMatchObject({ type: "image/png" });    // GET /users/{id} + the media proxy
+  expect(await adapter.picture({ chatId: CH })).toMatchObject({ type: "image/png" });       // the server icon
+  expect(inbox.find((m) => m.text === "hello")!.chatTitle).toBe("Test Server / #general");  // GET /channels + /guilds
   await adapter.setCommands([{ name: "stop", description: "Interrupt" }, { name: "Model Switch", description: "x".repeat(300) }]);
   const choice = adapter.askChoice({ platform: "discord", chatId: CH }, { title: "Run?", body: "ls", options: ["Allow", "Deny"], approverIds: [], timeoutMs: 5000 });
   await waitFor(() => fake.calls.some((c) => c.body?.components));

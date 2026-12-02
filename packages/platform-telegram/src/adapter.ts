@@ -3,7 +3,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { PlatformStartError, replySnippet } from "@uniqlaw/core";
+import { PlatformStartError, fetchImage, replySnippet, type PlatformImage } from "@uniqlaw/core";
 import type {
   Attachment, ChoiceRequest, InboundMessage, InboundSink, Logger, MsgRef, PlatformAdapter,
   OutboundFile, PlatformCapabilities, PlatformCommand, PlatformHealth, ReplyContext, Target,
@@ -282,6 +282,23 @@ export class TelegramAdapter implements PlatformAdapter {
   /** Every chat (DM or group) is its own session: "telegram:<chatId>". */
   channelKeyForTarget(t: Target): string {
     return `telegram:${t.chatId}`;
+  }
+
+  /** A user's latest profile photo, or a group's photo. The file URL carries the bot token, so the daemon fetches
+   *  it and the browser only ever sees the image. */
+  async picture(o: { userId: string } | { chatId: string }): Promise<PlatformImage | undefined> {
+    let fileId: string | undefined;
+    if ("userId" in o) {
+      const r = await this.api.call<{ photos?: { file_id: string; width: number }[][] }>("getUserProfilePhotos", { user_id: Number(o.userId), limit: 1 }).catch(() => undefined);
+      const sizes = r?.result?.photos?.[0];
+      fileId = (sizes?.find((x) => x.width >= 96) ?? sizes?.at(-1))?.file_id;
+    } else {
+      const r = await this.api.call<{ photo?: { small_file_id: string } }>("getChat", { chat_id: o.chatId }).catch(() => undefined);
+      fileId = r?.result?.photo?.small_file_id;
+    }
+    if (!fileId) return undefined;
+    const f = await this.api.call<{ file_path?: string }>("getFile", { file_id: fileId }).catch(() => undefined);
+    return f?.result?.file_path ? fetchImage(`${this.opts.apiBase}/file/bot${this.opts.token}/${f.result.file_path}`) : undefined;
   }
 
   // ── inbound ──────────────────────────────────────────────────────────────

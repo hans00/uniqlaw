@@ -2,7 +2,7 @@
 // a desk to talk: the main desk lists the agent's chats, a double or a worker desk opens that session.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { instance, selectInstance } from "../api.ts";
-import { activeSessions, avatarOf, isBusy, isWorker, loadWindow, nameOf, saveWindow, useFleet, WINDOWS, type FleetInstance } from "../fleet.ts";
+import { activeSessions, avatarOf, isBusy, isWorker, loadWindow, nameOf, peerMap, saveWindow, useFleet, WINDOWS, type FleetInstance } from "../fleet.ts";
 import { t } from "../i18n.ts";
 import { ago, sessionTitle } from "../labels.ts";
 import { OfficeEngine, type Hit, type OfficeRoomInput } from "../office/engine.ts";
@@ -31,12 +31,13 @@ export function Office() {
     ro.observe(canvas.current!.parentElement!);
     return () => { ro.disconnect(); e.stop(); };
   }, []);
-  useEffect(() => { engine.current?.setRooms(roomsOf(fleet, windowMs)); }, [fleet, windowMs]);
+  useEffect(() => { engine.current?.setRooms(roomsOf(fleet, windowMs)); engine.current?.setPeers(peerMap(fleet)); }, [fleet, windowMs]);
 
   // Day and night follow the theme.
   const sch = scheme.value;
   useEffect(() => { const e = engine.current; if (e) { e.scheme = sch; e.palette = officePalette(sch); } }, [sch, localTheme.value, serverTheme.value]);
-  useEffect(() => { if (engine.current) engine.current.selected = sel?.desk; }, [sel]);
+  const markOf = (h?: Hit | null) => (h ? (h.kind === "room" ? `room:${h.room}` : h.desk) : undefined);
+  useEffect(() => { if (engine.current) engine.current.selected = markOf(sel); }, [sel]);
 
   const pos = (ev: MouseEvent) => { const r = canvas.current!.getBoundingClientRect(); return [ev.clientX - r.left, ev.clientY - r.top] as const; };
   const room = sel ? fleet.find((f) => f.id === sel.room) : undefined;
@@ -64,7 +65,7 @@ export function Office() {
       <div class={`office-wrap ${sel ? "with-side" : ""}`}>
         <section class="card office-card">
           <canvas ref={canvas} class="office" role="img" aria-label={t("Pixel office: a room per agent")}
-            onMouseMove={(e) => { const [x, y] = pos(e as unknown as MouseEvent); const h = engine.current?.hit(x, y); engine.current?.setHover(h?.desk); canvas.current!.style.cursor = h ? "pointer" : "default"; }}
+            onMouseMove={(e) => { const [x, y] = pos(e as unknown as MouseEvent); const h = engine.current?.hit(x, y); engine.current?.setHover(markOf(h)); canvas.current!.style.cursor = h ? "pointer" : "default"; }}
             onMouseLeave={() => engine.current?.setHover(undefined)}
             onClick={(e) => { const [x, y] = pos(e as unknown as MouseEvent); const h = engine.current?.hit(x, y); setSel(h ?? null); setChat(null); }} />
           <ul class="office-key small muted">
@@ -80,7 +81,7 @@ export function Office() {
               <h2 style="margin:0;overflow-wrap:anywhere">{nameOf(room)}</h2><span class="spacer" />
               <button class="ghost" onClick={() => setSel(null)} aria-label={t("Close")}>✕</button>
             </div>
-            {sel.kind === "main" && (
+            {(sel.kind === "main" || sel.kind === "room") && (
               <ul class="side-list">
                 {chats.map((a) => (
                   <li class={a.name === current ? "sel" : ""}><button class="linkish" onClick={() => setChat(a.name)}><span class={`dot s-${a.state}`} />{sessionTitle(a)}</button>

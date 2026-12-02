@@ -89,3 +89,27 @@ export function useFleet(onEvent: (ev: FleetEvent) => void) {
 /** The avatar URL of an instance, if it has one. */
 export const avatarOf = (i: FleetInstance) => (i.identity?.avatar ? `${i.base}/api/identity/avatar?${i.identity.avatar}` : undefined);
 export const nameOf = (i: FleetInstance) => i.identity?.name ?? i.name;
+
+/** "http://localhost:4100/x" → "loop:4100": one key for every way the same host is written. */
+function origin(u: string): string | undefined {
+  try {
+    const x = new URL(u);
+    const loop = ["localhost", "127.0.0.1", "[::1]", "::1", "0.0.0.0"].includes(x.hostname);
+    return `${loop ? "loop" : x.hostname}:${x.port || (x.protocol === "https:" ? "443" : "80")}`;
+  } catch { return undefined; }
+}
+/** Which of each instance's remote agents (A2A) are other instances of the fleet: their URL matches an endpoint
+ *  that instance publishes. instance id → (remote agent name → instance id). */
+export function peerMap(fleet: FleetInstance[]): Record<string, Record<string, string>> {
+  const owner = new Map<string, string>();
+  for (const f of fleet) for (const e of f.identity?.endpoints ?? []) { const o = origin(e); if (o) owner.set(o, f.id); }
+  const out: Record<string, Record<string, string>> = {};
+  for (const f of fleet) {
+    for (const a of f.agents) {
+      if ((a.kind !== "remote" && a.role !== "remote") || !a.url) continue;
+      const o = origin(a.url), to = o ? owner.get(o) : undefined;
+      if (to && to !== f.id) (out[f.id] ??= {})[a.name] = to;
+    }
+  }
+  return out;
+}

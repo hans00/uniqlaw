@@ -5,8 +5,8 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api } from "./api.ts";
 import { toChat, type Entry, type From, type Item, type ToolCall } from "./chat-model.ts";
 import { t } from "./i18n.ts";
-import { AgentFace, identity } from "./identity.tsx";
-import { keyLabel, platformName } from "./labels.ts";
+import { AgentFace, Pic, identity } from "./identity.tsx";
+import { keyLabel, pictureUrl, platformName } from "./labels.ts";
 import { Md } from "./md.tsx";
 import { onEvent } from "./shell.tsx";
 
@@ -18,12 +18,12 @@ const dayOf = (ms: number) => new Date(ms).toLocaleDateString(document.documentE
 const fullTime = (ms: number) => new Date(ms).toLocaleString(document.documentElement.lang || undefined);
 
 /** Name, secondary line and avatar seed for whoever sent a message. */
-function who(f: From): { name: string; sub?: string; icon?: string; seed: string } {
+function who(f: From): { name: string; sub?: string; icon?: string; seed: string; pic?: string } {
   switch (f.kind) {
     case "human":
       return f.platform === "console"
         ? { name: f.name, sub: t("Console"), icon: "🖥", seed: `console:${f.name}` }
-        : { name: f.name, sub: [f.username ? `@${f.username}` : "", platformName(f.platform)].filter(Boolean).join(" · "), seed: `${f.platform}:${f.id ?? f.name}` };
+        : { name: f.name, sub: [f.username ? `@${f.username}` : "", platformName(f.platform)].filter(Boolean).join(" · "), seed: `${f.platform}:${f.id ?? f.name}`, pic: pictureUrl(f.platform, "user", f.id) };
     case "peer": {
       const worker = f.session.startsWith("worker:");
       const what = f.mode === "trigger" ? t("triggered this chat") : f.mode === "result" ? t("answered a question") : t("asked a question");
@@ -35,22 +35,25 @@ function who(f: From): { name: string; sub?: string; icon?: string; seed: string
   }
 }
 function hue(seed: string) { let h = 0; for (const c of seed) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h % 360; }
-function Avatar({ seed, name, icon, agent }: { seed: string; name: string; icon?: string; agent?: boolean }) {
+function Avatar({ seed, name, icon, agent, pic }: { seed: string; name: string; icon?: string; agent?: boolean; pic?: string }) {
   if (agent) return <AgentFace />;
+  if (pic) return <Pic src={pic} name={name} seed={seed} icon={icon} />;
   const letter = [...name.replace(/^[^\p{L}\p{N}]+/u, "")][0]?.toUpperCase() ?? "?";
   return <span class={`avatar ${agent ? "agent" : ""}`} style={agent ? undefined : `--h:${hue(seed)}`} aria-hidden="true">{icon ?? letter}</span>;
 }
 
-function ToolRow({ c, live }: { c: ToolCall; live?: { ok: boolean; summary?: string } }) {
+function ToolRow({ c, live, working }: { c: ToolCall; live?: { ok: boolean; summary?: string }; working: boolean }) {
   const ok = live?.ok ?? c.ok;
+  // No result yet: running only while its turn still is.
+  const running = ok === undefined && !c.ended && working;
   const result = live?.summary ?? c.result;
   const [emoji, ...rest] = c.line.split(" ");
   return (
-    <details class={`tool-call ${ok === false ? "failed" : ok === undefined ? "running" : ""}`}>
+    <details class={`tool-call ${ok === false ? "failed" : running ? "running" : ""}`}>
       <summary>
         <span class="tool-emoji" aria-hidden="true">{emoji}</span>
         <span class="tool-line">{rest.join(" ")}</span>
-        <span class="tool-state">{ok === undefined ? <span class="spinner" aria-label={t("running")} /> : ok ? "" : t("failed")}</span>
+        <span class="tool-state">{running ? <span class="spinner" aria-label={t("running")} /> : ok === false ? t("failed") : ""}</span>
       </summary>
       <div class="tool-detail">
         {c.reason && <p class="tool-reason">{c.reason}</p>}
@@ -63,10 +66,10 @@ function ToolRow({ c, live }: { c: ToolCall; live?: { ok: boolean; summary?: str
   );
 }
 
-function Tools({ calls, live }: { calls: ToolCall[]; live: Record<string, { ok: boolean; summary?: string }> }) {
-  if (calls.length === 1) return <div class="tools">{<ToolRow c={calls[0]!} live={live[calls[0]!.id]} />}</div>;
+function Tools({ calls, live, working }: { calls: ToolCall[]; live: Record<string, { ok: boolean; summary?: string }>; working: boolean }) {
+  if (calls.length === 1) return <div class="tools">{<ToolRow c={calls[0]!} live={live[calls[0]!.id]} working={working} />}</div>;
   const failed = calls.filter((c) => (live[c.id]?.ok ?? c.ok) === false).length;
-  const running = calls.some((c) => (live[c.id]?.ok ?? c.ok) === undefined);
+  const running = working && calls.some((c) => (live[c.id]?.ok ?? c.ok) === undefined && !c.ended);
   return (
     <details class="tools group">
       <summary>
@@ -74,7 +77,7 @@ function Tools({ calls, live }: { calls: ToolCall[]; live: Record<string, { ok: 
         <span class="tool-line">{t("{n} tool calls", { n: calls.length })}<span class="muted"> · {calls.at(-1)!.line}</span></span>
         <span class="tool-state">{running ? <span class="spinner" aria-label={t("running")} /> : failed ? t("{n} failed", { n: failed }) : ""}</span>
       </summary>
-      <div class="tool-list">{calls.map((c) => <ToolRow key={c.key} c={c} live={live[c.id]} />)}</div>
+      <div class="tool-list">{calls.map((c) => <ToolRow key={c.key} c={c} live={live[c.id]} working={working} />)}</div>
     </details>
   );
 }
@@ -167,7 +170,7 @@ export function SessionChat({ channelKey, disabled, compact, profile, busy: busy
       const first = header(`msg:${w.seed}`, it.at);
       return [
         <li class={`msg ${first ? "first" : "cont"}`} key={it.key}>
-          {first ? <Avatar seed={w.seed} name={w.name} icon={w.icon} /> : <span class="avatar-gap" />}
+          {first ? <Avatar seed={w.seed} name={w.name} icon={w.icon} pic={w.pic} /> : <span class="avatar-gap" />}
           <div class="msg-body">
             {first && <div class="msg-head"><strong>{w.name}</strong>{w.sub && <span class="muted small">{w.sub}</span>}<time class="muted small" title={fullTime(it.at)}>{timeOf(it.at)}</time></div>}
             {it.reply && <blockquote class="reply-to"><span class="muted small">{it.reply.fromBot ? t("Replying to {name}", { name: agent }) : t("Replying to {name}", { name: it.reply.author })}</span><span>{it.reply.snippet}</span></blockquote>}
@@ -181,7 +184,7 @@ export function SessionChat({ channelKey, disabled, compact, profile, busy: busy
     const head = first && <div class="msg-head"><strong>{agent}</strong>{profile && <span class="muted small">{profile}</span>}<time class="muted small" title={fullTime(it.at)}>{timeOf(it.at)}</time></div>;
     const body = it.type === "agent"
       ? (it.silent ? <p class="muted small silent">{t("(chose not to reply)")}</p> : <Md text={it.text} />)
-      : it.type === "tools" ? <Tools calls={it.calls} live={toolEnds} />
+      : it.type === "tools" ? <Tools calls={it.calls} live={toolEnds} working={working} />
       : <details class="thinking"><summary>💭 {t("Thinking")}</summary><Md text={it.text} /></details>;
     return [
       <li class={`msg agent ${first ? "first" : "cont"}`} key={it.key}>

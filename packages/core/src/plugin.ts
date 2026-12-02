@@ -70,6 +70,8 @@ export interface RemoteAgent {
   /** Unique name, conventionally "<transport>:<name>", e.g. "a2a:research". */
   name: string;
   description?: string;
+  /** Where it is reached (the console matches it against other instances' endpoints to draw the hop). */
+  endpoint?: string;
   ask(o: { from: string; message: string; hop: number; signal?: AbortSignal }): Promise<{ ok: boolean; text: string }>;
 }
 
@@ -104,6 +106,8 @@ export interface Transport {
   remoteAgents?(): RemoteAgent[];
   /** Actual listening ports after start() (published in runtime.json), e.g. { a2a: 41234, "a2a-grpc": 41235 }. */
   ports?(): Record<string, number>;
+  /** URLs other agents reach this instance at (the console maps remote agents to the instances behind them). */
+  endpoints?(): string[];
 }
 
 /** Speech-to-text for inbound voice/audio (settings `transcription.engine` names the plugin). */

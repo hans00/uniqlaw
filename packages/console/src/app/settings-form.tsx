@@ -4,6 +4,7 @@
 // (shown as the placeholder) and "reset" removes the key again. Shapes it has no widget for get a small JSON box.
 import { useEffect, useState } from "preact/hooks";
 import { t } from "./i18n.ts";
+import { Md } from "./md.tsx";
 
 export interface Schema {
   type?: string | string[]; properties?: Record<string, Schema>; additionalProperties?: Schema | boolean; items?: Schema;
@@ -103,7 +104,7 @@ export function Field({ name, required, ...p }: FieldProps & { name: string; req
     return (
       <details class={`f-group depth-${p.depth ?? 0}`} open={(p.depth ?? 0) < 1} data-path={p.path}>
         <summary>{head}</summary>
-        {s.description && <p class="f-desc">{s.description}</p>}
+        {s.description && <Md class="f-desc" text={s.description} />}
         <Control {...p} depth={(p.depth ?? 0) + 1} />
       </details>
     );
@@ -112,7 +113,7 @@ export function Field({ name, required, ...p }: FieldProps & { name: string; req
     <div class="f-row" data-path={p.path}>
       {head}
       <Control {...p} />
-      {s.description && <p class="f-desc">{s.description}</p>}
+      {s.description && <Md class="f-desc" text={s.description} />}
     </div>
   );
 }

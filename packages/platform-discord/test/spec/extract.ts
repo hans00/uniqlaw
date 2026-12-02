@@ -15,6 +15,9 @@ const OPS: [string, string][] = [
   ["put", "/applications/{application_id}/commands"],
   ["post", "/users/@me/channels"],
   ["post", "/interactions/{interaction_id}/{interaction_token}/callback"],
+  ["get", "/channels/{channel_id}"],
+  ["get", "/guilds/{guild_id}"],
+  ["get", "/users/{user_id}"],
 ];
 const spec = await (await fetch(URL_)).json() as any;
 const keep = new Set<string>();

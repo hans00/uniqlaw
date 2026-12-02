@@ -75,6 +75,18 @@ test("walks between every pair of desks, from the door, couriers and helpers' ro
       bad.push(...crossings({ x: w.x, y: w.y }, [...w.path, ...(w.back ?? [])], desks).map((c) => `courier ${dir} in ${room}: ${c}`));
     }
   }
+  // An A2A request to another floor: the asker walks there through the stairwell, waits, and comes back with the answer.
+  e.setPeers({ A: { "a2a:beta": "B" } });
+  E.walkers.length = 0; for (const d of desks) d.walking = false;
+  e.event("A", { type: "bus", from: "tg:1", to: "a2a:beta", mode: "a2a", at: 0 });
+  const v = E.walkers[0] as unknown as { x: number; y: number; path: Pt[]; visit?: { home: Pt[] } };
+  expect(v?.visit).toBeTruthy();
+  const bMain = desks.find((d) => d.id === "B::main")!;
+  expect(v.path.at(-1)!.y).toBe(bMain.oy + 61);                                       // at the aisle in front of B's main desk
+  bad.push(...crossings({ x: v.x, y: v.y }, v.path, desks).map((c) => `visit A→B: ${c}`));
+  bad.push(...crossings(v.path.at(-1)!, v.visit!.home, desks).map((c) => `visit back: ${c}`));
+  e.event("A", { type: "bus", from: "a2a:beta", to: "tg:1", mode: "result", at: 0 });
+  expect(v.visit).toBeUndefined();                                                     // on the way home
   expect(bad).toEqual([]);
 });
 

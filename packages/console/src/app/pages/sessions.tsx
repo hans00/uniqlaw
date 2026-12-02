@@ -3,7 +3,8 @@
 import { useEffect, useState } from "preact/hooks";
 import { api, fmtTime } from "../api.ts";
 import { N, t } from "../i18n.ts";
-import { ago, chatLabel, keyLabel, platformName, sessionTitle, type AgentRow } from "../labels.ts";
+import { ago, chatLabel, chatPicture, keyLabel, platformName, sessionTitle, type AgentRow } from "../labels.ts";
+import { Pic } from "../identity.tsx";
 import { onEvent, openSession } from "../shell.tsx";
 import { SessionChat } from "../session-chat.tsx";
 
@@ -55,7 +56,7 @@ export function Sessions() {
         {visible.length === 0 && <p class="muted pad">{t("No chats yet.")}</p>}
         {visible.map((a) => (
           <button class={`row ${a.name === selected ? "sel" : ""}`} onClick={() => setSelected(a.name)}>
-            <span class={`dot s-${a.state}`} aria-hidden="true" />
+            <span class="row-pic"><Pic src={chatPicture(a.chat)} name={sessionTitle(a)} seed={a.name} icon={roleOf(a) === "worker" ? "🛠" : roleOf(a) === "job" ? "⏰" : undefined} class="sm" /><span class={`dot s-${a.state}`} aria-hidden="true" /></span>
             <span class="row-main">
               <span class="name">{sessionTitle(a)}</span>
               <span class="muted small">{roleOf(a) !== "channel" ? `${t(EXTRAS.find((x) => x.id === roleOf(a))?.label ?? roleOf(a))} · ` : ""}{ago(a.lastActivityAt)}</span>
@@ -91,7 +92,7 @@ function SessionDetail({ a, reload }: { a: AgentRow; reload: () => void }) {
     <>
       <header class="session-head">
         <div class="session-title">
-          <h2>{title}</h2>
+          <h2><Pic src={chatPicture(a.chat)} name={title} seed={a.name} class="sm" />{title}</h2>
           <div class="chips">
             <span class={`state ${a.state}`}><span class={`dot s-${a.state}`} aria-hidden="true" />{stateLabel(a.state)}{a.queue ? ` · ${t("{n} queued", { n: a.queue })}` : ""}</span>
             {role === "channel" && a.chat && <span class="chip-static">{platformName(a.chat.platform)} · {a.chat.dm ? t("Direct message") : t("Group")}</span>}

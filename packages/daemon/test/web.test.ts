@@ -500,6 +500,12 @@ test("jobs API: create, preview, edit with rename, pause, run now, delete", asyn
   await until(() => d.manager.transcript!.list("tg:100").some((e) => e.kind === "prompt" && e.text.includes("Summarise the news.")));
   expect((await call("POST", "/api/jobs/nope/run")).status).toBe(404);
 
+  // From a browser a write must be JSON, a DELETE included (the console sends "{}"); past that check it needs a device.
+  const browser = { origin: base, "sec-fetch-site": "same-origin" };
+  const bare = await (await fetch(`${base}/api/jobs/morning`, { method: "DELETE", headers: browser })).json() as { error: string };
+  expect(bare.error).toBe("browser writes must be application/json");
+  const json = await (await fetch(`${base}/api/jobs/morning`, { method: "DELETE", headers: { ...browser, "content-type": "application/json" }, body: "{}" })).json() as { error?: string };
+  expect(json.error).not.toBe("browser writes must be application/json");
   expect((await call("DELETE", "/api/jobs/morning")).status).toBe(200);
   expect((await call("DELETE", "/api/jobs/morning")).status).toBe(404);
 });
@@ -514,4 +520,15 @@ test("settings schema for the form: core settings described from config.ts, plug
   const p = await (await fetch(`${base}/api/settings/schema/plugin/dreaming`)).json() as { schema: { properties: Record<string, { default?: unknown }> } };
   expect(p.schema.properties.schedule!.default).toBe("0 3 * * *");
   expect((await fetch(`${base}/api/settings/schema/plugin/nope`)).status).toBe(404);
+});
+
+test("chat pictures come from the platform through the daemon, cached; none is a 404", async () => {
+  const d = await start(project());
+  const base = `http://127.0.0.1:${d.webPort}`;
+  const r = await fetch(`${base}/api/pictures/tg/user/7`);
+  expect(r.status).toBe(200);
+  expect(r.headers.get("content-type")).toBe("image/png");
+  expect(r.headers.get("content-security-policy")).toContain("sandbox");
+  expect((await fetch(`${base}/api/pictures/tg/user/8`)).status).toBe(404);
+  expect((await fetch(`${base}/api/pictures/nope/user/7`)).status).toBe(404);
 });

@@ -60,6 +60,8 @@ export function startFakeBotApi(opts: { token?: string; botUsername?: string; bo
         case "setMyCommands": return ok(true);
         case "sendChatAction": return ok(true);
         case "answerCallbackQuery": return ok(true);
+        case "getUserProfilePhotos": return ok({ total_count: 1, photos: [[{ file_id: "pic-small", width: 64 }, { file_id: "pic-big", width: 160 }]] });
+        case "getChat": return ok({ id: Number(body.chat_id), type: "group", photo: { small_file_id: "pic-small" } });
         case "getFile": {
           const f = files.get(String(body.file_id));
           return f ? ok({ file_id: body.file_id, file_path: f.path }) : fail(400, "Bad Request: invalid file_id");

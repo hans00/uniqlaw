@@ -1,5 +1,6 @@
 // Local fake Discord (Gateway WS + REST). Never talk to real Discord in tests.
 import type { ServerWebSocket } from "bun";
+const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0];
 
 export interface RestCall { method: string; path: string; body: any }
 
@@ -26,6 +27,7 @@ export function startFakeDiscord(opts: { botId?: string; appId?: string } = {}) 
         return f ? new Response(Buffer.from(f)) : new Response("nope", { status: 404 });
       }
       if (url.pathname.startsWith("/cdn/stickers/")) return new Response(Buffer.from([1, 2, 3]));
+      if (url.pathname.startsWith("/cdn/avatars/") || url.pathname.startsWith("/cdn/icons/")) return new Response(Buffer.from(PNG), { headers: { "content-type": "image/png" } });
       const m = url.pathname.match(/^\/api(\/.*)$/);
       if (!m) return new Response("nf", { status: 404 });
       const path = m[1]!;
@@ -43,6 +45,9 @@ export function startFakeDiscord(opts: { botId?: string; appId?: string } = {}) 
       if (limited > 0) { limited--; return Response.json({ message: "You are being rate limited.", retry_after: retryAfter, global: false }, { status: 429 }); }
       if (req.method === "POST" && /^\/channels\/\d+\/messages$/.test(path)) return Response.json({ id: String(nextId++), channel_id: path.split("/")[2] });
       if (req.method === "POST" && path === "/users/@me/channels") return Response.json({ id: `77${body.recipient_id}`, type: 1 });
+      if (req.method === "GET" && /^\/channels\/\d+$/.test(path)) return Response.json({ id: path.split("/")[2], name: "general", guild_id: "900" });
+      if (req.method === "GET" && path === "/guilds/900") return Response.json({ id: "900", name: "Test Server", icon: "iconhash" });
+      if (req.method === "GET" && /^\/users\/\d+$/.test(path)) return Response.json({ id: path.split("/")[2], avatar: "avatarhash" });
       return new Response(null, { status: 204 });
     },
     websocket: {

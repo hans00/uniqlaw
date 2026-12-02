@@ -1,4 +1,5 @@
 // Human names for sessions and chats (docs §17 M7): "telegram:116013788" → "Telegram: Hans <@HansX>".
+import { routed } from "./api.ts";
 import { t } from "./i18n.ts";
 
 export interface ChatInfo { channelKey: string; platform: string; chatId: string; dm: boolean; title?: string;
@@ -9,6 +10,7 @@ export interface AgentRow {
   queue?: number; lastActivityAt?: number; multiparty?: boolean; cwd?: string; owner?: string; heldBy?: string;
   providerSessionId?: string | null; lastTarget?: { platform: string; chatId: string } | null; pending?: number; createdAt?: number | null;
   chat?: ChatInfo; health?: { process: string; blocked?: string; mcp?: string; issues: string[] };
+  /** Remote agents: where they are reached. */ url?: string;
 }
 
 // Full names, also for the short ids some setups use ("tg"), never an abbreviation.
@@ -52,3 +54,11 @@ export function ago(ms: number | null | undefined, now = Date.now()): string {
   const h = Math.round(m / 60); if (Math.abs(h) < 36) return rtf.format(-h, "hour");
   return rtf.format(-Math.round(h / 24), "day");
 }
+
+/** URL of a chat user's or group's picture on its platform (served by the daemon); undefined for the console. */
+export function pictureUrl(platform: string, kind: "user" | "chat", id: string | undefined): string | undefined {
+  if (!id || platform === "console") return undefined;
+  return routed(`/api/pictures/${encodeURIComponent(platform)}/${kind}/${encodeURIComponent(id)}`);
+}
+/** A chat's picture: the person for a DM, the group's for a group. */
+export const chatPicture = (c?: ChatInfo) => (!c ? undefined : c.dm ? pictureUrl(c.platform, "user", c.sender?.id) : pictureUrl(c.platform, "chat", c.chatId));

@@ -6,10 +6,11 @@
 import { forceCollide, forceLink, forceManyBody, forceRadial, forceSimulation, forceX, forceY, type Simulation, type SimulationLinkDatum, type SimulationNodeDatum } from "d3-force";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { selectInstance } from "../api.ts";
-import { activeSessions, avatarOf, isBusy, isWorker, loadWindow, nameOf, saveWindow, useFleet, WINDOWS, type FleetEvent, type FleetInstance } from "../fleet.ts";
+import { activeSessions, avatarOf, isBusy, isWorker, loadWindow, nameOf, peerMap, saveWindow, useFleet, WINDOWS, type FleetEvent, type FleetInstance } from "../fleet.ts";
 import { N, t } from "../i18n.ts";
 import { ago, keyLabel, platformName, sessionTitle } from "../labels.ts";
 import { openSession } from "../shell.tsx";
+import { PLATFORM_LOGO } from "../platform-logos.ts";
 
 type Kind = "instance" | "worker" | "subagent" | "platform" | "caller";
 interface GNode extends SimulationNodeDatum {
@@ -26,7 +27,8 @@ const LEAVE_MS = 600;
 const BUS_LINK_TTL = 10 * 60_000;
 export const MODE_COLOUR: Record<string, string> = { ask: "#3b82f6", trigger: "#f59e0b", notify: "#94a3b8", result: "#22c55e", worker: "#a855f7", a2a: "#06b6d4" };
 export const PLATFORM_COLOUR: Record<string, string> = { telegram: "#229ed9", tg: "#229ed9", discord: "#5865f2", slack: "#e01e5a", line: "#06c755", console: "#64748b" };
-const PLATFORM_GLYPH: Record<string, string> = { telegram: "✈", tg: "✈", discord: "🎮", slack: "#", line: "💬", console: "🖥" };
+// Without a logo (Slack's is not available, the console is ours): a plain mark.
+const PLATFORM_GLYPH: Record<string, string> = { slack: "#", console: "🖥" };
 export const platColour = (p: string) => PLATFORM_COLOUR[p] ?? "#0ea5e9";
 const RADIUS: Record<Kind, number> = { instance: 30, worker: 14, subagent: 8, platform: 17, caller: 10 };
 const MODES = ["ask", "trigger", "notify", "result", "worker", "a2a"] as const;
@@ -43,6 +45,8 @@ export function Graph() {
   const seen = useRef<Seen[]>([]);
   const sim = useRef<Simulation<GNode, GLink>>();
   const fleetRef = useRef<FleetInstance[]>([]);
+  const peersRef = useRef<Record<string, Record<string, string>>>({});
+  const a2aSeen = useRef(new Map<string, number>());          // instance → when an A2A hop to it was last drawn
   const tools = useRef(new Map<string, string>());          // "<inst>|<session>" → running tool
   const [, setFrame] = useState(0);
   const [sel, setSel] = useState<string | null>(null);
@@ -98,6 +102,9 @@ export function Graph() {
   /** The node a session of an instance is drawn as: its worker node, or the instance itself; a caller (cli, api)
    *  or a remote agent gets a small node of its own. */
   const nodeFor = (inst: string, key: string): string => {
+    // A remote agent that is another instance here: that instance's node.
+    const peer = peersRef.current[inst]?.[key];
+    if (peer) return `i:${peer}`;
     const w = `w:${inst}:${key}`;
     if (nodes.current.has(w)) return w;
     const f = fleetRef.current.find((i) => i.id === inst);
@@ -190,6 +197,10 @@ export function Graph() {
       return;
     }
     if (ev.type === "bus") {
+      // The receiving end of an A2A hop between two instances here was already drawn from the sending end.
+      const mapped = !!(peersRef.current[inst]?.[ev.to] ?? peersRef.current[inst]?.[ev.from]);
+      if (mapped) a2aSeen.current.set(peersRef.current[inst]?.[ev.to] ?? peersRef.current[inst]?.[ev.from] ?? "", Date.now());
+      else if ((ev.from.startsWith("a2a:") || ev.to.startsWith("a2a:")) && Date.now() - (a2aSeen.current.get(inst) ?? 0) < 10_000) return;
       const a = nodeFor(inst, ev.from), b = nodeFor(inst, ev.to);
       const colour = ev.ok === false ? "#ef4444" : MODE_COLOUR[ev.mode] ?? "#888";
       const what = `${t(MODE_LABEL[ev.mode] ?? ev.mode)}${ev.ok === false ? ` (${t("failed")})` : ""}`;
@@ -204,6 +215,7 @@ export function Graph() {
 
   const fleet = useFleet(handle);
   fleetRef.current = fleet;
+  peersRef.current = peerMap(fleet);
 
   useEffect(() => {
     const s = forceSimulation<GNode, GLink>()
@@ -334,7 +346,9 @@ export function Graph() {
                       <circle class="body" r={r} style={n.kind === "platform" ? `stroke:${platColour(n.id.slice(2))}` : undefined} />
                       {n.kind === "instance" && n.avatar
                         ? <image href={n.avatar} x={-r + 3} y={-r + 3} width={(r - 3) * 2} height={(r - 3) * 2} clip-path="url(#avatar-clip)" preserveAspectRatio="xMidYMid slice" />
-                        : <text class="glyph" y={r * 0.36} font-size={r * 0.9}>{glyph}</text>}
+                        : n.kind === "platform" && PLATFORM_LOGO[n.id.slice(2)]
+                          ? <svg x={-r * 0.58} y={-r * 0.58} width={r * 1.16} height={r * 1.16} viewBox="0 0 24 24" class="logo"><path d={PLATFORM_LOGO[n.id.slice(2)]!.path} fill={PLATFORM_LOGO[n.id.slice(2)]!.colour} /></svg>
+                          : <text class="glyph" y={r * 0.36} font-size={r * 0.9}>{glyph}</text>}
                       {n.tool && n.busy && n.kind !== "subagent" && <text class="tool" y={-r - 6}>{short(n.tool, 18)}</text>}
                       <text class={`label ${n.kind === "instance" ? "big" : ""}`} y={r + 14}>{short(n.label, n.kind === "subagent" ? 28 : 24)}</text>
                       {n.kind === "instance" && n.sub && <text class="label sub" y={r + 28}>{n.sub}</text>}

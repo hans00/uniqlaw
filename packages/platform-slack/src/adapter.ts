@@ -5,6 +5,7 @@ import { randomBytes } from "node:crypto";
 import type {
   Attachment, ChoiceRequest, InboundMessage, InboundSink, Logger, MsgRef, OutboundFile, PlatformAdapter, PlatformCapabilities, Target,
 } from "@uniqlaw/core";
+import { fetchImage, type PlatformImage } from "@uniqlaw/core";
 import { chunkText, downloadTo, extFromName, kindFromMime, sleep } from "./download.ts";
 import { markdownToMrkdwn, slackReactionName } from "./format.ts";
 
@@ -190,9 +191,29 @@ export class SlackAdapter implements PlatformAdapter {
       attachments,
       addressed: isDM || mentioned || inBotThread,
       ...(mentionsOthers ? { mentionsOthers } : {}),
+      ...(isDM ? {} : await this.channelName(channel).then((n) => (n ? { chatTitle: n } : {}))),
       receivedAt: Date.now(),
     };
     this.sink?.message(inbound);
+  }
+
+  /** "#general", looked up once an hour per channel (needs channels:read / groups:read; without it, no name). */
+  private channelNames = new Map<string, { at: number; name?: string }>();
+  private async channelName(channel: string): Promise<string | undefined> {
+    const hit = this.channelNames.get(channel);
+    if (hit && Date.now() - hit.at < 3600_000) return hit.name;
+    const r = await this.web("conversations.info", { channel }).catch(() => null);
+    const name = r?.ok && r.channel?.name ? `#${r.channel.name}` : undefined;
+    this.channelNames.set(channel, { at: Date.now(), ...(name ? { name } : {}) });
+    return name;
+  }
+
+  /** A user's profile picture (Slack serves it without a token). Channels have none. */
+  async picture(o: { userId: string } | { chatId: string }): Promise<PlatformImage | undefined> {
+    if (!("userId" in o)) return o.chatId.startsWith("dm:") ? this.picture({ userId: o.chatId.slice(3) }) : undefined;
+    const r = await this.web("users.info", { user: o.userId }).catch(() => null);
+    const url = r?.ok ? (r.user?.profile?.image_72 ?? r.user?.profile?.image_48) : undefined;
+    return url ? fetchImage(String(url)) : undefined;
   }
 
   private async userName(id: string): Promise<{ name: string; username?: string }> {
