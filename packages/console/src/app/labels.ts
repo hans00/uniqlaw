@@ -11,7 +11,9 @@ export interface AgentRow {
   chat?: ChatInfo; health?: { process: string; blocked?: string; mcp?: string; issues: string[] };
 }
 
-const PLATFORMS: Record<string, string> = { telegram: "Telegram", discord: "Discord", slack: "Slack", line: "LINE", console: "Console", a2a: "A2A" };
+// Full names, also for the short ids some setups use ("tg"), never an abbreviation.
+const PLATFORMS: Record<string, string> = { telegram: "Telegram", tg: "Telegram", discord: "Discord", dc: "Discord", slack: "Slack", line: "LINE",
+  console: "Console", a2a: "A2A" };
 export const platformName = (p: string) => PLATFORMS[p] ?? (p ? p[0]!.toUpperCase() + p.slice(1) : p);
 
 /** "Hans <@HansX>" for a DM, the group's title for a group. */
