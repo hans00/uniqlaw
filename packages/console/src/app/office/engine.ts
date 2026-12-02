@@ -131,7 +131,7 @@ export class OfficeEngine {
     this.workTop = rowsWork ? workTop : 0;
     this.W = MARGIN_X + this.cols * CELL_W + 8;
     this.H = (rowsWork ? workTop + rowsWork * CELL_H : WALL_H + 4 + rowsMain * CELL_H) + 6;
-    for (const i of this.interns.values()) { const d = this.desks.get(i.parent); if (d && i.arrived) Object.assign(i, this.internSpot(d, i.slot)); }
+    for (const i of this.interns.values()) { const d = this.desks.get(i.parent); if (d && i.arrived && !i.leaving) Object.assign(i, this.internRoute(d, i.slot).at(-1)!); }
     this.resize();
   }
   private workTop = 0;
@@ -190,33 +190,41 @@ export class OfficeEngine {
 
   // ── walking ──
 
-  private seat(d: Desk): Pt { return { x: d.ox + 34, y: d.oy + 44 }; }
-  private aisle(d: Desk) { return d.oy + 58; }
-  private door(): Pt { return { x: CORRIDOR_X, y: WALL_H + 2 }; }
-  private route(a: Pt, ay: number, b: Pt, by: number): Pt[] {
-    return [{ x: a.x, y: ay }, { x: CORRIDOR_X, y: ay }, { x: CORRIDOR_X, y: by }, { x: b.x, y: by }, b];
+  // Positions are feet points. People walk only on lanes that hold no furniture: behind a row's desks (where
+  // the chairs are), the gaps between desks, the aisle in front of each row, and the corridor along the left wall.
+  private behind(d: Desk) { return d.oy + 28; }
+  private aisle(d: Desk) { return d.oy + 61; }
+  private chair(d: Desk): Pt { return { x: d.ox + 34, y: this.behind(d) }; }
+  private front(d: Desk): Pt { return { x: d.ox + 34, y: this.aisle(d) }; }
+  private door(): Pt { return { x: CORRIDOR_X, y: WALL_H + 6 }; }
+  /** From the chair, around the desk's left end, to the aisle. */
+  private exit(d: Desk): Pt[] { return [{ x: d.ox, y: this.behind(d) }, { x: d.ox, y: this.aisle(d) }]; }
+  /** Along aisles (through the corridor when the row changes) from `from` to `to`, both on an aisle. */
+  private travel(from: Pt, to: Pt): Pt[] {
+    if (Math.abs(from.y - to.y) < 0.5) return [to];
+    return [{ x: CORRIDOR_X, y: from.y }, { x: CORRIDOR_X, y: to.y }, to];
   }
 
   private message(from: string, to: string, colour: string, ok?: boolean) {
     const a = this.desks.get(from), b = this.desks.get(to);
     const c = ok === false ? "#ef4444" : colour;
     const busy = this.walkers.length >= MAX_WALKERS;
+    const drop = () => { if (b) this.drops.push({ desk: b.id, colour: c, until: performance.now() + 4000 }); };
     if (a && b && !a.walking && !busy && !a.leaving && a.state !== "closed") {
-      // The sender walks the sheet over, drops it, and walks back.
+      // The sender gets up, walks the sheet to the front of the other desk, and comes back.
       a.walking = true;
-      const there = this.route(this.seat(a), this.aisle(a), this.seat(b), this.aisle(b));
-      const back = this.route(this.seat(b), this.aisle(b), this.seat(a), this.aisle(a));
-      const start = this.seat(a);
-      this.walkers.push({ look: a.look, x: start.x, y: start.y, path: there, carry: c, owner: a.id, back,
-        then: () => { this.drops.push({ desk: b.id, colour: c, until: performance.now() + 4000 }); } });
+      const out = this.exit(a), gapA = out.at(-1)!;
+      const there = [...out, ...this.travel(gapA, this.front(b))];
+      const back = [...this.travel(this.front(b), gapA), { x: a.ox, y: this.behind(a) }, this.chair(a)];
+      const start = this.chair(a);
+      this.walkers.push({ look: a.look, x: start.x, y: start.y, path: there, carry: c, owner: a.id, back, then: drop });
       return;
     }
     if (!a && b && !busy) {
       // A caller from outside (CLI, API, A2A) brings it in through the door.
       const dpt = this.door();
-      this.walkers.push({ look: lookOf(from), x: dpt.x, y: dpt.y, path: [{ x: CORRIDOR_X, y: this.aisle(b) }, { x: this.seat(b).x, y: this.aisle(b) }, this.seat(b)], carry: c,
-        then: () => { this.drops.push({ desk: b.id, colour: c, until: performance.now() + 4000 }); },
-        back: [{ x: this.seat(b).x, y: this.aisle(b) }, { x: CORRIDOR_X, y: this.aisle(b) }, dpt] });
+      this.walkers.push({ look: lookOf(from), x: dpt.x, y: dpt.y, path: [{ x: CORRIDOR_X, y: this.aisle(b) }, this.front(b)], carry: c, then: drop,
+        back: [{ x: CORRIDOR_X, y: this.aisle(b) }, dpt] });
       return;
     }
     // Otherwise a paper plane.
@@ -224,22 +232,29 @@ export class OfficeEngine {
     this.planes.push({ from: p(a), to: p(b), start: performance.now(), colour: c });
   }
 
-  private internSpot(d: Desk, slot: number): Pt { return slot === 0 ? { x: d.ox + 56, y: d.oy + 30 } : { x: d.ox + 2, y: d.oy + 30 }; }
+  /** Where a helper stands (behind the desk, beside the chair or peeking past the monitor) and how it gets there
+   *  from the door: corridor, aisle, the gap next to the desk, then behind the desk. */
+  private internRoute(d: Desk, slot: number): Pt[] {
+    const right = slot % 2 === 0;
+    const gapX = right ? d.ox + CELL_W : d.ox;
+    const spot = { x: right ? d.ox + 50 : d.ox + 14, y: this.behind(d) };
+    return [{ x: CORRIDOR_X, y: this.aisle(d) }, { x: gapX, y: this.aisle(d) }, { x: gapX, y: this.behind(d) }, spot];
+  }
   private internArrive(id: string, d: Desk, label: string) {
     if (this.interns.has(id)) return;
     const used = new Set([...this.interns.values()].filter((i) => i.parent === d.id && !i.leaving).map((i) => i.slot));
-    const slot = used.has(0) ? (used.has(1) ? 2 : 1) : 0;
-    const spot = this.internSpot(d, Math.min(slot, 1));
+    let slot = 0; while (used.has(slot)) slot++;
     const dpt = this.door();
     this.interns.set(id, { id, parent: d.id, label, look: { ...lookOf(id), shirt: "#fbbf24" }, slot, x: dpt.x, y: dpt.y,
-      path: [{ x: CORRIDOR_X, y: this.aisle(d) }, { x: spot.x, y: this.aisle(d) }, spot], leaving: false, arrived: false });
+      path: this.internRoute(d, slot), leaving: false, arrived: false });
   }
   private internLeave(i: Intern) {
     if (i.leaving) return;
     i.leaving = true;
     const d = this.desks.get(i.parent);
-    const ay = d ? this.aisle(d) : WALL_H + 10;
-    i.path = [{ x: i.x, y: ay }, { x: CORRIDOR_X, y: ay }, this.door()];
+    // The way it came, backwards (from wherever it is on it now), then out of the door.
+    const route = d ? this.internRoute(d, i.slot).slice(0, -1).reverse() : [];
+    i.path = i.arrived ? [...route, this.door()] : [{ x: CORRIDOR_X, y: i.y }, this.door()];
   }
 
   private step(pos: { x: number; y: number; path: Pt[] }, dt: number): boolean {
@@ -319,14 +334,24 @@ export class OfficeEngine {
     for (let r = 0; r < 4; r++) px(cx + Math.sin(ang) * r - 0.5, cy - Math.cos(ang) * r - 0.5, 1, 1, "#222");
     for (let r = 0; r < 5; r++) px(cx + Math.sin(angM) * r - 0.5, cy - Math.cos(angM) * r - 0.5, 1, 1, "#555");
 
-    // desks, back to front
-    const desks = [...this.desks.values()].sort((a, b) => a.oy - b.oy || a.ox - b.ox);
-    for (const k of desks) this.desk(px, k, now, frame);
-    for (const i of this.interns.values()) this.person(px, i.x - 6, i.y - 18, i.look, i.arrived && !i.leaving ? "stand-work" : "walk", frame, true);
-    for (const w of this.walkers) {
-      this.person(px, w.x - 6, w.y - 18, w.look, "walk", frame, false);
-      if (w.carry) { px(w.x - 2, w.y - 12, 5, 6, "#ffffff"); px(w.x - 2, w.y - 12, 5, 1, w.carry); px(w.x - 1, w.y - 9, 3, 1, "#bbb"); }
+    const desks = [...this.desks.values()];
+    // hover / selection, on the floor under everything
+    for (const k of desks) if (!k.leaving && (k.id === this.selected || k.id === this.hover)) px(k.ox + 1, k.oy + 2, CELL_W - 2, 52, k.id === this.selected ? shade(P.glow, 0.55) : shade(P.floor, 0.18));
+    // Desks (with whoever sits there) and people on foot, back to front by where they stand, so a desk hides
+    // whoever walks behind it and nobody is drawn across furniture in front of them.
+    const items: { y: number; draw: () => void }[] = [];
+    for (const k of desks) {
+      // The chair stands behind whoever gets up from it; the desk (and whoever sits at it) in front.
+      items.push({ y: k.oy + 20, draw: () => this.chairAt(px, k, now) });
+      items.push({ y: k.oy + 48, draw: () => this.desk(px, k, now, frame) });
     }
+    for (const i of this.interns.values()) items.push({ y: i.y, draw: () => this.person(px, i.x - 6, i.y - 21, i.look, i.arrived && !i.leaving ? "stand-work" : "walk", frame, true) });
+    for (const w of this.walkers) items.push({ y: w.y, draw: () => {
+      this.person(px, w.x - 6, w.y - 21, w.look, "walk", frame, false);
+      if (w.carry) { px(w.x - 2, w.y - 15, 5, 6, "#ffffff"); px(w.x - 2, w.y - 15, 5, 1, w.carry); px(w.x - 1, w.y - 12, 3, 1, "#bbb"); }
+    } });
+    items.sort((a, b) => a.y - b.y);
+    for (const it of items) it.draw();
     for (const p of this.planes) {
       const t = Math.min(1, (now - p.start) / 1400);
       const x = p.from.x + (p.to.x - p.from.x) * t, y = p.from.y + (p.to.y - p.from.y) * t - Math.sin(t * Math.PI) * 24;
@@ -370,6 +395,13 @@ export class OfficeEngine {
     px(x + 19, y, 2, 22, shade(P.wall, -0.4)); px(x, y + 10, 40, 2, shade(P.wall, -0.4));
   }
 
+  private chairAt(px: (x: number, y: number, w: number, h: number, c: string) => void, k: Desk, now: number) {
+    const appear = Math.min(1, (now - k.bornAt) / 400), vanish = k.leaving ? Math.max(0, 1 - (now - k.leaving) / 800) : 1;
+    this.bctx.globalAlpha = Math.min(appear, vanish);
+    px(k.ox + 26, k.oy + 14, 16, 16, "#3d3f4a"); px(k.ox + 27, k.oy + 15, 14, 13, "#545766");
+    this.bctx.globalAlpha = 1;
+  }
+
   private desk(px: (x: number, y: number, w: number, h: number, c: string) => void, k: Desk, now: number, frame: number) {
     const P = this.palette, ox = k.ox, oy = k.oy;
     const appear = Math.min(1, (now - k.bornAt) / 400), vanish = k.leaving ? Math.max(0, 1 - (now - k.leaving) / 800) : 1;
@@ -378,9 +410,6 @@ export class OfficeEngine {
     const busy = k.state === "running" || k.state === "interrupting";
     const away = k.state === "closed" || k.walking;
     const asleep = !away && !busy && !k.permission && k.state === "idle" && Date.now() - k.idleSince > SLEEP_AFTER_MS;
-    if (k.id === this.selected || k.id === this.hover) { px(ox + 1, oy + 2, CELL_W - 2, 52, k.id === this.selected ? shade(P.glow, 0.55) : shade(P.floor, 0.18)); }
-    // chair
-    px(ox + 26, oy + 14, 16, 16, "#3d3f4a"); px(ox + 27, oy + 15, 14, 13, "#545766");
     // person
     if (!away) this.person(px, ox + 28, oy + 10, k.look, k.permission ? "hand" : asleep ? "sleep" : busy ? (k.tool ? "screen" : "type") : "sit", frame, false);
     // desk
@@ -474,7 +503,7 @@ export class OfficeEngine {
     for (const i of this.interns.values()) {
       if (!i.arrived || i.leaving) continue;
       const t = i.label.length > 22 ? `${i.label.slice(0, 21)}…` : i.label;
-      pill(t, i.x * s, (i.y - 24) * s, "rgba(251,191,36,0.92)", "#1a1206");
+      pill(t, i.x * s, (i.y - 27) * s, "rgba(251,191,36,0.92)", "#1a1206");
     }
     if (this.workTop) { c.textAlign = "left"; c.fillStyle = P.text; c.globalAlpha = 0.7; c.fillText("Workshop", (MARGIN_X - 2) * s, (this.workTop - 4) * s); c.globalAlpha = 1; }
   }
