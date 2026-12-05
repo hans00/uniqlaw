@@ -72,6 +72,7 @@ describe("1. deny dodges: normalized and denied, or failed closed", () => {
       expect(unresolvable(c), c).toBe(true);
     }
     expect(unresolvable("ssh -p 22 -i key host uptime")).toBe(false);
+    for (const c of ["ssh -F /dev/null host exit", "ssh -F none host uptime", "ssh -F/dev/null host"]) expect(unresolvable(c), c).toBe(false);
   });
 
   test("at/batch from stdin or a file, crontab installs: unresolvable; atq-style options are not", () => {
@@ -109,6 +110,28 @@ describe("1. deny dodges: normalized and denied, or failed closed", () => {
     }
     expect(deny("bash5.2 -c 'rm x'")).toBe("denyTools: Bash(rm:*)");
     expect(deny("ksh93 -c 'rm x'")).toBe("denyTools: Bash(rm:*)");
+  });
+
+  test("a script's own arguments are not interpreter options: `node x.cjs eval '…'` runs a file, php -r / bun eval stay inline", () => {
+    for (const c of ["node /tmp/cdp.cjs buna eval \"document.title\"", "python3 x.py -c 1", "node -r ts-node/register x.ts -e y", "ruby -r json x.rb -e y"]) {
+      const why = analyzeShell(c).unresolvableReasons.join(" | ");
+      expect(why, c).toMatch(/runs a script file/); expect(why, c).not.toMatch(/inline/);
+    }
+    for (const [c, why] of [["php -r 'unlink(\"x\");'", /inline php/], ["bun eval 'x'", /inline bun/], ["node -p 1", /inline node/], ["python3 -I -c 'x'", /inline python3/]] as const) {
+      expect(analyzeShell(c).unresolvableReasons.join(" | "), c).toMatch(why);
+    }
+  });
+
+  test("an interpreter running a script file targets it with effect execute, carrying its provenance", async () => {
+    const d = tmp("uq-exec-");
+    const ledger = new SessionLedger(Date.now() - 1000);
+    ledger.observe("Bash", { command: "cat > s.cjs <<'JS'\nconsole.log(1)\nJS" }, d);
+    writeFileSync(join(d, "s.cjs"), "console.log(1)");
+    const t = await describeTargets("Bash", { command: "node s.cjs open https://example.com; python3 -I /x/y.py" }, { cwd: d, scope: [d], ledger });
+    expect(t.targets.filter((x) => x.effect === "execute").map((x) => [x.kind, x.id, !!x.createdThisSession])).toEqual([["path", "s.cjs", true], ["path", "/x/y.py", false]]);
+    for (const c of ["python3 -c 'x'", "python3 -m http.server", "node -e 1", "node --version"]) {
+      expect((await describeTargets("Bash", { command: c }, { cwd: d, scope: [d], ledger })).targets.filter((x) => x.effect === "execute"), c).toEqual([]);
+    }
   });
 
   test("an unknown wrapper in front of a denied command: never judge-allowed (deny-word-in-arguments), but not denied (`git rm` is not `rm`)", () => {

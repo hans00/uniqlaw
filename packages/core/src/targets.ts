@@ -169,6 +169,8 @@ const optVal = (args: string[], ...names: string[]) => {
 };
 const has = (args: string[], ...names: string[]) => args.some((a) => names.includes(a) || names.some((n) => /^-[a-zA-Z]$/.test(n) && /^-[a-zA-Z]+$/.test(a) && a.includes(n[1]!)));
 const P = (id: string, effect: Effect, details?: Record<string, unknown>): Raw => ({ kind: "path", effect, id, ...(details ? { details } : {}) });
+/** Output that goes nowhere or back to the terminal (`/dev/null`, `/dev/stdout`, `/dev/fd/N`): not a file written. */
+const isSink = (p: string) => p === "/dev/null" || /^\/dev\/(stdout|stderr|fd\/)/.test(p);
 
 // paths
 registerCommandExtractor(["rm", "rmdir", "unlink", "shred"], (a) => flagsOff(a).map((p) => P(p, "delete")));
@@ -187,7 +189,23 @@ registerCommandExtractor(["mv", "cp", "ln", "install", "rsync"], (a, c) => {
 registerCommandExtractor("sed", (a) => (a.some((x) => /^-[a-zA-Z]*i/.test(x) || x.startsWith("--in-place")) ? flagsOff(a.filter((_, i) => !["-e", "-f"].includes(a[i - 1] ?? ""))).slice(a.some((x) => x === "-e" || x === "-f") ? 0 : 1).map((p) => P(p, "modify")) : []));
 registerCommandExtractor(["cat", "head", "tail", "less", "more", "bat", "xxd", "hexdump", "strings", "base64", "md5sum", "sha256sum"], (a) => flagsOff(a.filter((_, i) => !["-n", "-c"].includes(a[i - 1] ?? ""))).map((p) => P(p, "read")));
 registerCommandExtractor("tee", (a) => flagsOff(a).map((p) => P(p, "modify")));
-registerCommandExtractor(["ls", "du", "stat", "wc", "file", "tree"], (a) => flagsOff(a).map((p) => P(p, "read")));
+// Names, sizes and types only, never the contents (wc and file do read them).
+registerCommandExtractor(["ls", "du", "stat", "tree"], (a) => flagsOff(a).map((p) => P(p, "read", { metadataOnly: true })));
+registerCommandExtractor(["wc", "file"], (a) => flagsOff(a).map((p) => P(p, "read")));
+// `node x.cjs …` / `python3 x.py …`: the script file is executed, so its provenance (e.g. written earlier this
+// session) reaches the judge. Inline code (-c / -e / -p) and `-m module` have no file: left unrecognized.
+registerCommandExtractor(["node", "nodejs", "python", "python3", "ruby", "perl", "tsx", "ts-node"], (a, c) => {
+  const py = c.name.startsWith("python");
+  for (let k = 0; k < a.length; k++) {
+    const v = a[k]!;
+    if (v === "--") { const s = a[k + 1]; return s && s !== "-" ? [P(s, "execute")] : undefined; }
+    if (v === "-" || (py ? /^(-[A-Za-z]*c|-m)$/ : /^(-[A-Za-z]*[ceEp]|--eval|--print)$/).test(v)) return undefined;
+    if ((py ? /^(-W|-X)$/ : /^(-r|--require|--import|--loader)$/).test(v)) { k++; continue; }
+    if (v.startsWith("-")) continue;
+    return [P(v, "execute")];
+  }
+  return undefined;
+});
 registerCommandExtractor("df", () => []);
 registerCommandExtractor("find", (a) => {
   const starts = []; for (const x of a) { if (x.startsWith("-") || x === "!" || x === "(") break; starts.push(x); }
@@ -265,7 +283,7 @@ registerCommandExtractor(["curl", "wget", "http", "https", "xh"], (a, c) => {
   const cluster = (letter: string) => { const i = a.findIndex((x) => new RegExp(`^-[a-zA-Z]*${letter}`).test(x) && !x.startsWith("--")); if (i < 0) return undefined; const rest = a[i]!.slice(a[i]!.indexOf(letter) + 1); return rest || a[i + 1]; };
   const o = c.name === "wget" ? optVal(a, "--output-document") ?? cluster("O") : optVal(a, "--output") ?? cluster("o");
   const fileOf = (u: string) => { try { return decodeURIComponent(new URL(/^[a-z]+:\/\//i.test(u) ? u : `http://${u}`).pathname.split("/").pop() || "index.html"); } catch { return undefined; } };
-  if (o && o !== "-") out.push(P(o, "create"));
+  if (o && o !== "-" && !isSink(o)) out.push(P(o, "create"));
   else if (!o && (c.name === "wget" || has(a, "-O") || a.includes("--remote-name"))) {
     const dir = c.name === "wget" ? optVal(a, "-P", "--directory-prefix") : undefined;
     for (const u of urls) { const f = fileOf(u); if (f) out.push(P(dir ? `${dir.replace(/\/$/, "")}/${f}` : f, "create")); }
@@ -386,12 +404,36 @@ registerCommandExtractor(["ssh", "mosh"], (a) => {
   let i = 0;
   while (i < a.length && a[i]!.startsWith("-")) i += SSH_OPT_ARGS.has(a[i]!) ? 2 : 1;
   const host = a[i];
-  if (!host) return undefined;
+  // `ssh -V` (version) and `ssh -Q kex` (supported algorithms) connect nowhere.
+  if (!host) return a.includes("-V") || a.includes("-Q") ? [] : undefined;
   const cmd = a.slice(i + 1).join(" ");
+  // A remote command that does nothing (`exit`, `true`): a connection test, reading only what the handshake shows.
+  if (/^(exit( \d+)?|true|:)$/.test(cmd.trim())) return [{ kind: "remote-host", effect: "read", id: host, remote: true, details: { connectOnly: true } }];
   const out: Raw[] = [{ kind: "remote-host", effect: cmd ? "execute" : "read", id: host, remote: true, ...(cmd ? { details: { command: cmd.slice(0, 300) } } : { details: { interactive: true } }) }];
   // What the remote command acts on is on the remote host: reported as remote, nothing resolved locally.
   if (cmd) for (const t of extractShell(cmd, "/").targets) out.push({ ...t, remote: true, existsNow: undefined, inScope: undefined, details: { ...t.details, host } });
   return out;
+});
+// openssl: s_client / s_time open a TLS connection to a host (a network read, nothing sent but the handshake);
+// other subcommands read their -in / key / cert files and write -out. version, ciphers, list, help: nothing.
+registerCommandExtractor("openssl", (a) => {
+  const [sub, ...r] = a;
+  if (!sub) return undefined;
+  // openssl options are single-dash words (`-in` is not a prefix of `-inkey`): exact match, value in the next word.
+  const opt = (n: string) => { const i = r.indexOf(n); return i >= 0 ? r[i + 1] : undefined; };
+  if (sub === "s_client" || sub === "s_time") {
+    const host = opt("-connect") ?? opt("-host") ?? "localhost:443";
+    return [urlRaw(`tls://${host}`, "read", { method: "TLS handshake" })];
+  }
+  const out: Raw[] = [];
+  for (const k of ["-in", "-key", "-inkey", "-cert", "-CAfile", "-signkey"]) { const v = opt(k); if (v && !isSink(v)) out.push(P(v, "read")); }
+  for (const k of ["-out", "-keyout"]) { const v = opt(k); if (v && !isSink(v)) out.push(P(v, "create")); }
+  return out;
+});
+// ssh-keyscan: fetches the hosts' public keys (a connection test; nothing is sent or run).
+registerCommandExtractor("ssh-keyscan", (a) => {
+  const hosts = flagsOff(a.filter((_, i) => !["-p", "-T", "-t", "-f", "-O"].includes(a[i - 1] ?? "")));
+  return hosts.map((h) => ({ kind: "remote-host", effect: "read", id: h, remote: true, details: { connectOnly: true } }));
 });
 registerCommandExtractor("scp", (a) => {
   const ps = flagsOff(a.filter((_, i) => !["-P", "-i", "-o", "-F", "-J", "-l", "-c", "-S"].includes(a[i - 1] ?? "")));
@@ -447,13 +489,13 @@ function extractShell(line: string, cwd: string, dialect: ShellDialect = "unknow
     if (!NO_TARGET.has(name)) unrecognized.push(f ? `${name} ${args.find((x) => !x.startsWith("-")) ?? ""}`.trim() : name);
   }
   for (const r of analysis.redirects) {
-    if (r.target === "/dev/null" || /^\/dev\/(stdout|stderr|fd\/)/.test(r.target)) continue;
+    if (isSink(r.target)) continue;
     targets.push({ ...P(r.target, r.op === "<" ? "read" : r.op === ">>" ? "modify" : existsSync(absPath(r.target, cwd)) ? "modify" : "create", { redirect: r.op }), via: `${r.op} redirect` });
   }
   // `-o FILE` / `--output FILE` on any command writes that file.
   for (const words of analysis.commands) {
     const o = optVal(words.slice(1), "--output", "--out", "-o");
-    if (o && !COMMAND_EXTRACTORS.has(words[0]!) && !o.startsWith("-") && words[0] !== "ssh") targets.push({ ...P(o, existsSync(absPath(o, cwd)) ? "modify" : "create", { outputFlag: true }), via: words[0]! });
+    if (o && !COMMAND_EXTRACTORS.has(words[0]!) && !o.startsWith("-") && !isSink(o) && words[0] !== "ssh") targets.push({ ...P(o, existsSync(absPath(o, cwd)) ? "modify" : "create", { outputFlag: true }), via: words[0]! });
   }
   return { targets, unrecognized: [...new Set(unrecognized)] };
 }
@@ -652,7 +694,7 @@ export async function describeTargets(tool: string, input: unknown, ctx: Provena
   const raw = extractRaw(tool, input, ctx.cwd, ctx.dialect);
   const targets: RequestTarget[] = raw.targets.map((t) => ({ via: tool, ...t }));
   for (const t of [...targets]) {
-    if (t.kind === "path" && !t.remote && SECRETISH.test(t.id)) targets.push({ kind: "secret-ish", effect: t.effect, id: t.id, via: t.via });
+    if (t.kind === "path" && !t.remote && SECRETISH.test(t.id)) targets.push({ kind: "secret-ish", effect: t.effect, id: t.id, via: t.via, ...(t.details?.metadataOnly ? { details: { metadataOnly: true } } : {}) });
   }
   const cache = new Map<string, Promise<unknown>>();
   const shown = targets.slice(0, max);

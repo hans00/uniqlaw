@@ -437,7 +437,9 @@ function runSimple(seg: Seg, dialect: ShellDialect, depth: number, out: ShellAna
       const v = args[k]!.value;
       const o = v === "-o" ? args[k + 1]?.value : /^-o./.test(v) ? v.slice(2) : undefined;
       if (o !== undefined && SSH_RUNS.test(o)) unres(`${via} -o ${o.trim().split(/[\s=]/)[0]} runs a command`);
-      if (v === "-F" || /^-F./.test(v)) unres(`${via} -F: a config file may run commands`);
+      // -F /dev/null and -F none read no config at all (the safe way to ignore ~/.ssh/config).
+      const f = v === "-F" ? args[k + 1]?.value : /^-F./.test(v) ? v.slice(2) : undefined;
+      if (f !== undefined && f !== "/dev/null" && f !== "none") unres(`${via} -F: a config file may run commands`);
     }
   };
   for (let guard = 0; guard < 24; guard++) {
@@ -495,7 +497,12 @@ function runSimple(seg: Seg, dialect: ShellDialect, depth: number, out: ShellAna
     }
     if (INTERPRETER_NAME.test(name)) {
       out.commands.push(cmd);
-      const inline = args.some((w) => /^(-[A-Za-z]*[ceE]|-r|--eval|-p|--print|eval)$/.test(w.value) && !(name.startsWith("python") && /^-[A-Za-z]*[eE]$/.test(w.value)));
+      // Only the interpreter's own options count: everything after the script (`node x.cjs eval '…'`) is its argv.
+      const php = name.startsWith("php");
+      const si = args.findIndex((w, k) => !w.value.startsWith("-") && !(k > 0 && (php ? /^-[rcd]$/ : /^(-r|--require|--import|--loader|-m|-W|-X)$/).test(args[k - 1]!.value)));
+      const own = si < 0 ? args : args.slice(0, si);
+      const inline = (args[0]?.value === "eval" && /^(deno|bun)/.test(name)) || own.some((w) => (/^(-[A-Za-z]*[ceE]|--eval|-p|--print)$/.test(w.value) || (php && w.value === "-r"))
+        && !(name.startsWith("python") && /^-[A-Za-z]*[eE]$/.test(w.value)));
       if (inline) unres(`inline ${name} code`);
       else if (stdinCode().length || args.some((w) => w.value === "-") || ((seg.piped || seg.stdinFile) && !args.some((w) => !w.value.startsWith("-")))) unres(`${name} reads code from stdin`);
       else if (args.some((w) => !w.value.startsWith("-") || w.value === "-m")) unres(`${name} runs a script file`);

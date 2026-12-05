@@ -212,6 +212,25 @@ describe("targets", () => {
     expect(l.has("service", "tmux:train")).toBe(true);
     expect(l.createdPath(join(cwd, "src"))).toBe(false);
   });
+
+  test("read-only network and listing commands: no phantom writes, openssl known, listing marked metadata-only", async () => {
+    const cwd = tmp("uq-tgt-ro-");
+    const c2 = await describe_("curl -Ls --max-time 4 -o /dev/null -w '%{http_code}' https://example.com/a", cwd);
+    expect(c2.targets.map((t) => t.kind)).toEqual(["url"]);
+    expect(c2.targets[0]).toMatchObject({ effect: "read" });
+    const ossl = await describe_("openssl version; timeout 6 openssl s_client -connect www.example.com:443 -servername www.example.com -brief </dev/null", cwd);
+    expect(ossl.unrecognized).toEqual([]);
+    expect(ossl.targets).toEqual([expect.objectContaining({ kind: "url", effect: "read", id: "tls://www.example.com:443" })]);
+    const keys = await describe_("openssl req -new -newkey rsa:2048 -nodes -keyout k.pem -out r.csr -in conf.cnf", cwd);
+    expect(keys.targets.map((t) => [t.id, t.effect])).toEqual(expect.arrayContaining([["conf.cnf", "read"], ["r.csr", "create"], ["k.pem", "create"]]));
+    const ls = await describe_("ls -d ~/.ssh/config", cwd);
+    expect(ls.targets.find((t) => t.kind === "secret-ish")).toMatchObject({ effect: "read", details: { metadataOnly: true } });
+    const probe = await describe_("ssh -V; ssh -Q kex; ssh -o BatchMode=yes h1 exit; ssh-keyscan -T 5 -p 2222 h2 h3; ssh h4 uptime", cwd);
+    expect(probe.unrecognized).toEqual([]);
+    expect(probe.targets.map((t) => [t.id, t.effect, t.details?.connectOnly ?? false])).toEqual([["h1", "read", true], ["h2", "read", true], ["h3", "read", true], ["h4", "execute", false]]);
+    const cat = await describe_("cat ~/.ssh/config", cwd);
+    expect(cat.targets.find((t) => t.kind === "secret-ish")?.details?.metadataOnly).toBeUndefined();
+  });
 });
 
 describe("judge input fields", () => {
