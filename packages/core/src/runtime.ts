@@ -5,7 +5,7 @@ import type { MsgRef, PlatformAdapter, Target } from "./platform.ts";
 import type { Origin } from "./origin.ts";
 import type { Logger } from "./plugin.ts";
 import type { Settings } from "./config.ts";
-import type { StateStore } from "./state.ts";
+import { sessionLabel, type StateStore } from "./state.ts";
 import type { RuntimeEvent, TranscriptKind, TranscriptStore } from "./transcript.ts";
 import { ModelRouter, agenticSchema } from "./model-router.ts";
 import { resolveToolStatus, restrictsNativeTools, type ToolPolicy } from "./channel-policy.ts";
@@ -1440,7 +1440,7 @@ export class ChannelRuntime {
     // strip rule lines / tips and show it once.
     const detail = cleanDialogText(typeof ev.input === "string" ? ev.input : JSON.stringify(ev.input, null, 2));
     const title = cleanDialogText(ev.title || "Permission request").split("\n")[0]!.slice(0, 120);
-    const body = [...(judged?.note ? [`🤖 ${judged.note}`] : []), `**${this.channelKey}** wants to run **${ev.tool}**`, "```", truncate(detail, 1200), "```"].join("\n");
+    const body = [...(judged?.note ? [`🤖 ${judged.note}`] : []), `**${this.displayName()}** wants to run **${ev.tool}**`, "```", truncate(detail, 1200), "```"].join("\n");
     // A human is being asked: live UIs show it (the office raises a hand) until it is decided.
     const live = (op: "ask" | "done") => { try { this.host.emit?.({ type: "permission", channelKey: this.channelKey, op, id: ev.id, tool: ev.tool, at: Date.now() }); } catch { /* listener */ } };
     live("ask");
@@ -1744,6 +1744,11 @@ export class ChannelRuntime {
     const idx = ev.options?.findIndex((o) => /^(no|deny|cancel|reject)/i.test(o.trim())) ?? -1;
     const d: PermissionDecision = { behavior: "deny", message };
     await s.respondPermission!(ev.id, d, idx >= 0 ? idx + 1 : undefined);
+  }
+
+  /** This session as people read it (the chat's name, as the console shows it), for messages to the operator. */
+  private displayName(): string {
+    try { return sessionLabel(this.channelKey, this.host.store.getChat(this.channelKey)); } catch { return this.channelKey; }
   }
 
   /** Human on the triggering chain if trusted, else operators. */

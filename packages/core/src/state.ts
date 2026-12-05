@@ -97,6 +97,29 @@ export interface DeferredInput { id: number; channelKey: string; payload: string
 export interface ChatInfo { channelKey: string; platform: string; chatId: string; dm: boolean; title?: string;
   sender?: { id: string; name: string; username?: string }; updatedAt: number }
 
+// Full names, also for the short ids some setups use ("tg"), never an abbreviation (as the console's labels.ts).
+const PLATFORM_NAMES: Record<string, string> = { telegram: "Telegram", tg: "Telegram", discord: "Discord", dc: "Discord", slack: "Slack", line: "LINE",
+  console: "Console", a2a: "A2A" };
+export const platformName = (p: string) => PLATFORM_NAMES[p.toLowerCase()] ?? (p ? p[0]!.toUpperCase() + p.slice(1) : p);
+
+/** "Telegram: Hans <@HansX>" for a DM, "Telegram: <group title>" for a group (the console shows the same). */
+export function chatLabel(c: ChatInfo): string {
+  const s = c.sender;
+  const name = !c.dm ? c.title ?? `group ${c.chatId}` : !s ? c.chatId : s.username ? `${s.name} <@${s.username}>` : s.name || c.chatId;
+  return `${platformName(c.platform)}: ${name}`;
+}
+
+/** A session key as people read it: the chat's name when known ("telegram:116013788" → "Telegram: Hans <@HansX>"),
+ *  else the key with its platform spelled out; worker and A2A sessions by their own name. */
+export function sessionLabel(key: string, chat?: ChatInfo): string {
+  if (chat) return chatLabel(chat);
+  if (key.startsWith("worker:")) return `🛠 ${key.slice(7)}`;
+  if (key.startsWith("a2a:")) return `A2A: ${key.slice(4)}`;
+  const m = /^([a-z0-9-]+):(?:(dm):)?(.+)$/i.exec(key);
+  if (!m || !(m[1]!.toLowerCase() in PLATFORM_NAMES)) return key;
+  return `${platformName(m[1]!)}: ${m[2] ? `DM ${m[3]}` : m[3]}`;
+}
+
 export class StateStore {
   readonly db: Database;
   constructor(path: string) {
@@ -137,6 +160,9 @@ export class StateStore {
         title=COALESCE(excluded.title, chats.title), sender_id=excluded.sender_id, sender_name=excluded.sender_name,
         sender_username=excluded.sender_username, updated_at=excluded.updated_at`)
       .run(c.channelKey, c.platform, c.chatId, c.dm ? 1 : 0, c.title ?? null, c.sender?.id ?? null, c.sender?.name ?? null, c.sender?.username ?? null, Date.now());
+  }
+  getChat(channelKey: string): ChatInfo | undefined {
+    return this.listChats().find((c) => c.channelKey === channelKey);
   }
   listChats(): ChatInfo[] {
     return (this.db.query("SELECT * FROM chats ORDER BY updated_at DESC").all() as Record<string, unknown>[]).map((r) => ({

@@ -8,6 +8,7 @@ import {
   ApprovalAudit, ChannelManager, DEFAULT_PERMISSIONS, McpGateway, StateStore, buildJudgeInput, decideOutcome, hardPolicyDeny, parseSettings,
   INPUT_TRUST, RATIONALE_TRUST, allowBlockers, analyzeShell, commandsOf, redactInput, redactInputDetailed, runJudge, silentLogger, bindingKind, thresholdFor,
   type ApprovalJudge, type ApprovalJudgeConfig, type InboundMessage, type JudgeInput, type PermissionPolicy, type Profile,
+  sessionLabel,
 } from "../src/index.ts";
 import { CAPS, FakePlatform, FakeProvider, type Script } from "./fakes.ts";
 
@@ -183,6 +184,19 @@ async function permissionOf(r: ReturnType<typeof setup>, key = "global") {
   return s.permissions[0]!;
 }
 
+describe("sessionLabel", () => {
+  test("a known chat by its name, else the key with the platform spelled out", () => {
+    const at = 0;
+    expect(sessionLabel("telegram:116013788", { channelKey: "telegram:116013788", platform: "telegram", chatId: "116013788", dm: true, sender: { id: "116013788", name: "Hans", username: "hans00" }, updatedAt: at }))
+      .toBe("Telegram: Hans <@hans00>");
+    expect(sessionLabel("discord:42", { channelKey: "discord:42", platform: "discord", chatId: "42", dm: false, title: "ops", updatedAt: at })).toBe("Discord: ops");
+    expect(sessionLabel("telegram:116013788")).toBe("Telegram: 116013788");
+    expect(sessionLabel("discord:dm:42")).toBe("Discord: DM 42");
+    expect(sessionLabel("worker:build")).toBe("🛠 build");
+    expect(sessionLabel("global")).toBe("global");
+  });
+});
+
 describe("judge stage in the runtime", () => {
   test("off: no judge call, no audit, the prompt is exactly as before", async () => {
     for (const judge of ["none", { mode: "off" as const }] as const) {
@@ -192,7 +206,8 @@ describe("judge stage in the runtime", () => {
       expect((await permissionOf(r)).d).toEqual({ behavior: "allow" });
       expect(r.judge.calls).toHaveLength(0);
       expect(r.auditRows()).toEqual([]);
-      expect(r.platform.choices[0]!.body).toBe(["**global** wants to run **Bash**", "```", '{\n"command": "ls"\n}', "```"].join("\n"));
+      // The session by its chat's name (as the console shows it), not its key.
+      expect(r.platform.choices[0]!.body).toBe(["**Telegram: Hans** wants to run **Bash**", "```", '{\n"command": "ls"\n}', "```"].join("\n"));
     }
   });
 
