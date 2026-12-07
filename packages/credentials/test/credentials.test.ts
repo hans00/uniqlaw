@@ -129,6 +129,7 @@ describe("mappers", () => {
     expect(piAuthFor({ kind: "openai-compatible", baseUrl: "http://localhost:8080/v1" }))
       .toEqual({ provider: "uniqlaw-compat", compat: { baseUrl: "http://localhost:8080/v1", apiKey: undefined } });
     expect(piAuthFor({ kind: "provider-login", provider: "anthropic", home: "/h" })).toEqual({ provider: "anthropic", authPath: "/h/auth.json" });
+    expect(piAuthFor({ kind: "provider-login", provider: "codex", home: "/c" })).toEqual({ provider: "openai-codex", codexHome: "/c" });
     expect(azureDeploymentMap("gpt-5", "my-dep")).toEqual({ AZURE_OPENAI_DEPLOYMENT_NAME_MAP: "gpt-5=my-dep" });
     expect(azureDeploymentMap("gpt-5")).toEqual({});
   });

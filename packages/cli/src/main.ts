@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// uniqlaw CLI: init | doctor | service | start | stop | reload | restart | status | logs | ls | send | trigger | workers | worker | attach | run | mcp-shim
+// uniqlaw CLI: init | provider | doctor | service | start | stop | reload | restart | status | logs | ls | send | trigger | workers | worker | attach | run | mcp-shim
 import { existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { findProjectDir } from "./project.ts";
@@ -10,6 +10,13 @@ import { PLATFORM_SECRETS, PLATFORMS } from "./init.ts";
 const USAGE = `uniqlaw <command> [options]
 
   init     [--project DIR] [--yes …] [--force]   create .uniqlaw/settings.json (interactive wizard)
+  provider [list]                              show each profile's agent provider, model and LLM credential
+  provider set [PROFILE] [--provider P] [--model M] [--credential KIND … | --use-credential NAME | --no-credential]
+                                               change (or create) a profile's agent provider / model / LLM credential in
+                                               an existing project; asks interactively when no option is given.
+                                               PROFILE defaults to bindings.default. KIND and its fields as for init
+                                               (pi + Codex's ChatGPT login: --credential codex-login [--codex-home DIR]);
+                                               --credential-name N stores it under N (default: the profile name)
   doctor   [--project DIR]                     check tools, settings, credentials, ports, bot tokens
   logs     [--project DIR] [--lines N]         tail the daemon log
   service  install|uninstall|status [--project DIR] [--dry-run]
@@ -43,14 +50,15 @@ const USAGE = `uniqlaw <command> [options]
   mcp-shim                                     stdio⇄HTTP MCP bridge to the gateway (env UNIQLAW_MCP_URL, UNIQLAW_TOKEN)
 `;
 
-const BOOL_FLAGS = new Set(["help", "now", "cancel", "graceful", "dry-run", "forget", "force", "json", "yes", "no-web", "heartbeat", "allow-empty", "telegram", "discord", "slack", "line"]);
+const BOOL_FLAGS = new Set(["help", "no-credential", "now", "cancel", "graceful", "dry-run", "forget", "force", "json", "yes", "no-web", "heartbeat", "allow-empty", "telegram", "discord", "slack", "line"]);
 
 const INIT_HELP = `uniqlaw init [--project DIR] [--force]                       interactive setup wizard
 uniqlaw init --yes [options]                                   non-interactive (for scripts)
 
   --provider claude-tmux|claude-sdk|codex|opencode|agy|pi   --model M
   --credential KIND   (+ --key REF --base-url U --region R --aws-profile P --gcp-project P
-                       --location L --service-account FILE --endpoint U --deployment D)
+                       --location L --service-account FILE --endpoint U --deployment D --codex-home DIR)
+                      codex-login = the Codex CLI's ChatGPT login (~/.codex/auth.json), for codex and pi
   --<platform>        enable telegram|discord|slack|line with default env var names
   --<platform>-users ID,ID            allowlist (required unless --allow-empty)
   --telegram-token REF  --discord-token REF  --slack-bot-token REF  --slack-app-token REF
@@ -64,8 +72,10 @@ An empty platform allowlist is refused unless --allow-empty is given.`;
  *  a typo must not be silently ignored by a command that changes things. */
 const COMMAND_FLAGS: Record<string, string[]> = {
   init: ["yes", "force", "provider", "model", "credential", "key", "base-url", "region", "aws-profile", "gcp-project",
-    "location", "service-account", "endpoint", "deployment", "allow-empty", "no-web", "heartbeat",
+    "location", "service-account", "endpoint", "deployment", "codex-home", "allow-empty", "no-web", "heartbeat",
     ...PLATFORMS.flatMap((p) => [p, `${p}-users`, ...Object.keys(PLATFORM_SECRETS[p]).map((k) => `${p}-${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`)])],
+  provider: ["provider", "model", "credential", "credential-name", "use-credential", "no-credential", "key", "base-url", "region",
+    "aws-profile", "gcp-project", "location", "service-account", "endpoint", "deployment", "codex-home"],
   doctor: [], logs: ["lines"], service: ["dry-run"], run: [], start: [], stop: [],
   reload: ["reason", "now", "cancel", "from", "json", "in", "at", "graceful"],
   restart: ["reason", "now", "cancel", "from", "json", "in", "at", "graceful"],
@@ -178,6 +188,31 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
       for (const c of res.created) console.log(`created ${c}`);
       for (const w of res.warnings) console.log(`warning: ${w}`);
       console.log("next: uniqlaw doctor && uniqlaw start");
+      process.exit(0);
+    }
+    case "provider": {
+      const pv = await import("./provider.ts");
+      const sub = pos[0] ?? "list";
+      const raw = pv.readRaw(projectDir);
+      if (sub === "list" || sub === "ls") { console.log(pv.formatProviders(raw)); return; }
+      if (sub !== "set") { console.error(`unknown subcommand "provider ${sub}"\n\n${usageFor("provider")}`); process.exit(2); }
+      const profile = pos[1] ?? (raw.bindings?.default as string | undefined) ?? "main";
+      const changing = ["provider", "model", "credential", "use-credential", "no-credential"].some((k) => flags[k] !== undefined);
+      let change;
+      if (changing) change = pv.changeFromFlags(profile, flags, raw);
+      else {
+        if (!process.stdin.isTTY) { console.error("provider set: no options given and stdin is not a terminal (give --provider/--model/--credential)"); process.exit(2); }
+        const init = await import("./init.ts");
+        change = await pv.interactiveChange(new init.LineReader(process.stdin), raw, profile, init.detectProviders());
+      }
+      const { raw: next, notes } = pv.applyChange(raw, change);
+      pv.writeRaw(projectDir, next);
+      console.log(`updated ${pv.settingsPath(projectDir)}`);
+      for (const n of notes) console.log(`note: ${n}`);
+      console.log("");
+      console.log(pv.formatProviders(next));
+      const rt = readRuntime(projectDir);
+      if (rt && isAlive(rt.pid)) console.log("\nthe daemon is running: `uniqlaw reload` applies this (open sessions keep their provider until they restart)");
       process.exit(0);
     }
     case "doctor": {

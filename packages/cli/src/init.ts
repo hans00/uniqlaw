@@ -16,16 +16,22 @@ export const PROVIDER_BINARY: Record<ProviderName, string | undefined> = {
   "claude-tmux": "claude", "claude-sdk": "claude", codex: "codex", opencode: "opencode", agy: "agy", pi: undefined,
 };
 
-type CredKind = "login" | "anthropic-api-key" | "openai-api-key" | "gemini-api-key" | "openai-compatible" | "aws" | "gcp" | "azure";
+export type CredKind = "login" | "codex-login" | "anthropic-api-key" | "openai-api-key" | "gemini-api-key" | "openai-compatible" | "aws" | "gcp" | "azure";
 export const CREDENTIAL_CHOICES: Record<ProviderName, CredKind[]> = {
   "claude-tmux": ["login", "anthropic-api-key", "aws", "gcp", "azure"],
   "claude-sdk": ["login", "anthropic-api-key", "aws", "gcp", "azure"],
-  codex: ["login", "openai-api-key", "openai-compatible", "azure"],
+  codex: ["login", "codex-login", "openai-api-key", "openai-compatible", "azure"],
   opencode: ["login", "openai-api-key", "anthropic-api-key"],
   agy: ["login", "gemini-api-key", "gcp"],
-  pi: ["openai-api-key", "anthropic-api-key", "gemini-api-key", "openai-compatible", "aws", "gcp", "azure", "login"],
+  pi: ["openai-api-key", "anthropic-api-key", "gemini-api-key", "openai-compatible", "aws", "gcp", "azure", "codex-login", "login"],
 };
-const DEFAULT_MODEL: Partial<Record<ProviderName, string>> = { "claude-tmux": "sonnet", "claude-sdk": "sonnet" };
+/** What each credential choice means, for prompts and help. */
+export const CREDENTIAL_LABEL: Record<CredKind, string> = {
+  login: "the provider CLI's own login", "codex-login": "Codex CLI ChatGPT login (~/.codex/auth.json, shared with codex)",
+  "anthropic-api-key": "Anthropic API key", "openai-api-key": "OpenAI API key", "gemini-api-key": "Gemini API key",
+  "openai-compatible": "OpenAI-compatible endpoint (Ollama, vLLM, OpenRouter…)", aws: "Amazon Bedrock", gcp: "Google Vertex AI", azure: "Azure OpenAI",
+};
+export const DEFAULT_MODEL: Partial<Record<ProviderName, string>> = { "claude-tmux": "sonnet", "claude-sdk": "sonnet" };
 const DEFAULT_ENV: Record<string, string> = {
   "anthropic-api-key": "ANTHROPIC_API_KEY", "openai-api-key": "OPENAI_API_KEY", "gemini-api-key": "GEMINI_API_KEY",
   "openai-compatible": "OPENAI_API_KEY", azure: "AZURE_OPENAI_API_KEY",
@@ -75,6 +81,7 @@ export function parseIdList(s: string): string[] {
 export function buildCredential(kind: CredKind, f: Record<string, string>, provider: ProviderName): Credential | undefined {
   switch (kind) {
     case "login": return provider === "pi" ? { kind: "provider-login", provider: "pi" } : undefined; // provider default login
+    case "codex-login": return { kind: "provider-login", provider: "codex", ...(f.home ? { home: f.home } : {}) };
     case "anthropic-api-key": return { kind, key: parseSecretRef(f.key ?? DEFAULT_ENV[kind]!) };
     case "openai-api-key": return { kind, key: parseSecretRef(f.key ?? DEFAULT_ENV[kind]!), ...(f.baseUrl ? { baseUrl: f.baseUrl } : {}) };
     case "gemini-api-key": return { kind, key: parseSecretRef(f.key ?? DEFAULT_ENV[kind]!) };
@@ -186,15 +193,9 @@ async function askSecret(r: LineReader, label: string, suggested: string): Promi
   }
 }
 
-/** Interactive wizard. Returns the answers (caller writes the file). */
-export async function interactiveAnswers(r: LineReader, available: ProviderName[]): Promise<InitAnswers> {
+/** Ask for one credential's fields (re-asks on invalid input). undefined = the provider's default login. */
+export async function askCredential(r: LineReader, provider: ProviderName, kind: CredKind): Promise<Credential | undefined> {
   const out = process.stdout;
-  out.write("\nUniQlaw setup — writes .uniqlaw/settings.json. Secrets are stored as references only.\n\n");
-  if (!available.length) throw new Error("no providers available");
-  const provider = await r.choose("Agent provider for the main profile:", available, available.includes("claude-tmux") ? "claude-tmux" : available[0]!);
-  const model = await r.ask("Model (blank = provider default)", DEFAULT_MODEL[provider] ?? "");
-  const kinds = CREDENTIAL_CHOICES[provider];
-  const kind = await r.choose("Credential (login = the provider CLI's own login):", kinds, kinds[0]!);
   const f: Record<string, string> = {};
   // collect fields per kind (re-ask on invalid input)
   const field = async (name: string, q: string, def = "") => { f[name] = await r.ask(q, def); };
@@ -220,10 +221,26 @@ export async function interactiveAnswers(r: LineReader, available: ProviderName[
         await field("endpoint", "Azure endpoint (https://<resource>.openai.azure.com)"); await field("deployment", "Deployment name (blank = model name)");
         await field("key", "API key ref, or 'entra' for Entra ID", DEFAULT_ENV.azure);
         credential = buildCredential(kind, f, provider);
+      } else if (kind === "codex-login") {
+        await field("home", "Codex home (blank = $CODEX_HOME or ~/.codex)");
+        credential = buildCredential(kind, f, provider);
       } else credential = buildCredential(kind, f, provider);
       break;
     } catch (e) { out.write(`  ${e instanceof Error ? e.message : String(e)}\n`); }
   }
+  return credential;
+}
+
+/** Interactive wizard. Returns the answers (caller writes the file). */
+export async function interactiveAnswers(r: LineReader, available: ProviderName[]): Promise<InitAnswers> {
+  const out = process.stdout;
+  out.write("\nUniQlaw setup — writes .uniqlaw/settings.json. Secrets are stored as references only.\n\n");
+  if (!available.length) throw new Error("no providers available");
+  const provider = await r.choose("Agent provider for the main profile:", available, available.includes("claude-tmux") ? "claude-tmux" : available[0]!);
+  const model = await r.ask("Model (blank = provider default)", DEFAULT_MODEL[provider] ?? "");
+  const kinds = CREDENTIAL_CHOICES[provider];
+  const kind = await r.choose("Credential (login = the provider CLI's own login):", kinds, kinds[0]!);
+  const credential = await askCredential(r, provider, kind);
 
   const platforms: InitAnswers["platforms"] = {};
   for (const name of PLATFORMS) {
@@ -253,7 +270,7 @@ export function answersFromFlags(flags: Record<string, string | boolean>, availa
   const credential = buildCredential(kind, Object.fromEntries(Object.entries({
     key: str("key"), baseUrl: str("base-url"), region: str("region"), profile: str("aws-profile"),
     project: str("gcp-project"), location: str("location"), serviceAccountFile: str("service-account"),
-    endpoint: str("endpoint"), deployment: str("deployment"),
+    endpoint: str("endpoint"), deployment: str("deployment"), home: str("codex-home"),
   }).filter(([, v]) => v !== undefined)) as Record<string, string>, provider);
 
   const platforms: InitAnswers["platforms"] = {};

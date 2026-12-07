@@ -64,7 +64,9 @@ export function describeCredential(c: Credential): string {
     }
     case "gcp": return `GCP ${c.project}/${c.location} via ${c.serviceAccountFile ? `service account ${c.serviceAccountFile}` : "ADC"}${c.impersonate ? `, impersonating ${c.impersonate}` : ""}`;
     case "azure": return `Azure ${c.endpoint}${c.deployment ? ` (${c.deployment})` : ""} via ${c.auth.type === "api-key" ? `API key ${describeRef(c.auth.key)}` : "Entra ID"}`;
-    case "provider-login": return `${c.provider} login${c.home ? ` (${c.home})` : ""}`;
+    case "provider-login": return c.provider === "codex"
+      ? `Codex CLI ChatGPT login (${c.home ?? "$CODEX_HOME or ~/.codex"})`
+      : `${c.provider} login${c.home ? ` (${c.home})` : ""}`;
   }
 }
 
@@ -153,6 +155,17 @@ export async function validateCredential(c: Credential, opts: ValidateOptions = 
       break;
     }
     case "provider-login":
+      if (c.provider === "codex") {
+        const auth = join(c.home ? expandHome(c.home) : env.CODEX_HOME || join(home, ".codex"), "auth.json");
+        if (!exists(auth)) errors.push(`no Codex login at ${auth} — run \`codex login\` (with Codex's keyring store, set cli_auth_credentials_store = "file" first)`);
+        else {
+          try {
+            const t = (JSON.parse(read(auth)) as { tokens?: { access_token?: string; refresh_token?: string } }).tokens;
+            if (!t?.access_token || !t.refresh_token) errors.push(`${auth} has no ChatGPT tokens (API-key login?) — run \`codex login\` with ChatGPT, or use an openai-api-key credential`);
+          } catch { errors.push(`${auth} is not valid JSON`); }
+        }
+        break;
+      }
       if (c.home && !exists(expandHome(c.home))) warnings.push(`login home ${c.home} does not exist yet (log in once with the provider's CLI)`);
       break;
   }
@@ -220,6 +233,8 @@ export interface PiAuth {
   credential?: { type: "api_key"; key?: string; env?: Record<string, string> };
   /** provider-login: use this pi auth.json (OAuth logins) instead. */
   authPath?: string;
+  /** provider-login "codex": use the Codex CLI's ChatGPT login in this CODEX_HOME (provider "openai-codex"). */
+  codexHome?: string;
   /** openai-compatible: register a custom provider with this base URL. */
   compat?: { baseUrl: string; apiKey?: string };
   /** Applied to the pi Model object. pi-ai's OpenAI client only takes base URL / extra headers
@@ -278,8 +293,14 @@ export function piAuthFor(c: ResolvedCredential): PiAuth {
         // The deployment name map needs the model id; provider-pi adds it (azureDeploymentMap()).
         env: stripEmpty({ AZURE_OPENAI_BASE_URL: c.endpoint, AZURE_OPENAI_API_VERSION: c.apiVersion }) } };
     case "provider-login":
+      if (c.provider === "codex") return { provider: "openai-codex", codexHome: codexHomeOf(c.home) };
       return { provider: c.provider === "pi" ? "" : c.provider, authPath: c.home ? join(c.home, "auth.json") : undefined };
   }
+}
+
+/** The Codex CLI's home for a provider-login "codex" credential: its `home`, else $CODEX_HOME, else ~/.codex. */
+export function codexHomeOf(home?: string, env: Env = process.env): string {
+  return home ? expandHome(home) : env.CODEX_HOME || join(env.HOME ?? osHomedir(), ".codex");
 }
 
 /** `AZURE_OPENAI_DEPLOYMENT_NAME_MAP` entry mapping a pi model id to an Azure deployment. */

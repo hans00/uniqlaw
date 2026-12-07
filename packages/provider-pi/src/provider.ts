@@ -17,6 +17,7 @@ import { expandHome } from "@uniqlaw/core";
 import { PI_COMPAT_PROVIDER, PI_PROVIDER_FOR_KIND, azureDeploymentMap, piAuthFor, resolveCredential, type ResolvedCredential } from "@uniqlaw/credentials";
 import { decide, excludedTools, summarize } from "./policy.ts";
 import { EventQueue } from "./queue.ts";
+import { CodexAuthStore, codexAuthProblem } from "./codex-auth.ts";
 
 export const configSchema = z.object({
   /** Fallback model when a profile has none, as "<pi provider>/<model id>". */
@@ -78,6 +79,9 @@ export function classifyError(msg: string): string {
   return msg;
 }
 
+/** provider-login names that are not pi-ai provider ids ("pi" = pi's own logins, any provider: the model says which). */
+const PI_LOGIN_PROVIDER: Record<string, string> = { codex: "openai-codex" };
+
 export class PiProvider implements AgentProvider {
   readonly name = "pi";
   /** The user's own pi agent dir, captured before we ever set PI_CODING_AGENT_DIR ourselves. */
@@ -95,7 +99,8 @@ export class PiProvider implements AgentProvider {
     // Inherit + override (architecture §10.2): use pi's own global agent dir (settings, skills,
     // logins, MCP) like Claude/codex use theirs. A provider-login credential with its own
     // `home` (another account) or `isolate: true` switches to a separate dir.
-    const altHome = cred?.kind === "provider-login" && cred.home ? expandHome(cred.home) : undefined;
+    // (A "codex" login's `home` is the Codex CLI's CODEX_HOME, not a pi agent dir.)
+    const altHome = cred?.kind === "provider-login" && cred.provider !== "codex" && cred.home ? expandHome(cred.home) : undefined;
     const agentDir = altHome ?? (opts.isolate ? join(this.deps.stateDir, "pi-agent", spec.instanceId)
       : this.userAgentDir);
     mkdirSync(agentDir, { recursive: true });
@@ -117,9 +122,13 @@ export class PiProvider implements AgentProvider {
   private async buildRuntime(profile: Profile, cred: ResolvedCredential | undefined, opts: z.infer<typeof profileOptionsSchema>, agentDir: string) {
     const auth = cred ? piAuthFor(cred) : undefined;
     const { provider, modelId } = this.parseModel(profile.model ?? this.cfg.defaultModel, cred);
-    const usesLogin = cred?.kind === "provider-login";
-    let store: InMemoryCredentialStore | undefined;
-    if (!usesLogin) {
+    const usesLogin = cred?.kind === "provider-login" && !auth?.codexHome;
+    let store: InMemoryCredentialStore | CodexAuthStore | undefined;
+    if (auth?.codexHome) {
+      const problem = codexAuthProblem(auth.codexHome);
+      if (problem) throw new Error(`pi: ${problem}`);
+      store = new CodexAuthStore(auth.codexHome);
+    } else if (!usesLogin) {
       store = new InMemoryCredentialStore();
       if (auth?.credential) {
         const credential = cred?.kind === "azure"
@@ -156,7 +165,7 @@ export class PiProvider implements AgentProvider {
     // "provider/model" unless the credential pins the provider (model ids may contain "/").
     const credProvider = cred && cred.kind !== "provider-login"
       ? (cred.kind === "openai-compatible" ? PI_COMPAT_PROVIDER : PI_PROVIDER_FOR_KIND[cred.kind])
-      : cred?.kind === "provider-login" ? cred.provider : undefined;
+      : cred?.kind === "provider-login" ? PI_LOGIN_PROVIDER[cred.provider] ?? (cred.provider === "pi" ? undefined : cred.provider) : undefined;
     if (credProvider && !raw.startsWith(`${credProvider}/`)) return { provider: credProvider, modelId: raw };
     if (slash <= 0) throw new Error(`pi: model "${raw}" needs a provider prefix ("openai/${raw}") or a credential`);
     return { provider: raw.slice(0, slash), modelId: raw.slice(slash + 1) };

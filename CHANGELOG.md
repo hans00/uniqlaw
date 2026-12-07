@@ -10,6 +10,8 @@ First public version.
 - Every DM is its own session; heartbeat and cron jobs run in their own internal sessions with per-job profile/model.
 - Workers: start another coding agent in a chosen directory and take it over from chat (`/attach`) or a terminal (`uniqlaw attach`).
 - Credentials layer (API keys, Bedrock, Vertex AI, Azure, provider logins) with secrets stored by reference only.
+- `uniqlaw provider [list]` / `uniqlaw provider set [PROFILE]`: show or change a profile's agent provider, model and LLM credential in an initialised project (interactive, or flags as for `init --yes`); validated before writing, previous file kept in `.uniqlaw/.history/`.
+- pi can use the Codex CLI's ChatGPT login (`provider-login` with `provider: "codex"`, `codex-login` in the CLI): it runs on pi's `openai-codex` models and writes refreshed tokens back to Codex's `auth.json` so the Codex CLI stays logged in.
 - Memory: `memory/MEMORY.md` + daily notes, `memory_write` / `memory_search` / `memory_get` for every provider, CJK-capable full-text search; Claude Code's auto-memory is turned off while it is on.
 - Dreaming plugin (after OpenClaw): nightly promotion of daily notes into `MEMORY.md` with rule-based gates and model-chosen add / merge / supersede / skip, validation and history; dream diary. It runs on its schedule only.
 - `/profile [name|reset]`: switch a chat to another profile. Same-provider (and claude-tmux ↔ claude-sdk) switches keep the session; otherwise the conversation is handed over as raw transcript (`profileSwitch.handoffMaxChars`), and switching back resumes the earlier session with what ran meanwhile. On a usage limit the owner is asked whether to switch to a `fallback` profile (the failed message is re-sent); others get the error.

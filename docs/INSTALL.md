@@ -22,6 +22,8 @@ Provider child processes only get a minimal environment plus their own profile's
 
 ## 2. Providers
 
+Change a profile's provider, model or credential later with `uniqlaw provider set [PROFILE]` (interactive; or flags as for `init --yes`, e.g. `uniqlaw provider set main --provider pi --credential codex-login --model gpt-5.6-sol`); `uniqlaw provider` lists the profiles. Then `uniqlaw reload`.
+
 Pick one or more; each profile names a `provider` and optionally a `credential` (see `credentials` in settings). Without a credential the provider's own CLI login is used.
 
 ### claude-tmux / claude-sdk (Claude Code)
@@ -50,6 +52,7 @@ Pick one or more; each profile names a `provider` and optionally a `credential` 
 
 ### pi (LLM APIs with UniQlaw's own harness)
 - Runs in-process; no CLI needed. Profile `model` is `"<provider>/<model>"`; credentials: `openai-api-key`, `anthropic-api-key`, `gemini-api-key`, `openai-compatible` (Ollama, vLLM, llama.cpp, OpenRouter…), `aws` (Bedrock), `gcp` (Vertex AI: ADC or service-account file), `azure` (Azure OpenAI).
+- Codex's ChatGPT login (Plus/Pro): credential `{"kind": "provider-login", "provider": "codex"}` (optional `home`, default `$CODEX_HOME` or `~/.codex`) with a ChatGPT model id, e.g. `"model": "gpt-5.6-sol"`. pi reads the Codex CLI's `auth.json` and writes refreshed tokens back to it, so `codex` stays logged in. Needs Codex's file store (`cli_auth_credentials_store = "file"`, the default), not the keyring. The same credential works for a `codex` profile.
 - Skills from `~/.agents/skills` load by default (`skills: false` to disable). Project `.pi/` resources are not loaded unless trusted.
 
 ## 3. Platforms

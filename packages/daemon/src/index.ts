@@ -18,6 +18,7 @@ import { startApi } from "./api.ts";
 export * from "./instance.ts";
 export * from "./hub.ts";
 export * from "./identity.ts";
+export { writeSettingsFile } from "./settings-file.ts";
 
 export const VERSION = "0.1.0";
 
