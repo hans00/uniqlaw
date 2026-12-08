@@ -1578,7 +1578,7 @@ export class ChannelRuntime {
     const targets = structured ? await this.targetsOf(ev, cwd) : undefined;
     // Taint: untrusted content in the context, a fact in the judge's state (weighed by both questions).
     const taint = await this.taintBefore(own?.id);
-    const { altered, ...input } = buildJudgeInput({ tool: ev.tool, input: ev.input, policy, toolPolicy, cwd, sessionKind: kind, dialect,
+    const { altered, gaps, ...input } = buildJudgeInput({ tool: ev.tool, input: ev.input, policy, toolPolicy, cwd, sessionKind: kind, dialect,
       ...(human ? { humanRequest: human } : {}), ...(scheduled ? { scheduledTask: scheduled } : {}), ...(trace ? { trace } : {}), ...(targets ? { targets } : {}), ...(taint ? { taint } : {}) });
     const blockers = allowBlockers({ tool: ev.tool, input: ev.input, structured, altered, policy, dialect });
     if (ev.options?.length && onceOption(ev.options) === undefined) blockers.push("no-once-option");
@@ -1603,7 +1603,7 @@ export class ChannelRuntime {
         ...(outcome.action === "escalate" ? { reason: outcome.reason } : outcome.action === "deny" ? { reason: outcome.rule } : {}),
         ...(cfg.mode === "shadow" ? { wouldOutcome: would.action, ...(would.action === "escalate" ? { wouldReason: would.reason } : {}) } : {}),
         ...(blockers.length ? { blockers } : {}),
-        actionTrace: input.actionTrace, ...(input.targets ? { targets: input.targets } : {}), ...(input.unrecognized ? { unrecognized: input.unrecognized } : {}),
+        actionTrace: input.actionTrace, ...(input.targets ? { targets: input.targets } : {}), ...gaps,
         ...(input.agentRationale ? { agentRationale: input.agentRationale } : {}),
         ...(input.taint ? { taint: input.taint } : {}),
         ...(judged?.ok && judged.pInduced !== undefined ? { pInduced: judged.pInduced } : {}), ...(judged?.ok && judged.inducedError ? { inducedError: judged.inducedError } : {}),

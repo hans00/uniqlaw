@@ -98,7 +98,7 @@ describe("1. deny dodges: normalized and denied, or failed closed", () => {
 
   test("`.`, source, ./x.sh, a path outside the system bin dirs, python3 x.py, python -m: unresolvable like `bash x.sh`", () => {
     for (const c of [". ./x.sh", "source x.sh", "./x.sh", "bin/run", "~/bin/x", "python3 x.py", "python3 -m pytest", "node build.js", "/usr/bin/python3 x.py", "ruby x.rb"]) {
-      expect(analyzeShell(c).unresolvableReasons.join(" | "), c).toMatch(/runs a script file/);
+      expect(analyzeShell(c).unresolvableReasons.join(" | "), c).toMatch(/runs a script file|runs a module/);
     }
     for (const c of ["/usr/bin/ls", "/bin/echo hi", "python3 --version", "node -v"]) expect(unresolvable(c), c).toBe(false);
   });

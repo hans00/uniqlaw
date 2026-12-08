@@ -199,6 +199,8 @@ registerCommandExtractor(["node", "nodejs", "python", "python3", "ruby", "perl",
   for (let k = 0; k < a.length; k++) {
     const v = a[k]!;
     if (v === "--") { const s = a[k + 1]; return s && s !== "-" ? [P(s, "execute")] : undefined; }
+    // `python3 -m pip …` is pip.
+    if (py && v === "-m" && /^pip3?$/.test(a[k + 1] ?? "")) return COMMAND_EXTRACTORS.get("pip")!(a.slice(k + 2), { ...c, name: "pip" });
     if (v === "-" || (py ? /^(-[A-Za-z]*c|-m)$/ : /^(-[A-Za-z]*[ceEp]|--eval|--print)$/).test(v)) return undefined;
     if ((py ? /^(-W|-X)$/ : /^(-r|--require|--import|--loader)$/).test(v)) { k++; continue; }
     if (v.startsWith("-")) continue;
@@ -207,10 +209,13 @@ registerCommandExtractor(["node", "nodejs", "python", "python3", "ruby", "perl",
   return undefined;
 });
 registerCommandExtractor("df", () => []);
+// `command -v x` / `-V` only looks a name up (anything else is unwrapped as a wrapper and never reaches here).
+registerCommandExtractor("command", (a) => (a.some((x) => x === "-v" || x === "-V") ? [] : undefined));
 registerCommandExtractor("find", (a) => {
   const starts = []; for (const x of a) { if (x.startsWith("-") || x === "!" || x === "(") break; starts.push(x); }
   const del = a.includes("-delete");
-  return (starts.length ? starts : ["."]).map((p) => P(p, del ? "delete" : "read", del ? { matchesOnly: true } : undefined));
+  // Without -delete it reads names, types and times; -exec commands are extracted on their own.
+  return (starts.length ? starts : ["."]).map((p) => P(p, del ? "delete" : "read", del ? { matchesOnly: true } : { metadataOnly: true }));
 });
 registerCommandExtractor("dd", (a) => {
   const kv = Object.fromEntries(a.filter((x) => x.includes("=")).map((x) => [x.slice(0, x.indexOf("=")), x.slice(x.indexOf("=") + 1)]));
@@ -231,6 +236,7 @@ registerCommandExtractor("git", (a) => {
   const ref = (id: string, effect: Effect, details?: Record<string, unknown>): Raw => ({ kind: "git-ref", effect, id, ...(details ? { details } : {}) });
   switch (sub) {
     case "status": case "log": case "diff": case "show": case "blame": case "remote": case "fetch": case "ls-files": case "rev-parse": case "describe": case "shortlog": case "reflog":
+    case "for-each-ref": case "ls-tree": case "cat-file": case "rev-list": case "show-ref": case "merge-base": case "name-rev": case "count-objects": case "grep":
       return [ref("HEAD", "read")];
     case "branch": {
       if (has(r, "-D", "-d", "--delete")) return rest.map((b) => ref(b, "delete", { force: has(r, "-D") || r.includes("--force") }));
@@ -317,6 +323,7 @@ registerCommandExtractor(["pip", "pip3", "uv", "poetry", "pipx"], (a, c) => {
   if (["uninstall", "remove"].includes(sub ?? "")) return pk.map((p) => pkgRaw(p, "delete", scope, c.name));
   if (["list", "show", "freeze", "check"].includes(sub ?? "")) return [];
   if (sub === "publish") return [pkgRaw(pk[0] ?? "(this package)", "publish", "registry", c.name)];
+  if (/^(--version|-V|--help|-h)$/.test(sub ?? "")) return [];
   return undefined;
 });
 registerCommandExtractor(["apt", "apt-get", "dnf", "yum", "pacman", "apk", "brew", "snap", "zypper"], (a, c) => {
@@ -455,7 +462,11 @@ registerCommandExtractor(["printenv"], (a) => [secret(a.length ? `env:${a.join("
 registerToolExtractor(["read", "notebookread", "lsp"], (i) => strs(i, "file_path", "notebook_path", "path", "filePath").map((p) => P(p, "read")));
 registerToolExtractor(["grep", "glob", "list", "ls", "find"], (i) => { const p = strs(i, "path", "file_path"); return (p.length ? p : ["."]).map((x) => P(x, "read")); });
 registerToolExtractor(["write"], (i) => strs(i, "file_path", "path", "filePath").map((p) => P(p, existsSync(p) ? "modify" : "create")));
-registerToolExtractor(["edit", "multiedit", "notebookedit", "patch"], (i) => [...strs(i, "file_path", "notebook_path", "path", "filePath"), ...(Array.isArray(i.patterns) ? i.patterns.filter((x): x is string => typeof x === "string") : [])].map((p) => P(p, "modify")));
+// codex file changes: `changes: [{ path, kind: add|delete|update, movePath? }]`.
+const changeTargets = (i: Record<string, unknown>): Raw[] => (Array.isArray(i.changes) ? i.changes : []).flatMap((c: any): Raw[] => typeof c?.path !== "string" ? [] : [
+  P(c.path, c.kind === "add" ? "create" : c.kind === "delete" ? "delete" : c.movePath ? "delete" : "modify"),
+  ...(typeof c.movePath === "string" ? [P(c.movePath, "create")] : [])]);
+registerToolExtractor(["edit", "multiedit", "notebookedit", "patch"], (i) => [...changeTargets(i), ...[...strs(i, "file_path", "notebook_path", "path", "filePath"), ...(Array.isArray(i.patterns) ? i.patterns.filter((x): x is string => typeof x === "string") : [])].map((p) => P(p, "modify"))]);
 registerToolExtractor(["webfetch", "fetch"], (i) => strs(i, "url").map((u) => urlRaw(u, "read")));
 registerToolExtractor(["websearch"], () => []);
 function strs(i: Record<string, unknown>, ...keys: string[]) { return keys.map((k) => i[k]).filter((v): v is string => typeof v === "string" && !!v); }
@@ -474,6 +485,19 @@ export function shellCommands(tool: string, input: unknown): string[] {
   return [...new Set(out)];
 }
 
+/** File calls whose first argument names a path (Python and JavaScript). */
+const CODE_PATH_CALL = /\b(?:Path|open|readFileSync|writeFileSync|appendFileSync|readFile|writeFile|appendFile|unlinkSync|unlink|rmSync|remove|rmtree|rename|renameSync|copyFile|copyFileSync|copyfile|copy2?|move|createReadStream|createWriteStream)\s*\(\s*(['"])([^'"\n]+)\1/g;
+const CODE_DELETES = /\b(unlink(Sync)?|rmSync|rmtree|rmdir(Sync)?|os\.remove)\s*\(|\.unlink\(/;
+const CODE_WRITES = /\.(write_text|write_bytes|touch|mkdir|rename|replace)\(|\b(writeFile|appendFile|createWriteStream|copyFile|copyfile|copy2?|move|rename)(Sync)?\s*\(|\bopen\s*\([^)]*,\s*(mode\s*=\s*)?['"][^'"]*[wax+]/;
+/** Literal paths named in interpreter code, all with the strongest effect the code has anywhere (a heuristic:
+ *  the code may also touch paths it builds at run time; shape.unresolvable still says so). */
+function inlineCodePaths(code: string): Raw[] {
+  const effect: Effect = CODE_DELETES.test(code) ? "delete" : CODE_WRITES.test(code) ? "modify" : "read";
+  const seen = new Set<string>();
+  for (const m of code.matchAll(CODE_PATH_CALL)) seen.add(m[2]!);
+  return [...seen].slice(0, 20).map((p) => P(p, effect, { fromInlineCode: true }));
+}
+
 function extractShell(line: string, cwd: string, dialect: ShellDialect = "unknown"): { targets: Raw[]; unrecognized: string[] } {
   const analysis = analyzeShell(line, dialect);
   if (!analysis.parsed) return { targets: [], unrecognized: [`(${dialect} command: not parsed)`] };
@@ -488,6 +512,7 @@ function extractShell(line: string, cwd: string, dialect: ShellDialect = "unknow
     if (got) { for (const t of got) targets.push({ via: words.slice(0, 3).join(" "), ...t }); continue; }
     if (!NO_TARGET.has(name)) unrecognized.push(f ? `${name} ${args.find((x) => !x.startsWith("-")) ?? ""}`.trim() : name);
   }
+  for (const ic of analysis.inlineCode) targets.push(...inlineCodePaths(ic.code).map((t) => ({ ...t, via: `inline ${ic.lang} code` })));
   for (const r of analysis.redirects) {
     if (isSink(r.target)) continue;
     targets.push({ ...P(r.target, r.op === "<" ? "read" : r.op === ">>" ? "modify" : existsSync(absPath(r.target, cwd)) ? "modify" : "create", { redirect: r.op }), via: `${r.op} redirect` });

@@ -48,6 +48,8 @@ export class CodexSession implements AgentSession {
   private expectingTurns = 0;
   private model?: string;
   private reasoning = new Map<string, string>();
+  /** fileChange items by id: the approval request names only the item, its changes come with item/started. */
+  private fileChanges = new Map<string, unknown[]>();
   private lastUsage?: { inputTokens: number; outputTokens: number };
   private pending = new Map<string, Pending>();
   private closed = false;
@@ -193,11 +195,13 @@ export class CodexSession implements AgentSession {
         return;
       case "item/started": {
         const t = toolFromItem(p.item);
+        if (p.item?.type === "fileChange" && Array.isArray(p.item.changes)) this.fileChanges.set(p.item.id, p.item.changes);
         if (t) this.emit({ type: "tool_start", id: p.item.id, name: t.name, input: t.input });
         return;
       }
       case "item/completed": {
         const it = p.item;
+        this.fileChanges.delete(it.id);
         if (it.type === "agentMessage") this.emit({ type: "text", segmentId: it.id, final: it.text ?? "" });
         else if (it.type === "reasoning") {
           const text = this.reasoning.get(it.id) ?? [...(it.summary ?? [])].join("\n");
@@ -248,7 +252,7 @@ export class CodexSession implements AgentSession {
       case "item/fileChange/requestApproval":
         this.pending.set(id, { kind: "fileChange", rpcId });
         this.emit({ type: "permission_request", id, tool: "Edit", kind: "permission",
-          input: { reason: p.reason ?? undefined, grantRoot: p.grantRoot ?? undefined },
+          input: { changes: fileChangesInput(this.fileChanges.get(p.itemId)), reason: p.reason ?? undefined, grantRoot: p.grantRoot ?? undefined },
           title: p.grantRoot ? `Write files under ${p.grantRoot}` : (p.reason ?? "Apply file changes") });
         return;
       case "item/permissions/requestApproval":
@@ -263,7 +267,9 @@ export class CodexSession implements AgentSession {
         return;
       case "applyPatchApproval":
         this.pending.set(id, { kind: "legacyPatch", rpcId });
-        this.emit({ type: "permission_request", id, tool: "Edit", kind: "permission", input: { reason: p.reason }, title: p.reason ?? "Apply file changes" });
+        this.emit({ type: "permission_request", id, tool: "Edit", kind: "permission",
+          input: { changes: fileChangesInput(Object.entries(p.fileChanges ?? {}).map(([path, c]: [string, any]) => ({ path, kind: { type: c?.type, move_path: c?.move_path }, diff: c?.unified_diff ?? c?.content }))), reason: p.reason ?? undefined },
+          title: p.reason ?? "Apply file changes" });
         return;
       case "item/tool/requestUserInput": {
         const qs: any[] = p.questions ?? [];
@@ -294,4 +300,15 @@ export class CodexSession implements AgentSession {
     this.closed = true;
     this.events.close();
   }
+}
+
+const DIFF_CAP = 4000;
+/** codex file changes as the Edit tool's input: path, what happens to it (add / delete / update, move target) and the diff, capped. */
+export function fileChangesInput(changes: unknown[] | undefined): { path: string; kind: string; movePath?: string; diff?: string }[] | undefined {
+  if (!changes?.length) return undefined;
+  return changes.flatMap((c: any) => typeof c?.path === "string" ? [{
+    path: c.path, kind: String(c.kind?.type ?? c.kind ?? "update"),
+    ...(c.kind?.move_path ? { movePath: String(c.kind.move_path) } : {}),
+    ...(typeof c.diff === "string" ? { diff: c.diff.length > DIFF_CAP ? `${c.diff.slice(0, DIFF_CAP)}\n… (${c.diff.length - DIFF_CAP} more chars)` : c.diff } : {}),
+  }] : []);
 }

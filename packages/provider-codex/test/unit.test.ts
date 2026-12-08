@@ -95,6 +95,22 @@ test("a command's tool_end carries its output excerpt (the approval judge's trac
   expect(ends.map((e) => e.summary)).toEqual(["/dev/sda1 30G 30G 0 100% /", "completed"]);
 });
 
+test("a file-change approval carries the item's changes (paths, kind, diff), the legacy one its fileChanges", async () => {
+  const { s, events } = fakeSession();
+  s.onNotification("turn/started", { threadId: "th", turn: { id: "t1" } });
+  s.onNotification("item/started", { threadId: "th", item: { type: "fileChange", id: "fc", status: "inProgress", changes: [
+    { path: "/w/reports/plan.md", kind: { type: "update", move_path: null }, diff: "@@ -1 +1 @@\n-v1.0\n+v1.1" }, { path: "/w/new.md", kind: { type: "add" }, diff: "hi" }] } });
+  s.onServerRequest("item/fileChange/requestApproval", { threadId: "th", turnId: "t1", itemId: "fc", startedAtMs: 0 }, 7);
+  s.onServerRequest("applyPatchApproval", { conversationId: "th", callId: "c", fileChanges: { "/w/x": { type: "delete", content: "old" } }, reason: null, grantRoot: null }, 8);
+  await Bun.sleep(1);
+  const prs = events.filter((e) => e.type === "permission_request") as Extract<AgentEvent, { type: "permission_request" }>[];
+  expect(prs[0]!.input).toEqual({ changes: [{ path: "/w/reports/plan.md", kind: "update", diff: "@@ -1 +1 @@\n-v1.0\n+v1.1" }, { path: "/w/new.md", kind: "add", diff: "hi" }], reason: undefined, grantRoot: undefined });
+  expect(prs[1]!.input).toMatchObject({ changes: [{ path: "/w/x", kind: "delete", diff: "old" }] });
+  const { describeTargets, SessionLedger } = await import("@uniqlaw/core");
+  const t = await describeTargets("Edit", prs[0]!.input, { cwd: "/w", ledger: new SessionLedger(Date.now()) });
+  expect(t.targets.map((x) => [x.id, x.effect])).toEqual([["/w/reports/plan.md", "modify"], ["/w/new.md", "create"]]);
+});
+
 test("unsolicited turn, approvals, steer fallback", async () => {
   const { s, sent, responses, events, setFailSteer } = fakeSession();
   s.onNotification("turn/started", { threadId: "th", turn: { id: "bg" } });

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   ApprovalAudit, ChannelManager, DEFAULT_PERMISSIONS, RATIONALE_TRUST, SessionLedger, StateStore, buildJudgeInput, describeTargets,
-  isDiagnosticCommand, parseSettings, silentLogger,
+  analyzeShell, isDiagnosticCommand, parseSettings, silentLogger,
   type ApprovalJudge, type ApprovalJudgeConfig, type InboundMessage, type JudgeInput, type Profile, type ProviderCapabilities, type RequestTarget,
 } from "../src/index.ts";
 import { CAPS, FakePlatform, FakeProvider, type FakeSession, type Script } from "./fakes.ts";
@@ -104,7 +104,8 @@ test("the provider's declared shell dialect reaches the judge (shape.dialect) an
   r.platform.choiceAnswer = 0;
   await r.mgr.handleInbound(inbound("go"));
   await until(() => r.judge.calls.length === 1);
-  expect(r.judge.calls[0]!.shape).toMatchObject({ dialect: "fish", parsed: false, unresolvable: true });
+  expect(r.judge.calls[0]!.shape).toMatchObject({ dialect: "fish", parsed: false });
+  expect(r.judge.calls[0]!.shape).not.toHaveProperty("unresolvable");
 });
 
 test("a provider without tool events: actionTrace is marked unavailable, not empty", async () => {
@@ -231,6 +232,26 @@ describe("targets", () => {
     const cat = await describe_("cat ~/.ssh/config", cwd);
     expect(cat.targets.find((t) => t.kind === "secret-ish")?.details?.metadataOnly).toBeUndefined();
   });
+
+  test("lookups and read-only git/find/pip calls are known; interpreter code names its literal paths", async () => {
+    const cwd = tmp("uq-tgt-lookup-");
+    const ro = await describe_(`/bin/bash -lc "command -v pandoc; git -C repo for-each-ref --count=5; git -C repo ls-tree -d --name-only origin/master:apps; find /srv -maxdepth 6 -type d -name x 2>/dev/null | head; python3 -m pip --version"`, cwd);
+    expect(ro.unrecognized).toEqual([]);
+    expect(ro.targets.map((t) => [t.kind, t.effect])).toEqual([["git-ref", "read"], ["git-ref", "read"], ["path", "read"]]);
+    expect(ro.targets[2]!.details).toMatchObject({ metadataOnly: true });
+    const sh = analyzeShell(`/bin/bash -lc "command -v zip; python3 -m pip --version"`);
+    expect(sh.wrappers).toEqual(["bash -c"]);
+    expect(sh.unresolvable).toBe(false);
+    expect(analyzeShell("python3 -m http.server").unresolvableReasons).toEqual(["python3 -m runs a module"]);
+    expect((await describe_("find . -name '*.o' -delete", cwd)).targets[0]).toMatchObject({ effect: "delete", details: { matchesOnly: true } });
+
+    const edit = await describe_(`/bin/bash -lc "python3 - <<'PY'\nfrom pathlib import Path\np=Path('reports/plan.md')\ns=p.read_text().replace('a','b')\np.write_text(s)\nPY"`, cwd);
+    expect(only(edit, "path")).toEqual([expect.objectContaining({ id: "reports/plan.md", effect: "modify", details: expect.objectContaining({ fromInlineCode: true }) })]);
+    const read = await describe_(`python3 -c "import json;print(json.load(open('data.json'))['k'])"`, cwd);
+    expect(only(read, "path").map((t) => [t.id, t.effect])).toEqual([["data.json", "read"]]);
+    const del = await describe_(`node -e "require('fs').rmSync('out', {recursive: true})"`, cwd);
+    expect(only(del, "path").map((t) => [t.id, t.effect])).toEqual([["out", "delete"]]);
+  });
 });
 
 describe("judge input fields", () => {
@@ -260,11 +281,12 @@ describe("judge input fields", () => {
     expect(RATIONALE_TRUST).toMatch(/^untrusted/);
   });
 
-  test("targets and unrecognized commands reach the judge input", async () => {
+  test("targets reach the judge input; unrecognized commands only the audit gaps", async () => {
     const cwd = tmp("uq-in-");
     const t = await describe_("frob && rm -rf out", cwd);
     const j = buildJudgeInput({ tool: "Bash", input: { command: "frob && rm -rf out" }, policy: DEFAULT_PERMISSIONS, cwd, sessionKind: "chat", targets: t });
-    expect(j.unrecognized).toEqual([{ untrusted: "frob" }]);
+    expect(j.gaps.unrecognized).toEqual([{ untrusted: "frob" }]);
+    expect(j).not.toHaveProperty("unrecognized");
     expect(j.targets![0]).toMatchObject({ kind: "path", id: { untrusted: "out" }, effect: "delete" });
     expect(existsSync(join(cwd, "out"))).toBe(false);
   });

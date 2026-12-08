@@ -69,6 +69,8 @@ export interface ShellAnalysis extends ShellShape {
   comments: string[];
   /** File redirections and their targets (`> out.txt` overwrites, `>> log` appends, `< in` reads). */
   redirects: { op: ">" | ">>" | "<"; target: string }[];
+  /** Code handed to an interpreter (`python3 -c '…'`, `node -e '…'`, `python3 - <<EOF`): read for the paths it names. */
+  inlineCode: { lang: string; code: string }[];
 }
 
 interface Word { value: string; dyn: boolean; quoted: boolean }
@@ -356,7 +358,7 @@ const DOCKER_ARGS = new Set(["-e", "--env", "-v", "--volume", "-w", "--workdir",
 const SSH_OPT_ARGS = new Set(["-p", "-i", "-l", "-o", "-F", "-J", "-L", "-R", "-D", "-W", "-b", "-c", "-E", "-e", "-I", "-m", "-O", "-Q", "-S", "-w", "-B"]);
 
 const emptyAnalysis = (dialect: ShellDialect): ShellAnalysis => ({
-  commands: [], remote: [], comments: [], redirects: [], segments: 0, hasSubstitution: false, hasPipeToShell: false, wrappers: [],
+  commands: [], remote: [], comments: [], redirects: [], inlineCode: [], segments: 0, hasSubstitution: false, hasPipeToShell: false, wrappers: [],
   unresolvable: false, unresolvableReasons: [], dialect, parsed: isParsedDialect(dialect), dialectSwitches: [],
 });
 
@@ -378,7 +380,7 @@ export function analyzeShell(src: string, dialect: ShellDialect = "bash", depth 
   if (wordParen && (dialect === "zsh" || dialect === "unknown")) unres("zsh glob qualifier or pattern group");
   for (const t of toks) if (t.t === "redir") out.redirects.push({ op: t.op, target: t.target });
   const merge = (a: ShellAnalysis) => {
-    out.commands.push(...a.commands); out.comments.push(...a.comments); out.redirects.push(...a.redirects); out.remote.push(...a.remote);
+    out.commands.push(...a.commands); out.comments.push(...a.comments); out.redirects.push(...a.redirects); out.remote.push(...a.remote); out.inlineCode.push(...a.inlineCode);
     out.hasSubstitution ||= a.hasSubstitution; out.hasPipeToShell ||= a.hasPipeToShell;
     for (const r of a.unresolvableReasons) unres(r);
     out.wrappers.push(...a.wrappers); out.dialectSwitches.push(...a.dialectSwitches);
@@ -503,9 +505,20 @@ function runSimple(seg: Seg, dialect: ShellDialect, depth: number, out: ShellAna
       const own = si < 0 ? args : args.slice(0, si);
       const inline = (args[0]?.value === "eval" && /^(deno|bun)/.test(name)) || own.some((w) => (/^(-[A-Za-z]*[ceE]|--eval|-p|--print)$/.test(w.value) || (php && w.value === "-r"))
         && !(name.startsWith("python") && /^-[A-Za-z]*[eE]$/.test(w.value)));
-      if (inline) unres(`inline ${name} code`);
-      else if (stdinCode().length || args.some((w) => w.value === "-") || ((seg.piped || seg.stdinFile) && !args.some((w) => !w.value.startsWith("-")))) unres(`${name} reads code from stdin`);
-      else if (args.some((w) => !w.value.startsWith("-") || w.value === "-m")) unres(`${name} runs a script file`);
+      const lang = base(name).replace(/[\d.]+$/, "");
+      if (inline) {
+        unres(`inline ${name} code`);
+        const fi = own.findIndex((w) => /^(-[A-Za-z]*[ceE]|--eval|-p|--print|-r)$/.test(w.value));
+        const code = fi >= 0 ? args[fi + 1] : args[0]?.value === "eval" ? args[1] : undefined;
+        if (code && !code.dyn) out.inlineCode.push({ lang, code: code.value });
+      } else if (stdinCode().length || args.some((w) => w.value === "-") || ((seg.piped || seg.stdinFile) && !args.some((w) => !w.value.startsWith("-")))) {
+        unres(`${name} reads code from stdin`);
+        for (const code of stdinCode()) out.inlineCode.push({ lang, code });
+      } else if (own.some((w) => w.value === "-m")) {
+        const mod = own[own.findIndex((w) => w.value === "-m") + 1]?.value ?? args[own.length]?.value;
+        if (!/^pip3?$/.test(mod ?? "")) unres(`${name} -m runs a module`); // `-m pip` is pip: read as pip
+      }
+      else if (args.some((w) => !w.value.startsWith("-"))) unres(`${name} runs a script file`);
       return;
     }
     if (name === "." || name === "source") { out.commands.push(cmd); unres(`${name} runs a script file`); return; }
@@ -660,8 +673,8 @@ function runSimple(seg: Seg, dialect: ShellDialect, depth: number, out: ShellAna
     if (name in OPT_ARGS) {
       if (name === "env") hookEnv(args);
       const u = unwrap(name, args);
+      if (!u) { out.commands.push(cmd); return; } // `command -v x`, `ionice -p pid`: nothing wrapped
       out.wrappers.push(name);
-      if (!u) { out.commands.push(cmd); return; }
       if (u.inner) {
         if (u.inner.some((w) => w.dyn)) unres(`${name} command with substitution`);
         merge(analyzeShell(u.inner.map((w) => w.value).join(" "), dialect, depth + 1));
