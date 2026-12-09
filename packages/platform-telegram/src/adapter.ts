@@ -13,6 +13,7 @@ import {
   chunkHtml, chunkText, escapeHtml, htmlToPlain, markdownToTelegramHtml, normalizeCommandName, normalizeEmoji,
   TG_HTML_LIMIT, TG_MSG_LIMIT, TG_REACTION_EMOJIS,
 } from "./format.ts";
+import { chunkRichMarkdown, richMessageText, toRichMarkdown } from "./rich.ts";
 
 export interface TelegramAdapterOptions {
   token: string;
@@ -22,6 +23,8 @@ export interface TelegramAdapterOptions {
   allowedGroupIds: string[];
   operatorUserIds: string[];
   pollSeconds: number;
+  /** Use sendRichMessage / editMessageText(rich_message) for replies (default true). */
+  richMessages?: boolean;
   /** Absolute dir for downloaded attachments (`<stateDir>/attachments`). */
   attachmentsDir: string;
   log: Logger;
@@ -67,6 +70,7 @@ export class TelegramAdapter implements PlatformAdapter {
 
   constructor(private readonly opts: TelegramAdapterOptions) {
     this.api = new TelegramApi(opts.apiBase, opts.token);
+    this.rich = opts.richMessages !== false;
     this.log = opts.log;
     if (opts.allowedUserIds.length === 0) {
       this.log.warn("telegram: allowedUserIds is empty — every inbound message will be rejected");
@@ -146,8 +150,50 @@ export class TelegramAdapter implements PlatformAdapter {
 
   // ── outbound ─────────────────────────────────────────────────────────────
 
+  /** False once the Bot API said it has no rich messages (an older self-hosted server): HTML from then on. */
+  private rich = true;
+  /** What we sent, by "<chat>:<message id>": Message has no `text` for rich messages, and reply context needs it. */
+  private readonly sentText = new Map<string, string>();
+  private remember(chatId: string, id: number, md: string) {
+    this.sentText.set(`${chatId}:${id}`, md);
+    if (this.sentText.size > 500) this.sentText.delete(this.sentText.keys().next().value!);
+  }
+
+  /** A rich-message call; undefined when rich messages are off or unknown to this Bot API server. */
+  private async richCall<T>(method: string, body: Record<string, unknown>) {
+    if (!this.rich) return undefined;
+    const r = await this.call<T>(method, body);
+    if (!r.ok && r.status === 404) {
+      this.log.warn(`telegram: ${method} not supported by this Bot API server (${r.description ?? "404"}); using HTML messages`);
+      this.rich = false;
+      return undefined;
+    }
+    return r;
+  }
+
   async send(target: Target, markdown: string): Promise<MsgRef | undefined> {
     if (!markdown) return undefined;
+    if (this.rich) {
+      let first: MsgRef | undefined;
+      // Chunk the agent's Markdown, then escape each piece: a refused piece goes out through the HTML path unescaped.
+      for (const [i, md] of chunkRichMarkdown(markdown).entries()) {
+        const r = await this.richCall<{ message_id: number }>("sendRichMessage", { ...this.targetFields(target, i === 0), rich_message: { markdown: toRichMarkdown(md) } });
+        if (r?.ok && r.result) {
+          this.remember(target.chatId, r.result.message_id, md);
+          first ??= this.ref(target, r.result.message_id);
+          continue;
+        }
+        if (r) this.log.warn(`telegram: sendRichMessage failed (${r.status}): ${r.description ?? ""}; sending as HTML`);
+        const { replyToMessageId: _r, ...rest } = target;
+        const ref = await this.sendHtml(i === 0 ? target : rest, md);
+        first ??= ref;
+      }
+      return first;
+    }
+    return this.sendHtml(target, markdown);
+  }
+
+  private async sendHtml(target: Target, markdown: string): Promise<MsgRef | undefined> {
     const chunks = chunkHtml(markdownToTelegramHtml(markdown), TG_HTML_LIMIT);
     let first: MsgRef | undefined;
     for (let i = 0; i < chunks.length; i++) {
@@ -175,6 +221,12 @@ export class TelegramAdapter implements PlatformAdapter {
   async edit(ref: MsgRef, markdown: string): Promise<boolean> {
     const id = Number(ref.messageId);
     if (!Number.isFinite(id)) return false;
+    if (this.rich) {
+      if (chunkRichMarkdown(markdown).length !== 1) return false; // multi-message edits unsupported → caller sends instead
+      const r = await this.richCall("editMessageText", { chat_id: ref.chatId, message_id: id, rich_message: { markdown: toRichMarkdown(markdown) } });
+      if (r?.ok || r?.description?.includes("message is not modified")) { this.remember(ref.chatId, id, markdown); return true; }
+      if (r) this.log.warn(`telegram: editMessageText (rich) failed (${r.status}): ${r.description ?? ""}; trying HTML`);
+    }
     const chunks = chunkHtml(markdownToTelegramHtml(markdown), TG_HTML_LIMIT);
     if (chunks.length !== 1) return false; // multi-chunk edits unsupported → caller sends instead
     const r = await this.call("editMessageText", {
@@ -391,7 +443,7 @@ export class TelegramAdapter implements PlatformAdapter {
    *  selected one, else the replied message's start; a media label when it has no text). */
   private replyContext(msg: TgMessage, r: TgMessage): ReplyContext {
     const fromBot = !!r.from && !!this.bot && r.from.id === this.bot.id;
-    const body = (r.text ?? r.caption ?? "").trim();
+    const body = (r.text ?? r.caption ?? this.sentText.get(`${msg.chat.id}:${r.message_id}`) ?? richMessageText(r.rich_message)).trim();
     const snippet = msg.quote?.text?.trim() ? replySnippet(msg.quote.text, { quote: true })
       : body ? replySnippet(body) : mediaLabel(r);
     return { messageId: String(r.message_id), author: r.from ? displayName(r.from) : "unknown", fromBot,

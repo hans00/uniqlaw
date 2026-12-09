@@ -18,7 +18,7 @@ const schema = schemaJson as any;
 const ajv = new Ajv({ allErrors: true, strict: false });
 ajv.addSchema(schema, "tg");
 const METHOD_TYPE: Record<string, string> = {
-  getMe: "GetMe", getUpdates: "GetUpdates", sendMessage: "SendMessage", editMessageText: "EditMessageText",
+  getMe: "GetMe", getUpdates: "GetUpdates", sendMessage: "SendMessage", sendRichMessage: "SendRichMessage", editMessageText: "EditMessageText",
   deleteMessage: "DeleteMessage", setMessageReaction: "SetMessageReaction", sendChatAction: "SendChatAction",
   setMyCommands: "SetMyCommands", answerCallbackQuery: "AnswerCallbackQuery", getFile: "GetFile",
 };
@@ -66,9 +66,13 @@ beforeAll(async () => {
   const target = { platform: "telegram", chatId: String(OWNER), replyToMessageId: "1" };
   await adapter.send(target, "**bold** and `code`");
   await adapter.send({ platform: "telegram", chatId: "-100500", threadId: "7" }, "in a topic");
+  await adapter.send(target, "| a | b |\n|---|--:|\n| x | 1 |");
+  api.setRejectRich(true);
   api.setRejectHtml(true);
-  await adapter.send(target, "falls back to plain");
+  await adapter.send(target, "falls back to HTML, then plain");
+  await adapter.edit({ platform: "telegram", chatId: String(OWNER), messageId: "9" }, "rich edit refused, HTML edit");
   api.setRejectHtml(false);
+  api.setRejectRich(false);
   const ref = (await adapter.send(target, "to edit"))!;
   await adapter.edit(ref, "edited _text_");
   await adapter.react(ref, ["👍", "❤️"]);
@@ -92,6 +96,8 @@ describe("telegram ↔ Bot API types (@grammyjs/types)", () => {
     expect(() => check("SendMessage", { chat_id: 1, text: 5 })).toThrow();                         // wrong type
     expect(() => check("SendMessage", { text: "x" })).toThrow();                                   // missing chat_id
     expect(() => check("SetMessageReaction", { chat_id: 1, message_id: 1, reaction: ["👍"] })).toThrow(); // must be ReactionType objects
+    expect(() => check("SendRichMessage", { chat_id: 1, rich_message: { markdown: 5 } })).toThrow();     // markdown must be a string
+    expect(() => check("SendRichMessage", { chat_id: 1, text: "x" })).toThrow();                      // rich_message, not text
     expect(() => check("SetMessageReaction", { chat_id: 1, message_id: 1, reaction: [{ type: "emoji", emoji: "🍕" }] })).toThrow(); // not allowed
   });
 
@@ -104,7 +110,7 @@ describe("telegram ↔ Bot API types (@grammyjs/types)", () => {
       seen.add(c.method);
     }
     expect([...seen].sort()).toEqual(["answerCallbackQuery", "deleteMessage", "editMessageText", "getFile", "getMe", "getUpdates",
-      "sendChatAction", "sendMessage", "setMessageReaction", "setMyCommands"]);
+      "sendChatAction", "sendMessage", "sendRichMessage", "setMessageReaction", "setMyCommands"]);
   });
 
   test("every inbound fixture is a valid Update", () => {
