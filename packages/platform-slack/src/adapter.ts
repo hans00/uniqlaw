@@ -2,14 +2,18 @@
 // platforms/slack.ts + daemon.ts routeSlack (UniQlaw: IM → "slack:dm:<userId>", channel → "slack:<ch>",
 // thread-per-message → "slack:<ch>:<anchorTs>").
 import { randomBytes } from "node:crypto";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type {
   Attachment, ChoiceRequest, InboundMessage, InboundSink, Logger, MsgRef, OutboundFile, PlatformAdapter, PlatformCapabilities, Target,
 } from "@uniqlaw/core";
-import { BotMessageSettler, STREAM_CURSOR, endsWithStreamCursor, fetchImage, type PlatformImage } from "@uniqlaw/core";
-import { chunkText, downloadTo, extFromName, kindFromMime, sleep } from "./download.ts";
+import { BotMessageSettler, STREAM_CURSOR, endsWithStreamCursor, fetchImage, tableToCsv, type PlatformImage } from "@uniqlaw/core";
+import { markdownToSlackMessages } from "./blocks.ts";
+import { downloadTo, extFromName, kindFromMime, sleep } from "./download.ts";
 import { markdownToMrkdwn, slackReactionName } from "./format.ts";
 
-export const SLACK_MSG_LIMIT = 3500;
+/** Characters per message the runtime may plan with; a message carries up to 12,000 in its markdown blocks (blocks.ts). */
+export const SLACK_MSG_LIMIT = 12_000;
 /** A bot message still ending with the stream cursor is handled anyway after this long. */
 const BOT_SETTLE_MAX_MS = 120_000;
 
@@ -282,8 +286,8 @@ export class SlackAdapter implements PlatformAdapter {
   }
 
   private async finishChoice(p: PendingChoice, outcome: string) {
-    const r = await this.web("chat.update", { channel: p.channel, ts: p.ts, text: `${outcome}\n\n${p.text}`,
-      blocks: [{ type: "section", text: { type: "mrkdwn", text: clip(`*${outcome}*\n\n${p.text}`, 3000) } }] });
+    const r = await this.web("chat.update", { channel: p.channel, ts: p.ts, text: markdownToMrkdwn(`**${outcome}**\n\n${p.text}`),
+      blocks: [{ type: "markdown", text: clip(`**${outcome}**\n\n${p.text}`, 12_000) }] });
     if (!r?.ok) this.log.warn(`slack: could not update choice message: ${r?.error ?? "?"}`);
   }
 
@@ -310,19 +314,29 @@ export class SlackAdapter implements PlatformAdapter {
     const channel = await this.resolveChannel(target.chatId);
     if (!channel) return undefined;
     let first: MsgRef | undefined;
-    for (const chunk of chunkText(markdownToMrkdwn(markdown), SLACK_MSG_LIMIT)) {
-      const r = await this.web("chat.postMessage", { channel, text: chunk, ...(target.threadId ? { thread_ts: target.threadId } : {}), unfurl_links: false });
+    const { messages, oversize } = markdownToSlackMessages(markdown);
+    for (const m of messages) {
+      const r = await this.web("chat.postMessage", { channel, text: m.text, blocks: m.blocks, ...(target.threadId ? { thread_ts: target.threadId } : {}), unfurl_links: false });
       if (target.threadId) this.botThreads.add(`${channel}:${target.threadId}`);
       if (!r?.ok) { this.log.error(`slack: chat.postMessage failed: ${r?.error ?? "?"}`); continue; }
       if (!first && r.ts) first = { platform: "slack", chatId: String(r.channel ?? channel), messageId: String(r.ts), ...(target.threadId ? { threadId: target.threadId } : {}) };
+    }
+    // Tables too big for a table block: the message shows their first rows; the whole table follows as a CSV file.
+    for (const [i, o] of oversize.entries()) {
+      const dir = join(this.opts.attachmentsDir, "out");
+      mkdirSync(dir, { recursive: true });
+      const path = join(dir, `${Date.now()}-${randomBytes(3).toString("hex")}.csv`);
+      writeFileSync(path, tableToCsv(o.table));
+      try { await this.sendFile({ ...target, chatId: channel }, { path, name: oversize.length > 1 ? `table-${i + 1}.csv` : "table.csv", kind: "file" }); }
+      finally { rmSync(path, { force: true }); }
     }
     return first;
   }
 
   async edit(ref: MsgRef, markdown: string): Promise<boolean> {
-    const chunks = chunkText(markdownToMrkdwn(markdown), SLACK_MSG_LIMIT);
-    if (chunks.length !== 1) return false;
-    const r = await this.web("chat.update", { channel: ref.chatId, ts: ref.messageId, text: chunks[0] });
+    const { messages, oversize } = markdownToSlackMessages(markdown);
+    if (messages.length !== 1 || oversize.length) return false;
+    const r = await this.web("chat.update", { channel: ref.chatId, ts: ref.messageId, text: messages[0]!.text, blocks: messages[0]!.blocks });
     if (!r?.ok) this.log.warn(`slack: chat.update failed: ${r?.error ?? "?"}`);
     return !!r?.ok;
   }
@@ -345,14 +359,14 @@ export class SlackAdapter implements PlatformAdapter {
     const channel = await this.resolveChannel(target.chatId);
     if (!channel) return null;
     const token = randomBytes(6).toString("hex");
-    const text = markdownToMrkdwn(req.body ? `**${req.title}**\n\n${req.body}` : `**${req.title}**`);
+    const text = req.body ? `**${req.title}**\n\n${req.body}` : `**${req.title}**`;
     const buttons = req.options.slice(0, 25).map((label, i) => ({
       type: "button", action_id: `c:${token}:${i}`, value: String(i), text: { type: "plain_text", text: label.slice(0, 75) },
       ...(/^(no|deny|cancel|reject)/i.test(label.trim()) ? { style: "danger" } : i === 0 ? { style: "primary" } : {}),
     }));
-    const blocks: unknown[] = [{ type: "section", text: { type: "mrkdwn", text: clip(text, 3000) } }];
+    const blocks: unknown[] = [{ type: "markdown", text: clip(text, 12_000) }];
     for (let i = 0; i < buttons.length; i += 5) blocks.push({ type: "actions", elements: buttons.slice(i, i + 5) });
-    const r = await this.web("chat.postMessage", { channel, text: clip(text, 3000), blocks, ...(target.threadId ? { thread_ts: target.threadId } : {}) });
+    const r = await this.web("chat.postMessage", { channel, text: clip(markdownToMrkdwn(text), 3000), blocks, ...(target.threadId ? { thread_ts: target.threadId } : {}) });
     if (!r?.ok || !r.ts) { this.log.error(`slack: askChoice post failed: ${r?.error ?? "?"}`); return null; }
     const approverIds = req.approverIds.length ? req.approverIds : this.opts.operatorUserIds;
     const pend: Omit<PendingChoice, "resolve" | "timer"> = { channel: String(r.channel ?? channel), ts: String(r.ts), req: { ...req, approverIds }, text };

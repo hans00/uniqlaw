@@ -8,6 +8,7 @@ export * from "./config.ts";
 export * from "./state.ts";
 export * from "./log.ts";
 export * from "./format.ts";
+export * from "./tables.ts";
 export * from "./runtime.ts";
 export * from "./manager.ts";
 export * from "./gateway.ts";

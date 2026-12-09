@@ -1,0 +1,165 @@
+// Markdown → Slack Block Kit messages (docs §19.2): prose in `markdown` blocks (Slack renders standard Markdown),
+// pipe tables in `table` blocks, plus a plain `text` fallback for notifications, search and other bots.
+import { endsWithStreamCursor, replaceTables, splitMarkdownTables, tableToAligned, type MdTable } from "@uniqlaw/core";
+import { chunkText } from "./download.ts";
+import { markdownToMrkdwn } from "./format.ts";
+
+/** Slack's limits (docs.slack.dev table-block, markdown-block, chat.postMessage). */
+export const SLACK_LIMITS = {
+  blocks: 50,
+  /** Cumulative over all markdown blocks of one message. */
+  markdownChars: 12_000,
+  tableRows: 100,
+  tableCols: 20,
+  /** Cumulative over all table cells of one message (and per table). */
+  tableChars: 10_000,
+  /** `text` is truncated by Slack past 40,000 characters. */
+  text: 38_000,
+} as const;
+
+export interface SlackMessage {
+  text: string;
+  blocks: Record<string, unknown>[];
+}
+
+/** A table that did not fit in a table block: the block shows its first rows, the whole table goes out as a file. */
+export interface OversizeTable { table: MdTable; shownRows: number }
+
+const WRAP_AT = 40;
+
+/** Inline Markdown of a table cell → rich_text_section elements (bold, italic, strike, code, links). */
+export function inlineToRichText(md: string, base: Record<string, boolean> = {}): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  const re = /`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|<(https?:\/\/[^>\s]+)>|\*\*(.+?)\*\*|__(.+?)__|~~(.+?)~~|\*([^*\s][^*]*?)\*|_([^_\s][^_]*?)_/g;
+  const style = (extra: Record<string, boolean>) => {
+    const s = { ...base, ...extra };
+    return Object.keys(s).length ? { style: s } : {};
+  };
+  let last = 0;
+  for (const m of md.matchAll(re)) {
+    if (m.index! > last) out.push({ type: "text", text: md.slice(last, m.index), ...style({}) });
+    if (m[1] !== undefined) out.push({ type: "text", text: m[1], ...style({ code: true }) });
+    else if (m[2] !== undefined) out.push({ type: "link", url: m[3], text: m[2], ...style({}) });
+    else if (m[4] !== undefined) out.push({ type: "link", url: m[4], ...style({}) });
+    else if (m[5] !== undefined || m[6] !== undefined) out.push(...inlineToRichText(m[5] ?? m[6]!, { ...base, bold: true }));
+    else if (m[7] !== undefined) out.push(...inlineToRichText(m[7], { ...base, strike: true }));
+    else out.push(...inlineToRichText(m[8] ?? m[9]!, { ...base, italic: true }));
+    last = m.index! + m[0].length;
+  }
+  if (last < md.length) out.push({ type: "text", text: md.slice(last), ...style({}) });
+  return out;
+}
+
+const HAS_INLINE = /`|\*\*|__|~~|\[[^\]]+\]\(|<https?:|(^|\W)[*_]\S/;
+
+function cell(text: string, header: boolean): Record<string, unknown> {
+  const t = text.replace(/<br\s*\/?>/gi, "\n");
+  // Slack may refuse an empty text; a space keeps the cell blank.
+  if (!header && !HAS_INLINE.test(t)) return { type: "raw_text", text: t || " " };
+  const elements = t ? inlineToRichText(t, header ? { bold: true } : {}) : [{ type: "text", text: " " }];
+  return { type: "rich_text", elements: [{ type: "rich_text_section", elements }] };
+}
+
+const NUMERIC = /^[-+]?[$€£¥]?\s?[\d,]*\.?\d+\s?(%|[kKmMbB])?$/;
+
+/** The table block for `t` (rows and columns already within limits). */
+export function tableBlock(t: MdTable): Record<string, unknown> {
+  const cols = t.header.length;
+  const settings = t.header.map((_, j) => {
+    const body = t.rows.map((r) => r[j] ?? "").filter((c) => c.trim());
+    const align = t.align[j] ?? (body.length && body.every((c) => NUMERIC.test(c.trim())) ? "right" : undefined);
+    const wrap = [t.header[j]!, ...body].some((c) => c.length > WRAP_AT);
+    return align || wrap ? { ...(align ? { align } : {}), ...(wrap ? { is_wrapped: true } : {}) } : null;
+  });
+  const last = settings.findLastIndex((s) => s !== null);
+  return {
+    type: "table",
+    rows: [t.header, ...t.rows].map((r, i) => r.slice(0, cols).map((c) => cell(c, i === 0))),
+    ...(last >= 0 ? { column_settings: settings.slice(0, last + 1) } : {}),
+  };
+}
+
+const cellChars = (t: MdTable) => [t.header, ...t.rows].reduce((a, r) => a + r.reduce((b, c) => b + c.length, 0), 0);
+
+/** Cut a table to Slack's table-block limits: at most 20 columns, 100 rows (incl. header), 10,000 cell characters. */
+function fitTable(t: MdTable, charBudget: number): { table: MdTable; cut: boolean } {
+  const cols = Math.min(t.header.length, SLACK_LIMITS.tableCols);
+  const narrow = (r: string[]) => r.slice(0, cols);
+  const header = narrow(t.header);
+  let chars = header.reduce((a, c) => a + c.length, 0);
+  const rows: string[][] = [];
+  for (const r of t.rows) {
+    const n = narrow(r);
+    const c = n.reduce((a, x) => a + x.length, 0);
+    if (rows.length + 1 >= SLACK_LIMITS.tableRows || chars + c > charBudget) break;
+    rows.push(n);
+    chars += c;
+  }
+  const cut = cols < t.header.length || rows.length < t.rows.length;
+  return { table: { header, rows, align: t.align.slice(0, cols) }, cut };
+}
+
+/** The plain fallback: today's mrkdwn conversion, tables as aligned code blocks. */
+function fallbackText(md: string): string {
+  const t = markdownToMrkdwn(replaceTables(md, (tb) => "```\n" + tableToAligned(tb) + "\n```"));
+  return t.length > SLACK_LIMITS.text ? t.slice(0, SLACK_LIMITS.text - 1) + "…" : t;
+}
+
+/**
+ * Markdown → one or more Slack messages, each within Slack's per-message limits. While a reply is still streaming
+ * (its text ends with the stream cursor) a table at the very end may be incomplete: it stays in the markdown block
+ * (which renders pipe tables itself) until the next line arrives, so rows don't flicker in and out of a table block.
+ */
+export function markdownToSlackMessages(md: string): { messages: SlackMessage[]; oversize: OversizeTable[] } {
+  const live = endsWithStreamCursor(md);
+  let parts = splitMarkdownTables(md);
+  // The runtime appends the cursor to the last line ("| a | b | ▍"), so an unfinished table is the last part.
+  const end = parts.at(-1);
+  if (live && end?.kind === "table") parts = [...parts.slice(0, -1), { kind: "text", md: end.md }];
+
+  const messages: SlackMessage[] = [];
+  const oversize: OversizeTable[] = [];
+  let blocks: Record<string, unknown>[] = [];
+  let srcs: string[] = [];
+  let mdChars = 0;
+  let tableChars = 0;
+  const close = () => {
+    if (!blocks.length) return;
+    messages.push({ text: fallbackText(srcs.join("\n")), blocks });
+    blocks = []; srcs = []; mdChars = 0; tableChars = 0;
+  };
+  const room = (mdLen: number, tblLen: number) =>
+    blocks.length + 1 <= SLACK_LIMITS.blocks && mdChars + mdLen <= SLACK_LIMITS.markdownChars && tableChars + tblLen <= SLACK_LIMITS.tableChars;
+
+  for (const p of parts) {
+    if (p.kind === "text") {
+      if (!p.md.trim()) continue;
+      for (const piece of chunkText(p.md, SLACK_LIMITS.markdownChars)) {
+        if (!room(piece.length, 0)) close();
+        blocks.push({ type: "markdown", text: piece });
+        srcs.push(piece);
+        mdChars += piece.length;
+      }
+      continue;
+    }
+    const whole = cellChars(p.table);
+    const fits = p.table.header.length <= SLACK_LIMITS.tableCols && p.table.rows.length < SLACK_LIMITS.tableRows && whole <= SLACK_LIMITS.tableChars;
+    if (fits) {
+      if (!room(0, whole)) close();
+      blocks.push(tableBlock(p.table));
+      srcs.push(p.md);
+      tableChars += whole;
+      continue;
+    }
+    // Too big for a table block: a message of its own with the first rows and a note; the caller attaches the rest.
+    close();
+    const { table } = fitTable(p.table, SLACK_LIMITS.tableChars);
+    const note = `_Showing ${table.rows.length} of ${p.table.rows.length} rows${table.header.length < p.table.header.length ? ` and ${table.header.length} of ${p.table.header.length} columns` : ""}; the full table is attached as table.csv._`;
+    blocks.push(tableBlock(table), { type: "markdown", text: note });
+    srcs.push(p.md);
+    close();
+    oversize.push({ table: p.table, shownRows: table.rows.length });
+  }
+  close();
+  return { messages, oversize };
+}

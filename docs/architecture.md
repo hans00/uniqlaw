@@ -1590,21 +1590,23 @@ Sources (read 2026-12-10): docs.slack.dev `ai/agent-quickstart`, `ai/developing-
 - **Splitting** replaces `chunkText`: a message ends before it would exceed 50 blocks, 12,000 Markdown characters, or 10,000 characters of table cells (the table limit is per table *and* per message; no doc mentions a one-table-per-message rule, and `chat.postMessage` lists no table error). Each part is one `chat.postMessage`.
 - **Edits**: `edit` sends the same block list through `chat.update`; it returns `false` (caller posts anew, as today) when the new content needs more than one message.
 - **Live streaming via edits**: a table is shown as a table only once its block is complete (the line after the last row is not a `|` line, or the segment ended); until then the partial table stays inside the `markdown` block, which renders pipe tables itself. So the table block appears when the table is done, without flicker per row. (S0: check that a pipe table inside a `markdown` block does not count against the table limits; if it does, the partial table is shown as a code block instead.)
-- `askChoice`, `finishChoice` and the file caption move from `section`/`mrkdwn` to a `markdown` block too, so approvals render the same Markdown as replies.
-- Shared code: the pipe-table parser (`parseTableRow`, alignment row, cell width by code points) moves from `platform-telegram` into `@uniqlaw/core` as `parseMarkdownTables(md) → Array<{ kind: "text", md } | { kind: "table", header, rows, align }>`, used by every adapter.
+- `askChoice` and `finishChoice` move from `section`/`mrkdwn` to a `markdown` block too, so approvals render the same Markdown as replies. The file caption (`initial_comment`) is a string field and stays `mrkdwn`.
+- Shared code: `@uniqlaw/core` `tables.ts`: `splitMarkdownTables(md) → Array<{ kind: "text", md } | { kind: "table", table: { header, rows, align }, md }>`, `replaceTables`, `tableToAligned`, `tableToList`, `tableToCsv`, `visibleWidth`. Unlike GFM, a line without `|` ends a table (models often write a sentence right after one). `replaceTables` leaves a table at the end of a still-streaming text (ending with `STREAM_CURSOR`) alone, so the cursor survives for peer bots.
+
+**S1 as built (2026-12-10)** (`platform-slack/src/blocks.ts`): as above, with these choices. Header cells are bold `rich_text`; a body cell is `raw_text` unless it has inline Markdown. An empty cell is sent as `" "`, because Slack may refuse an empty `text` (to check in S0). `data_table` is not used until S0 shows bots can post it, so a table over the `table` limits gets a message with its first 99 rows, a note, and the whole table as `table.csv`. `SLACK_MSG_LIMIT` is now 12,000 (it was 3,500 for plain `text`). Tested against the schema generated from `@slack/types` (conformance test, including a negative control for `table`).
 
 ### 19.3 Tables on the other platforms
 
 | Platform | Now | Proposed |
 |---|---|---|
-| Telegram | aligned `<pre>` | Keep `<pre>` for tables up to ~40 characters wide (fits a phone). Wider: one block per row, `<b>Header</b>: value` lines, rows separated by a blank line (reads well on a phone, no sideways scroll). Over 4,096 characters, or more than ~30 rows: a short preview plus the full table as a `.csv` document. Telegram has no table entity (Bot API through 9.x), so no native option. |
+| Telegram | aligned `<pre>` | **Rich messages** (Bot API 10.1, 2026-06; read 2026-12-10 at core.telegram.org/bots/api/rich-messages): `sendRichMessage` with `rich_message: { markdown }` renders GFM, pipe tables with alignment included (or `blocks` with `table` / `RichBlockTableCell { text, is_header, align, colspan, rowspan }`, `is_bordered`, `is_striped`, `is_compact`); up to 32,768 characters, 500 blocks, 20 table columns; editable through `editMessageText(rich_message)`; `sendRichMessageDraft` streams. This could replace the whole Markdown → HTML conversion, not only tables. Not in S1: it needs a check of which clients render rich messages (the docs give no fallback), so it is milestone S1b. Until then `<pre>` stays. |
 | Discord | raw pipes (unreadable) | Same rule as Telegram, in Markdown: up to ~60 characters wide as a fenced code block with aligned columns; wider as per-row lists (`**Header**: value`). Large tables: `.csv` attachment. (Components V2 has no table component; embeds' inline fields give at most 3 columns and 25 fields, too small to be worth it.) |
 | LINE | flattened text | Small tables (≤ 4 columns, ≤ 12 rows) as a Flex Message bubble: one `box` per row with `layout: "horizontal"`, header row bold, `altText` = the plain text. Otherwise per-row lists in plain text. |
 | Console (web) | Markdown | Already renders Markdown tables; nothing to do. |
 
-The platform facts in this table (no table entity in Telegram, none in Discord Markdown or Components V2, Flex box layout in LINE) are from memory, not re-read for this plan; check each against the platform's docs when S1 starts. The console was checked: `packages/console/src/app/md.tsx` renders tables.
+Checked 2026-12-10: Discord Components V2 has no table or grid component (docs.discord.com components reference); its message-formatting page does not list Markdown elements (the support article refused automated fetches). LINE Flex has no table component, but nested horizontal / vertical boxes with `flex` ratios can draw one; its size limits were not readable, so Flex waits. The console renders tables already (`packages/console/src/app/md.tsx`).
 
-The thresholds are settings defaults (`output.tables.maxPreWidth`, `output.tables.maxRows`), not constants, so a user who reads on a desktop can raise them.
+Done in S1 (2026-12-10): Discord (`discordTables`, width limit `DISCORD_TABLE_MAX_WIDTH` = 60) and LINE (`markdownToPlain`: always the list, since LINE uses a proportional font). The width limit is a constant for now; it becomes a setting only if someone asks.
 
 ### 19.4 Slack agent mode: what Slack offers
 
@@ -1699,7 +1701,8 @@ Answered from the docs (2026-12-10): manifest key (`features.agent_view`), `chat
 ### 19.8 Milestones
 
 - **S0 (spike, sandbox)**: answer §19.7 with a script against a Developer Program workspace; record in `docs/spikes/S0-slack-agents.md`.
-- **S1 Tables and Markdown blocks**: `parseMarkdownTables` in core; Slack `send` / `edit` / `askChoice` with `markdown` + `table` blocks, splitting, plain-text fallback; Telegram / Discord / LINE table rendering (§19.3). Useful without agent mode, so it ships first.
+- **S1 Tables and Markdown blocks** (built 2026-12-10): table parsing in core; Slack `send` / `edit` / `askChoice` with `markdown` + `table` blocks, splitting, plain-text fallback, CSV for oversize tables; Discord / LINE table rendering (§19.3). Useful without agent mode, so it ships first.
+- **S1b Telegram rich messages**: `sendRichMessage` / `editMessageText(rich_message)` with Markdown instead of the HTML conversion; check client support and a fallback first.
 - **S2 Agent sessions**: config, per-thread sessions, new events, `turnState`, stop button → interrupt, suggested prompts, titles, `doctor` checks.
 - **S3 Native streaming**: `openStream` in core and Slack, tool calls as task cards, rollover, table blocks at stop if needed.
 - **S4**: feedback buttons, `app_context_changed` context lines, `plan` mode for long multi-step turns.

@@ -103,17 +103,54 @@ describe("outbound", () => {
     expect(fake.callsOf("files.completeUploadExternal")[0]!.body).toEqual({ files: [{ id: "F5", title: "chart.png" }], channel_id: "C1", thread_ts: "1.5", initial_comment: "*here*" });
   });
 
-  test("send (mrkdwn, chunked, threaded), edit, delete, react with shortcodes", async () => {
-    const ref = await adapter.send({ platform: "slack", chatId: "C1", threadId: "1.5" }, `**bold** [x](https://e.com)\n${"a".repeat(4000)}`);
+  test("send (markdown blocks + mrkdwn fallback, split past 12,000 chars, threaded), edit, delete, react with shortcodes", async () => {
+    const ref = await adapter.send({ platform: "slack", chatId: "C1", threadId: "1.5" }, `**bold** [x](https://e.com)\n${"a".repeat(13_000)}`);
     const posts = fake.callsOf("chat.postMessage");
     expect(posts).toHaveLength(2);
     expect(posts[0]!.body).toMatchObject({ channel: "C1", thread_ts: "1.5" });
     expect(posts[0]!.body.text.startsWith("*bold* <https://e.com|x>")).toBe(true);
+    expect(posts[0]!.body.blocks[0]).toEqual({ type: "markdown", text: expect.stringMatching(/^\*\*bold\*\* \[x\]\(https:\/\/e\.com\)/) });
     expect(await adapter.edit(ref!, "new")).toBe(true);
-    expect(fake.callsOf("chat.update")[0]!.body).toMatchObject({ channel: "C1", ts: ref!.messageId, text: "new" });
+    expect(fake.callsOf("chat.update")[0]!.body).toMatchObject({ channel: "C1", ts: ref!.messageId, text: "new", blocks: [{ type: "markdown", text: "new" }] });
+    expect(await adapter.edit(ref!, "x".repeat(13_000))).toBe(false); // needs two messages: the caller posts anew
     expect(await adapter.delete(ref!)).toBe(true);
     await adapter.react(ref!, ["👍", ":fire:", "🦄"]);
     expect(fake.callsOf("reactions.add").map((c) => c.body.name)).toEqual(["+1", "fire"]);
+  });
+
+  test("tables go out as table blocks; prose around them as markdown blocks", async () => {
+    const md = "Results:\n\n| Name | Score | Link |\n|---|---|:-:|\n| **Ann** | 1,200 | [x](https://e.com) |\n| Bob | 37.5 |  |\n\nDone.";
+    await adapter.send({ platform: "slack", chatId: "C1" }, md);
+    const [post] = fake.callsOf("chat.postMessage");
+    expect(post!.body.blocks.map((b: { type: string }) => b.type)).toEqual(["markdown", "table", "markdown"]);
+    const table = post!.body.blocks[1];
+    expect(table.column_settings).toEqual([null, { align: "right" }, { align: "center" }]);
+    expect(table.rows[0][0]).toEqual({ type: "rich_text", elements: [{ type: "rich_text_section", elements: [{ type: "text", text: "Name", style: { bold: true } }] }] });
+    expect(table.rows[1][0].elements[0].elements).toEqual([{ type: "text", text: "Ann", style: { bold: true } }]);
+    expect(table.rows[1][1]).toEqual({ type: "raw_text", text: "1,200" });
+    expect(table.rows[1][2].elements[0].elements).toEqual([{ type: "link", url: "https://e.com", text: "x" }]);
+    expect(table.rows[2][2]).toEqual({ type: "raw_text", text: " " });
+    // The fallback text keeps the table readable as an aligned code block.
+    expect(post!.body.text).toContain("```\nName  Score  Link\n");
+  });
+
+  test("while streaming, an unfinished table at the end stays Markdown (with the cursor); finished ones become blocks", async () => {
+    const ref = await adapter.send({ platform: "slack", chatId: "C1" }, "| a | b |\n|---|---|\n| 1 | 2 | ▍");
+    expect(fake.callsOf("chat.postMessage")[0]!.body.blocks).toEqual([{ type: "markdown", text: "| a | b |\n|---|---|\n| 1 | 2 | ▍" }]);
+    expect(fake.callsOf("chat.postMessage")[0]!.body.text.endsWith("▍")).toBe(true);
+    await adapter.edit(ref!, "| a | b |\n|---|---|\n| 1 | 2 |\n\nmore ▍");
+    expect(fake.callsOf("chat.update")[0]!.body.blocks.map((b: { type: string }) => b.type)).toEqual(["table", "markdown"]);
+  });
+
+  test("a table over the table-block limits: first rows in the message, the whole table as table.csv", async () => {
+    const rows = Array.from({ length: 150 }, (_, i) => `| ${i} | v${i} |`).join("\n");
+    await adapter.send({ platform: "slack", chatId: "C1" }, `| n | v |\n|---|---|\n${rows}`);
+    const post = fake.callsOf("chat.postMessage")[0]!;
+    expect(post.body.blocks[0].rows).toHaveLength(100);
+    expect(post.body.blocks[1].text).toContain("Showing 99 of 150 rows");
+    await waitFor(() => fake.uploads.length === 1);
+    expect(fake.uploads[0]!.name).toBe("table.csv");
+    expect(fake.callsOf("files.completeUploadExternal")[0]!.body.files[0].title).toBe("table.csv");
   });
 
   test("operator DM via conversations.open; parseTarget", async () => {
