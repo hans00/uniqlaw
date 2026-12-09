@@ -205,6 +205,17 @@ export function mergedAsks(origins: Origin[]): { primaryOf: Map<string, string>;
   return { primaryOf, mergedFor };
 }
 
+/** The last paragraph break in `more` that fits after `current` (limit characters in all) and is outside a code
+ *  fence; -1 if none. */
+export function paragraphBreak(current: string, more: string, limit: number): number {
+  const room = Math.min(more.length, limit - current.length);
+  for (let at = more.lastIndexOf("\n\n", room - 2); at >= 0; at = more.lastIndexOf("\n\n", at - 1)) {
+    if (((current + more.slice(0, at)).match(/^\s*(```|~~~)/gm)?.length ?? 0) % 2 === 0) return at;
+    if (at === 0) break;
+  }
+  return -1;
+}
+
 /** How much of `more` still fits after `current` (limit characters in all), ending at a paragraph break outside a
  *  code fence if there is one, else at a line break, else wherever the limit falls. */
 export function rolloverCut(current: string, more: string, limit: number): number {
@@ -1078,13 +1089,17 @@ export class ChannelRuntime {
         const inThis = seg.streamed!.slice(seg.streamBase ?? 0);
         const limit = seg.stream.limit;
         seg.lastEdit = Date.now();
-        if (!limit || inThis.length + more.length <= limit) {
+        const total = inThis.length + more.length;
+        // Near the limit (the last 1,500 characters), the first paragraph break outside a code fence ends this message;
+        // only a message that reaches the limit without one is cut there. Deltas are short, so waiting for the limit
+        // itself would mostly cut mid-word or inside a fence.
+        const brk = limit && total > limit - Math.min(1500, Math.floor(limit / 4)) ? paragraphBreak(inThis, more, limit) : -1;
+        if (!limit || (brk < 0 && total <= limit)) {
           if (await seg.stream.append(more).catch(() => false)) seg.streamed = stable;
           else seg.streamOver = true;
           return;
         }
-        // Full: end this message at a paragraph break and go on in a new stream below it.
-        const cut = rolloverCut(inThis, more, limit);
+        const cut = brk >= 0 ? brk : rolloverCut(inThis, more, limit);
         const rest = more.slice(cut).replace(/^\s+/, "");
         if (!rest) return; // only whitespace past the break so far
         if (cut > 0 && !(await seg.stream.append(more.slice(0, cut)).catch(() => false))) { seg.streamOver = true; return; }

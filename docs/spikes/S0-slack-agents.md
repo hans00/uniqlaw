@@ -50,6 +50,20 @@ Other checks:
 - `agent_session_title_changed`: `channel`, `thread_ts`, `user`, `title`, `team_id`, `enterprise_id`.
 - `app_home_opened` comes with `tab: "messages"` each time the user opens the Messages tab.
 
+## Follow-up checks (same day, for task cards and rollover)
+
+`tasks.mjs` and `concurrent.mjs` in the same folder.
+
+- **Task cards**: a stream started with `chunks: [task_update]` only (`task_display_mode` `timeline` or `plan`) works;
+  a later `task_update` with the same `id` updates that card (`in_progress` → `complete` / `error`, with `output` or
+  `details`). A `markdown_text` *chunk* can follow in the same stream, but the `markdown_text` *parameter* is then
+  refused with `streaming_mode_mismatch`.
+- **Two streams at once in one thread** (a task stream left open while text streams start, append and stop): all
+  calls ok.
+- **Deleting**: `chat.delete` of a finished stream is ok; of a stream still open it is refused with
+  `cant_delete_message` (and `appendStream` to it still succeeds). So a stream must be stopped before it is deleted
+  (the runtime and adapter always do).
+
 ## What changes
 
 - S1: keep `" "` for empty cells. `data_table` can replace "first 99 rows + CSV" for tables up to 200 rows (cells

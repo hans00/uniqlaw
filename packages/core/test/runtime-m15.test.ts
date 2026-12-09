@@ -409,3 +409,36 @@ test("rolloverCut: paragraph break, not inside a code fence; else a line break; 
   expect(core.rolloverCut("", "aaaa\nbbbb\ncccc", 12)).toBe(9);
   expect(core.rolloverCut("", "abcdefghijklmnop", 5)).toBe(5);
 });
+
+test("native stream rollover with short deltas: the first paragraph break near the limit, never inside a code fence", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => { s = sess; });
+  platform.nativeStream = true;
+  platform.streamChars = 400; // soft zone starts at 300
+  await mgr.handleInbound(inbound("go"));
+  await until(() => !!s);
+  const words = (n: number) => Array.from({ length: n }, (_, i) => `w${i}`).join(" ");
+  // ~250 chars of prose, then a fence that crosses the soft line, then a paragraph after it.
+  const text = `${words(60)}\n\n\`\`\`\n${words(20)}\n\n${words(10)}\n\`\`\`\n\nAfter the fence ${words(30)}`;
+  for (let i = 0; i < text.length; i += 15) {
+    s.emit({ type: "text", segmentId: "a", delta: text.slice(i, i + 15) });
+    if (i % 150 === 0) await Bun.sleep(1600); // a flush every so often
+  }
+  await Bun.sleep(1700);
+  s.emit({ type: "text", segmentId: "a", final: text }, { type: "turn_end", turnId: s.turnId(), reason: "done" });
+  await until(() => platform.streams.every((x) => x.stopped) && platform.streams.length >= 1);
+  await Bun.sleep(50);
+  const msgs = platform.streams.map((x) => x.parts.join(""));
+  expect(msgs.length).toBe(2);
+  for (const m of msgs) expect((m.match(/^```/gm)?.length ?? 0) % 2).toBe(0); // no fence split
+  expect(msgs.join("\n\n")).toBe(text); // split at a paragraph break, nothing lost
+  expect(msgs.every((m) => m.length <= 400)).toBe(true);
+}, 30_000);
+
+test("paragraphBreak: the last one that fits, outside fences", () => {
+  expect(core.paragraphBreak("x", "ab\n\ncd\n\nef", 100)).toBe(6);
+  expect(core.paragraphBreak("x", "ab\n\ncd\n\nef", 7)).toBe(2);
+  expect(core.paragraphBreak("```\n", "ab\n\ncd", 100)).toBe(-1);
+  expect(core.paragraphBreak("```\nx", "\n```\n\nok", 100)).toBe(4);
+  expect(core.paragraphBreak("x", "no breaks here", 100)).toBe(-1);
+});
