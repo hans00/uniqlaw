@@ -14,7 +14,7 @@ export function startFakeSlack(opts: { botUserId?: string; botId?: string } = {}
   const uploads: { id: string; name: string; size: number }[] = [];
   let port = 0;
   /** Refuse any request that carries blocks with invalid_blocks (as Slack does for a block it doesn't accept). */
-  const flags = { refuseBlocks: false, appendError: "" };
+  const flags = { refuseBlocks: false, appendError: "", maxBlockChars: Infinity };
   const server = Bun.serve({
     port: 0, hostname: "127.0.0.1",
     async fetch(req, srv) {
@@ -40,6 +40,8 @@ export function startFakeSlack(opts: { botUserId?: string; botId?: string } = {}
       calls.push({ method, token, body });
       const ok = (o: Record<string, unknown> = {}) => Response.json({ ok: true, ...o });
       if (flags.refuseBlocks && Array.isArray(body.blocks) && body.blocks.length) return Response.json({ ok: false, error: "invalid_blocks" });
+      // Stand-in for Slack's size limit after expansion (not predictable from outside): JSON length of the blocks.
+      if (Array.isArray(body.blocks) && JSON.stringify(body.blocks).length > flags.maxBlockChars) return Response.json({ ok: false, error: "msg_blocks_too_long" });
       switch (method) {
         case "auth.test": return token === "xoxb-test" ? ok({ user_id: botUserId, bot_id: opts.botId ?? "BBOT", user: "uqbot" }) : Response.json({ ok: false, error: "invalid_auth" });
         case "apps.connections.open": return token === "xapp-test" ? ok({ url: `ws://127.0.0.1:${port}/socket` }) : Response.json({ ok: false, error: "invalid_auth" });

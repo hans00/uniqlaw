@@ -275,8 +275,14 @@ describe("agent mode (docs §19.5)", () => {
     expect(got[0]!.replyTarget).toMatchObject({ chatId: "DOWN", threadId: first.ts });
     expect(got[1]!.channelKey).toBe(got[0]!.channelKey);
     expect(got[2]!.channelKey).not.toBe(got[0]!.channelKey);
-    await waitFor(() => fake.callsOf("agents.sessions.rename").length === 2);
-    expect(fake.callsOf("agents.sessions.rename")[0]!.body).toEqual({ channel_id: "DOWN", thread_ts: first.ts, title: "Plan the Q3 offsite" });
+    // Named once the session exists: after the bot set its status there (Slack refuses it before).
+    await Bun.sleep(30);
+    expect(fake.callsOf("agents.sessions.rename")).toHaveLength(0);
+    await agent.turnState(got[0]!.replyTarget, "working");
+    expect(fake.callsOf("agents.sessions.rename").map((c) => c.body)).toEqual([{ channel_id: "DOWN", thread_ts: first.ts, title: "Plan the Q3 offsite" }]);
+    await agent.turnState(got[1]!.replyTarget, "idle"); // same session: not again
+    await agent.turnState(got[2]!.replyTarget, "working");
+    expect(fake.callsOf("agents.sessions.rename")).toHaveLength(2);
     // Keys round-trip.
     expect(agent.channelKeyForTarget(agent.parseTarget(got[0]!.channelKey)!)).toBe(got[0]!.channelKey);
   });
@@ -287,7 +293,7 @@ describe("agent mode (docs §19.5)", () => {
     await Bun.sleep(50);
     fake.event(m);
     await waitFor(() => got.length === 1);
-    await Bun.sleep(50);
+    await agent.turnState(got[0]!.replyTarget, "working");
     expect(fake.callsOf("agents.sessions.rename")).toHaveLength(0);
   });
 
@@ -429,5 +435,22 @@ describe("Slack's expansion of markdown blocks", () => {
       expect(Object.keys(m.blocks[0]!)).toEqual(["type", "text"]);
     }
     expect(messages.map((m) => m.blocks[0]!.text).join("\n\n")).toBe(md);
+  });
+});
+
+describe("a message Slack finds too big", () => {
+  test("msg_blocks_too_long → the same blocks in two (or more) messages, not plain text", async () => {
+    fake.flags.maxBlockChars = 900;
+    try {
+      const md = Array.from({ length: 8 }, (_, i) => `## Part ${i}\n\n${"word ".repeat(30)}`).join("\n\n") + "\n\n| a | b |\n|---|---|\n| 1 | 2 |";
+      await adapter.send({ platform: "slack", chatId: "C1" }, md);
+      const posts = fake.callsOf("chat.postMessage");
+      const okPosts = posts.filter((c) => JSON.stringify(c.body.blocks ?? []).length <= 900);
+      expect(okPosts.length).toBeGreaterThanOrEqual(3);
+      expect(okPosts.every((c) => Array.isArray(c.body.blocks) && c.body.blocks.length > 0)).toBe(true); // never plain text
+      const md2 = okPosts.flatMap((c) => c.body.blocks).filter((b: any) => b.type === "markdown").map((b: any) => b.text).join("\n\n");
+      for (let i = 0; i < 8; i++) expect(md2).toContain(`## Part ${i}`);
+      expect(okPosts.some((c) => c.body.blocks.some((b: any) => b.type === "table"))).toBe(true);
+    } finally { fake.flags.maxBlockChars = Infinity; }
   });
 });

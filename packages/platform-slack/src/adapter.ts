@@ -8,7 +8,7 @@ import type {
   Attachment, ChoiceRequest, InboundMessage, InboundSink, LiveStream, Logger, TaskStream, TaskUpdate, MsgRef, OutboundFile, PlatformAdapter, PlatformCapabilities, Target,
 } from "@uniqlaw/core";
 import { BotMessageSettler, STREAM_CURSOR, endsWithStreamCursor, fetchImage, tableToCsv, type PlatformImage } from "@uniqlaw/core";
-import { markdownToSlackMessages } from "./blocks.ts";
+import { markdownToSlackMessages, splitSlackMessage, type SlackMessage } from "./blocks.ts";
 import { chunkText, downloadTo, extFromName, kindFromMime, sleep } from "./download.ts";
 import { markdownToMrkdwn, slackReactionName } from "./format.ts";
 
@@ -363,11 +363,16 @@ export class SlackAdapter implements PlatformAdapter {
       if (!first && r.ts) first = { platform: "slack", chatId: String(r.channel ?? channel), messageId: String(r.ts), ...(target.threadId ? { threadId: target.threadId } : {}) };
       return r;
     };
-    for (const m of messages) {
+    const postMessage = async (m: SlackMessage, depth: number): Promise<void> => {
       const r = await post({ text: m.text, blocks: m.blocks });
+      if (r?.ok || !isBlockError(r?.error)) return;
+      // Too big once Slack has expanded it: the same blocks in two messages.
+      const halves = r?.error === "msg_blocks_too_long" && depth < 4 ? splitSlackMessage(m) : undefined;
+      if (halves) { this.log.info(`slack: message too big for Slack; sending it in two`); for (const h of halves) await postMessage(h, depth + 1); return; }
       // Slack refused the blocks (a block type or limit we got wrong): the reply still goes out, as plain mrkdwn.
-      if (!r?.ok && isBlockError(r?.error)) for (const chunk of chunkText(m.text, PLAIN_CHUNK)) await post({ text: chunk });
-    }
+      for (const chunk of chunkText(m.text, PLAIN_CHUNK)) await post({ text: chunk });
+    };
+    for (const m of messages) await postMessage(m, 0);
     // Tables too big for a table block: the message shows their first rows; the whole table follows as a CSV file.
     for (const [i, o] of oversize.entries()) {
       const dir = join(this.opts.attachmentsDir, "out");
@@ -454,6 +459,8 @@ export class SlackAdapter implements PlatformAdapter {
   private get agentMode(): boolean { return !!this.opts.agent?.enabled; }
   /** Latest app_context_changed entities per user (what they are looking at in Slack). */
   private readonly appContext = new Map<string, any[]>();
+  /** Titles waiting for their session to exist (autoTitle). */
+  private pendingTitles = new Map<string, { title: string; tries: number }>();
   /** Sessions ("<channel>:<thread>") the user renamed: no more automatic titles there. */
   private readonly userTitled = new Set<string>();
   private readonly promptsSet = new Set<string>();
@@ -506,13 +513,24 @@ export class SlackAdapter implements PlatformAdapter {
     return names.length ? [`[Slack: the user is looking at ${names.join(", ")}]`] : undefined;
   }
 
+  /** Title a new session from its first line. Slack refuses the rename (not_authorized) until the session exists, which
+   *  is once the bot has set a status in the thread (e2e), so the title waits for turnState. */
   private async autoTitle(channel: string, threadTs: string, text: string) {
     if (this.opts.agent?.titles !== "auto" || this.userTitled.has(`${channel}:${threadTs}`)) return;
     const line = text.split("\n").map((l) => l.trim()).find(Boolean);
     if (!line) return;
     const title = [...line].length > 60 ? [...line].slice(0, 59).join("") + "…" : line;
-    const r = await this.web("agents.sessions.rename", { channel_id: channel, thread_ts: threadTs, title });
-    if (!r?.ok) this.log.warn(`slack: agents.sessions.rename failed: ${r?.error ?? "?"}`);
+    this.pendingTitles.set(`${channel}:${threadTs}`, { title, tries: 0 });
+  }
+
+  private async flushTitle(channel: string, threadTs: string) {
+    const key = `${channel}:${threadTs}`;
+    const p = this.pendingTitles.get(key);
+    if (!p) return;
+    if (this.userTitled.has(key)) { this.pendingTitles.delete(key); return; }
+    const r = await this.web("agents.sessions.rename", { channel_id: channel, thread_ts: threadTs, title: p.title });
+    if (r?.ok || ++p.tries >= 2) this.pendingTitles.delete(key);
+    if (!r?.ok) this.log[p.tries >= 2 ? "warn" : "debug"](`slack: agents.sessions.rename failed: ${r?.error ?? "?"}`);
   }
 
   /** Session status in agent mode: working → processing (renewed every 50 minutes), waiting → suspended, idle → active. */
@@ -528,6 +546,7 @@ export class SlackAdapter implements PlatformAdapter {
     const send = async () => {
       const r = await this.web("agents.sessions.setStatus", { channel_id: channel, thread_ts: target.threadId, status });
       if (!r?.ok) this.log.warn(`slack: agents.sessions.setStatus ${status} failed: ${r?.error ?? "?"}`);
+      else await this.flushTitle(channel, target.threadId!);
     };
     const renew = status === "processing" ? setInterval(() => void send(), 50 * 60_000) : undefined;
     if (status === "active") this.sessionStatus.delete(key); else this.sessionStatus.set(key, { status, ...(renew ? { renew } : {}) });
@@ -536,8 +555,8 @@ export class SlackAdapter implements PlatformAdapter {
 
   /**
    * Native streaming (chat.startStream / appendStream / stopStream) in agent-mode DM threads; undefined elsewhere, so
-   * the runtime edits a message as before. Text only for now: tool calls stay in the status message (task cards wait
-   * for S0). The runtime still edits the message to its final text after stop().
+   * the runtime edits a message as before. Text only (tool calls go to openTaskStream). The runtime edits the message
+   * to its final text after stop() only if that differs.
    */
   async openStream(target: Target, markdown: string): Promise<LiveStream | undefined> {
     if (!this.agentMode || !target.threadId || !markdown) return undefined;

@@ -77,7 +77,16 @@ The user tried tools + a table, a long answer, a stop press, and looked at the t
 - **Rollover left a message behind**: after a rollover the runtime still pointed at the first stream message, so with
   a changed final text it deleted that one twice and left the second.
 
-Also seen: `agents.sessions.rename` right after a new top-level DM message fails with `not_authorized` (see below).
+- **Another size limit, not predictable**: with the block count fixed, a 16k-character reply's first message (a
+  9×6 table between ~45 blocks of prose, 10.8k characters) was still refused with `msg_blocks_too_long`. Neither part
+  alone is refused; a 2×1 table in the same place is fine; 12,500 characters of plain prose + table, or two markdown
+  blocks of 13,000 characters together, are fine too. So it is not characters, bytes or blocks alone (likely the
+  number of elements after expansion, table cells included). The adapter now cuts such a message in two (between
+  blocks, else between sections) and tries again, up to four levels; plain text is the last resort. Checked with the
+  same reply: it went out as two messages (11 and 38 blocks).
+- **Titles**: `agents.sessions.rename` right after a new top-level DM message fails with `not_authorized`; the same
+  call works once the bot has set a status in the thread. The title now waits for the first successful `setStatus`
+  (a second failure is logged).
 
 ## What changes
 

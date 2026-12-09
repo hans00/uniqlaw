@@ -119,8 +119,9 @@ describe("agent mode ↔ @slack/web-api", () => {
     await a.start({ message: (m) => got.push(m) });
     f.event({ type: "app_home_opened", user: fx.OWNER, channel: "D0000000001", tab: "messages" });
     f.event({ ...fx.imMessage, ts: "1700000099.000100" });
-    await waitFor(() => got.length === 1 && f.callsOf("agents.sessions.rename").length === 1 && f.callsOf("assistant.threads.setSuggestedPrompts").length === 1);
-    await a.turnState(got[0]!.replyTarget, "working");
+    await waitFor(() => got.length === 1 && f.callsOf("assistant.threads.setSuggestedPrompts").length === 1);
+    await a.turnState(got[0]!.replyTarget, "working"); // the session exists now: its title follows
+    expect(f.callsOf("agents.sessions.rename")).toHaveLength(1);
     const stream = (await a.openStream(got[0]!.replyTarget, "Hello"))!;
     await stream.append(" world");
     await stream.stop();

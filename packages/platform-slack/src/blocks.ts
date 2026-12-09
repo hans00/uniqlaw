@@ -25,6 +25,8 @@ export const SLACK_LIMITS = {
 export interface SlackMessage {
   text: string;
   blocks: Record<string, unknown>[];
+  /** The Markdown each block came from (same order), for splitting the message again. Not sent. */
+  parts: string[];
 }
 
 /** A table that did not fit in a table block: the block shows its first rows, the whole table goes out as a file. */
@@ -144,6 +146,30 @@ function sections(md: string, maxChars: number): string[] {
   return out.map((s) => s.trimEnd()).filter((s) => s.trim()).flatMap((s) => (s.length > maxChars ? chunkText(s, maxChars) : [s]));
 }
 
+function messageOf(blocks: Record<string, unknown>[], parts: string[]): SlackMessage {
+  return { text: fallbackText(parts.map((x) => x.trim()).join("\n\n")), blocks, parts };
+}
+
+/**
+ * The message cut in two, for when Slack refuses it as too big (msg_blocks_too_long): S0 found that limit depends on
+ * the content Slack expands (a 9×6 table plus ~45 blocks of prose was refused, either alone was fine), so it can't be
+ * predicted exactly. Splits between blocks, else a markdown block between sections; undefined if it can't be cut.
+ */
+export function splitSlackMessage(m: SlackMessage): [SlackMessage, SlackMessage] | undefined {
+  if (m.blocks.length >= 2) {
+    const at = Math.ceil(m.blocks.length / 2);
+    return [messageOf(m.blocks.slice(0, at), m.parts.slice(0, at)), messageOf(m.blocks.slice(at), m.parts.slice(at))];
+  }
+  const b = m.blocks[0];
+  if (b?.type !== "markdown") return undefined;
+  const secs = sections(String(b.text), SLACK_LIMITS.markdownChars);
+  const pieces = secs.length >= 2 ? secs : chunkText(String(b.text), Math.ceil(String(b.text).length / 2) + 1);
+  if (pieces.length < 2) return undefined;
+  const at = Math.ceil(pieces.length / 2);
+  const [x, y] = [pieces.slice(0, at).join("\n\n"), pieces.slice(at).join("\n\n")];
+  return [messageOf([{ type: "markdown", text: x }], [x]), messageOf([{ type: "markdown", text: y }], [y])];
+}
+
 const cellChars = (t: MdTable) => [t.header, ...t.rows].reduce((a, r) => a + r.reduce((b, c) => b + c.length, 0), 0);
 
 /** Cut a table to Slack's table-block limits: at most 20 columns, 100 rows (incl. header), 10,000 cell characters. */
@@ -193,7 +219,7 @@ export function markdownToSlackMessages(md: string): { messages: SlackMessage[];
   const close = () => {
     open = -1;
     if (!blocks.length) return;
-    messages.push({ text: fallbackText(srcs.map((x) => x.trim()).join("\n\n")), blocks });
+    messages.push(messageOf(blocks, srcs));
     blocks = []; srcs = []; mdChars = 0; tableChars = 0; stored = 0;
   };
   const room = (mdLen: number, tblLen: number, nStored = 1) =>
@@ -244,7 +270,7 @@ export function markdownToSlackMessages(md: string): { messages: SlackMessage[];
     const { table } = fitTable(p.table, SLACK_LIMITS.tableChars);
     const note = `_Showing ${table.rows.length} of ${p.table.rows.length} rows${table.header.length < p.table.header.length ? ` and ${table.header.length} of ${p.table.header.length} columns` : ""}; the full table is attached as table.csv._`;
     blocks.push(tableBlock(table), { type: "markdown", text: note });
-    srcs.push(p.md);
+    srcs.push(p.md, note);
     close();
     oversize.push({ table: p.table, shownRows: table.rows.length });
   }
