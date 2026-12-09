@@ -253,6 +253,18 @@ describe("targets", () => {
     expect(only(copy, "path").map((t) => [t.id, t.effect, !!t.unresolved])).toEqual([["reports/plan.md", "read", false], ["(a path the code builds at run time)", "modify", true]]);
     const named = await describe_(`python3 -c "import os, shutil; src='a.txt'; out='new.txt'; open(out, 'w').write(open(src).read()); os.remove('old.txt'); shutil.move('b.txt', 'c.txt'); Path('d').unlink()"`, cwd);
     expect(only(named, "path").map((t) => [t.id, t.effect]).sort()).toEqual([["a.txt", "read"], ["b.txt", "delete"], ["c.txt", "create"], ["d", "delete"], ["new.txt", "create"], ["old.txt", "delete"]]);
+    // cd in a plain sequence moves the commands after it; a cd inside a pipeline or subshell does not.
+    mkdirSync(join(cwd, "sub/.github"), { recursive: true }); writeFileSync(join(cwd, "sub/.github/ci.yml"), "x");
+    const cdSeq = await describe_(`/bin/bash -lc 'ls -d /tmp/*zz*; cd sub && cat .github/ci.yml | head -5 && git ls-remote origin HEAD'`, cwd);
+    expect(cdSeq.unrecognized).toEqual([]);
+    expect(cdSeq.targets.map((t) => [t.kind, t.id, t.effect, !!t.unresolved])).toEqual([["path", "/tmp/*zz*", "read", false], ["path", join(cwd, "sub/.github/ci.yml"), "read", false], ["git-ref", "origin/HEAD", "read", false]]);
+    expect(cdSeq.targets[0]!.details).toMatchObject({ pattern: true });
+    expect(cdSeq.targets[1]!.existsNow).toBe(true);
+    for (const c of ["(cd sub) && cat .github/ci.yml", "cd sub | true; cat .github/ci.yml", "cd sub || cd other; cat .github/ci.yml", "if true; then cd sub; fi; cat .github/ci.yml" ])
+      expect((await describe_(c, cwd)).targets.find((t) => t.kind === "path")?.id ?? ".github/ci.yml", c).toBe(".github/ci.yml");
+    expect((await describe_("cd sub || exit 1; cat .github/ci.yml", cwd)).targets[0]!.id).toBe(join(cwd, "sub/.github/ci.yml"));
+    expect((await describe_("cd $D && rm -f out.txt /abs/x", cwd)).targets.map((t) => [t.id, t.effect, !!t.unresolved])).toEqual([["out.txt", "delete", true], ["/abs/x", "delete", false]]);
+    expect((await describe_("rm /tmp/*zz*", cwd)).targets[0]).toMatchObject({ unresolved: true, reason: "glob pattern" });
     const rename = await describe_(`python3 -c "from pathlib import Path; Path('x.md').replace('y.md')"`, cwd);
     expect(only(rename, "path").map((t) => [t.id, t.effect])).toEqual([["x.md", "delete"], ["y.md", "create"]]);
     const read = await describe_(`python3 -c "import json;print(json.load(open('data.json'))['k'])"`, cwd);

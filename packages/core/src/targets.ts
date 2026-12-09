@@ -237,7 +237,9 @@ registerCommandExtractor("git", (a) => {
   switch (sub) {
     case "status": case "log": case "diff": case "show": case "blame": case "remote": case "fetch": case "ls-files": case "rev-parse": case "describe": case "shortlog": case "reflog":
     case "for-each-ref": case "ls-tree": case "cat-file": case "rev-list": case "show-ref": case "merge-base": case "name-rev": case "count-objects": case "grep":
+    case "check-ignore":
       return [ref("HEAD", "read")];
+    case "ls-remote": return [ref(`${rest[0] ?? "origin"}/HEAD`, "read", { remote: rest[0] ?? "origin" })];
     case "branch": {
       if (has(r, "-D", "-d", "--delete")) return rest.map((b) => ref(b, "delete", { force: has(r, "-D") || r.includes("--force") }));
       if (has(r, "-m", "-M")) return rest.map((b) => ref(b, "modify"));
@@ -574,9 +576,34 @@ function extractShell(line: string, cwd: string, dialect: ShellDialect = "unknow
   if (!analysis.parsed) return { targets: [], unrecognized: [`(${dialect} command: not parsed)`] };
   const targets: Raw[] = [];
   const unrecognized: string[] = [];
+  // `cd DIR && cmd …`: in a plain sequence the commands after a literal `cd` run in DIR, so their relative paths are
+  // made absolute there. Anywhere else (pipes, subshells, `||`, control flow) the session cwd stays.
+  // After a `cd` whose directory can't be read (`cd $D`, `cd -`), relative paths are unresolved.
+  let here: string | undefined; let lost = false;
+  const relative_ = (t: Raw) => t.kind === "path" && !isAbsolute(t.id) && !/^[~$`]/.test(t.id);
   for (const words of analysis.commands) {
     const [name, ...args] = words;
     if (!name) continue;
+    if (name === "cd" && analysis.sequential) {
+      const d = flagsOff(args)[0];
+      if (d && d !== "-" && !/[$`*?[\]{}~]/.test(d) && !lost) here = absPath(d, here ?? cwd);
+      else { here = undefined; lost = true; }
+      continue;
+    }
+    if (here !== undefined || lost) {
+      const f = COMMAND_EXTRACTORS.get(name) ?? (name.startsWith("mkfs.") ? COMMAND_EXTRACTORS.get("mkfs") : undefined);
+      const got = f?.(args, { name, cwd: here ?? cwd, analysis, wrappers: analysis.wrappers });
+      if (got) {
+        for (const t of got) {
+          const rel = relative_(t);
+          targets.push({ via: words.slice(0, 3).join(" "), ...t, ...(rel && here ? { id: join(here, t.id) } : {}),
+            ...(rel && lost ? { unresolved: true, reason: "relative to a directory a cd chose that is not known" } : {}) });
+        }
+        continue;
+      }
+      if (!NO_TARGET.has(name)) unrecognized.push(f ? `${name} ${args.find((x) => !x.startsWith("-")) ?? ""}`.trim() : name);
+      continue;
+    }
     if (/[$`]/.test(name)) { targets.push({ kind: "process", effect: "execute", id: name, unresolved: true, reason: "command name comes from a variable or substitution", via: name }); continue; }
     const f = COMMAND_EXTRACTORS.get(name) ?? (name.startsWith("mkfs.") ? COMMAND_EXTRACTORS.get("mkfs") : undefined);
     const got = f?.(args, { name, cwd, analysis, wrappers: analysis.wrappers });
@@ -688,7 +715,8 @@ function dirSize(p: string, budget = 2000): { size?: number; truncated?: boolean
 
 KIND_PROVENANCE.set("path", async (t, ctx, cache) => {
   if (t.remote || t.unresolved) return;
-  if (/[*?[\]{}]/.test(t.id)) { t.unresolved = true; t.reason = "glob pattern"; return; }
+  // A glob only read (listed, searched) is no unknown: it names what is read. A glob changed is.
+  if (/[*?[\]{}]/.test(t.id)) { if (t.effect === "read") t.details = { ...t.details, pattern: true }; else { t.unresolved = true; t.reason = "glob pattern"; } return; }
   if (/[$`]/.test(t.id)) { t.unresolved = true; t.reason = "variable or substitution"; return; }
   const abs = absPath(t.id, ctx.cwd);
   const scope = ctx.scope ?? [ctx.cwd];

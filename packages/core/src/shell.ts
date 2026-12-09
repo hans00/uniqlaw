@@ -71,6 +71,9 @@ export interface ShellAnalysis extends ShellShape {
   redirects: { op: ">" | ">>" | "<"; target: string }[];
   /** Code handed to an interpreter (`python3 -c '…'`, `node -e '…'`, `python3 - <<EOF`): read for the paths it names. */
   inlineCode: { lang: string; code: string }[];
+  /** `commands` run one after another in one shell, joined only by `&&`, `;` or newlines (no pipes, subshells,
+   *  substitutions, background jobs, `||` or control flow): a `cd` among them sets the directory of the ones after it. */
+  sequential: boolean;
 }
 
 interface Word { value: string; dyn: boolean; quoted: boolean }
@@ -80,6 +83,30 @@ type Tok =
   | { t: "redir"; op: ">" | ">>" | "<"; target: string }
   | { t: "heredoc"; body: string }
   | { t: "herestring"; w: Word };
+
+/** Separators after which the next command runs in the same shell, in order. */
+const SEQ_OPS = new Set([";", "&&", "\n"]);
+/** Words that open control flow or a group (a `cd` inside may not run, or not for what follows). */
+const FLOW_WORDS = new Set(["if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "select", "function", "{", "}", "coproc"]);
+/** Whether a `cd` in these tokens sets the directory of every command after it: separators are `;`, `&&`, newlines,
+ *  pipes between other commands (a `cd` inside a pipeline is not), and `|| exit` / `|| return`; no control flow. */
+function sequentialCd(toks: Tok[]): boolean {
+  let first: string | undefined; let prevOp = ";";
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i]!;
+    if (t.t === "w") {
+      if (!t.w.quoted && FLOW_WORDS.has(t.w.value)) return false;
+      if (first === undefined) { first = t.w.value; if (first === "cd" && (prevOp === "|" || prevOp === "|&")) return false; }
+      continue;
+    }
+    if (t.t !== "op") continue;
+    if (t.v === "|" || t.v === "|&") { if (first === "cd") return false; }
+    else if (t.v === "||") { const n = toks[i + 1]; if (!(n?.t === "w" && (n.w.value === "exit" || n.w.value === "return"))) return false; }
+    else if (!SEQ_OPS.has(t.v)) return false;
+    prevOp = t.v; first = undefined;
+  }
+  return true;
+}
 
 const SEP_OPS = new Set([";", "&&", "||", "|", "|&", "&", "\n", ";;", ";&", ";;&", "(", ")"]);
 
@@ -358,7 +385,7 @@ const DOCKER_ARGS = new Set(["-e", "--env", "-v", "--volume", "-w", "--workdir",
 const SSH_OPT_ARGS = new Set(["-p", "-i", "-l", "-o", "-F", "-J", "-L", "-R", "-D", "-W", "-b", "-c", "-E", "-e", "-I", "-m", "-O", "-Q", "-S", "-w", "-B"]);
 
 const emptyAnalysis = (dialect: ShellDialect): ShellAnalysis => ({
-  commands: [], remote: [], comments: [], redirects: [], inlineCode: [], segments: 0, hasSubstitution: false, hasPipeToShell: false, wrappers: [],
+  commands: [], remote: [], comments: [], redirects: [], inlineCode: [], sequential: true, segments: 0, hasSubstitution: false, hasPipeToShell: false, wrappers: [],
   unresolvable: false, unresolvableReasons: [], dialect, parsed: isParsedDialect(dialect), dialectSwitches: [],
 });
 
@@ -379,7 +406,9 @@ export function analyzeShell(src: string, dialect: ShellDialect = "bash", depth 
   // zsh glob qualifiers run code (`*(e:'…':)`, `*(+f)`); an unknown shell may be zsh.
   if (wordParen && (dialect === "zsh" || dialect === "unknown")) unres("zsh glob qualifier or pattern group");
   for (const t of toks) if (t.t === "redir") out.redirects.push({ op: t.op, target: t.target });
+  if (subs.length || !sequentialCd(toks)) out.sequential = false;
   const merge = (a: ShellAnalysis) => {
+    out.sequential &&= a.sequential;
     out.commands.push(...a.commands); out.comments.push(...a.comments); out.redirects.push(...a.redirects); out.remote.push(...a.remote); out.inlineCode.push(...a.inlineCode);
     out.hasSubstitution ||= a.hasSubstitution; out.hasPipeToShell ||= a.hasPipeToShell;
     for (const r of a.unresolvableReasons) unres(r);
