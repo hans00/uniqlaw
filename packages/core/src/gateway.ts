@@ -308,6 +308,7 @@ export class McpGateway {
         cwd: z.string().optional().describe("working directory (absolute, ~ or relative to the project); must be inside the allowed worker roots; fixed per worker"),
         task: z.string().optional().describe("what to do; omit to just start it"),
         wait: z.boolean().optional(),
+        computer: z.string().optional().describe("run it on a paired computer instead of this machine (agents_list shows its workers as worker:<name>@<computer>); cwd is then a directory on that computer"),
       } },
       wrap(async (a) => {
         const r = await mgr.startWorker(caller, a);

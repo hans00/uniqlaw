@@ -1,0 +1,76 @@
+// Computer nodes (docs §18): a node is a satellite UniQlaw instance on another computer that dials out to the main
+// daemon over a WebSocket. This file holds what both ends share: the wire format and the interface the manager uses
+// to reach a node's workers. The link itself lives in the daemon package (nodes.ts on the main daemon,
+// node-uplink.ts on the node).
+
+/** Bumped when a frame changes incompatibly; a hello with another version is refused. */
+export const NODE_PROTOCOL = 1;
+
+/** Name of the virtual platform on a node that carries approvals and operator notices to the main daemon. */
+export const UPLINK_PLATFORM = "uplink";
+
+/** A computer name: what `worker:<name>@<computer>` and `worker_start({ computer })` use. */
+export const COMPUTER_NAME = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+
+/** A worker as a node reports it. */
+export interface RemoteWorkerInfo {
+  /** Bare name (without "worker:"). */
+  name: string;
+  profile: string;
+  cwd: string;
+  state: string;
+  heldBy?: string;
+}
+
+/** A worker profile a computer offers (what the main agent may pass as worker_start's profile there). */
+export interface ComputerProfile { name: string; provider: string; model?: string }
+
+export type NodeOp =
+  // main → node
+  | "worker.start" | "worker.ask" | "worker.stop" | "workers.list" | "task.get"
+  // node → main
+  | "approval.ask";
+
+/** One frame on the link. `req` / `res` are request and answer (either direction); `evt` is node → main and carries a
+ *  sequence number the main daemon acknowledges (`ack`), so the node can send unacknowledged events again after a
+ *  reconnect. Persisting them across a node restart is C2; until then the node's task table is the source of truth
+ *  and the main daemon asks it (`task.get`) for every open task on each (re)connect. */
+export type NodeFrame =
+  | { t: "hello"; v: number; name: string; version: string; workers: RemoteWorkerInfo[]; profiles?: ComputerProfile[]; roots?: string[] }
+  | { t: "welcome"; v: number; computer: string }
+  | { t: "req"; id: string; op: NodeOp; args: Record<string, unknown> }
+  | { t: "res"; id: string; ok: boolean; result?: unknown; error?: string }
+  | { t: "evt"; seq: number; type: "task.done"; data: { mainTaskId: string; ok: boolean; text: string } }
+  | { t: "evt"; seq: number; type: "workers"; data: { workers: RemoteWorkerInfo[] } }
+  | { t: "ack"; seq: number }
+  /** Node → main heartbeat: a link that dies without a close (sleep, Wi-Fi change) is noticed by the missing pong. */
+  | { t: "ping" } | { t: "pong" };
+
+export function parseFrame(raw: string | Buffer): NodeFrame | undefined {
+  try {
+    const f = JSON.parse(typeof raw === "string" ? raw : raw.toString("utf8")) as NodeFrame;
+    return f && typeof f === "object" && typeof (f as { t?: unknown }).t === "string" ? f : undefined;
+  } catch { return undefined; }
+}
+
+/** The main daemon's handle on one paired computer (implemented by the daemon's node hub). */
+export interface ComputerLink {
+  readonly name: string;
+  online(): boolean;
+  /** Workers as last reported by the node (also while offline). */
+  workers(): RemoteWorkerInfo[];
+  /** Worker profiles and directories the node offered in its last hello. */
+  offers(): { profiles: ComputerProfile[]; roots: string[] };
+  startWorker(o: { name: string; profile?: string; cwd?: string; from: string }): Promise<{ worker: string; cwd: string; profile: string; created: boolean }>;
+  /** Hand a worker a task. Resolves once the node has accepted it; the result comes later (ChannelManager.computerTaskResult). */
+  ask(o: { worker: string; message: string; mainTaskId: string; hop: number; from: string }): Promise<void>;
+  stopWorker(o: { name: string; forget: boolean }): Promise<{ forgotten: boolean }>;
+  /** State of a task the main daemon handed over, as the node's task table has it. */
+  taskState(mainTaskId: string): Promise<{ state: "unknown" | "working" | "completed" | "failed"; text?: string }>;
+}
+
+/** `worker:<name>@<computer>` (or `<name>@<computer>`) → its parts; undefined for a local worker name. */
+export function splitComputerWorker(s: string): { name: string; computer: string } | undefined {
+  const m = /^(?:worker:)?([^@\s]+)@([^@\s]+)$/.exec(s);
+  return m ? { name: m[1]!, computer: m[2]! } : undefined;
+}

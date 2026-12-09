@@ -11,6 +11,7 @@ import { defaultJobTarget, deleteJob, isValidCron, isValidJobName, loadJobs, nex
 import { consoleAssets } from "@uniqlaw/console";
 import { avatarImage, loadIdentity, type IdentityFields } from "./identity.ts";
 import { HUB_HEADER, VIA_ID_HEADER, VIA_NAME_HEADER, isHubSecret, type Hub } from "./hub.ts";
+import type { NodeHub, NodeSocketData } from "./nodes.ts";
 import { MASK, maskSettings, readSettingsFile, readSettingsHistory, riskyChanges, settingsHistory, unmaskSettings, validateSettings, writeSettingsFile, type SchemaCheck } from "./settings-file.ts";
 
 export interface ApiOptions {
@@ -19,6 +20,8 @@ export interface ApiOptions {
   instanceId?: string;
   /** Console hub (docs §17 M4): proxies /i/<instanceId>/api/* to other instances. */
   hub?: Hub;
+  /** Paired computers (docs §18): their link (`/api/nodes/link`, a WebSocket) and pairing. */
+  nodes?: NodeHub;
   /** Graceful restart / reload (POST /api/restart, /api/reload). */
   restart?: RestartCoordinator;
   /** Gateway token → session (lets a caller prove it speaks for a session without web.token). */
@@ -250,8 +253,11 @@ export function startApi(o: ApiOptions) {
   };
 
   try {
-    server = Bun.serve({
+    server = Bun.serve<NodeSocketData>({
       hostname: o.host, port: o.port, idleTimeout: 0,
+      // Only computer nodes use WebSockets (docs §18.1); a socket exists only after the token check below.
+      websocket: { idleTimeout: 120, sendPings: true, maxPayloadLength: 8 * 1024 * 1024,
+        open: (ws) => o.nodes?.websocket.open(ws), message: (ws, m) => o.nodes?.websocket.message(ws, m), close: (ws) => o.nodes?.websocket.close(ws) },
       async fetch(req) {
         const url = new URL(req.url);
         const path = url.pathname;
@@ -273,6 +279,36 @@ export function startApi(o: ApiOptions) {
           if (!path.startsWith("/api/") && !proxied) return json({ ok: false, error: "not found" }, 404);
           const refused = crossSiteRefusal(req);
           if (refused) return json({ ok: false, error: refused }, 403);
+          // ── computer nodes (docs §18): pairing is open like the console's; the link needs a node token, checked
+          // before the upgrade. No browser ever gets here (Origin refused): tokenless local trust does not apply. ──
+          if (path.startsWith("/api/nodes/") && (path === "/api/nodes/link" || path.startsWith("/api/nodes/pair"))) {
+            if (!o.nodes) return json({ ok: false, error: "computer nodes are not available in this daemon" }, 404);
+            if (fromBrowser(req)) return json({ ok: false, error: "computers pair with `uniqlaw node pair`, not from a browser" }, 403);
+            const ip = peerOf(req);
+            if (path === "/api/nodes/link") {
+              const h = req.headers.get("authorization");
+              const dev = h?.startsWith("Bearer ") ? o.nodes.verify(h.slice(7).trim(), ip) : undefined;
+              if (!dev) return json({ ok: false, error: "unauthorized: pair this computer again (`uniqlaw node pair <url>`)" }, 401);
+              if (server.upgrade(req, { data: { kind: "node", deviceId: dev.id } })) return undefined as unknown as Response;
+              return json({ ok: false, error: "expected a WebSocket upgrade" }, 426);
+            }
+            if (req.method === "POST" && path === "/api/nodes/pair") {
+              const b = (await req.json().catch(() => ({}))) as { name?: string };
+              try {
+                const r = manager.nodeDevices.request({ ...(typeof b.name === "string" ? { name: b.name } : {}), ...(ip ? { ip } : {}), ...(req.headers.get("user-agent") ? { userAgent: req.headers.get("user-agent")! } : {}) });
+                return json({ ok: true, requestId: r.request.id, code: r.request.code, expiresAt: r.request.expiresAt, pollToken: r.pollToken });
+              } catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 429); }
+            }
+            if (req.method === "POST" && path === "/api/nodes/pair/poll") {
+              const b = (await req.json().catch(() => ({}))) as { requestId?: string; pollToken?: string };
+              if (typeof b.requestId !== "string" || typeof b.pollToken !== "string") return json({ ok: false, error: "requestId and pollToken are required" }, 400);
+              const r = manager.nodeDevices.poll(b.requestId, b.pollToken);
+              if (r.status !== "approved") return json({ ok: true, ...r });
+              const computer = o.nodes.list().find((n) => n.id === r.device.id)?.computer;
+              return json({ ok: true, status: "approved", device: r.device, token: r.token, ...(computer ? { computer } : {}) });
+            }
+            return json({ ok: false, error: "not found" }, 404);
+          }
           if (proxied) {
             const who = identify(req);
             if (!who) return json({ ok: false, error: "unauthorized", pair: true }, 401);
@@ -604,6 +640,18 @@ export function startApi(o: ApiOptions) {
             } catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 404); }
             return json({ ok: false, error: "action approve|deny (code) or revoke|rename (id[, name]) is required" }, 400);
           }
+          if (path === "/api/nodes" && o.nodes) {
+            if (req.method === "GET") return json({ ok: true, pending: manager.nodeDevices.pending(), computers: o.nodes.list() });
+            if (req.method === "POST") {
+              const b = (await req.json()) as { action?: "approve" | "deny" | "revoke"; code?: string; id?: string; fromLabel?: string };
+              try {
+                if (b.action === "approve" && b.code) { const d = manager.nodeDevices.approve(b.code, approver(who, b.fromLabel)); return json({ ok: true, device: d, computer: o.nodes.list().find((n) => n.id === d.id)?.computer }); }
+                if (b.action === "deny" && b.code) return json({ ok: true, request: manager.nodeDevices.deny(b.code) });
+                if (b.action === "revoke" && b.id) return json({ ok: o.nodes.revoke(b.id) });
+              } catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 404); }
+              return json({ ok: false, error: "action approve|deny (code) or revoke (id) is required" }, 400);
+            }
+          }
           if (req.method === "POST" && path === "/api/console/choice") {
             const b = (await req.json()) as { id?: string; index?: number };
             if (typeof b.id !== "string" || typeof b.index !== "number") return json({ ok: false, error: "id and index are required" }, 400);
@@ -680,10 +728,10 @@ export function startApi(o: ApiOptions) {
             return json({ ok: true, workers: manager.listAgents().filter((a) => a.kind === "worker") });
           }
           if (req.method === "POST" && path === "/api/workers") {
-            const b = (await req.json()) as { action?: "start" | "stop"; name?: string; profile?: string; cwd?: string; task?: string; forget?: boolean; fromLabel?: string };
+            const b = (await req.json()) as { action?: "start" | "stop"; name?: string; profile?: string; cwd?: string; task?: string; forget?: boolean; fromLabel?: string; computer?: string };
             if (!b.name) return json({ ok: false, error: "name is required" }, 400);
-            if (b.action === "stop") return json({ ok: true, ...(await manager.stopWorker(b.name, !!b.forget)) });
-            const r = await manager.startWorker(b.fromLabel ?? "api", { name: b.name, profile: b.profile, cwd: b.cwd, task: b.task, wait: false });
+            if (b.action === "stop") return json({ ok: true, ...(await manager.stopWorker(b.computer ? `${b.name}@${b.computer}` : b.name, !!b.forget)) });
+            const r = await manager.startWorker(b.fromLabel ?? "api", { name: b.name, profile: b.profile, cwd: b.cwd, task: b.task, wait: false, ...(b.computer ? { computer: b.computer } : {}) });
             return json({ ok: true, ...r });
           }
           if (req.method === "POST" && path === "/api/takeover") {

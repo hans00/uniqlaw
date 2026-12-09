@@ -4,6 +4,7 @@
 
 First public version.
 
+- Computer nodes (docs §18, C1): another computer runs UniQlaw as a node of your main daemon. `uniqlaw node pair <main-url>` asks for approval (`/pair approve <code>` or `uniqlaw computers approve <code>`), then the node dials out over a WebSocket; its token opens nothing else. The main agent starts workers there with `worker_start({ computer })` and talks to them as `worker:<name>@<computer>`; they use that computer's own provider logins, their permission prompts come back to the main agent's human, and results survive a dropped link or a restart of either side. `uniqlaw computers` lists, approves and revokes computers.
 - Daemon with per-chat sessions for Telegram, Discord, Slack and LINE, plus a web dashboard and HTTP API.
 - Providers: `claude-tmux`, `claude-sdk`, `codex`, `opencode`, `acp`, `agy`, `pi`.
 - Provider-independent message bus exposed to agents over MCP (`agents_list`, `agent_ask`, `agent_trigger`, `notify`, `task_status`, `cron_*`, `worker_*`), and A2A v1.0.

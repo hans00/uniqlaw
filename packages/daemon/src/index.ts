@@ -14,10 +14,15 @@ import {
 import { Hub } from "./hub.ts";
 import { acquireLock, claim, deriveInstanceId, registerInstance, stateDirOf, writeRuntime } from "./instance.ts";
 import { startApi } from "./api.ts";
+import { NodeHub } from "./nodes.ts";
+import { NodeUplink, readNodeConfig } from "./node-uplink.ts";
+import { hostname } from "node:os";
 
 export * from "./instance.ts";
 export * from "./hub.ts";
 export * from "./identity.ts";
+export * from "./nodes.ts";
+export * from "./node-uplink.ts";
 export { writeSettingsFile } from "./settings-file.ts";
 
 export const VERSION = "0.1.0";
@@ -103,6 +108,8 @@ export interface DaemonOptions {
   channels?: SupervisorOptions;
   /** Session health timings (tests). */
   health?: Partial<HealthOptions>;
+  /** Computer node link timings (tests). */
+  node?: { heartbeatMs?: number };
 }
 
 export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}): Promise<Daemon> {
@@ -214,7 +221,7 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
       gatewayFor: (key) => gateway.endpointFor(key),
       approvalJudge: (profile) => judges.get(profile.name),
       approvalAudit,
-      systemPrompt: (profile, multiparty, toolNames, session) => buildSystemPrompt(projectDir, settings, profile, multiparty, toolNames, session, memory),
+      systemPrompt: (profile, multiparty, toolNames, session) => buildSystemPrompt(projectDir, settings, profile, multiparty, toolNames, session, memory, () => manager.computerSummaries()),
       // The dream session reads memory as data; hints are for sessions that talk to someone.
       ...(recall ? { recall: { hint: (k, o, t) => (k === DREAM_SESSION ? undefined : recall.hint(k, o, t)), forget: (k) => recall.forget(k) } } : {}),
       providerEnv: async (profile, o) => {
@@ -240,6 +247,14 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     restart.prepare();
     manager.start();
     cleanups.push(() => manager.stop());
+    // Computers (docs §18): as the main daemon, paired computers dial in through the web API; as a node
+    // (`.uniqlaw/node.json`, written by `uniqlaw node pair`), this instance dials out to its main daemon.
+    const nodes = new NodeHub(manager, log.child("nodes"), store);
+    const nodeConfig = readNodeConfig(stateDir);
+    const uplink = nodeConfig ? new NodeUplink({ manager, store, log: log.child("uplink"), config: nodeConfig, version: VERSION, name: nodeConfig.computer ?? hostname(), ...opts.node,
+      profiles: Object.entries(settings.profiles).filter(([n]) => !settings.workers.profiles.length || settings.workers.profiles.includes(n))
+        .map(([name, p]) => ({ name, provider: p.provider, ...(p.model ? { model: p.model } : {}) })) }) : undefined;
+    if (uplink) { manager.setUplink(uplink.platform); cleanups.push(() => uplink.stop()); }
     // Session health: MCP recovery for reattached sessions, pane watchdog (docs §11.4).
     const health = new HealthMonitor(manager, gateway, log.child("health"), opts.health);
     manager.setHealth(health);
@@ -301,7 +316,7 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     if (settings.web.enabled) {
       const token = settings.web.token ? await resolveSecret(settings.web.token as SecretRef) : undefined;
       const cronDir = (settings.plugins.cron as { dir?: string } | undefined)?.dir ?? ".uniqlaw/jobs";
-      const api = startApi({ manager, store, instanceId, hub: new Hub({ stateDir, selfId: instanceId, selfName: basename(resolve(projectDir)), version: VERSION, log: log.child("hub") }),
+      const api = startApi({ manager, store, instanceId, nodes, hub: new Hub({ stateDir, selfId: instanceId, selfName: basename(resolve(projectDir)), version: VERSION, log: log.child("hub") }),
         host: settings.web.host, port: settings.web.port, log: log.child("api"), version: VERSION, token, localTrust: settings.web.localTrust, restart,
         sessionForToken: (t) => gateway.sessionForToken(t),
         logFile: join(stateDir, "logs", "daemon.log"), jobsDir: resolve(projectDir, cronDir), timezone: settings.timezone,
@@ -337,6 +352,7 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
       await manager.restore();
       await restart.resume().catch((e) => log.error("restart resume failed", { e: String(e) }));
       restart.start();
+      uplink?.start();
     } else {
       log.warn("not taking over from the previous process: this start is being abandoned");
     }
@@ -380,7 +396,7 @@ async function claimSecret(cfg: Record<string, unknown>): Promise<string | undef
 export const DREAM_SESSION = "dream";
 
 export async function buildSystemPrompt(projectDir: string, settings: Settings, profile: Profile, multiparty: boolean, toolNames: string[],
-  session?: SessionContext, memory?: MemoryStore): Promise<SystemPromptParts> {
+  session?: SessionContext, memory?: MemoryStore, computers?: () => Parameters<typeof workersPrompt>[2]): Promise<SystemPromptParts> {
   // Inbound A2A: a remote caller drives the session. It gets the exposed profile's own prompt and nothing of the
   // operator's (no brand, persona files, memory, workers, absolute paths).
   if (session?.a2a) {
@@ -412,7 +428,7 @@ export async function buildSystemPrompt(projectDir: string, settings: Settings, 
     const roots = settings.workers.roots.length ? settings.workers.roots.map((r) => resolve(projectDir, expandHome(r))) : [projectDir];
     const allowed = Object.entries(settings.profiles).filter(([n]) => !settings.workers.profiles.length || settings.workers.profiles.includes(n))
       .map(([name, p]) => ({ name, provider: p.provider, ...(p.model ? { model: p.model } : {}) }));
-    fragments.push({ id: "workers", text: workersPrompt(roots, allowed) });
+    fragments.push({ id: "workers", text: workersPrompt(roots, allowed, computers?.() ?? []) });
   }
   if (session?.worker) fragments.push({ id: "worker-session", text: workerSessionPrompt(session.channelKey, session.cwd ?? projectDir, session.worker.owner) });
   return { fragments };

@@ -11,6 +11,7 @@ import { ChannelRuntime, type QueuedInput, type RuntimeHost } from "./runtime.ts
 import { PairingService } from "./pairing.ts";
 import { ConsoleDevices, prettyConsoleCode } from "./console-devices.ts";
 import { CONSOLE_PLATFORM, ConsolePlatform } from "./console-platform.ts";
+import { COMPUTER_NAME, UPLINK_PLATFORM, splitComputerWorker, type ComputerLink } from "./computers.ts";
 import { resolveToolPolicy, type ToolPolicy } from "./channel-policy.ts";
 import { A2A_TOOL_POLICY, a2aPermissions, a2aSessionDir, a2aSessionKey, isA2ASession } from "./a2a-policy.ts";
 import { formatTimestamp, isPassthroughSlashCommand, renderReplyLine, renderSourceLine } from "./format.ts";
@@ -50,6 +51,8 @@ export interface AgentInfo {
   health?: { process: string; blocked?: string; mcp?: string; issues: string[] };
   /** Remote agents: where they are reached. */
   url?: string;
+  /** Workers on a paired computer (docs §18): its name. */
+  computer?: string;
 }
 
 /** A worker: a session running some coding agent (profile) in some directory, started by another session. */
@@ -101,6 +104,10 @@ export class ChannelManager {
   /** Live runtime events ("event" → RuntimeEvent) for dashboards. */
   readonly events = new EventEmitter();
   private remotes = new Map<string, RemoteAgent>();
+  /** Paired computers (docs §18), by name: their workers are `worker:<name>@<computer>`. Main daemon only. */
+  private computers = new Map<string, ComputerLink>();
+  /** On a node: the virtual platform that carries approvals and operator notices to the main daemon. */
+  private uplink?: PlatformAdapter;
   /** channelKey → profile override (A2A sessions run on the profile they were addressed to). */
   private profileOverride = new Map<string, string>();
   /** Inbound A2A sessions (by key): the exposed profile's prompt, and whether the operator allowed a non-isolating
@@ -118,6 +125,8 @@ export class ChannelManager {
   readonly pairing: PairingService;
   /** Web console devices (browsers pair with a code an operator approves, docs §17). */
   readonly consoleDevices: ConsoleDevices;
+  /** Paired computers (docs §18): same flow as console devices, but their `uqn_` tokens only open the node link. */
+  readonly nodeDevices: ConsoleDevices;
   /** The web console as a reply channel for messages sent from it (docs §17 M2). Not in deps.platforms: it is
    *  not supervised, has no operators, and agents can't address it. */
   readonly console: ConsolePlatform;
@@ -132,7 +141,7 @@ export class ChannelManager {
       ...deps,
       beforeFirstTurn: (k) => this.healthMonitor?.beforeFirstTurn(k) ?? Promise.resolve(),
       platform: (n) => this.platformOf(n),
-      operatorTargets: () => [...deps.platforms.values()].flatMap((p) => p.operatorTargets()),
+      operatorTargets: () => this.operatorPlatforms().flatMap((p) => p.operatorTargets()),
       onTaskResult: (id, ok, text, opts) => this.completeTask(id, ok, text, opts?.mergedInto),
       onUsageLimit: (key, failed) => this.onUsageLimit(key, failed),
       usageLimitNotice: (profile, t) => {
@@ -167,6 +176,7 @@ export class ChannelManager {
     this.pairing = new PairingService({ store: deps.store, settings: deps.settings, platforms: deps.platforms, log: deps.log });
     this.console = new ConsolePlatform((ev) => this.events.emit("event", ev));
     this.consoleDevices = new ConsoleDevices({ store: deps.store, log: deps.log, notify: (t) => this.notifyOperators(t) });
+    this.nodeDevices = new ConsoleDevices({ kind: "node", store: deps.store, log: deps.log, notify: (t) => this.notifyOperators(t) });
   }
 
   start() {
@@ -234,6 +244,103 @@ export class ChannelManager {
   }
 
   addRemoteAgents(list: RemoteAgent[]) { for (const r of list) this.remotes.set(r.name, r); }
+
+  /** Chat platforms plus, on a node, the uplink (its operators are the main daemon's). */
+  private operatorPlatforms(): PlatformAdapter[] {
+    return [...this.deps.platforms.values(), ...(this.uplink ? [this.uplink] : [])];
+  }
+
+  /** On a node (docs §18): approvals and operator notices go to the main daemon through this platform. */
+  setUplink(p: PlatformAdapter | undefined) { this.uplink = p; }
+
+  // ── computers (docs §18) ─────────────────────────────────────────────────
+
+  addComputer(link: ComputerLink) {
+    if (!COMPUTER_NAME.test(link.name)) throw new Error(`invalid computer name "${link.name}"`);
+    this.computers.set(link.name, link);
+  }
+  /** Unpaired: its open tasks fail now (nobody will ever report them). */
+  removeComputer(name: string) {
+    this.computers.delete(name);
+    for (const taskId of this.openComputerTasks(name)) this.computerTaskResult(name, taskId, false, `the computer "${name}" was unpaired before this task finished`);
+  }
+  computerNames(): string[] { return [...this.computers.keys()]; }
+  /** Paired computers for the workers prompt: name, whether reachable, and what they offer. */
+  computerSummaries() { return [...this.computers.values()].map((c) => ({ name: c.name, online: c.online(), ...c.offers() })); }
+
+  private computer(name: string): ComputerLink {
+    const c = this.computers.get(name);
+    if (!c) throw new Error(`unknown computer "${name}"${this.computers.size ? ` (paired: ${[...this.computers.keys()].join(", ")})` : " (none is paired: `uniqlaw node pair` on that computer)"}`);
+    return c;
+  }
+
+  /** A task handed to a computer's worker: kv `computer-task:<taskId>` keeps what delivering its result needs, so
+   *  it survives a restart of this daemon (the node's task table is the source of truth, docs §18.4). */
+  private async askComputer(from: string, c: ComputerLink, worker: string, message: string, wait: boolean) {
+    if (!c.online()) throw new Error(`computer "${c.name}" is offline; its workers keep running, but it can't take new work until it is back`);
+    const to = `${WORKER_PREFIX}${worker}@${c.name}`;
+    const hop = this.checkHop(from);
+    const rounds = wait ? 0 : this.checkRounds(from);
+    const fan = this.admitFanOut(from, !wait);
+    const { chain } = fan;
+    const taskId = crypto.randomUUID();
+    this.deps.store.createTask({ taskId, fromSession: from, toSession: to, mode: "ask", request: message });
+    // Who answers its approvals is fixed now, like a local ask's root target: by the time the worker asks, the asking
+    // session may be in another turn for someone else.
+    const route = this.runtimes.get(from)?.approvalRoute();
+    this.deps.store.set(`computer-task:${taskId}`, JSON.stringify({ computer: c.name, from, hop: hop - 1, rounds, chain, ...(route ? { route } : {}) }));
+    fan.commit();
+    const done = wait ? this.waitTask(taskId) : undefined;
+    if (!wait) this.waiters.set(taskId, this.asyncWaiter("ask", from, to, taskId, { hop: hop - 1, rounds, chain }, fan.release));
+    try {
+      await c.ask({ worker, message, mainTaskId: taskId, hop, from });
+    } catch (e) {
+      this.waiters.delete(taskId);
+      fan.release();
+      this.deps.store.del(`computer-task:${taskId}`);
+      this.deps.store.updateTask(taskId, "failed", e instanceof Error ? e.message : String(e));
+      throw e;
+    }
+    this.deps.store.updateTask(taskId, "working");
+    this.bus(from, to, "worker", taskId);
+    if (!done) return { taskId };
+    const timeout = this.deps.settings.bus.askTimeoutSec * 1000;
+    const result = await Promise.race([done, new Promise<{ ok: boolean; text: string }>((r) => setTimeout(() => r({ ok: false, text: `timed out after ${timeout / 1000}s; the task keeps running on ${c.name} — check task_status(${taskId})` }), timeout))]);
+    return { taskId, result };
+  }
+
+  /** A computer reports a task's outcome (a live event, or its answer to task.get after a reconnect). Results of
+   *  tasks already finished here are dropped, so a replay never delivers twice. Node text is the worker's reply:
+   *  it reaches the asker as a peer result, like any agent_ask answer (untrusted input, never a human's words). */
+  computerTaskResult(computer: string, taskId: string, ok: boolean, text: string): boolean {
+    const raw = this.deps.store.get(`computer-task:${taskId}`);
+    if (!raw || (JSON.parse(raw) as { computer: string }).computer !== computer) return false;
+    const t = this.deps.store.getTask(taskId);
+    this.deps.store.del(`computer-task:${taskId}`);
+    if (!t || (t.state !== "submitted" && t.state !== "working")) return false;
+    this.completeTask(taskId, ok, text);
+    return true;
+  }
+
+  /** Tasks handed to a computer that have no result here yet (asked again with task.get on every reconnect). */
+  openComputerTasks(computer: string): string[] {
+    return this.deps.store.entries("computer-task:").filter(([, v]) => { try { return (JSON.parse(v) as { computer: string }).computer === computer; } catch { return false; } })
+      .map(([k]) => k.slice("computer-task:".length));
+  }
+
+  /** A worker on a computer needs a human's approval for a task this daemon handed it: ask whoever the asking
+   *  session would ask (the human at the top of its chain, else the operators). null = nobody answered. */
+  async askComputerApproval(computer: string, taskId: string, req: { title: string; body?: string; options: string[]; timeoutMs: number; worker?: string }, signal?: AbortSignal): Promise<number | null> {
+    const raw = this.deps.store.get(`computer-task:${taskId}`);
+    const meta = raw ? JSON.parse(raw) as { computer: string; from: string; route?: Target } : undefined;
+    if (meta && meta.computer !== computer) return null;
+    const target = meta?.route ?? this.host.operatorTargets()[0];
+    const platform = target && this.platformOf(target.platform);
+    if (!target || !platform?.askChoice) return null;
+    const where = `on computer **${computer}**${req.worker ? ` (worker ${req.worker})` : ""}`;
+    return platform.askChoice({ platform: target.platform, chatId: target.chatId, ...(target.threadId ? { threadId: target.threadId } : {}) },
+      { title: req.title, body: `${where}\n${req.body ?? ""}`, options: req.options, approverIds: [], timeoutMs: req.timeoutMs, ...(signal ? { signal } : {}) }).catch(() => null);
+  }
 
   /** Sessions pinned to a profile by a scheduled job/heartbeat (`profile:` option), persisted across restarts. */
   private pinnedProfile(channelKey: string): string | undefined { return this.deps.store.get(`session-profile:${channelKey}`); }
@@ -306,7 +413,7 @@ export class ChannelManager {
   // ── inbound ──────────────────────────────────────────────────────────────
 
   private platformOf(name: string): PlatformAdapter | undefined {
-    const p = name === CONSOLE_PLATFORM ? this.console : this.deps.platforms.get(name);
+    const p = name === CONSOLE_PLATFORM ? this.console : name === UPLINK_PLATFORM ? this.uplink : this.deps.platforms.get(name);
     if (!p) return undefined;
     // Outgoing messages are counted for the console (a "message" event); everything else passes through untouched.
     let w = this.counted.get(p);
@@ -657,7 +764,10 @@ export class ChannelManager {
         ...(w ? { cwd: w.cwd, ...(w.owner ? { owner: w.owner } : {}), ...(held ? { heldBy: held } : {}) } : {}),
         ...this.healthField(k) };
     }).concat([...this.remotes.values()].map((r): AgentInfo => ({ name: r.name, kind: "remote", profile: r.description ?? "remote", provider: r.name.split(":")[0] ?? "remote",
-      state: "remote", multiparty: false, lastActivityAt: 0, queue: 0, ...(r.endpoint ? { url: r.endpoint } : {}) })));
+      state: "remote", multiparty: false, lastActivityAt: 0, queue: 0, ...(r.endpoint ? { url: r.endpoint } : {}) })))
+      .concat([...this.computers.values()].flatMap((c) => c.workers().map((w): AgentInfo => ({ name: `${WORKER_PREFIX}${w.name}@${c.name}`, kind: "worker",
+        profile: w.profile, provider: "?", state: c.online() ? w.state : "offline", multiparty: false, lastActivityAt: 0, queue: 0,
+        cwd: w.cwd, ...(w.heldBy ? { heldBy: w.heldBy } : {}), computer: c.name }))));
   }
 
   private healthField(k: string): { health?: AgentInfo["health"] } {
@@ -666,8 +776,8 @@ export class ChannelManager {
     return { health: { process: h.process, ...(h.blocked ? { blocked: h.blocked } : {}), ...(h.mcp ? { mcp: h.mcp.state } : {}), issues: h.issues } };
   }
 
-  private checkHop(from: string): number {
-    const hop = (this.runtimes.get(from)?.currentHop() ?? 0) + 1;
+  private checkHop(from: string, at?: number): number {
+    const hop = at ?? (this.runtimes.get(from)?.currentHop() ?? 0) + 1;
     if (hop > this.deps.settings.bus.maxHops) throw new Error(`delegation chain too deep (hop ${hop} > ${this.deps.settings.bus.maxHops}); answer directly instead`);
     return hop;
   }
@@ -727,13 +837,17 @@ export class ChannelManager {
   }
 
   /** agent_ask: peer answers the caller. Returns the answer (wait) or the task id. */
-  async ask(from: string, to: string, message: string, wait: boolean, busMode: "ask" | "worker" = "ask"): Promise<{ taskId: string; result?: { ok: boolean; text: string } }> {
+  async ask(from: string, to: string, message: string, wait: boolean, busMode: "ask" | "worker" = "ask",
+    extra: { rootTarget?: Target; hop?: number } = {}): Promise<{ taskId: string; result?: { ok: boolean; text: string } }> {
     const remote = this.remotes.get(to);
     if (remote) return this.askRemote(from, remote, message, wait);
+    const cw = splitComputerWorker(to);
+    if (cw && this.computers.has(cw.computer)) return this.askComputer(from, this.computer(cw.computer), this.workerKey(cw.name).slice(WORKER_PREFIX.length), message, wait);
     const target = this.resolveAgent(to);
     if (target === from) throw new Error("cannot ask yourself");
     this.checkNotHeld(target);
-    const hop = this.checkHop(from);
+    // A task from another daemon (a computer's main daemon, docs §18) arrives at that chain's hop.
+    const hop = this.checkHop(from, extra.hop);
     // A blocking ask that would only be answered after the restart: refuse now instead of hanging the caller.
     if (wait && this.draining && !this.isBusy(from)) throw new Error("UniQlaw is restarting; ask again in a moment (or use wait=false: it runs after the restart)");
     const rounds = wait ? 0 : this.checkRounds(from);
@@ -747,7 +861,7 @@ export class ChannelManager {
     try {
       await this.runtime(target).enqueue({
         // rounds/chain ride on the ask too, so a task re-armed after a restart answers with the same budget.
-        origin: { kind: "peer", fromSession: from, hop, rounds, mode: "ask", taskId, chain, rootTarget: this.runtimes.get(from)?.rootTarget() },
+        origin: { kind: "peer", fromSession: from, hop, rounds, mode: "ask", taskId, chain, rootTarget: extra.rootTarget ?? this.runtimes.get(from)?.rootTarget() },
         item: { text: message, receivedAt: Date.now(), sourceLine: `[Agent message from session ${from} — reply here; your reply is returned to that agent, no human sees it]`, raw: true },
         attachments: [],
       });
@@ -1030,8 +1144,20 @@ export class ChannelManager {
   }
 
   /** worker_start: create (or reuse) a worker and optionally hand it a task (agent_ask semantics). */
-  async startWorker(from: string, o: { name: string; profile?: string; cwd?: string; task?: string; wait?: boolean }):
+  async startWorker(from: string, o: { name: string; profile?: string; cwd?: string; task?: string; wait?: boolean; computer?: string },
+    extra: { rootTarget?: Target; hop?: number } = {}):
     Promise<{ worker: string; cwd: string; profile: string; created: boolean; taskId?: string; result?: { ok: boolean; text: string } }> {
+    const split = splitComputerWorker(o.name);
+    const computer = o.computer ?? split?.computer;
+    if (computer) {
+      const c = this.computer(computer);
+      if (!c.online()) throw new Error(`computer "${computer}" is offline; it can't start workers until it is back`);
+      const name = this.workerKey(split?.name ?? o.name).slice(WORKER_PREFIX.length);
+      const r = await c.startWorker({ name, ...(o.profile ? { profile: o.profile } : {}), ...(o.cwd ? { cwd: o.cwd } : {}), from });
+      const base = { worker: `${WORKER_PREFIX}${name}@${computer}`, cwd: r.cwd, profile: r.profile, created: r.created };
+      if (!o.task) return base;
+      return { ...base, ...await this.askComputer(from, c, name, o.task, o.wait ?? false) };
+    }
     const key = this.workerKey(o.name);
     let meta = this.workerMeta(key);
     let created = false;
@@ -1061,12 +1187,20 @@ export class ChannelManager {
       if (!this.heldBy(key)) await this.runtime(key).ensureOpen();
       return base;
     }
-    const r = await this.ask(from, key, o.task, o.wait ?? false, "worker");
+    const r = await this.ask(from, key, o.task, o.wait ?? false, "worker", extra);
     return { ...base, ...r };
   }
 
   /** worker_stop: close the worker's agent. forget=true also deletes its conversation and record (files are untouched). */
   async stopWorker(name: string, forget = false): Promise<{ worker: string; forgotten: boolean }> {
+    const cw = splitComputerWorker(name);
+    if (cw) {
+      const c = this.computer(cw.computer);
+      if (!c.online()) throw new Error(`computer "${cw.computer}" is offline`);
+      const n = this.workerKey(cw.name).slice(WORKER_PREFIX.length);
+      const r = await c.stopWorker({ name: n, forget });
+      return { worker: `${WORKER_PREFIX}${n}@${cw.computer}`, forgotten: r.forgotten };
+    }
     const key = this.workerKey(name);
     if (!this.workerMeta(key)) throw new Error(`unknown worker "${name}"`);
     const by = this.heldBy(key);
@@ -1291,6 +1425,17 @@ export class ChannelManager {
     for (const [, v] of this.deps.store.entries("inflight-turn:")) { try { origins.push(...(JSON.parse(v) as Origin[])); } catch {} }
     for (const r of this.deps.store.listDeferred()) { try { origins.push((JSON.parse(r.payload) as QueuedInput).origin); } catch {} }
     for (const o of origins) this.rearmTask(o);
+    // Tasks handed to a computer did not die with this process: their worker runs on the node.
+    for (const [k, v] of this.deps.store.entries("computer-task:")) {
+      const taskId = k.slice("computer-task:".length);
+      const t = this.deps.store.getTask(taskId);
+      if (!t || (t.state !== "submitted" && t.state !== "working")) { this.deps.store.del(k); continue; }
+      if (this.waiters.has(taskId)) continue;
+      try {
+        const m = JSON.parse(v) as { from: string; hop: number; rounds: number; chain: string };
+        this.waiters.set(taskId, this.asyncWaiter("ask", m.from, t.toSession, taskId, { hop: m.hop, rounds: m.rounds, chain: m.chain }));
+      } catch { this.deps.store.del(k); }
+    }
   }
 
   /** Fail every open task nobody waits for. Nothing is sent here: the failures to report are returned for
@@ -1318,14 +1463,22 @@ export class ChannelManager {
         const r = this.consoleDevices.deny(code); return `🚫 Denied web console request ${prettyConsoleCode(r.code)} (${r.name}).`;
       } catch (e) { return `⚠️ ${e instanceof Error ? e.message : String(e)}`; }
     }
+    if ((action === "approve" || action === "deny") && code && this.nodeDevices.hasCode(code)) {
+      try {
+        if (action === "approve") { const d = this.nodeDevices.approve(code, by); return `✅ Computer paired: ${d.name} (device ${d.id}). It connects on its own within a few seconds.`; }
+        const r = this.nodeDevices.deny(code); return `🚫 Denied computer request ${prettyConsoleCode(r.code)} (${r.name}).`;
+      } catch (e) { return `⚠️ ${e instanceof Error ? e.message : String(e)}`; }
+    }
     const out = await this.pairing.command(arg);
+    const computers = action ? [] : this.nodeDevices.pending();
     const consoles = action ? [] : this.consoleDevices.pending();
-    return consoles.length ? `${out}\n\nWeb console requests:\n${consoles.map((r) => `- ${prettyConsoleCode(r.code)}: ${r.name}${r.ip ? ` from ${r.ip}` : ""}`).join("\n")}` : out;
+    const list = (head: string, rs: typeof consoles) => rs.length ? `\n\n${head}:\n${rs.map((r) => `- ${prettyConsoleCode(r.code)}: ${r.name}${r.ip ? ` from ${r.ip}` : ""}`).join("\n")}` : "";
+    return out + list("Web console requests", consoles) + list("Computer requests", computers);
   }
 
   /** Tell the operators something directly (their own chats), e.g. a restart that failed with no record to report on. */
   async notifyOperators(text: string) {
-    for (const p of this.deps.platforms.values()) for (const t of p.operatorTargets()) await p.send(t, text).catch(() => {});
+    for (const p of this.operatorPlatforms()) for (const t of p.operatorTargets()) await p.send(t, text).catch(() => {});
   }
 
   /** Tell the askers of tasks the restart killed (failUnarmedTasks), once platforms are up. */

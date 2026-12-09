@@ -19,6 +19,7 @@ export * from "./dreaming.ts";
 export * from "./pairing.ts";
 export * from "./console-devices.ts";
 export * from "./console-platform.ts";
+export * from "./computers.ts";
 export * from "./channel-policy.ts";
 export * from "./a2a-policy.ts";
 export * from "./restart.ts";

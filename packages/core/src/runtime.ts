@@ -1751,6 +1751,9 @@ export class ChannelRuntime {
     try { return sessionLabel(this.channelKey, this.host.store.getChat(this.channelKey)); } catch { return this.channelKey; }
   }
 
+  /** Where this session's approvals go (a computer's worker asking on its behalf, docs §18). */
+  approvalRoute(): Target | undefined { return this.approvalTarget(); }
+
   /** Human on the triggering chain if trusted, else operators. */
   private approvalTarget(): Target | undefined {
     const human = this.lastHumanOrigin();
