@@ -1698,6 +1698,8 @@ interface InboundSink {
 5. A top-level DM in agent view: `message.im` without `thread_ts`, and replying with `thread_ts = ts` makes it a session (the docs only show this in a sample).
 6. How a stream looks to another bot while paused (does `message_changed` carry anything that says "still streaming")? Decides whether native streaming could later be used in group channels.
 
+**Answered by S0 (2026-12-10, `docs/spikes/S0-slack-agents.md`)**: (1) yes, streamed `markdown_text` renders pipe tables; (2) several `table` blocks are fine, and a bot can post `data_table` with `raw_text` cells; (4) yes, `app_mention` arrives without `code_channels`; (5) yes, as described. Also: the stop button only sends `agent_session_stopped`, while `chat.appendStream` keeps succeeding, so the event is the only way to stop the turn. (3) and (6) were not tested.
+
 Answered from the docs (2026-12-10): manifest key (`features.agent_view`), `chat.appendStream` rate tier (Tier 4; the adapter still coalesces appends to about one per second per stream, since `stopStream` is Tier 2).
 
 ### 19.8 Milestones
@@ -1736,7 +1738,7 @@ Answered from the docs (2026-12-10): manifest key (`features.agent_view`), `chat
   - `chat.stopStream` passes the session's current status (`processing` while the turn goes on), since it would otherwise set `active` after the first text segment.
   - `stopped_by_user`, `message_not_in_streaming_state`, `msg_too_long` and `message_not_found` end the stream without retries. A stream stops itself before 11,500 characters; the final edit or a new message carries the rest.
   - Tool calls stay in the tool-status message.
-- **Unverified until S0**: whether `chat.update` is accepted on a finished stream (if not, the fallback reposts).
+- **Checked in S0**: `chat.update` is accepted on a finished stream, and streamed pipe tables render as tables, so no table blocks are needed at stop.
 - **Conformance**: bodies are checked against `ChatStartStreamArguments`, `ChatAppendStreamArguments` and `ChatStopStreamArguments`.
 - **S4**: feedback buttons, `app_context_changed` context lines, `plan` mode for long multi-step turns.
 - **Later**: Slack code channels (`agents.conversations.*`: a channel per worker with a canvas and commands) as a home for §8.6 workers and §18 computer tasks.

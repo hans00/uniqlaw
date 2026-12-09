@@ -1,0 +1,60 @@
+# S0: Slack agent mode against real Slack (2026-12-10)
+
+Answers docs/architecture.md §19.7 for S1–S3. Run in a Slack Developer Program sandbox (an Enterprise org with one
+workspace), app created by the Slack CLI 4.15.0 from `spikes/slack-s0/manifest.json`, Socket Mode. The scripts are in
+`spikes/slack-s0/`: `app.js` (started by `slack-cli run`; saves the tokens to `~/.config/uniqlaw-s0/`, mode 600, and logs
+every event to `events.jsonl` there), `probe.mjs` (the API checks below), `stop.mjs` (the stop-button check). The
+rendering was checked by eye in the Slack desktop client.
+
+## Setting up
+
+- api.slack.com/apps showed no "Create New App" for this account. The documented path now is the Slack CLI
+  (`slack login`, then `slack run` → "Create a new app"; the plugin `slackapi/slack-skills-plugin` only drives the
+  CLI). The CLI needs a TTY. On Linux the installer takes an alias (`bash -s slack-cli`) when the desktop app already
+  owns `slack`.
+- The CLI only needs `.slack/hooks.json` (pointing at `@slack/cli-hooks`), `manifest.json` and `package.json` `main`.
+  `slack run` passes the tokens to the app in `SLACK_BOT_TOKEN` (xoxb) and `SLACK_APP_TOKEN` (xapp).
+- A sandbox is an Enterprise org: install fails with `app_not_org_ready` unless the manifest has
+  `settings.org_deploy_enabled: true`. Events then carry `enterprise_id` and the workspace `team_id`; `auth.test`
+  returns the org id as `team_id` (`is_enterprise_install: true`).
+
+## Results
+
+| Question (§19.7) | Result |
+|---|---|
+| 1. Does streamed `markdown_text` render pipe tables? | **Yes**, as a table, without a later edit. Streamed replies need no table blocks. |
+| 2. Several `table` blocks in one message | Accepted, DM and channel; both render. |
+| 2. `data_table` from a bot (`chat.postMessage`) | Accepted with `raw_text` cells (150 rows, `page_size` 20), DM and channel. `raw_number` cells as typed in `@slack/types` (`value`) are refused (`invalid_blocks`, "missing required field: text"). |
+| 3. A pipe table in a `markdown` block vs. the table limit | Not tested. |
+| 4. `app_mention` for an `agent_view` app without `code_channels` | **Received** (and `message.channels`). |
+| 5. Top-level DM in agent view | `message.im` without `thread_ts`, both for typed text and a clicked suggested prompt. Replying with `thread_ts = ts` makes the thread the session: status, rename and stop all work on it. Matches the adapter's `thread_ts ?? ts` key. |
+| 6. How a stream looks to another bot | Each start/append/stop shows up as `message_changed`; nothing marks it as still streaming. Not looked at further. |
+
+Other checks:
+
+- Table cells: `" "` is accepted and renders empty; `""` is refused (`must be more than 0 characters`). Column
+  settings `{}` and `{align: "right"}` are accepted. Tables render correctly in DM and channel.
+- `markdown` block: accepted in a DM and a channel.
+- Streaming in a DM thread: `chat.startStream` → `appendStream` (text, then a pipe table) → `stopStream` with
+  `session_status: "processing"` all ok. `appendStream` after stop: `message_not_in_streaming_state`. `chat.update` of a
+  finished stream with `markdown` + `table` blocks: ok, and the edit is what shows.
+- Streaming in a channel: `missing_recipient_team_id` without recipient fields; with `recipient_user_id` and
+  `recipient_team_id` (the org id worked) ok, and it creates an agent session in the channel thread (the user could
+  rename it: `agent_session_title_changed` came with the channel id).
+- `agents.sessions.setStatus` (processing, active), `agents.sessions.rename`, `assistant.threads.setSuggestedPrompts`
+  without `thread_ts`: all ok; the user saw the agent view, the title and the prompt.
+- **Stop button**: `agent_session_stopped` arrives with `channel`, `user`, `thread_ts` and `streaming_message_ts`.
+  But Slack keeps accepting `chat.appendStream` after the press: no `stopped_by_user` error came in the following
+  minute, and the later `stopStream` and `chat.update` were ok. So the event is the only signal; the turn has to be
+  interrupted from it (the adapter does this).
+- `agent_session_title_changed`: `channel`, `thread_ts`, `user`, `title`, `team_id`, `enterprise_id`.
+- `app_home_opened` comes with `tab: "messages"` each time the user opens the Messages tab.
+
+## What changes
+
+- S1: keep `" "` for empty cells. `data_table` can replace "first 99 rows + CSV" for tables up to 200 rows (cells
+  must be `raw_text`).
+- S3: no table blocks at stop; the final edit only runs when the text differs (already so). The stop button can't be
+  seen through `appendStream`; the `agent_session_stopped` → `interrupt` path is what stops the turn.
+- Channel threads could get native streaming and sessions (with recipient fields) later; not needed now.
+- The manifest for org installs (sandboxes, Enterprise Grid) needs `org_deploy_enabled: true`.
