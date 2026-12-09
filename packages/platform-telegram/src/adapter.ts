@@ -407,7 +407,7 @@ export class TelegramAdapter implements PlatformAdapter {
       return;
     }
 
-    let text = (msg.text ?? msg.caption ?? "").trim();
+    let text = (msg.text ?? msg.caption ?? (msg.rich_message ? richMessageText(msg.rich_message) : "")).trim();
     const addressed = isDM || this.isAddressed(msg, text);
     text = this.stripBotSuffix(text);
     const attachments = await this.collectAttachments(msg);

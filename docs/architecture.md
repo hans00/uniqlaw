@@ -1716,7 +1716,7 @@ Answered from the docs (2026-12-10): manifest key (`features.agent_view`), `chat
   - `InboundMessage.contextLines` adds lines between the source line and the message.
 - **Slack**:
   - `turnState` maps to `agents.sessions.setStatus`: processing (renewed every 50 minutes), suspended, active. It skips a repeated status and does nothing outside agent mode or without a thread.
-  - `agent_session_stopped` (`channel`, `thread_ts`, `user`) leads to `interrupt`.
+  - `agent_session_stopped` (`channel`, `thread_ts`, `user`) leads to `interrupt`, but only in a DM and only from an allowed or paired user. The key is built from the presser's id, so they can only stop their own session. Channel threads get no session status and no stop button handling until S0 shows how Slack treats them.
   - `agent_session_title_changed` stops automatic titles for that session. Automatic titles call `agents.sessions.rename` with the first line of the message that starts a session.
   - `app_home_opened` (`tab: "messages"`) leads to `assistant.threads.setSuggestedPrompts` without `thread_ts` (with it, the call fails silently in agent view), once per DM per run. Leave the list empty if the manifest has static `agent_view.suggested_prompts` (else `static_prompts_configured`).
   - `app_context_changed`, and a message's own `app_context` / `context`, give `[Slack: the user is looking at #channel]` (up to 3 entities; `channel_id` and `message_context`).

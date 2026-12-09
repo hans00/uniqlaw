@@ -317,3 +317,21 @@ describe("agent mode (docs §19.5)", () => {
     expect(adapter.channelKeyForTarget({ platform: "slack", chatId: "dm:U1", threadId: "1.5" })).toBe("slack:dm:U1");
   });
 });
+
+describe("agent mode: who may stop what", () => {
+  test("the stop button counts only in a DM, from a user we accept; channel threads get no session status", async () => {
+    const a = (await plugin.create({ log: silentLogger, instanceId: "t", projectDir: dir, stateDir: dir, timezone: "UTC" },
+      plugin.configSchema.parse({ appToken: "xapp-test", botToken: "xoxb-test", webApiBase: fake.webApiBase, allowedUserIds: [OWNER], agent: { enabled: true } }))) as SlackAdapter;
+    const stops: string[] = [];
+    await a.start({ message: () => {}, interrupt: (k) => stops.push(k) });
+    fake.event({ type: "agent_session_stopped", channel: "C1", thread_ts: "1.5", user: OWNER, streaming_message_ts: [] });
+    fake.event({ type: "agent_session_stopped", channel: "DX", thread_ts: "1.5", user: STRANGER, streaming_message_ts: [] });
+    fake.event({ type: "agent_session_stopped", channel: "DOWN", thread_ts: "1.5", user: OWNER, streaming_message_ts: [] });
+    await waitFor(() => stops.length === 1);
+    await Bun.sleep(50);
+    expect(stops).toEqual([`slack:dm:${OWNER}:1.5`]);
+    await a.turnState({ platform: "slack", chatId: "C1", threadId: "1.5" }, "working");
+    expect(fake.callsOf("agents.sessions.setStatus")).toHaveLength(0);
+    await a.stop();
+  });
+});

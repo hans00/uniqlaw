@@ -456,8 +456,13 @@ export class SlackAdapter implements PlatformAdapter {
         if (e.user) this.appContext.set(String(e.user), Array.isArray(e.context?.entities) ? e.context.entities : []);
         return;
       case "agent_session_stopped": {
-        if (!e.channel || !e.thread_ts || !e.user) return;
-        const key = String(e.channel).startsWith("D") ? `slack:dm:${e.user}:${e.thread_ts}` : this.channelKeyForTarget({ platform: "slack", chatId: String(e.channel), threadId: String(e.thread_ts) });
+        // Only a DM session, by a user we accept: the key is built from the presser's own id, so it can only reach
+        // their own session. Channel threads are not agent sessions here (yet), so a channel member can't stop the
+        // channel's turn.
+        if (!e.channel || !e.thread_ts || !e.user || !String(e.channel).startsWith("D")) return;
+        const user = String(e.user);
+        if (!this.opts.allowedUserIds.includes(user) && !this.paired.has(user)) return;
+        const key = `slack:dm:${user}:${e.thread_ts}`;
         this.log.info(`slack: stop pressed in ${key}`);
         this.sink?.interrupt?.(key);
         return;
@@ -494,7 +499,7 @@ export class SlackAdapter implements PlatformAdapter {
   async turnState(target: Target, state: "working" | "waiting" | "idle"): Promise<void> {
     if (!this.agentMode || !target.threadId) return;
     const channel = await this.resolveChannel(target.chatId);
-    if (!channel) return;
+    if (!channel?.startsWith("D")) return; // DM threads only: channel threads are not agent sessions here (yet)
     const key = `${channel}:${target.threadId}`;
     const status = state === "working" ? "processing" : state === "waiting" ? "suspended" : "active";
     const prev = this.sessionStatus.get(key);

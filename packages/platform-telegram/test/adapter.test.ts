@@ -414,3 +414,17 @@ describe("rich messages (Bot API 10.1)", () => {
     api.stop();
   });
 });
+
+test("a rich message from a user is read through its blocks", async () => {
+  const api = startFakeBotApi();
+  const a = (await plugin.create({ log: silentLogger, instanceId: "t", projectDir: "/tmp", stateDir: "/tmp", timezone: "UTC" },
+    plugin.configSchema.parse({ token: api.token, apiBase: api.apiBase, allowedUserIds: [OWNER] }))) as TelegramAdapter;
+  const got: InboundMessage[] = [];
+  await a.start({ message: (m) => got.push(m) });
+  api.pushUpdate({ message: { message_id: 60, date: 1_700_000_000, chat: { id: OWNER, type: "private", first_name: "Owner" },
+    from: { id: OWNER, is_bot: false, first_name: "Owner" }, rich_message: { blocks: [{ type: "paragraph", text: ["see ", { type: "bold", text: "this" }] }] } } } as never);
+  const end = Date.now() + 3000;
+  while (!got.length && Date.now() < end) await Bun.sleep(10);
+  await a.stop(); api.stop();
+  expect(got[0]?.text).toBe("see this");
+});
