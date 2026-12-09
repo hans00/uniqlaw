@@ -274,3 +274,56 @@ test("tool status bubbles are removed when the turn ends: with a reply, on error
   await until(() => platform.deletes.length === 3);
   expect(platform.sent.filter((m) => m.text.includes("ls")).length).toBe(3); // one bubble per turn, each deleted
 });
+
+test("native stream: deltas are appended, no cursor; no final edit when nothing changed, an edit when it did", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => { s = sess; });
+  platform.nativeStream = true;
+  await mgr.handleInbound(inbound("tell me a story"));
+  await until(() => !!s);
+  for (const w of "Once upon a time there was a small daemon that".split(" ")) s.emit({ type: "text", segmentId: "a", delta: w + " " });
+  await until(() => platform.streams.length === 1, 3000);
+  expect(platform.streams[0]!.parts[0]).toBe("Once upon a time there was a small daemon that");
+  s.emit({ type: "text", segmentId: "a", delta: "loved its users." });
+  await until(() => platform.streams[0]!.parts.length === 2, 4000);
+  expect(platform.streams[0]!.parts.join("")).toBe("Once upon a time there was a small daemon that loved its users.");
+  s.emit({ type: "text", segmentId: "a", final: "Once upon a time there was a small daemon that loved its users." },
+    { type: "text", segmentId: "b", delta: "And then it rested for a long while. " },
+    { type: "text", segmentId: "b", final: "And then it rested. [react:❤️]" },
+    { type: "turn_end", turnId: s.turnId(), reason: "done" });
+  await until(() => platform.reactions.length === 1);
+  await Bun.sleep(50);
+  expect(platform.streams[0]!.stopped).toBe(true);
+  expect(platform.sent.every((m) => !m.text.includes("▍"))).toBe(true);
+  // Segment a ended as streamed: no edit. Segment b never streamed (final came first): posted as usual.
+  expect(platform.edits).toHaveLength(0);
+  expect(platform.sent.at(-1)!.text).toBe("And then it rested.");
+});
+
+test("native stream: the final text differs (a tag, a cut stream) → the message is edited to it; silent → deleted", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => { s = sess; });
+  platform.nativeStream = true;
+  platform.streamLimit = 1; // the stream is over after its first text
+  await mgr.handleInbound(inbound("go"));
+  await until(() => !!s);
+  s.emit({ type: "text", segmentId: "a", delta: "First part of a long answer that keeps going" });
+  await until(() => platform.streams.length === 1, 3000);
+  s.emit({ type: "text", segmentId: "a", delta: " and going beyond what the stream takes" });
+  await Bun.sleep(1700);
+  s.emit({ type: "text", segmentId: "a", final: "First part of a long answer that keeps going and going beyond what the stream takes" });
+  await until(() => platform.edits.length === 1);
+  expect(platform.edits[0]!.text).toBe("First part of a long answer that keeps going and going beyond what the stream takes");
+
+  s.emit({ type: "text", segmentId: "c", delta: "Something that will turn out silent after all " });
+  await until(() => platform.streams.length === 2, 3000);
+  s.emit({ type: "text", segmentId: "c", final: "NO_REPLY" }, { type: "turn_end", turnId: s.turnId(), reason: "done" });
+  await until(() => platform.deletes.length === 1);
+  expect(platform.streams[1]!.stopped).toBe(true);
+});
+
+test("holdSilentTail keeps back only a possible start of a silent token", () => {
+  expect(core.holdSilentTail("ok so NO_RE")).toBe("ok so");
+  expect(core.holdSilentTail("Checking AWS")).toBe("Checking AWS");
+  expect(core.holdSilentTail("中文沒有空格也能串流")).toBe("中文沒有空格也能串流");
+});

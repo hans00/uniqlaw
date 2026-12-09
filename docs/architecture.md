@@ -1722,6 +1722,21 @@ Answered from the docs (2026-12-10): manifest key (`features.agent_view`), `chat
   - `app_context_changed`, and a message's own `app_context` / `context`, give `[Slack: the user is looking at #channel]` (up to 3 entities; `channel_id` and `message_context`).
   - Bodies are checked against `@slack/web-api` 8.3.0 (`AgentsSessionsSetStatusArguments`, `AgentsSessionsRenameArguments`, `AssistantThreadsSetSuggestedPromptsArguments`).
 - **Manifest for agent mode**: `features.agent_view` (`agent_description`, optional `suggested_prompts`); scopes `assistant:write`, `chat:write`, `im:history`; bot events `message.im`, `app_home_opened`, `app_context_changed`, `agent_session_stopped`, `agent_session_title_changed`.
-- **S3 Native streaming**: `openStream` in core and Slack, tool calls as task cards, rollover, table blocks at stop if needed.
+- **S3 Native streaming** (text part built 2026-12-10): `openStream` in core and Slack. Still to do after S0: tool calls as task cards, rollover past 12,000 characters, table blocks at stop if needed.
+
+**S3 as built (2026-12-10), narrower than §19.5.**
+- **Interface**: `PlatformAdapter.openStream(target, markdown)` returns `LiveStream { ref, append, stop }` or undefined. Slack returns one only for agent-mode DM threads, so every other chat keeps send + edit with `STREAM_CURSOR`, and peer-bot settling is unaffected.
+- **Runtime**: only `flushLive` and `finishLive` changed.
+  - The first flush opens the stream; later flushes append what the view added since.
+  - A tail that may still become `NO_REPLY` / `HEARTBEAT_OK` is held back (`holdSilentTail`). CJK text without spaces still streams.
+  - If the view stops extending what was sent (a tag stripped, a stream that is over), appends stop.
+  - At the end the stream is stopped. If the final text equals what was streamed, nothing more is sent. Otherwise the message is edited to the final text, or deleted when silent, through the existing path, which falls back to delete + post anew if the edit is refused. That edit also turns pipe tables into table blocks, so S1 works on streamed replies without the S0 answer.
+- **Slack**:
+  - `chat.startStream` takes `markdown_text` and `thread_ts`. `chat.appendStream` is called once per runtime flush (≥ 1.5 s apart).
+  - `chat.stopStream` passes the session's current status (`processing` while the turn goes on), since it would otherwise set `active` after the first text segment.
+  - `stopped_by_user`, `message_not_in_streaming_state`, `msg_too_long` and `message_not_found` end the stream without retries. A stream stops itself before 11,500 characters; the final edit or a new message carries the rest.
+  - Tool calls stay in the tool-status message.
+- **Unverified until S0**: whether `chat.update` is accepted on a finished stream (if not, the fallback reposts).
+- **Conformance**: bodies are checked against `ChatStartStreamArguments`, `ChatAppendStreamArguments` and `ChatStopStreamArguments`.
 - **S4**: feedback buttons, `app_context_changed` context lines, `plan` mode for long multi-step turns.
 - **Later**: Slack code channels (`agents.conversations.*`: a channel per worker with a canvas and commands) as a home for §8.6 workers and §18 computer tasks.

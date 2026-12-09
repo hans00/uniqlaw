@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
-  Attachment, ChoiceRequest, InboundMessage, InboundSink, Logger, MsgRef, OutboundFile, PlatformAdapter, PlatformCapabilities, Target,
+  Attachment, ChoiceRequest, InboundMessage, InboundSink, LiveStream, Logger, MsgRef, OutboundFile, PlatformAdapter, PlatformCapabilities, Target,
 } from "@uniqlaw/core";
 import { BotMessageSettler, STREAM_CURSOR, endsWithStreamCursor, fetchImage, tableToCsv, type PlatformImage } from "@uniqlaw/core";
 import { markdownToSlackMessages } from "./blocks.ts";
@@ -16,6 +16,8 @@ import { markdownToMrkdwn, slackReactionName } from "./format.ts";
 export const SLACK_MSG_LIMIT = 12_000;
 /** A bot message still ending with the stream cursor is handled anyway after this long. */
 const BOT_SETTLE_MAX_MS = 120_000;
+/** markdown_text per stream is capped at 12,000 characters (chat.startStream); keep a margin. */
+const SLACK_STREAM_CHARS = 11_500;
 
 export type SlackChannelMode = "channel" | "thread-per-message";
 
@@ -512,6 +514,47 @@ export class SlackAdapter implements PlatformAdapter {
     const renew = status === "processing" ? setInterval(() => void send(), 50 * 60_000) : undefined;
     if (status === "active") this.sessionStatus.delete(key); else this.sessionStatus.set(key, { status, ...(renew ? { renew } : {}) });
     await send();
+  }
+
+  /**
+   * Native streaming (chat.startStream / appendStream / stopStream) in agent-mode DM threads; undefined elsewhere, so
+   * the runtime edits a message as before. Text only for now: tool calls stay in the status message (task cards wait
+   * for S0). The runtime still edits the message to its final text after stop().
+   */
+  async openStream(target: Target, markdown: string): Promise<LiveStream | undefined> {
+    if (!this.agentMode || !target.threadId || !markdown) return undefined;
+    const channel = await this.resolveChannel(target.chatId);
+    if (!channel?.startsWith("D")) return undefined;
+    const thread_ts = target.threadId;
+    const r = await this.web("chat.startStream", { channel, thread_ts, markdown_text: markdown });
+    if (!r?.ok || !r.ts) { this.log.warn(`slack: chat.startStream failed: ${r?.error ?? "?"}; editing instead`); return undefined; }
+    const ts = String(r.ts);
+    let open = true;
+    let total = markdown.length;
+    // Over: no more appends; stopStream only while Slack still streams it.
+    const OVER = new Set(["stopped_by_user", "message_not_in_streaming_state", "msg_too_long", "message_not_found"]);
+    const stop = async () => {
+      if (!open) return;
+      open = false;
+      // Keep the session's status: stopStream would set it to active, but the turn may go on (more text, tools).
+      const session_status = this.sessionStatus.get(`${channel}:${thread_ts}`)?.status ?? "active";
+      const s = await this.web("chat.stopStream", { channel, ts, session_status });
+      if (!s?.ok && !OVER.has(String(s?.error))) this.log.warn(`slack: chat.stopStream failed: ${s?.error ?? "?"}`);
+    };
+    return {
+      ref: { platform: "slack", chatId: channel, messageId: ts, threadId: thread_ts },
+      append: async (more: string) => {
+        if (!open) return false;
+        // 12,000 characters per stream: stop short of it; the final edit (or a new message) carries the rest.
+        if (total + more.length > SLACK_STREAM_CHARS) { await stop(); return false; }
+        const a = await this.web("chat.appendStream", { channel, ts, markdown_text: more });
+        if (a?.ok) { total += more.length; return true; }
+        if (OVER.has(String(a?.error))) open = false;
+        else this.log.warn(`slack: chat.appendStream failed: ${a?.error ?? "?"}`);
+        return false;
+      },
+      stop,
+    };
   }
 
   operatorTargets(): Target[] {

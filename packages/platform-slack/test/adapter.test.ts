@@ -335,3 +335,37 @@ describe("agent mode: who may stop what", () => {
     await a.stop();
   });
 });
+
+describe("agent mode: native streaming", () => {
+  test("only in agent-mode DM threads; append, stop keeps the session's status; a user stop ends it", async () => {
+    const a = (await plugin.create({ log: silentLogger, instanceId: "t", projectDir: dir, stateDir: dir, timezone: "UTC" },
+      plugin.configSchema.parse({ appToken: "xapp-test", botToken: "xoxb-test", webApiBase: fake.webApiBase, allowedUserIds: [OWNER], agent: { enabled: true } }))) as SlackAdapter;
+    await a.start({ message: () => {} });
+    expect(await a.openStream({ platform: "slack", chatId: "C1", threadId: "1.5" }, "x")).toBeUndefined();
+    expect(await a.openStream({ platform: "slack", chatId: "DOWN" }, "x")).toBeUndefined();
+    expect(await adapter.openStream({ platform: "slack", chatId: "DOWN", threadId: "1.5" }, "x")).toBeUndefined(); // agent mode off
+
+    const t = { platform: "slack", chatId: "DOWN", threadId: "1.5" };
+    await a.turnState(t, "working");
+    const s = (await a.openStream(t, "Hello"))!;
+    expect(fake.callsOf("chat.startStream")[0]!.body).toEqual({ channel: "DOWN", thread_ts: "1.5", markdown_text: "Hello" });
+    expect(s.ref).toMatchObject({ chatId: "DOWN", threadId: "1.5" });
+    expect(await s.append(" world")).toBe(true);
+    await s.stop();
+    await s.stop(); // once only
+    expect(fake.callsOf("chat.stopStream").map((c) => c.body)).toEqual([{ channel: "DOWN", ts: s.ref.messageId, session_status: "processing" }]);
+    expect(await s.append("more")).toBe(false);
+
+    const s2 = (await a.openStream(t, "Again"))!;
+    fake.flags.appendError = "stopped_by_user";
+    expect(await s2.append(" and")).toBe(false);
+    await s2.stop();
+    expect(fake.callsOf("chat.stopStream")).toHaveLength(1); // Slack already ended it
+    fake.flags.appendError = "";
+
+    const s3 = (await a.openStream(t, "x".repeat(11_000)))!;
+    expect(await s3.append("y".repeat(600))).toBe(false); // would pass 12,000: stopped instead
+    expect(fake.callsOf("chat.stopStream")).toHaveLength(2);
+    await a.stop();
+  });
+});

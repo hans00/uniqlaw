@@ -166,6 +166,9 @@ export interface PlatformAdapter {
   /** The turn's state, for platforms that show it on the conversation (Slack agent sessions: processing / suspended /
    *  active). "working" when a turn starts, "waiting" while a human is asked to approve, "idle" when it ends. */
   turnState?(target: Target, state: "working" | "waiting" | "idle"): Promise<void>;
+  /** A natively streamed message (Slack chat.startStream), started with `markdown`. Undefined: not here (the chat
+   *  is not one the platform streams to, or starting failed); the caller streams by send + edit instead. */
+  openStream?(target: Target, markdown: string): Promise<LiveStream | undefined>;
   /** Show buttons; resolves with the chosen option index, or null on timeout. */
   askChoice?(target: Target, req: ChoiceRequest): Promise<number | null>;
   setCommands?(cmds: PlatformCommand[]): Promise<void>;
@@ -182,6 +185,15 @@ export interface PlatformAdapter {
   /** A user's profile picture, or a group's picture (shown in the web console). Undefined when there is none or
    *  the platform won't say. The daemon caches the result. */
   picture?(o: { userId: string } | { chatId: string }): Promise<PlatformImage | undefined>;
+}
+
+/** An append-only streamed message (docs §19.5). The final text is still set with edit() after stop(). */
+export interface LiveStream {
+  readonly ref: MsgRef;
+  /** Append Markdown. False: the stream is over (the user stopped it, it timed out or is full); append no more. */
+  append(markdown: string): Promise<boolean>;
+  /** End the stream; the message keeps what was appended. */
+  stop(): Promise<void>;
 }
 
 export interface PlatformImage { body: Uint8Array; type: string }

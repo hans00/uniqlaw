@@ -14,7 +14,7 @@ export function startFakeSlack(opts: { botUserId?: string; botId?: string } = {}
   const uploads: { id: string; name: string; size: number }[] = [];
   let port = 0;
   /** Refuse any request that carries blocks with invalid_blocks (as Slack does for a block it doesn't accept). */
-  const flags = { refuseBlocks: false };
+  const flags = { refuseBlocks: false, appendError: "" };
   const server = Bun.serve({
     port: 0, hostname: "127.0.0.1",
     async fetch(req, srv) {
@@ -44,7 +44,8 @@ export function startFakeSlack(opts: { botUserId?: string; botId?: string } = {}
         case "auth.test": return token === "xoxb-test" ? ok({ user_id: botUserId, bot_id: opts.botId ?? "BBOT", user: "uqbot" }) : Response.json({ ok: false, error: "invalid_auth" });
         case "apps.connections.open": return token === "xapp-test" ? ok({ url: `ws://127.0.0.1:${port}/socket` }) : Response.json({ ok: false, error: "invalid_auth" });
         case "users.info": return ok({ user: { name: `n${body.user}`, real_name: `Real ${body.user}`, profile: { display_name: "" } } });
-        case "chat.postMessage": return ok({ ts: `${ts++}.000100`, channel: body.channel });
+        case "chat.postMessage": case "chat.startStream": return ok({ ts: `${ts++}.000100`, channel: body.channel });
+        case "chat.appendStream": return flags.appendError ? Response.json({ ok: false, error: flags.appendError }) : ok();
         case "files.getUploadURLExternal": return ok({ upload_url: `http://127.0.0.1:${port}/upload/F${body.length}`, file_id: `F${body.length}` });
         case "conversations.open": return ok({ channel: { id: `D${body.users}` } });
         default: return ok();

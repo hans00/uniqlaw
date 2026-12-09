@@ -1,7 +1,7 @@
 // Per-channel runtime: owns one AgentSession, the input queue, the turn state
 // machine, output routing (by Origin) and approvals. Provider-agnostic.
 import type { AgentEvent, AgentProvider, AgentSession, Attachment, Liveness, PaneInspection, PermissionDecision, SessionRepair, Profile, SystemPromptParts, TurnInput, UsageLimit } from "./provider.ts";
-import type { MsgRef, PlatformAdapter, Target } from "./platform.ts";
+import type { LiveStream, MsgRef, PlatformAdapter, Target } from "./platform.ts";
 import type { Origin } from "./origin.ts";
 import type { Logger } from "./plugin.ts";
 import type { Settings } from "./config.ts";
@@ -200,6 +200,12 @@ export function mergedAsks(origins: Origin[]): { primaryOf: Map<string, string>;
   return { primaryOf, mergedFor };
 }
 
+/** The text without a trailing start of NO_REPLY / HEARTBEAT_OK ("… NO_RE" → "…"). */
+export function holdSilentTail(view: string): string {
+  const m = /[A-Z_]+$/.exec(view);
+  if (!m || !["NO_REPLY", "HEARTBEAT_OK"].some((t) => t.startsWith(m[0]))) return view;
+  return view.slice(0, m.index).trimEnd();
+}
 const TYPING_PULSE_MS = 4000;
 const STEER_RACE_MS = 3000;
 /** Streaming: wait before the first live message, then throttle edits (platform rate limits). */
@@ -995,7 +1001,11 @@ export class ChannelRuntime {
   // Token deltas are shown by editing one message in place. Nothing is shown until enough
   // text arrived to rule out a whole-message sentinel (NO_REPLY / HEARTBEAT_OK).
 
-  private live = new Map<string, { buf: string; ref?: MsgRef; target?: Target; lastEdit: number; timer?: ReturnType<typeof setTimeout>; busy?: Promise<unknown> }>();
+  private live = new Map<string, {
+    buf: string; ref?: MsgRef; target?: Target; lastEdit: number; timer?: ReturnType<typeof setTimeout>; busy?: Promise<unknown>;
+    /** Native stream (platform.openStream), and the text appended to it so far. */
+    stream?: LiveStream; streamed?: string; streamOver?: boolean;
+  }>();
 
   private streamTarget(): { target: Target; platform: PlatformAdapter } | undefined {
     if (this.host.settings.output.stream !== "replace" || this.turn?.external) return undefined;
@@ -1031,6 +1041,22 @@ export class ChannelRuntime {
     if (!view) return;
     const text = `${view} ${STREAM_CURSOR}`;
     const run = async () => {
+      // Native streams only grow: hold back a tail that may still become a silent token (a partial [react:…] tag is
+      // already out of the view). Anything the view drops later is fixed by the final edit.
+      const stable = holdSilentTail(view);
+      if (!seg.ref && st.platform.openStream && seg.streamed === undefined) {
+        if (!stable) return;
+        seg.streamed = "";
+        const s = await st.platform.openStream(st.target, stable).catch(() => undefined);
+        if (s) { seg.stream = s; seg.ref = s.ref; seg.target = st.target; seg.streamed = stable; seg.lastEdit = Date.now(); return; }
+      }
+      if (seg.stream) {
+        if (seg.streamOver || !stable.startsWith(seg.streamed!) || stable.length === seg.streamed!.length) return;
+        if (await seg.stream.append(stable.slice(seg.streamed!.length)).catch(() => false)) seg.streamed = stable;
+        else seg.streamOver = true;
+        seg.lastEdit = Date.now();
+        return;
+      }
       if (!seg.ref) {
         seg.target = st.target;
         seg.ref = await st.platform.send(st.target, text).catch(() => undefined);
@@ -1053,6 +1079,11 @@ export class ChannelRuntime {
     await seg.busy;
     if (!seg.ref) return false;
     const p = this.host.platform(seg.ref.platform);
+    if (seg.stream) {
+      await seg.stream.stop().catch(() => {});
+      // Nothing left out of the stream: no edit needed.
+      if (finalView && finalView.trim() === seg.streamed) { if (this.turn) this.turn.delivered = true; return true; }
+    }
     if (!finalView) { if (p?.delete) await p.delete(seg.ref).catch(() => false); return true; }
     const ok = await p?.edit?.(seg.ref, finalView).catch(() => false);
     if (!ok && seg.target) {

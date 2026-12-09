@@ -84,6 +84,22 @@ export class FakePlatform implements PlatformAdapter {
     if (!this.holdChoices) return this.choiceAnswer;
     return new Promise<number | null>((res) => { this.held.push(res); req.signal?.addEventListener("abort", () => res(null), { once: true }); });
   }
+  /** Native streams (openStream): off unless set; each records what was appended and whether it was stopped. */
+  nativeStream = false;
+  streamLimit = Infinity;
+  streams: { target: Target; parts: string[]; stopped: boolean }[] = [];
+  async openStream(target: Target, markdown: string) {
+    if (!this.nativeStream) return undefined;
+    const st = { target, parts: [markdown], stopped: false };
+    this.streams.push(st);
+    this.sent.push({ target, text: markdown });
+    const ref = { platform: "tg", chatId: target.chatId, messageId: String(this.sent.length) };
+    return {
+      ref,
+      append: async (md: string) => { if (st.stopped || st.parts.length >= this.streamLimit) return false; st.parts.push(md); return true; },
+      stop: async () => { st.stopped = true; },
+    };
+  }
   states: { chatId: string; state: string }[] = [];
   async turnState(t: Target, state: "working" | "waiting" | "idle") { this.states.push({ chatId: t.chatId, state }); }
   operatorTargets() { return [{ platform: "tg", chatId: "1" }]; }

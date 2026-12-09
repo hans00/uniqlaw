@@ -119,12 +119,17 @@ describe("agent mode ↔ @slack/web-api", () => {
     f.event({ type: "app_home_opened", user: fx.OWNER, channel: "D0000000001", tab: "messages" });
     f.event({ ...fx.imMessage, ts: "1700000099.000100" });
     await waitFor(() => got.length === 1 && f.callsOf("agents.sessions.rename").length === 1 && f.callsOf("assistant.threads.setSuggestedPrompts").length === 1);
-    for (const s of ["working", "waiting", "idle"] as const) await a.turnState(got[0]!.replyTarget, s);
+    await a.turnState(got[0]!.replyTarget, "working");
+    const stream = (await a.openStream(got[0]!.replyTarget, "Hello"))!;
+    await stream.append(" world");
+    await stream.stop();
+    for (const s of ["waiting", "idle"] as const) await a.turnState(got[0]!.replyTarget, s);
     const types: Record<string, string> = { "agents.sessions.setStatus": "AgentsSessionsSetStatus", "agents.sessions.rename": "AgentsSessionsRename",
-      "assistant.threads.setSuggestedPrompts": "AssistantThreadsSetSuggestedPrompts" };
+      "assistant.threads.setSuggestedPrompts": "AssistantThreadsSetSuggestedPrompts",
+      "chat.startStream": "ChatStartStream", "chat.appendStream": "ChatAppendStream", "chat.stopStream": "ChatStopStream" };
     let n = 0;
     for (const c of f.calls) if (types[c.method]) { check(types[c.method]!, c.body); n++; }
-    expect(n).toBe(5);
+    expect(n).toBe(8);
     expect(() => check("AgentsSessionsSetStatus", { channel_id: "D1" })).toThrow(); // status is required
     await a.stop(); f.stop(); rmSync(d, { recursive: true, force: true });
   });

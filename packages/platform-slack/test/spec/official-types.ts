@@ -4,6 +4,7 @@ import type {
   ChatPostMessageArguments, ChatUpdateArguments, ChatDeleteArguments, ChatPostEphemeralArguments,
   ReactionsAddArguments, UsersInfoArguments, ConversationsOpenArguments, ConversationsInfoArguments,
   AgentsSessionsSetStatusArguments, AgentsSessionsRenameArguments, AssistantThreadsSetSuggestedPromptsArguments,
+  ChatStartStreamArguments, ChatAppendStreamArguments, ChatStopStreamArguments,
 } from "@slack/web-api";
 import type { AppMentionEvent, FileShareMessageEvent, KnownBlock } from "@slack/types";
 export type ChatPostMessage = ChatPostMessageArguments;
@@ -20,3 +21,6 @@ export type SlackKnownBlock = KnownBlock;
 export type AgentsSessionsSetStatus = AgentsSessionsSetStatusArguments;
 export type AgentsSessionsRename = AgentsSessionsRenameArguments;
 export type AssistantThreadsSetSuggestedPrompts = AssistantThreadsSetSuggestedPromptsArguments;
+export type ChatStartStream = ChatStartStreamArguments;
+export type ChatAppendStream = ChatAppendStreamArguments;
+export type ChatStopStream = ChatStopStreamArguments;
