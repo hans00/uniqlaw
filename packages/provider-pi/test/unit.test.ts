@@ -88,7 +88,11 @@ describe("PiProvider (faux model, real harness)", () => {
     expect(sys).toContain("FRAGMENT_7731");
     expect(events.filter((e) => e.type === "text" && e.delta).length).toBeGreaterThan(0);
     expect(events.some((e) => e.type === "text" && e.final === "hello there")).toBe(true);
-    expect((end as Extract<AgentEvent, { type: "turn_end" }>).usage?.inputTokens).toBeGreaterThan(0);
+    // pi's usage.input excludes cached prompt tokens (like Anthropic's input_tokens); since pi 1.8 the faux
+    // provider counts the whole prompt as a cache write, so input is 0 and output carries the signal.
+    const usage = (end as Extract<AgentEvent, { type: "turn_end" }>).usage;
+    expect(usage?.inputTokens).toBeNumber();
+    expect(usage?.outputTokens).toBeGreaterThan(0);
     expect(process.env.PI_CODING_AGENT_DIR).toBe(USER_AGENT_DIR);
   });
 
@@ -311,7 +315,7 @@ describe("credentials → pi runtime", () => {
     const h = harness(() => fauxAssistantMessage("x"));
     const sa = join(ROOT, "sa.json");
     writeFileSync(sa, JSON.stringify({ type: "service_account", project_id: "proj-x" }));
-    await h.open({ model: "gemini-2.5-flash", credential: { kind: "gcp", project: "proj-x", location: "us-central1", serviceAccountFile: sa } });
+    await h.open({ model: "gemini-3.5-flash", credential: { kind: "gcp", project: "proj-x", location: "us-central1", serviceAccountFile: sa } });
     const auth = await h.runtimes.at(-1)!.getAuth("google-vertex");
     expect(auth?.env).toMatchObject({ GOOGLE_CLOUD_PROJECT: "proj-x", GOOGLE_CLOUD_LOCATION: "us-central1", GOOGLE_APPLICATION_CREDENTIALS: sa });
   });
@@ -321,12 +325,12 @@ describe("credentials → pi runtime", () => {
     Object.assign(process.env, env);
     try {
       const h = harness(() => fauxAssistantMessage("x"));
-      await h.open({ model: "gpt-4", credential: { kind: "openai-api-key", key: { env: "UQ_TEST_OPENAI" } } });
+      await h.open({ model: "gpt-4.1", credential: { kind: "openai-api-key", key: { env: "UQ_TEST_OPENAI" } } });
       expect((await h.runtimes.at(-1)!.getAuth("openai"))?.auth.apiKey).toBe("sk-unit-a");
       await h.open({ model: "llama3", credential: { kind: "openai-compatible", baseUrl: "http://127.0.0.1:9/v1" } });
       expect(h.runtimes.at(-1)!.getModel("uniqlaw-compat", "llama3")).toBeDefined();
       await expect(h.open({ model: "nope-model", credential: { kind: "anthropic-api-key", key: { env: "UQ_TEST_OPENAI" } } })).rejects.toThrow(/unknown model "anthropic\/nope-model"/);
-      await expect(h.open({ model: "gpt-4" })).rejects.toThrow(/provider prefix/);
+      await expect(h.open({ model: "gpt-4.1" })).rejects.toThrow(/provider prefix/);
     } finally { delete process.env.UQ_TEST_OPENAI; }
   });
 });

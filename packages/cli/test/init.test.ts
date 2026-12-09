@@ -31,7 +31,7 @@ describe("--yes mode", () => {
     expect(parseSettings(s).profiles.main!.provider).toBe("claude-tmux");
   });
   test("cloud credentials", () => {
-    const gcp = buildSettings(answersFromFlags({ provider: "pi", model: "google-vertex/gemini-3-pro", credential: "gcp", "gcp-project": "p1", location: "europe-west4" }, ["pi"]));
+    const gcp = buildSettings(answersFromFlags({ provider: "pi", model: "google-vertex/gemini-3.1-pro-preview", credential: "gcp", "gcp-project": "p1", location: "europe-west4" }, ["pi"]));
     expect(gcp).toMatchObject({ credentials: { main: { kind: "gcp", project: "p1", location: "europe-west4" } }, profiles: { main: { credential: "main" } } });
     const az = buildSettings(answersFromFlags({ provider: "codex", credential: "azure", endpoint: "https://x.openai.azure.com", key: "entra" }, ["codex"]));
     expect(az).toMatchObject({ credentials: { main: { kind: "azure", auth: { type: "entra" } } } });

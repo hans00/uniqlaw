@@ -105,7 +105,7 @@ All commands take `--project DIR` (default: current directory). The daemon's HTT
   "profiles": {
     "main":   { "provider": "claude-tmux", "model": "sonnet", "fallback": ["coder"] },
     "coder":  { "provider": "codex" },
-    "vertex": { "provider": "pi", "model": "google-vertex/gemini-3-pro", "credential": "gcp" },
+    "vertex": { "provider": "pi", "model": "google-vertex/gemini-3.1-pro-preview", "credential": "gcp" },
     "dreamer": { "provider": "claude-sdk", "model": "haiku", "permissions": { "level": "locked" } },
     "browser": { "provider": "claude-tmux", "env": { "OPENCLI_CDP_ENDPOINT": "http://127.0.0.1:9333" } }
   },

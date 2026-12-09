@@ -102,8 +102,8 @@ describe("pi credential → official API wire format", () => {
     process.env.HTTPS_PROXY = "http://127.0.0.1:9";
     process.env.NO_PROXY = "127.0.0.1,localhost";
     try {
-      const r = await capture({ kind: "gcp", project: "fake-proj", location: "us-central1", serviceAccountFile: adc }, "gemini-2.5-flash");
-      expect(r.url).toMatch(/^https:\/\/us-central1-aiplatform\.googleapis\.com\/v1(beta1)?\/projects\/fake-proj\/locations\/us-central1\/publishers\/google\/models\/gemini-2\.5-flash:streamGenerateContent\?alt=sse$/);
+      const r = await capture({ kind: "gcp", project: "fake-proj", location: "us-central1", serviceAccountFile: adc }, "gemini-3.5-flash");
+      expect(r.url).toMatch(/^https:\/\/us-central1-aiplatform\.googleapis\.com\/v1(beta1)?\/projects\/fake-proj\/locations\/us-central1\/publishers\/google\/models\/gemini-3\.5-flash:streamGenerateContent\?alt=sse$/);
       expect(r.headers.authorization).toBe("Bearer ya29.FAKE-ACCESS");
     } finally {
       for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
