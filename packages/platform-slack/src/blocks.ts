@@ -1,6 +1,6 @@
 // Markdown → Slack Block Kit messages (docs §19.2): prose in `markdown` blocks (Slack renders standard Markdown),
 // pipe tables in `table` blocks, plus a plain `text` fallback for notifications, search and other bots.
-import { endsWithStreamCursor, replaceTables, splitMarkdownTables, tableToAligned, type MdTable } from "@uniqlaw/core";
+import { cellPlainText, endsWithStreamCursor, replaceTables, splitMarkdownTables, tableToAligned, type MdTable } from "@uniqlaw/core";
 import { chunkText } from "./download.ts";
 import { markdownToMrkdwn } from "./format.ts";
 
@@ -13,6 +13,10 @@ export const SLACK_LIMITS = {
   tableCols: 20,
   /** Cumulative over all table cells of one message (and per table). */
   tableChars: 10_000,
+  /** data_table block: paginated and sortable; rows include the header; cells must be raw_text (S0). */
+  dataTableRows: 200,
+  dataTableChars: 20_000,
+  dataTablePage: 20,
   /** `text` is truncated by Slack past 40,000 characters. */
   text: 38_000,
 } as const;
@@ -80,6 +84,23 @@ export function tableBlock(t: MdTable): Record<string, unknown> {
   };
 }
 
+/** A data_table block (S0: a bot can post one; `raw_number` cells are refused, so every cell is raw_text). */
+export function dataTableBlock(t: MdTable, caption: string): Record<string, unknown> {
+  const cols = t.header.length;
+  return {
+    type: "data_table",
+    caption,
+    page_size: SLACK_LIMITS.dataTablePage,
+    rows: [t.header, ...t.rows].map((r) => Array.from({ length: cols }, (_, j) => ({ type: "raw_text", text: cellPlainText(r[j] ?? "").trim() || " " }))),
+  };
+}
+
+/** The last heading of the text before a table, as its caption. */
+function captionFrom(prev: string | undefined): string {
+  const h = prev?.match(/^#{1,6}[ \t]+.+$/gm)?.at(-1);
+  return (h ? cellPlainText(h.replace(/^#+[ \t]+|[ \t]+#+[ \t]*$/g, "")).trim() : "Table").slice(0, 200) || "Table";
+}
+
 const cellChars = (t: MdTable) => [t.header, ...t.rows].reduce((a, r) => a + r.reduce((b, c) => b + c.length, 0), 0);
 
 /** Cut a table to Slack's table-block limits: at most 20 columns, 100 rows (incl. header), 10,000 cell characters. */
@@ -132,7 +153,7 @@ export function markdownToSlackMessages(md: string): { messages: SlackMessage[];
   const room = (mdLen: number, tblLen: number) =>
     blocks.length + 1 <= SLACK_LIMITS.blocks && mdChars + mdLen <= SLACK_LIMITS.markdownChars && tableChars + tblLen <= SLACK_LIMITS.tableChars;
 
-  for (const p of parts) {
+  for (const [i, p] of parts.entries()) {
     if (p.kind === "text") {
       if (!p.md.trim()) continue;
       for (const piece of chunkText(p.md, SLACK_LIMITS.markdownChars)) {
@@ -150,6 +171,15 @@ export function markdownToSlackMessages(md: string): { messages: SlackMessage[];
       blocks.push(tableBlock(p.table));
       srcs.push(p.md);
       tableChars += whole;
+      continue;
+    }
+    // Too big for a table block but within data_table's limits: a paginated, sortable data_table in a message of its own.
+    if (p.table.header.length <= SLACK_LIMITS.tableCols && p.table.rows.length < SLACK_LIMITS.dataTableRows && whole <= SLACK_LIMITS.dataTableChars) {
+      close();
+      const prev = parts[i - 1];
+      blocks.push(dataTableBlock(p.table, captionFrom(prev?.kind === "text" ? prev.md : undefined)));
+      srcs.push(p.md);
+      close();
       continue;
     }
     // Too big for a table block: a message of its own with the first rows and a note; the caller attaches the rest.

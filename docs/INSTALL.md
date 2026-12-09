@@ -70,9 +70,30 @@ Every platform needs `allowedUserIds` (empty = nobody). `operatorUserIds` (defau
 3. `"discord": { "token": {"env": "DISCORD_BOT_TOKEN"}, "allowedUserIds": ["<your user id>"], "channels": { "<channelId>": { "enabled": true } } }`. Whether the bot answers every message or only when mentioned is set in the top-level `groups` settings (default: only when mentioned).
 
 ### Slack
-1. Create an app, enable **Socket Mode**, create an app-level token with `connections:write` (`xapp-…`).
-2. Bot scopes (typical): `chat:write`, `reactions:write`, `app_mentions:read`, `im:history`, `channels:history`, `groups:history`, `files:read`, `files:write` (for `send_file`), `users:read`; subscribe to `message.im`, `message.channels`, `app_mention` events. Install to the workspace (`xoxb-…`).
-3. `"slack": { "botToken": {"env": "SLACK_BOT_TOKEN"}, "appToken": {"env": "SLACK_APP_TOKEN"}, "allowedUserIds": ["U…"] }`.
+1. Create the app from this manifest. In App Settings (api.slack.com/apps): **Create New App → From a manifest**. If your account has no such button (Developer Program sandboxes may not), use the Slack CLI: `slack create <dir>` with any Bolt template, replace its `manifest.json` with this one, run `slack run` once and pick **Create a new app**, then stop it; `slack app settings` opens App Settings for the tokens. (On Linux, the CLI installer takes another name if the desktop app owns `slack`: `curl -fsSL https://downloads.slack-edge.com/slack-cli/install.sh | bash -s slack-cli`.)
+   ```json
+   {
+     "_metadata": { "major_version": 1, "minor_version": 1 },
+     "display_information": { "name": "UniQlaw" },
+     "features": {
+       "app_home": { "home_tab_enabled": false, "messages_tab_enabled": true, "messages_tab_read_only_enabled": false },
+       "bot_user": { "display_name": "uniqlaw", "always_online": true },
+       "agent_view": { "agent_description": "Your UniQlaw agent" }
+     },
+     "oauth_config": { "scopes": { "bot": ["assistant:write", "chat:write", "reactions:write", "app_mentions:read", "im:history", "im:read", "im:write",
+       "channels:history", "channels:read", "groups:history", "groups:read", "files:read", "files:write", "users:read"] } },
+     "settings": {
+       "event_subscriptions": { "bot_events": ["message.im", "message.channels", "message.groups", "app_mention", "app_home_opened",
+         "app_context_changed", "agent_session_stopped", "agent_session_title_changed"] },
+       "interactivity": { "is_enabled": true },
+       "org_deploy_enabled": true,
+       "socket_mode_enabled": true
+     }
+   }
+   ```
+   Without agent mode, drop `agent_view`, `assistant:write` and the last four events. `org_deploy_enabled` is needed to install on an Enterprise org, which includes Developer Program sandboxes (otherwise `app_not_org_ready`); it does no harm elsewhere.
+2. Install the app. Copy the bot token (`xoxb-…`, OAuth & Permissions) and create an app-level token with `connections:write` (`xapp-…`, Basic Information → App-Level Tokens).
+3. `"slack": { "botToken": {"env": "SLACK_BOT_TOKEN"}, "appToken": {"env": "SLACK_APP_TOKEN"}, "allowedUserIds": ["U…"] }`. Add `"agent": { "enabled": true }` for agent mode: each thread in the app's Messages tab is its own session, with a status, a title (from the first message unless the user renames it), suggested prompts (`agent.suggestedPrompts`, up to 4 `{ "title", "message" }`) and a stop button; replies stream natively. At start the adapter warns about scopes the token lacks.
 
 ### LINE
 1. Create a Messaging API channel; issue a channel access token; note the channel secret.

@@ -142,12 +142,24 @@ describe("outbound", () => {
     expect(fake.callsOf("chat.update")[0]!.body.blocks.map((b: { type: string }) => b.type)).toEqual(["table", "markdown"]);
   });
 
-  test("a table over the table-block limits: first rows in the message, the whole table as table.csv", async () => {
-    const rows = Array.from({ length: 150 }, (_, i) => `| ${i} | v${i} |`).join("\n");
+  test("a table over the table-block limits but within data_table's: a data_table in its own message, captioned", async () => {
+    const rows = Array.from({ length: 150 }, (_, i) => `| ${i} | **v${i}** |`).join("\n");
+    await adapter.send({ platform: "slack", chatId: "C1" }, `## Q3 items\n\nAll of them:\n\n| n | v |\n|---|---|\n${rows}\n\nDone.`);
+    const posts = fake.callsOf("chat.postMessage").map((c) => c.body.blocks.map((b: { type: string }) => b.type));
+    expect(posts).toEqual([["markdown"], ["data_table"], ["markdown"]]);
+    const dt = fake.callsOf("chat.postMessage")[1]!.body.blocks[0];
+    expect(dt).toMatchObject({ caption: "Q3 items", page_size: 20 });
+    expect(dt.rows).toHaveLength(151);
+    expect(dt.rows[1]).toEqual([{ type: "raw_text", text: "0" }, { type: "raw_text", text: "v0" }]);
+    expect(fake.uploads).toHaveLength(0);
+  });
+
+  test("a table over the data_table limits: first rows in a table block, the whole table as table.csv", async () => {
+    const rows = Array.from({ length: 250 }, (_, i) => `| ${i} | v${i} |`).join("\n");
     await adapter.send({ platform: "slack", chatId: "C1" }, `| n | v |\n|---|---|\n${rows}`);
     const post = fake.callsOf("chat.postMessage")[0]!;
     expect(post.body.blocks[0].rows).toHaveLength(100);
-    expect(post.body.blocks[1].text).toContain("Showing 99 of 150 rows");
+    expect(post.body.blocks[1].text).toContain("Showing 99 of 250 rows");
     await waitFor(() => fake.uploads.length === 1);
     expect(fake.uploads[0]!.name).toBe("table.csv");
     expect(fake.callsOf("files.completeUploadExternal")[0]!.body.files[0].title).toBe("table.csv");
@@ -175,7 +187,7 @@ describe("outbound", () => {
   });
 
   test("a CSV that can't be attached is said so", async () => {
-    const rows = Array.from({ length: 120 }, (_, i) => `| ${i} |`).join("\n");
+    const rows = Array.from({ length: 250 }, (_, i) => `| ${i} |`).join("\n");
     const realSendFile = adapter.sendFile.bind(adapter);
     adapter.sendFile = async () => undefined;
     try { await adapter.send({ platform: "slack", chatId: "C1" }, `| n |\n|---|\n${rows}`); } finally { adapter.sendFile = realSendFile; }
@@ -367,5 +379,16 @@ describe("agent mode: native streaming", () => {
     expect(await s3.append("y".repeat(600))).toBe(false); // would pass 12,000: stopped instead
     expect(fake.callsOf("chat.stopStream")).toHaveLength(2);
     await a.stop();
+  });
+});
+
+describe("scope check at start", () => {
+  test("warns about scopes missing for what is turned on; silent when Slack lists none", async () => {
+    const { scopeWarnings } = await import("../src/adapter.ts");
+    expect(scopeWarnings(null, true)).toEqual([]);
+    expect(scopeWarnings("chat:write,files:write,reactions:write", false)).toEqual([]);
+    const w = scopeWarnings("chat:write,files:write,reactions:write,im:history", true);
+    expect(w).toHaveLength(1);
+    expect(w[0]).toContain("assistant:write");
   });
 });

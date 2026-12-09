@@ -15,6 +15,15 @@ import { markdownToMrkdwn, slackReactionName } from "./format.ts";
 /** Characters per message the runtime may plan with; a message carries up to 12,000 in its markdown blocks (blocks.ts). */
 export const SLACK_MSG_LIMIT = 12_000;
 /** A bot message still ending with the stream cursor is handled anyway after this long. */
+/** Scopes the bot token lacks for what is turned on, as warnings (empty when Slack did not list the scopes). */
+export function scopeWarnings(granted: string | null, agentMode: boolean): string[] {
+  if (granted === null) return [];
+  const have = new Set(granted.split(",").map((s) => s.trim()).filter(Boolean));
+  const need: [string, string][] = [["chat:write", "replies"], ["files:write", "attachments and table.csv"], ["reactions:write", "reactions"]];
+  if (agentMode) need.push(["assistant:write", "agent mode (session status, titles, suggested prompts, streaming)"], ["im:history", "agent mode DMs"]);
+  return need.filter(([s]) => !have.has(s)).map(([s, why]) => `the bot token lacks the ${s} scope, needed for ${why}; add it to the app's manifest and reinstall`);
+}
+
 const BOT_SETTLE_MAX_MS = 120_000;
 /** markdown_text per stream is capped at 12,000 characters (chat.startStream); keep a margin. */
 const SLACK_STREAM_CHARS = 11_500;
@@ -62,6 +71,8 @@ export class SlackAdapter implements PlatformAdapter {
   private running = false;
   private reconnectDelay = 1000;
   private botUserId: string | null = null;
+  /** The bot token's scopes, from auth.test's x-oauth-scopes header (null if Slack did not send it). */
+  private grantedScopes: string | null = null;
   private botId: string | null = null;
   private readonly pending = new Map<string, PendingChoice>();
   private readonly names = new Map<string, { name: string; username?: string }>();
@@ -95,6 +106,7 @@ export class SlackAdapter implements PlatformAdapter {
     if (!me?.ok) throw new Error(`slack auth.test failed: ${me?.error ?? "no response"}`);
     this.botUserId = me.user_id ?? null;
     this.botId = me.bot_id ?? null;
+    for (const w of scopeWarnings(this.grantedScopes, this.agentMode)) this.log.warn(`slack: ${w}`);
     this.running = true;
     const connected = new Promise<void>((r) => (this.connectedResolve = r));
     void this.connect();
@@ -632,6 +644,7 @@ export class SlackAdapter implements PlatformAdapter {
         await sleep(Math.min(Number(res.headers.get("retry-after") ?? 1) * 1000, 10_000));
         return this.call(method, token, body, type, false);
       }
+      if (method === "auth.test") this.grantedScopes = res.headers.get("x-oauth-scopes");
       return await res.json().catch(() => null);
     } catch (err) {
       this.log.warn(`slack: ${method} request failed`, { err: String(err) });
