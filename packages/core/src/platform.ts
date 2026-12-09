@@ -126,6 +126,8 @@ export interface InboundSink {
   unknownSender?(s: UnknownSender): void;
   /** The user stopped the running turn from the platform's own UI (Slack's stop button): same as /stop. */
   interrupt?(channelKey: string): void;
+  /** The user rated a reply (Slack feedback buttons). Recorded in the chat's transcript. */
+  feedback?(channelKey: string, f: { positive: boolean; messageId: string; userId: string }): void;
 }
 
 /** What an adapter knows about its own connection (docs §11.4): the daemon's channel supervisor merges it into the
@@ -172,6 +174,9 @@ export interface PlatformAdapter {
   /** Tool calls as native task cards (Slack task_update chunks), started with the first one; undefined = not here, the
    *  caller keeps its edited tool-status message. */
   openTaskStream?(target: Target, first: TaskUpdate): Promise<TaskStream | undefined>;
+  /** A turn ended with this message as its reply (`markdown` = its text): a platform may add to it, e.g. feedback
+   *  buttons (Slack agent mode). Not called for a turn that failed or was interrupted. */
+  finishReply?(ref: MsgRef, markdown: string): Promise<void>;
   /** Show buttons; resolves with the chosen option index, or null on timeout. */
   askChoice?(target: Target, req: ChoiceRequest): Promise<number | null>;
   setCommands?(cmds: PlatformCommand[]): Promise<void>;

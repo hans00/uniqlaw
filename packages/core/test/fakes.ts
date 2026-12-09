@@ -90,6 +90,8 @@ export class FakePlatform implements PlatformAdapter {
   /** Characters a native stream holds (LiveStream.limit); undefined = no limit. */
   streamChars?: number;
   taskStream = false;
+  finished: { ref: MsgRef; text: string }[] = [];
+  async finishReply(ref: MsgRef, text: string) { this.finished.push({ ref, text }); }
   taskStreams: { target: Target; tasks: import("../src/platform.ts").TaskUpdate[]; stopped: boolean }[] = [];
   async openTaskStream(target: Target, first: import("../src/platform.ts").TaskUpdate) {
     if (!this.taskStream) return undefined;

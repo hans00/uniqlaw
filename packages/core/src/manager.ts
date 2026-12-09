@@ -199,6 +199,13 @@ export class ChannelManager {
     return (await this.runtimes.get(key)?.stop()) ?? false;
   }
 
+  /** A reply was rated (InboundSink.feedback): kept in the chat's transcript; nothing else acts on it yet. */
+  feedback(channelKey: string, f: { positive: boolean; messageId: string; userId: string }) {
+    this.deps.log.info("reply feedback", { channelKey, ...f });
+    try { this.deps.transcript?.append(channelKey, "system", `feedback: ${f.positive ? "👍" : "👎"} on reply ${f.messageId}`, { feedback: f.positive ? "positive" : "negative", messageId: f.messageId, userId: f.userId }); }
+    catch { /* transcript is best effort */ }
+  }
+
   hasMcp(key: string): boolean { return !!this.runtimes.get(key)?.mcpEnabled; }
 
   /** Every session we know of: persisted, open, and workers. */

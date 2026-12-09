@@ -8,13 +8,24 @@ import type {
   Attachment, ChoiceRequest, InboundMessage, InboundSink, LiveStream, Logger, TaskStream, TaskUpdate, MsgRef, OutboundFile, PlatformAdapter, PlatformCapabilities, Target,
 } from "@uniqlaw/core";
 import { BotMessageSettler, STREAM_CURSOR, endsWithStreamCursor, fetchImage, tableToCsv, type PlatformImage } from "@uniqlaw/core";
-import { markdownToSlackMessages, splitSlackMessage, type SlackMessage } from "./blocks.ts";
+import { markdownToSlackMessages, SLACK_LIMITS, splitSlackMessage, type SlackMessage } from "./blocks.ts";
 import { chunkText, downloadTo, extFromName, kindFromMime, sleep } from "./download.ts";
 import { markdownToMrkdwn, slackReactionName } from "./format.ts";
 
 /** Characters per message the runtime may plan with; a message carries up to 12,000 in its markdown blocks (blocks.ts). */
 export const SLACK_MSG_LIMIT = 12_000;
 /** A bot message still ending with the stream cursor is handled anyway after this long. */
+/** 👍 / 👎 under a reply (context_actions + feedback_buttons). */
+const FEEDBACK_BLOCK = {
+  type: "context_actions",
+  elements: [{
+    type: "feedback_buttons",
+    action_id: "uq_feedback",
+    positive_button: { text: { type: "plain_text", text: "Good response" }, accessibility_label: "Mark this response as good", value: "positive" },
+    negative_button: { text: { type: "plain_text", text: "Bad response" }, accessibility_label: "Mark this response as bad", value: "negative" },
+  }],
+};
+
 /** A task_update chunk for one tool call. */
 function taskChunk(t: TaskUpdate): Record<string, unknown> {
   return { type: "task_update", id: t.id.slice(0, 100), title: t.title.replace(/\s+/g, " ").slice(0, 200) || "tool", status: t.status,
@@ -48,7 +59,8 @@ export interface SlackAdapterOptions {
   defaultMode: SlackChannelMode;
   channelModes: Record<string, SlackChannelMode | undefined>;
   /** Slack agent mode (docs §19.5). */
-  agent?: { enabled: boolean; suggestedPrompts: { title: string; message: string }[]; titles: "auto" | "off" };
+  agent?: { enabled: boolean; suggestedPrompts: { title: string; message: string }[]; titles: "auto" | "off";
+    streaming?: "native" | "edit"; tasks?: "timeline" | "plan" | "off"; feedback?: boolean; channels?: boolean };
   attachmentsDir: string;
   log: Logger;
 }
@@ -112,6 +124,7 @@ export class SlackAdapter implements PlatformAdapter {
     if (!me?.ok) throw new Error(`slack auth.test failed: ${me?.error ?? "no response"}`);
     this.botUserId = me.user_id ?? null;
     this.botId = me.bot_id ?? null;
+    this.teamId = me.team_id ?? null;
     for (const w of scopeWarnings(this.grantedScopes, this.agentMode)) this.log.warn(`slack: ${w}`);
     this.running = true;
     const connected = new Promise<void>((r) => (this.connectedResolve = r));
@@ -245,6 +258,8 @@ export class SlackAdapter implements PlatformAdapter {
         const anchor = String(e.thread_ts ?? e.ts);
         channelKey = `slack:${channel}:${anchor}`;
         threadId = anchor; // keep the whole conversation inside the thread
+        if (!isBot) this.threadUser.set(`${channel}:${anchor}`, senderId);
+        if (this.threadUser.size > 2000) this.threadUser.delete(this.threadUser.keys().next().value!);
       } else channelKey = `slack:${channel}`;
     } else this.dmByUser.set(senderId, channel);
 
@@ -297,8 +312,35 @@ export class SlackAdapter implements PlatformAdapter {
     return v;
   }
 
+  /** Feedback buttons under a turn's reply (agent mode, `agent.feedback`): the message is set again to its text plus a
+   *  context_actions block. Only for a reply that fits one message, in an agent-mode DM thread. */
+  async finishReply(ref: MsgRef, markdown: string): Promise<void> {
+    if (!this.opts.agent?.feedback || !(await this.agentSession(ref))) return;
+    const { messages, oversize } = markdownToSlackMessages(markdown);
+    if (messages.length !== 1 || oversize.length || messages[0]!.blocks.length >= SLACK_LIMITS.blocks) return;
+    const m = messages[0]!;
+    const r = await this.web("chat.update", { channel: ref.chatId, ts: ref.messageId, text: m.text, blocks: [...m.blocks, FEEDBACK_BLOCK] });
+    if (!r?.ok) this.log.debug(`slack: feedback buttons not added: ${r?.error ?? "?"}`);
+  }
+
+  private async handleFeedback(p: any, action: any): Promise<void> {
+    const userId = String(p.user?.id ?? "");
+    const channel = String(p.channel?.id ?? p.container?.channel_id ?? "");
+    const messageId = String(p.message?.ts ?? p.container?.message_ts ?? "");
+    const thread = p.message?.thread_ts ?? p.container?.thread_ts;
+    if (!userId || !thread || !this.sessionKey(channel, String(thread), userId)) return;
+    if (!this.opts.allowedUserIds.includes(userId) && !this.paired.has(userId)) return;
+    const positive = action.value === "positive";
+    this.sink?.feedback?.(this.sessionKey(channel, String(thread), userId)!, { positive, messageId, userId });
+    await this.web("chat.postEphemeral", { channel, user: userId, thread_ts: thread, text: positive ? "Thanks for the feedback." : "Thanks — noted." });
+  }
+
   private async handleBlockAction(p: any): Promise<void> {
     const action = p.actions?.[0];
+    if (action?.type === "feedback_buttons") {
+      this.log.debug(`slack: feedback ${JSON.stringify({ action, channel: p.channel, container: p.container, message: { ts: p.message?.ts, thread_ts: p.message?.thread_ts } })}`);
+      return this.handleFeedback(p, action);
+    }
     const m = /^c:([a-f0-9]+):(\d+)$/.exec(String(action?.action_id ?? ""));
     const pend = m ? this.pending.get(m[1]!) : undefined;
     const userId = String(p.user?.id ?? "");
@@ -461,6 +503,10 @@ export class SlackAdapter implements PlatformAdapter {
   private readonly appContext = new Map<string, any[]>();
   /** Titles waiting for their session to exist (autoTitle). */
   private pendingTitles = new Map<string, { title: string; tries: number }>();
+  /** The team for channel streams' recipient_team_id (auth.test; the org id on an org install, which S0 found works). */
+  private teamId: string | null = null;
+  /** Last accepted human sender per channel thread ("<channel>:<thread>"), the recipient of a channel stream. */
+  private threadUser = new Map<string, string>();
   /** Sessions ("<channel>:<thread>") the user renamed: no more automatic titles there. */
   private readonly userTitled = new Set<string>();
   private readonly promptsSet = new Set<string>();
@@ -483,13 +529,13 @@ export class SlackAdapter implements PlatformAdapter {
         if (e.user) this.appContext.set(String(e.user), Array.isArray(e.context?.entities) ? e.context.entities : []);
         return;
       case "agent_session_stopped": {
-        // Only a DM session, by a user we accept: the key is built from the presser's own id, so it can only reach
-        // their own session. Channel threads are not agent sessions here (yet), so a channel member can't stop the
-        // channel's turn.
-        if (!e.channel || !e.thread_ts || !e.user || !String(e.channel).startsWith("D")) return;
+        // Only by a user we accept. In a DM the key is built from the presser's own id, so it can only reach their own
+        // session; a channel thread is a session only with agent.channels on, and then any accepted user may stop it.
+        if (!e.channel || !e.thread_ts || !e.user) return;
         const user = String(e.user);
         if (!this.opts.allowedUserIds.includes(user) && !this.paired.has(user)) return;
-        const key = `slack:dm:${user}:${e.thread_ts}`;
+        const key = this.sessionKey(String(e.channel), String(e.thread_ts), user);
+        if (!key) return;
         this.log.info(`slack: stop pressed in ${key}`);
         this.sink?.interrupt?.(key);
         return;
@@ -533,11 +579,35 @@ export class SlackAdapter implements PlatformAdapter {
     if (!r?.ok) this.log[p.tries >= 2 ? "warn" : "debug"](`slack: agents.sessions.rename failed: ${r?.error ?? "?"}`);
   }
 
+  /**
+   * The agent session `target` is in, if any: an agent-mode DM thread, or (with agent.channels) a channel thread of a
+   * thread-per-message channel. A channel stream needs the human it answers: the last accepted sender in the thread.
+   */
+  private async agentSession(target: { chatId: string; threadId?: string }):
+    Promise<{ channel: string; thread_ts: string; recipient?: { recipient_user_id: string; recipient_team_id: string } } | undefined> {
+    if (!this.agentMode || !target.threadId) return undefined;
+    const channel = await this.resolveChannel(target.chatId);
+    if (!channel) return undefined;
+    const thread_ts = target.threadId;
+    if (channel.startsWith("D")) return { channel, thread_ts };
+    if (!this.opts.agent?.channels || this.modeFor(channel) !== "thread-per-message") return undefined;
+    const user = this.threadUser.get(`${channel}:${thread_ts}`);
+    if (!user || !this.teamId) return undefined;
+    return { channel, thread_ts, recipient: { recipient_user_id: user, recipient_team_id: this.teamId } };
+  }
+
+  /** The UniQlaw channel key of an agent session (undefined: not one). */
+  private sessionKey(channel: string, thread: string, userId: string): string | undefined {
+    if (channel.startsWith("D")) return `slack:dm:${userId}:${thread}`;
+    if (this.opts.agent?.channels && this.modeFor(channel) === "thread-per-message") return `slack:${channel}:${thread}`;
+    return undefined;
+  }
+
   /** Session status in agent mode: working → processing (renewed every 50 minutes), waiting → suspended, idle → active. */
   async turnState(target: Target, state: "working" | "waiting" | "idle"): Promise<void> {
-    if (!this.agentMode || !target.threadId) return;
-    const channel = await this.resolveChannel(target.chatId);
-    if (!channel?.startsWith("D")) return; // DM threads only: channel threads are not agent sessions here (yet)
+    const sess = await this.agentSession(target);
+    if (!sess) return;
+    const { channel } = sess;
     const key = `${channel}:${target.threadId}`;
     const status = state === "working" ? "processing" : state === "waiting" ? "suspended" : "active";
     const prev = this.sessionStatus.get(key);
@@ -559,11 +629,11 @@ export class SlackAdapter implements PlatformAdapter {
    * to its final text after stop() only if that differs.
    */
   async openStream(target: Target, markdown: string): Promise<LiveStream | undefined> {
-    if (!this.agentMode || !target.threadId || !markdown) return undefined;
-    const channel = await this.resolveChannel(target.chatId);
-    if (!channel?.startsWith("D")) return undefined;
-    const thread_ts = target.threadId;
-    const r = await this.web("chat.startStream", { channel, thread_ts, markdown_text: markdown });
+    if (this.opts.agent?.streaming === "edit" || !markdown) return undefined;
+    const sess = await this.agentSession(target);
+    if (!sess) return undefined;
+    const { channel, thread_ts, recipient } = sess;
+    const r = await this.web("chat.startStream", { channel, thread_ts, markdown_text: markdown, ...recipient });
     if (!r?.ok || !r.ts) { this.log.warn(`slack: chat.startStream failed: ${r?.error ?? "?"}; editing instead`); return undefined; }
     const ts = String(r.ts);
     let open = true;
@@ -600,11 +670,12 @@ export class SlackAdapter implements PlatformAdapter {
    * Checked in S0: a stream may hold only chunks; a later chunk with the same id updates that card.
    */
   async openTaskStream(target: Target, first: TaskUpdate): Promise<TaskStream | undefined> {
-    if (!this.agentMode || !target.threadId) return undefined;
-    const channel = await this.resolveChannel(target.chatId);
-    if (!channel?.startsWith("D")) return undefined;
-    const thread_ts = target.threadId;
-    const r = await this.web("chat.startStream", { channel, thread_ts, task_display_mode: "timeline", chunks: [taskChunk(first)] });
+    const mode = this.opts.agent?.tasks ?? "timeline";
+    if (mode === "off") return undefined;
+    const sess = await this.agentSession(target);
+    if (!sess) return undefined;
+    const { channel, thread_ts, recipient } = sess;
+    const r = await this.web("chat.startStream", { channel, thread_ts, task_display_mode: mode, chunks: [taskChunk(first)], ...recipient });
     if (!r?.ok || !r.ts) { this.log.warn(`slack: chat.startStream (tasks) failed: ${r?.error ?? "?"}; using the status message`); return undefined; }
     const ts = String(r.ts);
     let open = true;

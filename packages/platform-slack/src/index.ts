@@ -33,6 +33,17 @@ export const slackConfigSchema = z.object({
     suggestedPrompts: z.array(z.object({ title: z.string().min(1), message: z.string().min(1) })).max(4).default([]),
     /** "auto": name a new session after the first line of its first message (until the user renames it). */
     titles: z.enum(["auto", "off"]).default("auto"),
+    /** "native": replies stream with chat.startStream; "edit": the message is edited as on other platforms. */
+    streaming: z.enum(["native", "edit"]).default("native"),
+    /** Tool calls as task cards: "timeline" (one per call), "plan" (grouped in one plan block), "off" (the edited
+     *  tool-status message). */
+    tasks: z.enum(["timeline", "plan", "off"]).default("timeline"),
+    /** 👍 / 👎 buttons under the reply that ends each turn; a click goes into the chat's transcript. */
+    feedback: z.boolean().default(false),
+    /** Channel threads as agent sessions too (thread-per-message channels only): native streams with the asker as
+     *  recipient, task cards, session status and the stop button (any accepted user may press it). Off by default:
+     *  another bot in the channel (a peer UniQlaw) can't tell a paused native stream from a finished message. */
+    channels: z.boolean().default(false),
   }).prefault({}),
 }).passthrough();
 

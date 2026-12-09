@@ -130,6 +130,8 @@ interface TurnState {
   /** Tool calls as native task cards (platform.openTaskStream), instead of the edited status message. null: the
    *  platform has none here. `tasks` keeps each call's title for its end update; `taskChain` keeps updates in order. */
   taskStream?: TaskStream | null;
+  /** The last reply message and its text (for PlatformAdapter.finishReply at the end of the turn). */
+  lastReply?: { ref: MsgRef; text: string };
   tasks?: Map<string, string>;
   taskChain?: Promise<unknown>;
   /** Coalesced edits of toolBubble (platform editIntervalMs). closed: the turn is over, nothing more is shown. */
@@ -1138,24 +1140,28 @@ export class ChannelRuntime {
     if (seg.stream) {
       await seg.stream.stop().catch(() => {});
       // Nothing left out of the stream: no edit needed.
-      if (finalView && finalView.trim() === seg.streamed) { if (this.turn) this.turn.delivered = true; return true; }
+      if (finalView && finalView.trim() === seg.streamed) {
+        if (this.turn) { this.turn.delivered = true; this.turn.lastReply = { ref: seg.ref, text: seg.streamed!.slice(seg.streamBase ?? 0).trim() }; }
+        return true;
+      }
       // Spread over several messages (rollover) and the text changed: post it anew, split the platform's way.
       if (seg.streamRefs?.length) {
         if (p?.delete) for (const r of [...seg.streamRefs, seg.ref]) await p.delete(r).catch(() => false);
-        if (finalView && seg.target) await p?.send(seg.target, finalView).catch(() => {});
-        if (finalView && this.turn) this.turn.delivered = true;
+        const ref = finalView && seg.target ? await p?.send(seg.target, finalView).catch(() => undefined) : undefined;
+        if (finalView && this.turn) { this.turn.delivered = true; if (ref) this.turn.lastReply = { ref, text: finalView }; }
         return true;
       }
     }
     if (!finalView) { if (p?.delete) await p.delete(seg.ref).catch(() => false); return true; }
     const ok = await p?.edit?.(seg.ref, finalView).catch(() => false);
+    let ref: MsgRef | undefined = ok ? seg.ref : undefined;
     if (!ok && seg.target) {
       // Too long to edit in place: drop the partial (it still ends with the stream cursor; a peer bot holding it for
       // the final version would otherwise get half a reply) and post the whole text.
       if (p?.delete) await p.delete(seg.ref).catch(() => false);
-      await p?.send(seg.target, finalView).catch(() => {});
+      ref = await p?.send(seg.target, finalView).catch(() => undefined);
     }
-    if (this.turn) this.turn.delivered = true;
+    if (this.turn) { this.turn.delivered = true; if (ref) this.turn.lastReply = { ref, text: finalView }; }
     return true;
   }
 
@@ -1214,7 +1220,7 @@ export class ChannelRuntime {
       const p = this.host.platform(t.platform);
       if (!p) continue;
       const ref = await p.send(t, markdown).catch((e) => { this.log.error("send failed", { e: String(e) }); return undefined; });
-      if (ref && this.turn) this.turn.delivered = true;
+      if (ref && this.turn) { this.turn.delivered = true; this.turn.lastReply = { ref, text: markdown }; }
     }
   }
 
@@ -1453,6 +1459,11 @@ export class ChannelRuntime {
     // Tool status is progress, not content: it goes when the turn ends, whatever the outcome (reply, NO_REPLY or
     // nothing, error, interrupt). Errors are reported in their own message.
     this.clearToolStatus(turn);
+    if (turn?.lastReply && reason === "done") {
+      const { ref, text } = turn.lastReply;
+      const p = this.host.platform(ref.platform);
+      if (p?.finishReply) await p.finishReply(ref, text).catch((e) => this.log.warn("finishReply failed", { e: String(e) }));
+    }
     if (turn) {
       this.record("turn_end", reason + (error ? `: ${error}` : ""), { reason, error });
       this.host.emit?.({ type: "turn_end", channelKey: this.channelKey, reason, error, at: Date.now() });

@@ -114,7 +114,7 @@ describe("agent mode ↔ @slack/web-api", () => {
     const d = mkdtempSync(join(tmpdir(), "uq-sl-agent-"));
     const a = (await plugin.create({ log: silentLogger, instanceId: "t", projectDir: d, stateDir: d, timezone: "UTC" },
       plugin.configSchema.parse({ appToken: "xapp-test", botToken: "xoxb-test", webApiBase: f.webApiBase, allowedUserIds: [fx.OWNER],
-        agent: { enabled: true, suggestedPrompts: [{ title: "Today", message: "What happened today?" }] } }))) as SlackAdapter;
+        agent: { enabled: true, feedback: true, suggestedPrompts: [{ title: "Today", message: "What happened today?" }] } }))) as SlackAdapter;
     const got: InboundMessage[] = [];
     await a.start({ message: (m) => got.push(m) });
     f.event({ type: "app_home_opened", user: fx.OWNER, channel: "D0000000001", tab: "messages" });
@@ -128,13 +128,15 @@ describe("agent mode ↔ @slack/web-api", () => {
     const tasks = (await a.openTaskStream(got[0]!.replyTarget, { id: "t1", title: "Bash: ls", status: "in_progress" }))!;
     await tasks.task({ id: "t1", title: "Bash: ls", status: "error", output: "boom" });
     await tasks.stop();
+    await a.finishReply(stream.ref, "Hello **world**\n\n| a |\n|---|\n| 1 |");
     for (const s of ["waiting", "idle"] as const) await a.turnState(got[0]!.replyTarget, s);
     const types: Record<string, string> = { "agents.sessions.setStatus": "AgentsSessionsSetStatus", "agents.sessions.rename": "AgentsSessionsRename",
       "assistant.threads.setSuggestedPrompts": "AssistantThreadsSetSuggestedPrompts",
-      "chat.startStream": "ChatStartStream", "chat.appendStream": "ChatAppendStream", "chat.stopStream": "ChatStopStream" };
+      "chat.startStream": "ChatStartStream", "chat.appendStream": "ChatAppendStream", "chat.stopStream": "ChatStopStream", "chat.update": "ChatUpdate" };
     let n = 0;
     for (const c of f.calls) if (types[c.method]) { check(types[c.method]!, c.body); n++; }
-    expect(n).toBe(11);
+    expect(n).toBe(12);
+    expect(f.callsOf("chat.update")[0]!.body.blocks.at(-1).type).toBe("context_actions");
     expect(() => check("AgentsSessionsSetStatus", { channel_id: "D1" })).toThrow(); // status is required
     await a.stop(); f.stop(); rmSync(d, { recursive: true, force: true });
   });

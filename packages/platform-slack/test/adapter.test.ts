@@ -454,3 +454,107 @@ describe("a message Slack finds too big", () => {
     } finally { fake.flags.maxBlockChars = Infinity; }
   });
 });
+
+describe("agent mode options: feedback, streaming, tasks", () => {
+  const make = async (agent: Record<string, unknown>, sink: Partial<import("@uniqlaw/core").InboundSink> = {}) => {
+    const a = (await plugin.create({ log: silentLogger, instanceId: "t", projectDir: dir, stateDir: dir, timezone: "UTC" },
+      plugin.configSchema.parse({ appToken: "xapp-test", botToken: "xoxb-test", webApiBase: fake.webApiBase, allowedUserIds: [OWNER], agent: { enabled: true, ...agent } }))) as SlackAdapter;
+    await a.start({ message: () => {}, ...sink });
+    return a;
+  };
+  const ref = { platform: "slack", chatId: "DOWN", messageId: "5.5", threadId: "1.5" };
+
+  test("feedback on: the turn's reply gets its blocks again plus feedback buttons; a click is reported and acknowledged", async () => {
+    const got: { key: string; f: unknown }[] = [];
+    const a = await make({ feedback: true }, { feedback: (key, f) => got.push({ key, f }) });
+    await a.finishReply(ref, "**Done.**\n\n| a | b |\n|---|---|\n| 1 | 2 |");
+    const u = fake.callsOf("chat.update").at(-1)!.body;
+    expect(u).toMatchObject({ channel: "DOWN", ts: "5.5" });
+    expect(u.blocks.map((b: { type: string }) => b.type)).toEqual(["markdown", "table", "context_actions"]);
+    expect(u.blocks[2].elements[0]).toMatchObject({ type: "feedback_buttons", positive_button: { value: "positive" }, negative_button: { value: "negative" } });
+    // Not outside DM threads, nor for a reply over one message.
+    await a.finishReply({ platform: "slack", chatId: "C1", messageId: "6.6", threadId: "1.5" }, "x");
+    await a.finishReply(ref, "x".repeat(30_000));
+    expect(fake.callsOf("chat.update")).toHaveLength(1);
+
+    fake.interactive({ type: "block_actions", user: { id: OWNER }, channel: { id: "DOWN" }, container: { type: "message", message_ts: "5.5", channel_id: "DOWN" },
+      message: { ts: "5.5", thread_ts: "1.5" }, actions: [{ type: "feedback_buttons", action_id: "uq_feedback", value: "negative" }] });
+    fake.interactive({ type: "block_actions", user: { id: "UNOBODY" }, channel: { id: "DOWN" }, message: { ts: "5.5", thread_ts: "1.5" },
+      actions: [{ type: "feedback_buttons", action_id: "uq_feedback", value: "positive" }] });
+    await waitFor(() => fake.callsOf("chat.postEphemeral").length >= 1);
+    await Bun.sleep(30);
+    expect(got).toEqual([{ key: `slack:dm:${OWNER}:1.5`, f: { positive: false, messageId: "5.5", userId: OWNER } }]);
+    expect(fake.callsOf("chat.postEphemeral")).toHaveLength(1);
+    await a.stop();
+  });
+
+  test("feedback off (the default): nothing added", async () => {
+    const a = await make({});
+    await a.finishReply(ref, "Done.");
+    expect(fake.callsOf("chat.update")).toHaveLength(0);
+    await a.stop();
+  });
+
+  test("streaming: edit → no native stream; tasks: plan → plan display, off → no task stream", async () => {
+    const t = { platform: "slack", chatId: "DOWN", threadId: "1.5" };
+    const e = await make({ streaming: "edit", tasks: "plan" });
+    expect(await e.openStream(t, "x")).toBeUndefined();
+    await e.openTaskStream(t, { id: "a", title: "x", status: "in_progress" });
+    expect(fake.callsOf("chat.startStream").at(-1)!.body.task_display_mode).toBe("plan");
+    await e.stop();
+    const o = await make({ tasks: "off" });
+    expect(await o.openTaskStream(t, { id: "a", title: "x", status: "in_progress" })).toBeUndefined();
+    await o.stop();
+  });
+});
+
+describe("agent mode in channel threads (agent.channels)", () => {
+  const make = async (channels: boolean, mode = "thread-per-message", sink: Partial<import("@uniqlaw/core").InboundSink> = {}) => {
+    const got: InboundMessage[] = [];
+    const a = (await plugin.create({ log: silentLogger, instanceId: "t", projectDir: dir, stateDir: dir, timezone: "UTC" },
+      plugin.configSchema.parse({ appToken: "xapp-test", botToken: "xoxb-test", webApiBase: fake.webApiBase, allowedUserIds: [OWNER],
+        defaultMode: mode, agent: { enabled: true, channels } }))) as SlackAdapter;
+    await a.start({ message: (m) => got.push(m), ...sink });
+    return { a, got };
+  };
+  const mention = (ts: string) => ({ type: "message", user: OWNER, text: `<@${fake.botUserId}> hi`, channel: "C1", channel_type: "channel", ts });
+
+  test("a thread-per-message channel thread streams with the asker as recipient, shows status, and its stop button works", async () => {
+    const stops: string[] = [];
+    const { a, got } = await make(true, "thread-per-message", { interrupt: (k) => stops.push(k) });
+    fake.event(mention("1700300001.000100"));
+    await waitFor(() => got.length === 1);
+    const t = got[0]!.replyTarget;
+    await a.turnState(t, "working");
+    expect(fake.callsOf("agents.sessions.setStatus").at(-1)!.body).toEqual({ channel_id: "C1", thread_ts: "1700300001.000100", status: "processing" });
+    const s = (await a.openStream(t, "Hi"))!;
+    expect(fake.callsOf("chat.startStream").at(-1)!.body).toEqual({ channel: "C1", thread_ts: "1700300001.000100", markdown_text: "Hi",
+      recipient_user_id: OWNER, recipient_team_id: "T0TEAM" });
+    await s.stop();
+    await a.openTaskStream(t, { id: "x", title: "Bash: ls", status: "in_progress" });
+    expect(fake.callsOf("chat.startStream").at(-1)!.body).toMatchObject({ recipient_user_id: OWNER, task_display_mode: "timeline" });
+    fake.event({ type: "agent_session_stopped", channel: "C1", thread_ts: "1700300001.000100", user: OWNER, streaming_message_ts: [] });
+    fake.event({ type: "agent_session_stopped", channel: "C1", thread_ts: "1700300001.000100", user: "UNOBODY", streaming_message_ts: [] });
+    await waitFor(() => stops.length === 1);
+    await Bun.sleep(30);
+    expect(stops).toEqual(["slack:C1:1700300001.000100"]);
+    await a.stop();
+  });
+
+  test("off by default, and never for a channel in channel mode", async () => {
+    for (const [on, mode] of [[false, "thread-per-message"], [true, "channel"]] as const) {
+      const stops: string[] = [];
+      const { a, got } = await make(on, mode, { interrupt: (k) => stops.push(k) });
+      fake.event(mention(`17003000${on ? 2 : 3}.000100`));
+      await waitFor(() => got.length === 1);
+      const t = { ...got[0]!.replyTarget, threadId: got[0]!.replyTarget.threadId ?? "1.1" };
+      expect(await a.openStream(t, "Hi")).toBeUndefined();
+      await a.turnState(t, "working");
+      fake.event({ type: "agent_session_stopped", channel: "C1", thread_ts: t.threadId, user: OWNER, streaming_message_ts: [] });
+      await Bun.sleep(30);
+      expect(stops).toEqual([]);
+      await a.stop();
+    }
+    expect(fake.callsOf("agents.sessions.setStatus")).toHaveLength(0);
+  });
+});

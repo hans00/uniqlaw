@@ -442,3 +442,36 @@ test("paragraphBreak: the last one that fits, outside fences", () => {
   expect(core.paragraphBreak("```\nx", "\n```\n\nok", 100)).toBe(4);
   expect(core.paragraphBreak("x", "no breaks here", 100)).toBe(-1);
 });
+
+test("finishReply: the last reply of a finished turn, with its text; not for a failed turn", async () => {
+  let turnNo = 0;
+  const { mgr, platform } = setup((_i, s) => {
+    turnNo++;
+    if (turnNo === 1) s.emit({ type: "text", segmentId: "a", final: "first part" }, { type: "text", segmentId: "b", final: "the answer [react:👍]" },
+      { type: "turn_end", turnId: s.turnId(), reason: "done" });
+    if (turnNo === 2) s.emit({ type: "text", segmentId: "c", final: "half" }, { type: "turn_end", turnId: s.turnId(), reason: "error", error: "boom" });
+    if (turnNo === 3) s.emit({ type: "text", segmentId: "d", final: "NO_REPLY" }, { type: "turn_end", turnId: s.turnId(), reason: "done" });
+  });
+  await mgr.handleInbound(inbound("one"));
+  await until(() => platform.finished.length === 1);
+  expect(platform.finished[0]!.text).toBe("the answer");
+  expect(platform.finished[0]!.ref.messageId).toBe(String(platform.sent.findIndex((m) => m.text === "the answer") + 1));
+  await mgr.handleInbound(inbound("two"));
+  await until(() => platform.sent.some((m) => m.text === "half"));
+  await mgr.handleInbound(inbound("three"));
+  await Bun.sleep(300);
+  expect(platform.finished).toHaveLength(1);
+});
+
+test("finishReply after a native stream that needed no edit: the streamed text", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => { s = sess; });
+  platform.nativeStream = true;
+  await mgr.handleInbound(inbound("go"));
+  await until(() => !!s);
+  s.emit({ type: "text", segmentId: "a", delta: "Streamed reply text here" });
+  await until(() => platform.streams.length === 1, 3000);
+  s.emit({ type: "text", segmentId: "a", final: "Streamed reply text here" }, { type: "turn_end", turnId: s.turnId(), reason: "done" });
+  await until(() => platform.finished.length === 1);
+  expect(platform.finished[0]).toMatchObject({ text: "Streamed reply text here", ref: { messageId: "1" } });
+});

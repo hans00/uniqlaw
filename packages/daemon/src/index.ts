@@ -253,6 +253,7 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
       message: (m) => void manager.handleInbound(m).catch((e) => log.error("inbound failed", { platform: name, e: String(e) })),
       unknownSender: (u) => void manager.pairing.onUnknownSender(u).catch((e) => log.error("pairing failed", { platform: name, e: String(e) })),
       interrupt: (key) => void manager.interrupt(key).catch((e) => log.error("interrupt failed", { platform: name, e: String(e) })),
+      feedback: (key, f) => manager.feedback(key, f),
     }), log.child("channels"), opts.channels, async (_name, p) => {
       if (!p.setCommands) return;
       await withDeadline(CLEANUP_TIMEOUT_MS, "setCommands", () => p.setCommands!([

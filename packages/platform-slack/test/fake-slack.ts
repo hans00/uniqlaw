@@ -43,7 +43,7 @@ export function startFakeSlack(opts: { botUserId?: string; botId?: string } = {}
       // Stand-in for Slack's size limit after expansion (not predictable from outside): JSON length of the blocks.
       if (Array.isArray(body.blocks) && JSON.stringify(body.blocks).length > flags.maxBlockChars) return Response.json({ ok: false, error: "msg_blocks_too_long" });
       switch (method) {
-        case "auth.test": return token === "xoxb-test" ? ok({ user_id: botUserId, bot_id: opts.botId ?? "BBOT", user: "uqbot" }) : Response.json({ ok: false, error: "invalid_auth" });
+        case "auth.test": return token === "xoxb-test" ? ok({ user_id: botUserId, bot_id: opts.botId ?? "BBOT", user: "uqbot", team_id: "T0TEAM" }) : Response.json({ ok: false, error: "invalid_auth" });
         case "apps.connections.open": return token === "xapp-test" ? ok({ url: `ws://127.0.0.1:${port}/socket` }) : Response.json({ ok: false, error: "invalid_auth" });
         case "users.info": return ok({ user: { name: `n${body.user}`, real_name: `Real ${body.user}`, profile: { display_name: "" } } });
         case "chat.postMessage": case "chat.startStream": return ok({ ts: `${ts++}.000100`, channel: body.channel });
