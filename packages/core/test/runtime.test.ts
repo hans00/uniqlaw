@@ -329,3 +329,34 @@ describe("cleanDialogText", () => {
     expect(cleanDialogText(raw)).toBe("Bash command\nCreate empty file x\ntouch x");
   });
 });
+
+describe("platform turn state, stop button, context lines (docs §19.5)", () => {
+  test("working when a turn starts, waiting while a human is asked, working again, idle at the end", async () => {
+    const { mgr, provider, platform } = setup((_i, s) => {
+      if (s.permissions.length === 0) s.emit({ type: "permission_request", id: "p1", tool: "Bash", input: { command: "ls" }, title: "Run?" });
+    });
+    await mgr.handleInbound(inbound("go"));
+    await until(() => provider.sessions.get("global")?.permissions.length === 1);
+    const s = provider.sessions.get("global")!;
+    s.emit({ type: "text", segmentId: "a", final: "done" }, { type: "turn_end", turnId: s.turnId(), reason: "done" });
+    await until(() => platform.states.at(-1)?.state === "idle");
+    expect(platform.states.map((x) => x.state)).toEqual(["working", "waiting", "working", "idle"]);
+    expect(new Set(platform.states.map((x) => x.chatId))).toEqual(new Set(["100"]));
+  });
+
+  test("manager.interrupt (the platform's stop button) stops the running turn like /stop", async () => {
+    const { mgr, provider } = setup(() => {});
+    await mgr.handleInbound(inbound("long task"));
+    await until(() => provider.sessions.get("global")?.sent.length === 1);
+    expect(await mgr.interrupt("global")).toBe(true);
+    expect(provider.sessions.get("global")!.interrupted).toBe(1);
+    expect(await mgr.interrupt("nobody")).toBe(false);
+  });
+
+  test("contextLines go between the source line and the message", async () => {
+    const { mgr, provider } = setup(() => {});
+    await mgr.handleInbound(inbound("what's new?", "100", "global", { contextLines: ["[Slack: the user is looking at #general]"] }));
+    await until(() => provider.sessions.get("global")?.sent.length === 1);
+    expect(provider.sessions.get("global")!.sent[0]!.text).toMatch(/\]\n\[Slack: the user is looking at #general\]\nMessage: what's new\?/);
+  });
+});

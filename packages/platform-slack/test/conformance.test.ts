@@ -106,3 +106,26 @@ describe("slack ↔ @slack/web-api + @slack/types", () => {
     check("FileShareEvent", { ...rest, files: [] });
   });
 });
+
+describe("agent mode ↔ @slack/web-api", () => {
+  test("agents.sessions.setStatus / rename and assistant.threads.setSuggestedPrompts bodies conform", async () => {
+    const f = startFakeSlack();
+    const d = mkdtempSync(join(tmpdir(), "uq-sl-agent-"));
+    const a = (await plugin.create({ log: silentLogger, instanceId: "t", projectDir: d, stateDir: d, timezone: "UTC" },
+      plugin.configSchema.parse({ appToken: "xapp-test", botToken: "xoxb-test", webApiBase: f.webApiBase, allowedUserIds: [fx.OWNER],
+        agent: { enabled: true, suggestedPrompts: [{ title: "Today", message: "What happened today?" }] } }))) as SlackAdapter;
+    const got: InboundMessage[] = [];
+    await a.start({ message: (m) => got.push(m) });
+    f.event({ type: "app_home_opened", user: fx.OWNER, channel: "D0000000001", tab: "messages" });
+    f.event({ ...fx.imMessage, ts: "1700000099.000100" });
+    await waitFor(() => got.length === 1 && f.callsOf("agents.sessions.rename").length === 1 && f.callsOf("assistant.threads.setSuggestedPrompts").length === 1);
+    for (const s of ["working", "waiting", "idle"] as const) await a.turnState(got[0]!.replyTarget, s);
+    const types: Record<string, string> = { "agents.sessions.setStatus": "AgentsSessionsSetStatus", "agents.sessions.rename": "AgentsSessionsRename",
+      "assistant.threads.setSuggestedPrompts": "AssistantThreadsSetSuggestedPrompts" };
+    let n = 0;
+    for (const c of f.calls) if (types[c.method]) { check(types[c.method]!, c.body); n++; }
+    expect(n).toBe(5);
+    expect(() => check("AgentsSessionsSetStatus", { channel_id: "D1" })).toThrow(); // status is required
+    await a.stop(); f.stop(); rmSync(d, { recursive: true, force: true });
+  });
+});

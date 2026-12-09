@@ -237,3 +237,83 @@ describe("askChoice", () => {
     expect(await p).toBeNull();
   });
 });
+
+describe("agent mode (docs §19.5)", () => {
+  let agent: SlackAdapter;
+  let got: InboundMessage[];
+  let stops: string[];
+  beforeEach(async () => {
+    agent = (await plugin.create({ log: silentLogger, instanceId: "t", projectDir: dir, stateDir: dir, timezone: "UTC" },
+      plugin.configSchema.parse({ appToken: "xapp-test", botToken: "xoxb-test", webApiBase: fake.webApiBase, allowedUserIds: [OWNER],
+        agent: { enabled: true, suggestedPrompts: [{ title: "Today", message: "What happened today?" }] } }))) as SlackAdapter;
+    got = []; stops = [];
+    await agent.start({ message: (m) => got.push(m), interrupt: (k) => stops.push(k) });
+  });
+  afterEach(async () => { await agent.stop(); });
+  const dm = (text: string, extra: Record<string, unknown> = {}) =>
+    ({ type: "message", user: OWNER, text, channel: "DOWN", channel_type: "im", ts: `1700100${n++}.000100`, ...extra });
+
+  test("each DM thread is a session; a top-level message starts one, named after its first line", async () => {
+    const first = dm("Plan the Q3 offsite\nwith budget");
+    fake.event(first);
+    fake.event(dm("and hotels?", { thread_ts: first.ts }));
+    fake.event(dm("unrelated"));
+    await waitFor(() => got.length === 3);
+    expect(got[0]!.channelKey).toBe(`slack:dm:${OWNER}:${first.ts}`);
+    expect(got[0]!.replyTarget).toMatchObject({ chatId: "DOWN", threadId: first.ts });
+    expect(got[1]!.channelKey).toBe(got[0]!.channelKey);
+    expect(got[2]!.channelKey).not.toBe(got[0]!.channelKey);
+    await waitFor(() => fake.callsOf("agents.sessions.rename").length === 2);
+    expect(fake.callsOf("agents.sessions.rename")[0]!.body).toEqual({ channel_id: "DOWN", thread_ts: first.ts, title: "Plan the Q3 offsite" });
+    // Keys round-trip.
+    expect(agent.channelKeyForTarget(agent.parseTarget(got[0]!.channelKey)!)).toBe(got[0]!.channelKey);
+  });
+
+  test("a session the user renamed keeps its title", async () => {
+    const m = dm("x");
+    fake.event({ type: "agent_session_title_changed", channel: "DOWN", thread_ts: m.ts, title: "Mine", user: OWNER });
+    await Bun.sleep(50);
+    fake.event(m);
+    await waitFor(() => got.length === 1);
+    await Bun.sleep(50);
+    expect(fake.callsOf("agents.sessions.rename")).toHaveLength(0);
+  });
+
+  test("turn state → session status (deduplicated), the stop button → interrupt", async () => {
+    const t = { platform: "slack", chatId: "DOWN", threadId: "1.5" };
+    await agent.turnState(t, "working");
+    await agent.turnState(t, "working");
+    await agent.turnState(t, "waiting");
+    await agent.turnState(t, "idle");
+    await agent.turnState({ platform: "slack", chatId: "DOWN" }, "working"); // no thread: no session
+    expect(fake.callsOf("agents.sessions.setStatus").map((c) => c.body)).toEqual([
+      { channel_id: "DOWN", thread_ts: "1.5", status: "processing" },
+      { channel_id: "DOWN", thread_ts: "1.5", status: "suspended" },
+      { channel_id: "DOWN", thread_ts: "1.5", status: "active" },
+    ]);
+    fake.event({ type: "agent_session_stopped", channel: "DOWN", thread_ts: "1.5", user: OWNER, streaming_message_ts: [] });
+    await waitFor(() => stops.length === 1);
+    expect(stops).toEqual([`slack:dm:${OWNER}:1.5`]);
+  });
+
+  test("suggested prompts when the Messages tab opens (once, without thread_ts); what the user looks at goes to the agent", async () => {
+    fake.event({ type: "app_home_opened", user: OWNER, channel: "DOWN", tab: "messages" });
+    fake.event({ type: "app_home_opened", user: OWNER, channel: "DOWN", tab: "messages" });
+    fake.event({ type: "app_home_opened", user: OWNER, channel: "DOWN", tab: "home" });
+    await waitFor(() => fake.callsOf("assistant.threads.setSuggestedPrompts").length === 1);
+    await Bun.sleep(50);
+    expect(fake.callsOf("assistant.threads.setSuggestedPrompts")).toHaveLength(1);
+    expect(fake.callsOf("assistant.threads.setSuggestedPrompts")[0]!.body).toEqual({ channel_id: "DOWN", prompts: [{ title: "Today", message: "What happened today?" }] });
+    fake.event({ type: "app_context_changed", user: OWNER, context: { entities: [{ type: "slack#/types/channel_id", value: "CGEN", team_id: "T1" }] } });
+    await Bun.sleep(50);
+    fake.event(dm("summarise this"));
+    await waitFor(() => got.length === 1);
+    expect(got[0]!.contextLines).toEqual(["[Slack: the user is looking at CGEN]"]);
+  });
+
+  test("without agent mode, DMs stay one session and turnState does nothing", async () => {
+    await adapter.turnState({ platform: "slack", chatId: "D1", threadId: "1.5" }, "working");
+    expect(fake.callsOf("agents.sessions.setStatus")).toHaveLength(0);
+    expect(adapter.channelKeyForTarget({ platform: "slack", chatId: "dm:U1", threadId: "1.5" })).toBe("slack:dm:U1");
+  });
+});

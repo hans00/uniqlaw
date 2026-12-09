@@ -1444,11 +1444,12 @@ export class ChannelRuntime {
     // A human is being asked: live UIs show it (the office raises a hand) until it is decided.
     const live = (op: "ask" | "done") => { try { this.host.emit?.({ type: "permission", channelKey: this.channelKey, op, id: ev.id, tool: ev.tool, at: Date.now() }); } catch { /* listener */ } };
     live("ask");
+    this.showTurnState("waiting");
     const choice = await platform.askChoice({ platform: target.platform, chatId: target.chatId, threadId: target.threadId }, {
       title, body, options, approverIds: [],
       timeoutMs: this.profile.permissions.approval.timeoutSec * 1000,
       ...(signal ? { signal } : {}),
-    }).catch(() => null).finally(() => live("done"));
+    }).catch(() => null).finally(() => { live("done"); if (this.turn) this.showTurnState("working"); });
     // Withdrawn while the human was deciding: the provider moved on, there is nothing left to answer.
     if (signal?.aborted) { decided("cancelled"); this.record("permission", `${ev.tool}: cancelled (resolved elsewhere)`, { decision: "cancelled" }); return; }
     if (choice === null) { decided("timeout"); return this.deny(s, ev, "approval timed out"); }
@@ -1855,8 +1856,20 @@ export class ChannelRuntime {
       providerSessionId: null, multiparty: this.multiparty, createdAt: now, lastActivityAt: now, lastTarget: null, adapterState: null });
   }
 
+  /** Where the turn's state was last shown (turnState), so "idle" reaches the same conversation. */
+  private stateTarget: Target | undefined;
+  private showTurnState(state: "working" | "waiting" | "idle") {
+    const t = state === "idle" ? this.stateTarget : this.visibleTarget() ?? this.stateTarget;
+    if (!t) return;
+    const p = this.host.platform(t.platform);
+    if (!p?.turnState) return;
+    this.stateTarget = state === "idle" ? undefined : t;
+    void p.turnState(t, state).catch((e) => this.log.warn("turnState failed", { state, e: String(e) }));
+  }
+
   private startTyping() {
-    this.stopTyping();
+    clearInterval(this.typingTimer);
+    this.showTurnState("working");
     const pulse = () => {
       const t = this.visibleTarget();
       const p = t && this.host.platform(t.platform);
@@ -1865,7 +1878,11 @@ export class ChannelRuntime {
     pulse();
     this.typingTimer = setInterval(pulse, TYPING_PULSE_MS);
   }
-  private stopTyping() { clearInterval(this.typingTimer); this.typingTimer = undefined; }
+  private stopTyping() {
+    clearInterval(this.typingTimer);
+    this.typingTimer = undefined;
+    this.showTurnState("idle");
+  }
 
   idleSince(): number {
     return this.host.store.getSession(this.channelKey)?.lastActivityAt ?? 0;

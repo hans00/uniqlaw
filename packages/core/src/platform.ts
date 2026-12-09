@@ -67,6 +67,9 @@ export interface InboundMessage {
   /** Platform-level per-channel group settings (e.g. Discord `channels.<id>.requireMention`); core settings
    *  `groups.channels` and `/activation` take precedence. */
   groupPolicy?: { mode?: "mention" | "always"; ignoreOtherMentions?: boolean };
+  /** Extra lines for the agent about where the message comes from (e.g. "[Slack: the user is looking at #general]"),
+   *  shown between the source line and the message. */
+  contextLines?: string[];
   receivedAt: number;
 }
 
@@ -121,6 +124,8 @@ export interface UnknownSender {
 export interface InboundSink {
   message(msg: InboundMessage): void;
   unknownSender?(s: UnknownSender): void;
+  /** The user stopped the running turn from the platform's own UI (Slack's stop button): same as /stop. */
+  interrupt?(channelKey: string): void;
 }
 
 /** What an adapter knows about its own connection (docs §11.4): the daemon's channel supervisor merges it into the
@@ -158,6 +163,9 @@ export interface PlatformAdapter {
   sendFile?(target: Target, file: OutboundFile): Promise<MsgRef | undefined>;
   react?(ref: MsgRef, emojis: string[]): Promise<void>;
   typing?(target: Target): Promise<void>;
+  /** The turn's state, for platforms that show it on the conversation (Slack agent sessions: processing / suspended /
+   *  active). "working" when a turn starts, "waiting" while a human is asked to approve, "idle" when it ends. */
+  turnState?(target: Target, state: "working" | "waiting" | "idle"): Promise<void>;
   /** Show buttons; resolves with the chosen option index, or null on timeout. */
   askChoice?(target: Target, req: ChoiceRequest): Promise<number | null>;
   setCommands?(cmds: PlatformCommand[]): Promise<void>;

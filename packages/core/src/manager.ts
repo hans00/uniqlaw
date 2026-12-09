@@ -192,6 +192,13 @@ export class ChannelManager {
   sessionHealth(): SessionHealth[] { return this.healthMonitor?.sessions() ?? []; }
 
   /** The open session was given a gateway endpoint (has UniQlaw tools over MCP). */
+  /** The platform's own stop button (InboundSink.interrupt): /stop for that chat, or the worker attached to it. */
+  async interrupt(channelKey: string): Promise<boolean> {
+    const attached = this.deps.store.get(`chat-attach:${channelKey}`);
+    const key = attached && this.workerMeta(attached) ? attached : channelKey;
+    return (await this.runtimes.get(key)?.stop()) ?? false;
+  }
+
   hasMcp(key: string): boolean { return !!this.runtimes.get(key)?.mcpEnabled; }
 
   /** Every session we know of: persisted, open, and workers. */
@@ -397,8 +404,9 @@ export class ChannelManager {
     await rt.enqueue({
       origin,
       item: { text: [msg.text, transcript].filter(Boolean).join("\n\n"), receivedAt: msg.receivedAt, sourceLine: renderSourceLine(msg.platform, msg.sender),
-        ...(msg.replyTo ? { context: [renderReplyLine(msg.replyTo, this.deps.settings.timezone)],
-          reply: { author: msg.replyTo.author, fromBot: msg.replyTo.fromBot, snippet: msg.replyTo.snippet } } : {}) },
+        ...(msg.replyTo || msg.contextLines?.length
+          ? { context: [...(msg.contextLines ?? []), ...(msg.replyTo ? [renderReplyLine(msg.replyTo, this.deps.settings.timezone)] : [])] } : {}),
+        ...(msg.replyTo ? { reply: { author: msg.replyTo.author, fromBot: msg.replyTo.fromBot, snippet: msg.replyTo.snippet } } : {}) },
       attachments: msg.attachments,
     });
   }

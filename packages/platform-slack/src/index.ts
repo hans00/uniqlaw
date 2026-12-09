@@ -25,6 +25,15 @@ export const slackConfigSchema = z.object({
   defaultMode: mode.default("channel"),
   channels: z.record(z.string(), z.object({ mode: mode.optional() }).passthrough()).prefault({}),
   webApiBase: z.string().url().default("https://slack.com/api"),
+  /** Slack agent mode (docs §19.5): the app's Messages tab / split view, one session per DM thread, status, stop
+   *  button. Needs features.agent_view in the app manifest and the assistant:write scope. */
+  agent: z.object({
+    enabled: z.boolean().default(false),
+    /** Shown at the top of the Messages tab (max 4). Leave empty when the manifest sets agent_view.suggested_prompts. */
+    suggestedPrompts: z.array(z.object({ title: z.string().min(1), message: z.string().min(1) })).max(4).default([]),
+    /** "auto": name a new session after the first line of its first message (until the user renames it). */
+    titles: z.enum(["auto", "off"]).default("auto"),
+  }).prefault({}),
 }).passthrough();
 
 export type SlackConfig = z.infer<typeof slackConfigSchema>;
@@ -48,6 +57,7 @@ export default definePlugin({
       operatorUserIds: cfg.operatorUserIds ?? cfg.allowedUserIds,
       defaultMode: cfg.defaultMode,
       channelModes: Object.fromEntries(Object.entries(cfg.channels).map(([k, v]) => [k, v.mode])),
+      agent: cfg.agent,
       attachmentsDir: join(ctx.stateDir, "attachments"),
       log: ctx.log.child("slack"),
     });

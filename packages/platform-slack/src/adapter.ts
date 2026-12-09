@@ -30,6 +30,8 @@ export interface SlackAdapterOptions {
   operatorUserIds: string[];
   defaultMode: SlackChannelMode;
   channelModes: Record<string, SlackChannelMode | undefined>;
+  /** Slack agent mode (docs §19.5). */
+  agent?: { enabled: boolean; suggestedPrompts: { title: string; message: string }[]; titles: "auto" | "off" };
   attachmentsDir: string;
   log: Logger;
 }
@@ -101,6 +103,8 @@ export class SlackAdapter implements PlatformAdapter {
   async stop(): Promise<void> {
     this.running = false;
     this.botSettler?.dispose();
+    for (const s of this.sessionStatus.values()) clearInterval(s.renew);
+    this.sessionStatus.clear();
     try { this.ws?.close(1000, "shutdown"); } catch {}
     this.ws = null;
     for (const [token, p] of this.pending) {
@@ -149,7 +153,9 @@ export class SlackAdapter implements PlatformAdapter {
     if (f?.envelope_id && ws.readyState === WebSocket.OPEN) {
       try { ws.send(JSON.stringify({ envelope_id: f.envelope_id })); } catch {} // ACK first so Slack doesn't redeliver
     }
-    if (f?.type === "events_api" && f.payload?.event?.type === "message") return this.handleMessage(f.payload.event);
+    const ev = f?.type === "events_api" ? f.payload?.event : undefined;
+    if (ev?.type === "message") return this.handleMessage(ev);
+    if (ev && this.agentMode) return this.handleAgentEvent(ev);
     if (f?.type === "interactive" && f.payload?.type === "block_actions") return this.handleBlockAction(f.payload);
   }
 
@@ -205,6 +211,15 @@ export class SlackAdapter implements PlatformAdapter {
 
     let channelKey = `slack:dm:${senderId}`;
     let threadId: string | undefined = e.thread_ts;
+    let contextLines: string[] | undefined;
+    if (isDM && this.agentMode && !isBot) {
+      // Agent mode: each DM thread is its own session; a top-level message starts one (its reply goes in its thread).
+      const anchor = String(e.thread_ts ?? e.ts);
+      channelKey = `slack:dm:${senderId}:${anchor}`;
+      threadId = anchor;
+      if (!e.thread_ts) void this.autoTitle(channel, anchor, text);
+      contextLines = await this.contextLines(senderId, e);
+    }
     if (!isDM) {
       if (this.modeFor(channel) === "thread-per-message") {
         const anchor = String(e.thread_ts ?? e.ts);
@@ -226,6 +241,7 @@ export class SlackAdapter implements PlatformAdapter {
       attachments,
       addressed: isDM || mentioned || inBotThread,
       ...(mentionsOthers ? { mentionsOthers } : {}),
+      ...(contextLines?.length ? { contextLines } : {}),
       ...(isDM ? {} : await this.channelName(channel).then((n) => (n ? { chatTitle: n } : {}))),
       receivedAt: Date.now(),
     };
@@ -413,22 +429,104 @@ export class SlackAdapter implements PlatformAdapter {
     });
   }
 
+  // ── agent mode (docs §19.5) ──────────────────────────────────────────────
+
+  private get agentMode(): boolean { return !!this.opts.agent?.enabled; }
+  /** Latest app_context_changed entities per user (what they are looking at in Slack). */
+  private readonly appContext = new Map<string, any[]>();
+  /** Sessions ("<channel>:<thread>") the user renamed: no more automatic titles there. */
+  private readonly userTitled = new Set<string>();
+  private readonly promptsSet = new Set<string>();
+  /** Last status sent per session, and the timer that renews "processing" (it lapses after an hour). */
+  private readonly sessionStatus = new Map<string, { status: string; renew?: ReturnType<typeof setInterval> }>();
+
+  private async handleAgentEvent(e: any): Promise<void> {
+    switch (e.type) {
+      case "app_home_opened": {
+        const prompts = this.opts.agent?.suggestedPrompts ?? [];
+        if (e.tab !== "messages" || !prompts.length || !e.channel || this.promptsSet.has(String(e.channel))) return;
+        if (e.context?.entities) this.appContext.set(String(e.user), e.context.entities);
+        // No thread_ts in agent view: there it makes the call fail silently (assistant.threads.setSuggestedPrompts).
+        this.promptsSet.add(String(e.channel)); // before the call: the tab is often opened twice in a row
+        const r = await this.web("assistant.threads.setSuggestedPrompts", { channel_id: String(e.channel), prompts });
+        if (!r?.ok) { this.promptsSet.delete(String(e.channel)); this.log.warn(`slack: setSuggestedPrompts failed: ${r?.error ?? "?"}`); }
+        return;
+      }
+      case "app_context_changed":
+        if (e.user) this.appContext.set(String(e.user), Array.isArray(e.context?.entities) ? e.context.entities : []);
+        return;
+      case "agent_session_stopped": {
+        if (!e.channel || !e.thread_ts || !e.user) return;
+        const key = String(e.channel).startsWith("D") ? `slack:dm:${e.user}:${e.thread_ts}` : this.channelKeyForTarget({ platform: "slack", chatId: String(e.channel), threadId: String(e.thread_ts) });
+        this.log.info(`slack: stop pressed in ${key}`);
+        this.sink?.interrupt?.(key);
+        return;
+      }
+      case "agent_session_title_changed":
+        if (e.channel && e.thread_ts) this.userTitled.add(`${e.channel}:${e.thread_ts}`);
+        return;
+    }
+  }
+
+  /** "[Slack: the user is looking at #general]" from the message's app_context or the latest app_context_changed. */
+  private async contextLines(userId: string, e: any): Promise<string[] | undefined> {
+    const entities: any[] = e.app_context?.entities ?? e.context?.entities ?? this.appContext.get(userId) ?? [];
+    const names: string[] = [];
+    for (const en of entities.slice(0, 3)) {
+      if (en?.type === "slack#/types/channel_id" && typeof en.value === "string") names.push((await this.channelName(en.value)) ?? en.value);
+      else if (en?.type === "slack#/types/message_context" && en.value?.channel_id) {
+        names.push(`a message in ${(await this.channelName(String(en.value.channel_id))) ?? en.value.channel_id} (ts ${en.value.message_ts})`);
+      }
+    }
+    return names.length ? [`[Slack: the user is looking at ${names.join(", ")}]`] : undefined;
+  }
+
+  private async autoTitle(channel: string, threadTs: string, text: string) {
+    if (this.opts.agent?.titles !== "auto" || this.userTitled.has(`${channel}:${threadTs}`)) return;
+    const line = text.split("\n").map((l) => l.trim()).find(Boolean);
+    if (!line) return;
+    const title = [...line].length > 60 ? [...line].slice(0, 59).join("") + "…" : line;
+    const r = await this.web("agents.sessions.rename", { channel_id: channel, thread_ts: threadTs, title });
+    if (!r?.ok) this.log.warn(`slack: agents.sessions.rename failed: ${r?.error ?? "?"}`);
+  }
+
+  /** Session status in agent mode: working → processing (renewed every 50 minutes), waiting → suspended, idle → active. */
+  async turnState(target: Target, state: "working" | "waiting" | "idle"): Promise<void> {
+    if (!this.agentMode || !target.threadId) return;
+    const channel = await this.resolveChannel(target.chatId);
+    if (!channel) return;
+    const key = `${channel}:${target.threadId}`;
+    const status = state === "working" ? "processing" : state === "waiting" ? "suspended" : "active";
+    const prev = this.sessionStatus.get(key);
+    if (prev?.status === status) return;
+    clearInterval(prev?.renew);
+    const send = async () => {
+      const r = await this.web("agents.sessions.setStatus", { channel_id: channel, thread_ts: target.threadId, status });
+      if (!r?.ok) this.log.warn(`slack: agents.sessions.setStatus ${status} failed: ${r?.error ?? "?"}`);
+    };
+    const renew = status === "processing" ? setInterval(() => void send(), 50 * 60_000) : undefined;
+    if (status === "active") this.sessionStatus.delete(key); else this.sessionStatus.set(key, { status, ...(renew ? { renew } : {}) });
+    await send();
+  }
+
   operatorTargets(): Target[] {
     return this.opts.operatorUserIds.map((id) => ({ platform: "slack", chatId: this.dmByUser.get(id) ?? `dm:${id}` }));
   }
 
-  /** "slack:<channel>", "slack:<channel>:<threadTs>", "slack:dm:<userId>". */
+  /** "slack:<channel>", "slack:<channel>:<threadTs>", "slack:dm:<userId>", "slack:dm:<userId>:<threadTs>" (agent mode). */
   parseTarget(s: string): Target | undefined {
-    const dm = /^slack:dm:([A-Z0-9]+)$/.exec(s.trim());
-    if (dm) return { platform: "slack", chatId: `dm:${dm[1]}` };
+    const dm = /^slack:dm:([A-Z0-9]+)(?::(\d+\.\d+))?$/.exec(s.trim());
+    if (dm) return { platform: "slack", chatId: `dm:${dm[1]}`, ...(dm[2] ? { threadId: dm[2] } : {}) };
     const m = /^slack:([A-Z0-9]+)(?::(\d+\.\d+))?$/.exec(s.trim());
     return m ? { platform: "slack", chatId: m[1]!, ...(m[2] ? { threadId: m[2] } : {}) } : undefined;
   }
 
   channelKeyForTarget(t: Target): string {
-    // DMs are keyed by user id so "slack:dm:<userId>" round-trips through parseTarget.
-    if (t.chatId.startsWith("dm:")) return `slack:${t.chatId}`;
-    for (const [user, ch] of this.dmByUser) if (ch === t.chatId) return `slack:dm:${user}`;
+    // DMs are keyed by user id so "slack:dm:<userId>" round-trips through parseTarget; in agent mode a DM thread is
+    // its own session, "slack:dm:<userId>:<threadTs>".
+    const thread = this.agentMode && t.threadId ? `:${t.threadId}` : "";
+    if (t.chatId.startsWith("dm:")) return `slack:${t.chatId}${thread}`;
+    for (const [user, ch] of this.dmByUser) if (ch === t.chatId) return `slack:dm:${user}${thread}`;
     if (t.threadId && this.modeFor(t.chatId) === "thread-per-message") return `slack:${t.chatId}:${t.threadId}`;
     return `slack:${t.chatId}`;
   }

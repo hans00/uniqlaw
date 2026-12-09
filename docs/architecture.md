@@ -1705,7 +1705,23 @@ Answered from the docs (2026-12-10): manifest key (`features.agent_view`), `chat
 - **S0 (spike, sandbox)**: answer §19.7 with a script against a Developer Program workspace; record in `docs/spikes/S0-slack-agents.md`.
 - **S1 Tables and Markdown blocks** (built 2026-12-10): table parsing in core; Slack `send` / `edit` / `askChoice` with `markdown` + `table` blocks, splitting, plain-text fallback, CSV for oversize tables; Discord / LINE table rendering (§19.3). Useful without agent mode, so it ships first.
 - **S1b Telegram rich messages** (built 2026-12-10): `sendRichMessage` / `editMessageText(rich_message)` with Markdown instead of the HTML conversion, `telegram.richMessages` (default on).
-- **S2 Agent sessions**: config, per-thread sessions, new events, `turnState`, stop button → interrupt, suggested prompts, titles, `doctor` checks.
+- **S2 Agent sessions** (built 2026-12-10, except `doctor`): config, per-thread sessions, new events, `turnState`, stop button → interrupt, suggested prompts, titles. Still to do: a `doctor` / startup check for `assistant:write` and the agent events.
+
+**S2 as built (2026-12-10).**
+- **Config**: `slack.agent: { enabled (default false), suggestedPrompts (≤ 4), titles: "auto" | "off" }`.
+- **Sessions**: in agent mode a DM message from a person goes to `slack:dm:<user>:<thread_ts ?? ts>` and is answered in that thread. Messages from bots and non-DM chats are unchanged. `parseTarget` and `channelKeyForTarget` round-trip the thread.
+- **Core**:
+  - `PlatformAdapter.turnState(target, "working" | "waiting" | "idle")` is called at turn start, while an approval is asked (then back to working) and at turn end (also on close and detach). "idle" goes to the conversation the turn started in.
+  - `InboundSink.interrupt(channelKey)` leads to `ChannelManager.interrupt`, the same as `/stop`; a chat attached to a worker stops the worker.
+  - `InboundMessage.contextLines` adds lines between the source line and the message.
+- **Slack**:
+  - `turnState` maps to `agents.sessions.setStatus`: processing (renewed every 50 minutes), suspended, active. It skips a repeated status and does nothing outside agent mode or without a thread.
+  - `agent_session_stopped` (`channel`, `thread_ts`, `user`) leads to `interrupt`.
+  - `agent_session_title_changed` stops automatic titles for that session. Automatic titles call `agents.sessions.rename` with the first line of the message that starts a session.
+  - `app_home_opened` (`tab: "messages"`) leads to `assistant.threads.setSuggestedPrompts` without `thread_ts` (with it, the call fails silently in agent view), once per DM per run. Leave the list empty if the manifest has static `agent_view.suggested_prompts` (else `static_prompts_configured`).
+  - `app_context_changed`, and a message's own `app_context` / `context`, give `[Slack: the user is looking at #channel]` (up to 3 entities; `channel_id` and `message_context`).
+  - Bodies are checked against `@slack/web-api` 8.3.0 (`AgentsSessionsSetStatusArguments`, `AgentsSessionsRenameArguments`, `AssistantThreadsSetSuggestedPromptsArguments`).
+- **Manifest for agent mode**: `features.agent_view` (`agent_description`, optional `suggested_prompts`); scopes `assistant:write`, `chat:write`, `im:history`; bot events `message.im`, `app_home_opened`, `app_context_changed`, `agent_session_stopped`, `agent_session_title_changed`.
 - **S3 Native streaming**: `openStream` in core and Slack, tool calls as task cards, rollover, table blocks at stop if needed.
 - **S4**: feedback buttons, `app_context_changed` context lines, `plan` mode for long multi-step turns.
 - **Later**: Slack code channels (`agents.conversations.*`: a channel per worker with a canvas and commands) as a home for §8.6 workers and §18 computer tasks.

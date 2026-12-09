@@ -84,6 +84,8 @@ export class FakePlatform implements PlatformAdapter {
     if (!this.holdChoices) return this.choiceAnswer;
     return new Promise<number | null>((res) => { this.held.push(res); req.signal?.addEventListener("abort", () => res(null), { once: true }); });
   }
+  states: { chatId: string; state: string }[] = [];
+  async turnState(t: Target, state: "working" | "waiting" | "idle") { this.states.push({ chatId: t.chatId, state }); }
   operatorTargets() { return [{ platform: "tg", chatId: "1" }]; }
   parseTarget(s: string) { const [p, id] = s.split(":"); return p === "tg" && id ? { platform: "tg", chatId: id } : undefined; }
   channelKeyForTarget(t: Target) { return `tg:${t.chatId}`; }
