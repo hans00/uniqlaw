@@ -30,7 +30,7 @@ const WRAP_AT = 40;
 /** Inline Markdown of a table cell → rich_text_section elements (bold, italic, strike, code, links). */
 export function inlineToRichText(md: string, base: Record<string, boolean> = {}): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = [];
-  const re = /`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|<(https?:\/\/[^>\s]+)>|\*\*(.+?)\*\*|__(.+?)__|~~(.+?)~~|\*([^*\s][^*]*?)\*|_([^_\s][^_]*?)_/g;
+  const re = /`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|<(https?:\/\/[^>\s]+)>|\*\*(.+?)\*\*|__(.+?)__|~~(.+?)~~|\*([^*\s][^*]*?)\*|(?<!\w)_([^_\s][^_]*?)_(?!\w)/g;
   const style = (extra: Record<string, boolean>) => {
     const s = { ...base, ...extra };
     return Object.keys(s).length ? { style: s } : {};
@@ -50,7 +50,7 @@ export function inlineToRichText(md: string, base: Record<string, boolean> = {})
   return out;
 }
 
-const HAS_INLINE = /`|\*\*|__|~~|\[[^\]]+\]\(|<https?:|(^|\W)[*_]\S/;
+const HAS_INLINE = /`|\*\*|__|~~|\[[^\]]+\]\(|<https?:|(^|\W)\*\S|(?<!\w)_[^_\s][^_]*_(?!\w)/;
 
 function cell(text: string, header: boolean): Record<string, unknown> {
   const t = text.replace(/<br\s*\/?>/gi, "\n");
@@ -69,9 +69,10 @@ export function tableBlock(t: MdTable): Record<string, unknown> {
     const body = t.rows.map((r) => r[j] ?? "").filter((c) => c.trim());
     const align = t.align[j] ?? (body.length && body.every((c) => NUMERIC.test(c.trim())) ? "right" : undefined);
     const wrap = [t.header[j]!, ...body].some((c) => c.length > WRAP_AT);
-    return align || wrap ? { ...(align ? { align } : {}), ...(wrap ? { is_wrapped: true } : {}) } : null;
+    // {} = defaults (the docs also allow null, but @slack/types does not).
+    return { ...(align ? { align } : {}), ...(wrap ? { is_wrapped: true } : {}) };
   });
-  const last = settings.findLastIndex((s) => s !== null);
+  const last = settings.findLastIndex((s) => Object.keys(s).length > 0);
   return {
     type: "table",
     rows: [t.header, ...t.rows].map((r, i) => r.slice(0, cols).map((c) => cell(c, i === 0))),

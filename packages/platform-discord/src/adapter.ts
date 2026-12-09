@@ -623,5 +623,9 @@ export function discordMediaLabel(m: any): string {
  *  wider one a list per row, which reads better on a phone than a code block that scrolls sideways (docs §19.3). */
 export const DISCORD_TABLE_MAX_WIDTH = 60;
 export function discordTables(md: string): string {
-  return replaceTables(md, (t) => (alignedWidth(t) <= DISCORD_TABLE_MAX_WIDTH ? "```\n" + tableToAligned(t) + "\n```" : tableToList(t, { bold: true })));
+  return replaceTables(md, (t) => {
+    const code = "```\n" + tableToAligned(t) + "\n```";
+    // A code block split across two messages loses its fence in the second: a list splits cleanly.
+    return alignedWidth(t) <= DISCORD_TABLE_MAX_WIDTH && code.length <= DISCORD_MSG_LIMIT ? code : tableToList(t, { bold: true });
+  });
 }

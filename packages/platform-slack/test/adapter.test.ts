@@ -124,7 +124,7 @@ describe("outbound", () => {
     const [post] = fake.callsOf("chat.postMessage");
     expect(post!.body.blocks.map((b: { type: string }) => b.type)).toEqual(["markdown", "table", "markdown"]);
     const table = post!.body.blocks[1];
-    expect(table.column_settings).toEqual([null, { align: "right" }, { align: "center" }]);
+    expect(table.column_settings).toEqual([{}, { align: "right" }, { align: "center" }]);
     expect(table.rows[0][0]).toEqual({ type: "rich_text", elements: [{ type: "rich_text_section", elements: [{ type: "text", text: "Name", style: { bold: true } }] }] });
     expect(table.rows[1][0].elements[0].elements).toEqual([{ type: "text", text: "Ann", style: { bold: true } }]);
     expect(table.rows[1][1]).toEqual({ type: "raw_text", text: "1,200" });
@@ -151,6 +151,35 @@ describe("outbound", () => {
     await waitFor(() => fake.uploads.length === 1);
     expect(fake.uploads[0]!.name).toBe("table.csv");
     expect(fake.callsOf("files.completeUploadExternal")[0]!.body.files[0].title).toBe("table.csv");
+  });
+
+  test("snake_case in a cell is not italics", async () => {
+    await adapter.send({ platform: "slack", chatId: "C1" }, "| max_output_tokens | a _b_ |\n|---|---|\n| snake_case_value | 1 |");
+    const t = fake.callsOf("chat.postMessage")[0]!.body.blocks[0];
+    expect(t.rows[0][0].elements[0].elements).toEqual([{ type: "text", text: "max_output_tokens", style: { bold: true } }]);
+    expect(t.rows[0][1].elements[0].elements).toEqual([{ type: "text", text: "a ", style: { bold: true } }, { type: "text", text: "b", style: { bold: true, italic: true } }]);
+    expect(t.rows[1][0]).toEqual({ type: "raw_text", text: "snake_case_value" });
+  });
+
+  test("when Slack refuses the blocks, the reply, edits and approvals still go out as mrkdwn", async () => {
+    fake.flags.refuseBlocks = true;
+    const ref = await adapter.send({ platform: "slack", chatId: "C1" }, "**hi**\n\n| a |\n|---|\n| 1 |");
+    const posts = fake.callsOf("chat.postMessage");
+    expect(posts).toHaveLength(2);
+    expect(posts[1]!.body.blocks).toBeUndefined();
+    expect(posts[1]!.body.text).toBe("*hi*\n\n```\na\n─\n1\n```");
+    expect(ref).toBeDefined();
+    expect(await adapter.edit(ref!, "new")).toBe(true);
+    expect(fake.callsOf("chat.update").at(-1)!.body).toMatchObject({ text: "new", blocks: [] });
+    fake.flags.refuseBlocks = false;
+  });
+
+  test("a CSV that can't be attached is said so", async () => {
+    const rows = Array.from({ length: 120 }, (_, i) => `| ${i} |`).join("\n");
+    const realSendFile = adapter.sendFile.bind(adapter);
+    adapter.sendFile = async () => undefined;
+    try { await adapter.send({ platform: "slack", chatId: "C1" }, `| n |\n|---|\n${rows}`); } finally { adapter.sendFile = realSendFile; }
+    expect(fake.callsOf("chat.postMessage").at(-1)!.body.text).toContain("Could not attach table.csv");
   });
 
   test("operator DM via conversations.open; parseTarget", async () => {

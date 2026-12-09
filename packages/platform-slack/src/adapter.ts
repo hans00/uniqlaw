@@ -9,7 +9,7 @@ import type {
 } from "@uniqlaw/core";
 import { BotMessageSettler, STREAM_CURSOR, endsWithStreamCursor, fetchImage, tableToCsv, type PlatformImage } from "@uniqlaw/core";
 import { markdownToSlackMessages } from "./blocks.ts";
-import { downloadTo, extFromName, kindFromMime, sleep } from "./download.ts";
+import { chunkText, downloadTo, extFromName, kindFromMime, sleep } from "./download.ts";
 import { markdownToMrkdwn, slackReactionName } from "./format.ts";
 
 /** Characters per message the runtime may plan with; a message carries up to 12,000 in its markdown blocks (blocks.ts). */
@@ -286,8 +286,12 @@ export class SlackAdapter implements PlatformAdapter {
   }
 
   private async finishChoice(p: PendingChoice, outcome: string) {
-    const r = await this.web("chat.update", { channel: p.channel, ts: p.ts, text: markdownToMrkdwn(`**${outcome}**\n\n${p.text}`),
-      blocks: [{ type: "markdown", text: clip(`**${outcome}**\n\n${p.text}`, 12_000) }] });
+    const md = `**${outcome}**\n\n${p.text}`;
+    const text = markdownToMrkdwn(md);
+    let r = await this.web("chat.update", { channel: p.channel, ts: p.ts, text, blocks: [{ type: "markdown", text: clip(md, 12_000) }] });
+    if (!r?.ok && isBlockError(r?.error)) {
+      r = await this.web("chat.update", { channel: p.channel, ts: p.ts, text, blocks: [{ type: "section", text: { type: "mrkdwn", text: clip(text, 3000) } }] });
+    }
     if (!r?.ok) this.log.warn(`slack: could not update choice message: ${r?.error ?? "?"}`);
   }
 
@@ -315,11 +319,18 @@ export class SlackAdapter implements PlatformAdapter {
     if (!channel) return undefined;
     let first: MsgRef | undefined;
     const { messages, oversize } = markdownToSlackMessages(markdown);
-    for (const m of messages) {
-      const r = await this.web("chat.postMessage", { channel, text: m.text, blocks: m.blocks, ...(target.threadId ? { thread_ts: target.threadId } : {}), unfurl_links: false });
+    const thread = target.threadId ? { thread_ts: target.threadId } : {};
+    const post = async (body: Record<string, unknown>) => {
+      const r = await this.web("chat.postMessage", { channel, ...body, ...thread, unfurl_links: false });
       if (target.threadId) this.botThreads.add(`${channel}:${target.threadId}`);
-      if (!r?.ok) { this.log.error(`slack: chat.postMessage failed: ${r?.error ?? "?"}`); continue; }
+      if (!r?.ok) { this.log.error(`slack: chat.postMessage failed: ${r?.error ?? "?"}`); return r; }
       if (!first && r.ts) first = { platform: "slack", chatId: String(r.channel ?? channel), messageId: String(r.ts), ...(target.threadId ? { threadId: target.threadId } : {}) };
+      return r;
+    };
+    for (const m of messages) {
+      const r = await post({ text: m.text, blocks: m.blocks });
+      // Slack refused the blocks (a block type or limit we got wrong): the reply still goes out, as plain mrkdwn.
+      if (!r?.ok && isBlockError(r?.error)) for (const chunk of chunkText(m.text, PLAIN_CHUNK)) await post({ text: chunk });
     }
     // Tables too big for a table block: the message shows their first rows; the whole table follows as a CSV file.
     for (const [i, o] of oversize.entries()) {
@@ -327,8 +338,11 @@ export class SlackAdapter implements PlatformAdapter {
       mkdirSync(dir, { recursive: true });
       const path = join(dir, `${Date.now()}-${randomBytes(3).toString("hex")}.csv`);
       writeFileSync(path, tableToCsv(o.table));
-      try { await this.sendFile({ ...target, chatId: channel }, { path, name: oversize.length > 1 ? `table-${i + 1}.csv` : "table.csv", kind: "file" }); }
+      const name = oversize.length > 1 ? `table-${i + 1}.csv` : "table.csv";
+      let sent: MsgRef | undefined;
+      try { sent = await this.sendFile({ ...target, chatId: channel }, { path, name, kind: "file" }); }
       finally { rmSync(path, { force: true }); }
+      if (!sent) await post({ text: `_(Could not attach ${name}: the table above is cut short. The bot may lack the files:write scope.)_` });
     }
     return first;
   }
@@ -336,7 +350,11 @@ export class SlackAdapter implements PlatformAdapter {
   async edit(ref: MsgRef, markdown: string): Promise<boolean> {
     const { messages, oversize } = markdownToSlackMessages(markdown);
     if (messages.length !== 1 || oversize.length) return false;
-    const r = await this.web("chat.update", { channel: ref.chatId, ts: ref.messageId, text: messages[0]!.text, blocks: messages[0]!.blocks });
+    let r = await this.web("chat.update", { channel: ref.chatId, ts: ref.messageId, text: messages[0]!.text, blocks: messages[0]!.blocks });
+    if (!r?.ok && isBlockError(r?.error) && messages[0]!.text.length <= PLAIN_CHUNK) {
+      this.log.warn(`slack: chat.update refused the blocks (${r?.error}); sending plain text`);
+      r = await this.web("chat.update", { channel: ref.chatId, ts: ref.messageId, text: messages[0]!.text, blocks: [] });
+    }
     if (!r?.ok) this.log.warn(`slack: chat.update failed: ${r?.error ?? "?"}`);
     return !!r?.ok;
   }
@@ -366,7 +384,13 @@ export class SlackAdapter implements PlatformAdapter {
     }));
     const blocks: unknown[] = [{ type: "markdown", text: clip(text, 12_000) }];
     for (let i = 0; i < buttons.length; i += 5) blocks.push({ type: "actions", elements: buttons.slice(i, i + 5) });
-    const r = await this.web("chat.postMessage", { channel, text: clip(markdownToMrkdwn(text), 3000), blocks, ...(target.threadId ? { thread_ts: target.threadId } : {}) });
+    const fallback = clip(markdownToMrkdwn(text), 3000);
+    const thread = target.threadId ? { thread_ts: target.threadId } : {};
+    let r = await this.web("chat.postMessage", { channel, text: fallback, blocks, ...thread });
+    if (!r?.ok && isBlockError(r?.error)) {
+      blocks[0] = { type: "section", text: { type: "mrkdwn", text: fallback } };
+      r = await this.web("chat.postMessage", { channel, text: fallback, blocks, ...thread });
+    }
     if (!r?.ok || !r.ts) { this.log.error(`slack: askChoice post failed: ${r?.error ?? "?"}`); return null; }
     const approverIds = req.approverIds.length ? req.approverIds : this.opts.operatorUserIds;
     const pend: Omit<PendingChoice, "resolve" | "timer"> = { channel: String(r.channel ?? channel), ts: String(r.ts), req: { ...req, approverIds }, text };
@@ -468,6 +492,13 @@ export class SlackAdapter implements PlatformAdapter {
       return null;
     }
   }
+}
+
+/** Plain-text chunk size when Slack refuses our blocks (the size used before Block Kit). */
+const PLAIN_CHUNK = 3500;
+/** Errors that mean the blocks themselves were refused (docs.slack.dev chat.postMessage); worth a plain-text retry. */
+function isBlockError(err: unknown): boolean {
+  return typeof err === "string" && /^(invalid_blocks|invalid_blocks_format|msg_blocks_too_long|invalid_arguments)$/.test(err);
 }
 
 function clip(s: string, max: number): string { return s.length > max ? s.slice(0, max - 1) + "…" : s; }

@@ -51,7 +51,7 @@ beforeAll(async () => {
   const target = { platform: "slack", chatId: "C0000000001", threadId: "1700000002.000100" };
   const ref = (await adapter.send(target, "**bold** and a [link](https://example.com)"))!;
   await adapter.edit(ref, "edited");
-  await adapter.send(target, "# Title\n\n| **Name** | Score | Notes |\n|:--|--:|:-:|\n| [Ann](https://e.com) | 1,200 | `code` ~~old~~ _new_ |\n| Bob |  | " + "long ".repeat(12) + "|\n\n- done");
+  await adapter.send(target, "# Title\n\n| **Name** | Score | Notes |\n|--|--:|:-:|\n| [Ann](https://e.com) | 1,200 | `code` ~~old~~ _new_ |\n| Bob |  | " + "long ".repeat(12) + "|\n\n- done");
   await adapter.react(ref, ["👍", "❤️", "🦄"]);
   await adapter.delete(ref);
   const choice = adapter.askChoice({ platform: "slack", chatId: "C0000000001" }, { title: "Run?", body: "ls", options: ["Allow", "Deny"], approverIds: [], timeoutMs: 5000 });
