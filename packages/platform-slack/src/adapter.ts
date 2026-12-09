@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
-  Attachment, ChoiceRequest, InboundMessage, InboundSink, LiveStream, Logger, MsgRef, OutboundFile, PlatformAdapter, PlatformCapabilities, Target,
+  Attachment, ChoiceRequest, InboundMessage, InboundSink, LiveStream, Logger, TaskStream, TaskUpdate, MsgRef, OutboundFile, PlatformAdapter, PlatformCapabilities, Target,
 } from "@uniqlaw/core";
 import { BotMessageSettler, STREAM_CURSOR, endsWithStreamCursor, fetchImage, tableToCsv, type PlatformImage } from "@uniqlaw/core";
 import { markdownToSlackMessages } from "./blocks.ts";
@@ -15,6 +15,12 @@ import { markdownToMrkdwn, slackReactionName } from "./format.ts";
 /** Characters per message the runtime may plan with; a message carries up to 12,000 in its markdown blocks (blocks.ts). */
 export const SLACK_MSG_LIMIT = 12_000;
 /** A bot message still ending with the stream cursor is handled anyway after this long. */
+/** A task_update chunk for one tool call. */
+function taskChunk(t: TaskUpdate): Record<string, unknown> {
+  return { type: "task_update", id: t.id.slice(0, 100), title: t.title.replace(/\s+/g, " ").slice(0, 200) || "tool", status: t.status,
+    ...(t.output ? { output: t.output.slice(0, 500) } : {}) };
+}
+
 /** Scopes the bot token lacks for what is turned on, as warnings (empty when Slack did not list the scopes). */
 export function scopeWarnings(granted: string | null, agentMode: boolean): string[] {
   if (granted === null) return [];
@@ -555,6 +561,7 @@ export class SlackAdapter implements PlatformAdapter {
     };
     return {
       ref: { platform: "slack", chatId: channel, messageId: ts, threadId: thread_ts },
+      limit: SLACK_STREAM_CHARS,
       append: async (more: string) => {
         if (!open) return false;
         // 12,000 characters per stream: stop short of it; the final edit (or a new message) carries the rest.
@@ -566,6 +573,38 @@ export class SlackAdapter implements PlatformAdapter {
         return false;
       },
       stop,
+    };
+  }
+
+  /**
+   * Tool calls as task cards (task_update chunks, timeline display) in agent-mode DM threads; undefined elsewhere.
+   * Checked in S0: a stream may hold only chunks; a later chunk with the same id updates that card.
+   */
+  async openTaskStream(target: Target, first: TaskUpdate): Promise<TaskStream | undefined> {
+    if (!this.agentMode || !target.threadId) return undefined;
+    const channel = await this.resolveChannel(target.chatId);
+    if (!channel?.startsWith("D")) return undefined;
+    const thread_ts = target.threadId;
+    const r = await this.web("chat.startStream", { channel, thread_ts, task_display_mode: "timeline", chunks: [taskChunk(first)] });
+    if (!r?.ok || !r.ts) { this.log.warn(`slack: chat.startStream (tasks) failed: ${r?.error ?? "?"}; using the status message`); return undefined; }
+    const ts = String(r.ts);
+    let open = true;
+    return {
+      ref: { platform: "slack", chatId: channel, messageId: ts, threadId: thread_ts },
+      task: async (t: TaskUpdate) => {
+        if (!open) return false;
+        const a = await this.web("chat.appendStream", { channel, ts, chunks: [taskChunk(t)] });
+        if (a?.ok) return true;
+        open = false;
+        this.log.warn(`slack: chat.appendStream (tasks) failed: ${a?.error ?? "?"}`);
+        return false;
+      },
+      stop: async () => {
+        if (!open) return;
+        open = false;
+        const session_status = this.sessionStatus.get(`${channel}:${thread_ts}`)?.status ?? "active";
+        await this.web("chat.stopStream", { channel, ts, session_status });
+      },
     };
   }
 

@@ -87,6 +87,22 @@ export class FakePlatform implements PlatformAdapter {
   /** Native streams (openStream): off unless set; each records what was appended and whether it was stopped. */
   nativeStream = false;
   streamLimit = Infinity;
+  /** Characters a native stream holds (LiveStream.limit); undefined = no limit. */
+  streamChars?: number;
+  taskStream = false;
+  taskStreams: { target: Target; tasks: import("../src/platform.ts").TaskUpdate[]; stopped: boolean }[] = [];
+  async openTaskStream(target: Target, first: import("../src/platform.ts").TaskUpdate) {
+    if (!this.taskStream) return undefined;
+    const st = { target, tasks: [first], stopped: false };
+    this.taskStreams.push(st);
+    this.sent.push({ target, text: `[tasks] ${first.title}` });
+    const ref = { platform: "tg", chatId: target.chatId, messageId: String(this.sent.length) };
+    return {
+      ref,
+      task: async (t: import("../src/platform.ts").TaskUpdate) => { if (st.stopped) return false; st.tasks.push(t); return true; },
+      stop: async () => { st.stopped = true; },
+    };
+  }
   streams: { target: Target; parts: string[]; stopped: boolean }[] = [];
   async openStream(target: Target, markdown: string) {
     if (!this.nativeStream) return undefined;
@@ -96,6 +112,7 @@ export class FakePlatform implements PlatformAdapter {
     const ref = { platform: "tg", chatId: target.chatId, messageId: String(this.sent.length) };
     return {
       ref,
+      limit: this.streamChars,
       append: async (md: string) => { if (st.stopped || st.parts.length >= this.streamLimit) return false; st.parts.push(md); return true; },
       stop: async () => { st.stopped = true; },
     };

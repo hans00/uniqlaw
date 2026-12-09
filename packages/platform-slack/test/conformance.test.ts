@@ -124,13 +124,16 @@ describe("agent mode ↔ @slack/web-api", () => {
     const stream = (await a.openStream(got[0]!.replyTarget, "Hello"))!;
     await stream.append(" world");
     await stream.stop();
+    const tasks = (await a.openTaskStream(got[0]!.replyTarget, { id: "t1", title: "Bash: ls", status: "in_progress" }))!;
+    await tasks.task({ id: "t1", title: "Bash: ls", status: "error", output: "boom" });
+    await tasks.stop();
     for (const s of ["waiting", "idle"] as const) await a.turnState(got[0]!.replyTarget, s);
     const types: Record<string, string> = { "agents.sessions.setStatus": "AgentsSessionsSetStatus", "agents.sessions.rename": "AgentsSessionsRename",
       "assistant.threads.setSuggestedPrompts": "AssistantThreadsSetSuggestedPrompts",
       "chat.startStream": "ChatStartStream", "chat.appendStream": "ChatAppendStream", "chat.stopStream": "ChatStopStream" };
     let n = 0;
     for (const c of f.calls) if (types[c.method]) { check(types[c.method]!, c.body); n++; }
-    expect(n).toBe(8);
+    expect(n).toBe(11);
     expect(() => check("AgentsSessionsSetStatus", { channel_id: "D1" })).toThrow(); // status is required
     await a.stop(); f.stop(); rmSync(d, { recursive: true, force: true });
   });

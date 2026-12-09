@@ -169,6 +169,9 @@ export interface PlatformAdapter {
   /** A natively streamed message (Slack chat.startStream), started with `markdown`. Undefined: not here (the chat
    *  is not one the platform streams to, or starting failed); the caller streams by send + edit instead. */
   openStream?(target: Target, markdown: string): Promise<LiveStream | undefined>;
+  /** Tool calls as native task cards (Slack task_update chunks), started with the first one; undefined = not here, the
+   *  caller keeps its edited tool-status message. */
+  openTaskStream?(target: Target, first: TaskUpdate): Promise<TaskStream | undefined>;
   /** Show buttons; resolves with the chosen option index, or null on timeout. */
   askChoice?(target: Target, req: ChoiceRequest): Promise<number | null>;
   setCommands?(cmds: PlatformCommand[]): Promise<void>;
@@ -190,9 +193,27 @@ export interface PlatformAdapter {
 /** An append-only streamed message (docs §19.5). The final text is still set with edit() after stop(). */
 export interface LiveStream {
   readonly ref: MsgRef;
+  /** Characters the message holds in all; past it the caller continues in a new stream. */
+  readonly limit?: number;
   /** Append Markdown. False: the stream is over (the user stopped it, it timed out or is full); append no more. */
   append(markdown: string): Promise<boolean>;
   /** End the stream; the message keeps what was appended. */
+  stop(): Promise<void>;
+}
+
+/** One tool call shown as a task card. `id` is the tool call's id; a later update with the same id replaces it. */
+export interface TaskUpdate {
+  id: string;
+  title: string;
+  status: "in_progress" | "complete" | "error";
+  output?: string;
+}
+
+/** A message of task cards (docs §19.5), one per tool call of a turn. */
+export interface TaskStream {
+  readonly ref: MsgRef;
+  /** False: the stream is over; send no more. */
+  task(t: TaskUpdate): Promise<boolean>;
   stop(): Promise<void>;
 }
 

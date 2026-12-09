@@ -375,9 +375,21 @@ describe("agent mode: native streaming", () => {
     expect(fake.callsOf("chat.stopStream")).toHaveLength(1); // Slack already ended it
     fake.flags.appendError = "";
 
+    expect(s2.limit).toBe(11_500);
+
+    // Task cards: same gate, chunks only, updates by id.
+    expect(await a.openTaskStream({ platform: "slack", chatId: "C1", threadId: "1.5" }, { id: "a", title: "x", status: "in_progress" })).toBeUndefined();
+    const k = (await a.openTaskStream(t, { id: "tool1", title: "Bash:  ls\n -la", status: "in_progress" }))!;
+    expect(fake.callsOf("chat.startStream").at(-1)!.body).toEqual({ channel: "DOWN", thread_ts: "1.5", task_display_mode: "timeline",
+      chunks: [{ type: "task_update", id: "tool1", title: "Bash: ls -la", status: "in_progress" }] });
+    expect(await k.task({ id: "tool1", title: "Bash: ls -la", status: "complete", output: "3 files" })).toBe(true);
+    expect(fake.callsOf("chat.appendStream").at(-1)!.body.chunks).toEqual([{ type: "task_update", id: "tool1", title: "Bash: ls -la", status: "complete", output: "3 files" }]);
+    await k.stop();
+    expect(fake.callsOf("chat.stopStream").at(-1)!.body).toEqual({ channel: "DOWN", ts: k.ref.messageId, session_status: "processing" });
+
     const s3 = (await a.openStream(t, "x".repeat(11_000)))!;
     expect(await s3.append("y".repeat(600))).toBe(false); // would pass 12,000: stopped instead
-    expect(fake.callsOf("chat.stopStream")).toHaveLength(2);
+    expect(fake.callsOf("chat.stopStream")).toHaveLength(3); // s, the task stream, s3
     await a.stop();
   });
 });

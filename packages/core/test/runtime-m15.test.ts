@@ -327,3 +327,85 @@ test("holdSilentTail keeps back only a possible start of a silent token", () => 
   expect(core.holdSilentTail("Checking AWS")).toBe("Checking AWS");
   expect(core.holdSilentTail("中文沒有空格也能串流")).toBe("中文沒有空格也能串流");
 });
+
+test("task cards: tool calls go to a task stream, updated on end; it is stopped and deleted when the turn ends", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => { s = sess; }, { output: { toolStatus: true, stream: "replace" } });
+  platform.taskStream = true;
+  await mgr.handleInbound(inbound("go"));
+  await until(() => !!s);
+  s.emit({ type: "tool_start", id: "a", name: "Bash", input: { command: "ls" } },
+    { type: "tool_start", id: "b", name: "Bash", input: { command: "cat x" } },
+    { type: "tool_end", id: "a", ok: true, summary: "3 files\nmore" },
+    { type: "tool_end", id: "b", ok: false });
+  await until(() => platform.taskStreams[0]?.tasks.length === 4);
+  const t = platform.taskStreams[0]!.tasks;
+  expect(platform.taskStreams).toHaveLength(1);
+  expect(t.map((x) => [x.id, x.status])).toEqual([["a", "in_progress"], ["b", "in_progress"], ["a", "complete"], ["b", "error"]]);
+  expect(t[2]!.output).toBe("3 files");
+  expect(t[2]!.title).toBe(t[0]!.title);
+  expect(platform.sent.filter((m) => !m.text.startsWith("[tasks]"))).toHaveLength(0); // no status message besides
+  s.emit({ type: "text", segmentId: "x", final: "answer" }, { type: "turn_end", turnId: s.turnId(), reason: "done" });
+  await until(() => platform.deletes.length === 1);
+  expect(platform.taskStreams[0]!.stopped).toBe(true);
+  expect(platform.deletes[0]!.messageId).toBe("1");
+});
+
+test("task cards: a platform without them here keeps the edited status message", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => { s = sess; }, { output: { toolStatus: true, stream: "replace" } });
+  await mgr.handleInbound(inbound("go"));
+  await until(() => !!s);
+  s.emit({ type: "tool_start", id: "a", name: "Bash", input: { command: "ls" } });
+  await until(() => platform.sent.length === 1);
+  expect(platform.sent[0]!.text).toContain("ls");
+  s.emit({ type: "turn_end", turnId: s.turnId(), reason: "done" });
+});
+
+test("native stream rollover: a full stream ends at a paragraph break and the text goes on in a new one", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => { s = sess; });
+  platform.nativeStream = true;
+  platform.streamChars = 60;
+  await mgr.handleInbound(inbound("go"));
+  await until(() => !!s);
+  const p1 = "First paragraph that is about forty chars.";
+  const p2 = "Second paragraph, also some length here.";
+  s.emit({ type: "text", segmentId: "a", delta: p1 });
+  await until(() => platform.streams.length === 1, 3000);
+  s.emit({ type: "text", segmentId: "a", delta: "\n\n" + p2 });
+  await until(() => platform.streams.length === 2, 4000);
+  expect(platform.streams[0]!.stopped).toBe(true);
+  expect(platform.streams[0]!.parts.join("")).toBe(p1);
+  expect(platform.streams[1]!.parts.join("")).toBe(p2);
+  // Same final text: nothing more. (Rendering is the platform's: each message holds a whole paragraph.)
+  s.emit({ type: "text", segmentId: "a", final: `${p1}\n\n${p2}` }, { type: "turn_end", turnId: s.turnId(), reason: "done" });
+  await until(() => platform.streams[1]!.stopped);
+  await Bun.sleep(50);
+  expect(platform.deletes).toHaveLength(0);
+  expect(platform.edits).toHaveLength(0);
+});
+
+test("native stream rollover: a changed final text replaces all the stream messages", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => { s = sess; });
+  platform.nativeStream = true;
+  platform.streamChars = 60;
+  await mgr.handleInbound(inbound("go"));
+  await until(() => !!s);
+  s.emit({ type: "text", segmentId: "a", delta: "First paragraph that is about forty chars. " });
+  await until(() => platform.streams.length === 1, 3000);
+  s.emit({ type: "text", segmentId: "a", delta: "\n\nSecond paragraph, also some length here. " });
+  await until(() => platform.streams.length === 2, 4000);
+  s.emit({ type: "text", segmentId: "a", final: "Short." }, { type: "turn_end", turnId: s.turnId(), reason: "done" });
+  await until(() => platform.sent.at(-1)!.text === "Short.");
+  expect(platform.deletes).toHaveLength(2);
+});
+
+test("rolloverCut: paragraph break, not inside a code fence; else a line break; else the limit", () => {
+  expect(core.rolloverCut("", "aaaa\n\nbbbb\n\ncccc", 12)).toBe(10);
+  expect(core.rolloverCut("", "```\nx\n\ny\n```\n\nz", 12)).toBe(12);
+  expect(core.rolloverCut("", "```\nx\n\ny\n```\n\nz", 13)).toBe(12);
+  expect(core.rolloverCut("", "aaaa\nbbbb\ncccc", 12)).toBe(9);
+  expect(core.rolloverCut("", "abcdefghijklmnop", 5)).toBe(5);
+});

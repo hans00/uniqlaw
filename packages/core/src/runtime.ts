@@ -1,7 +1,7 @@
 // Per-channel runtime: owns one AgentSession, the input queue, the turn state
 // machine, output routing (by Origin) and approvals. Provider-agnostic.
 import type { AgentEvent, AgentProvider, AgentSession, Attachment, Liveness, PaneInspection, PermissionDecision, SessionRepair, Profile, SystemPromptParts, TurnInput, UsageLimit } from "./provider.ts";
-import type { LiveStream, MsgRef, PlatformAdapter, Target } from "./platform.ts";
+import type { LiveStream, MsgRef, PlatformAdapter, Target, TaskStream } from "./platform.ts";
 import type { Origin } from "./origin.ts";
 import type { Logger } from "./plugin.ts";
 import type { Settings } from "./config.ts";
@@ -127,6 +127,11 @@ interface TurnState {
   /** Every tool-status message posted this turn (several only on platforms without edits): deleted when the turn
    *  ends, however it ends. */
   toolBubbles?: MsgRef[];
+  /** Tool calls as native task cards (platform.openTaskStream), instead of the edited status message. null: the
+   *  platform has none here. `tasks` keeps each call's title for its end update; `taskChain` keeps updates in order. */
+  taskStream?: TaskStream | null;
+  tasks?: Map<string, string>;
+  taskChain?: Promise<unknown>;
   /** Coalesced edits of toolBubble (platform editIntervalMs). closed: the turn is over, nothing more is shown. */
   status?: { lastEdit: number; shown?: string; timer?: ReturnType<typeof setTimeout>; editing?: boolean; dirty?: boolean;
     sending?: boolean; closed?: boolean; fails: number };
@@ -198,6 +203,20 @@ export function mergedAsks(origins: Origin[]): { primaryOf: Map<string, string>;
     mergedFor.set(first, [...(mergedFor.get(first) ?? []), o.taskId]);
   }
   return { primaryOf, mergedFor };
+}
+
+/** How much of `more` still fits after `current` (limit characters in all), ending at a paragraph break outside a
+ *  code fence if there is one, else at a line break, else wherever the limit falls. */
+export function rolloverCut(current: string, more: string, limit: number): number {
+  const room = Math.max(0, Math.min(more.length, limit - current.length));
+  const fenced = (n: number) => ((current + more.slice(0, n)).match(/^\s*(```|~~~)/gm)?.length ?? 0) % 2 === 1;
+  for (const sep of ["\n\n", "\n"]) {
+    for (let at = more.lastIndexOf(sep, room - sep.length); at >= 0; at = more.lastIndexOf(sep, at - 1)) {
+      if (!fenced(at)) return at;
+      if (at === 0) break;
+    }
+  }
+  return room;
 }
 
 /** The text without a trailing start of NO_REPLY / HEARTBEAT_OK ("… NO_RE" → "…"). */
@@ -964,10 +983,11 @@ export class ChannelRuntime {
         this.observeTool(ev);
         this.record("tool", formatToolStatus(ev.name, ev.input), toolMeta(ev));
         this.noteProgress({ line: `tool: ${ev.name}` }); // name only: inputs may belong to another asker's work
-        await this.postToolStatus(formatToolStatus(ev.name, ev.input));
+        await this.postToolStatus(formatToolStatus(ev.name, ev.input), ev.id);
         return;
       case "tool_end":
         this.observeTool(ev);
+        this.endTask(ev.id, ev.ok, ev.summary);
         try { this.host.transcript?.finishTool(this.channelKey, ev.id, ev.ok, ev.summary); } catch { /* transcript is best effort */ }
         return;
       case "permission_request":
@@ -1005,6 +1025,8 @@ export class ChannelRuntime {
     buf: string; ref?: MsgRef; target?: Target; lastEdit: number; timer?: ReturnType<typeof setTimeout>; busy?: Promise<unknown>;
     /** Native stream (platform.openStream), and the text appended to it so far. */
     stream?: LiveStream; streamed?: string; streamOver?: boolean;
+    /** Where the current stream's text starts in `streamed`, and the messages of earlier streams (rollover). */
+    streamBase?: number; streamRefs?: MsgRef[];
   }>();
 
   private streamTarget(): { target: Target; platform: PlatformAdapter } | undefined {
@@ -1052,9 +1074,27 @@ export class ChannelRuntime {
       }
       if (seg.stream) {
         if (seg.streamOver || !stable.startsWith(seg.streamed!) || stable.length === seg.streamed!.length) return;
-        if (await seg.stream.append(stable.slice(seg.streamed!.length)).catch(() => false)) seg.streamed = stable;
-        else seg.streamOver = true;
+        const more = stable.slice(seg.streamed!.length);
+        const inThis = seg.streamed!.slice(seg.streamBase ?? 0);
+        const limit = seg.stream.limit;
         seg.lastEdit = Date.now();
+        if (!limit || inThis.length + more.length <= limit) {
+          if (await seg.stream.append(more).catch(() => false)) seg.streamed = stable;
+          else seg.streamOver = true;
+          return;
+        }
+        // Full: end this message at a paragraph break and go on in a new stream below it.
+        const cut = rolloverCut(inThis, more, limit);
+        const rest = more.slice(cut).replace(/^\s+/, "");
+        if (!rest) return; // only whitespace past the break so far
+        if (cut > 0 && !(await seg.stream.append(more.slice(0, cut)).catch(() => false))) { seg.streamOver = true; return; }
+        await seg.stream.stop().catch(() => {});
+        (seg.streamRefs ??= []).push(seg.stream.ref);
+        const next = await st.platform.openStream!(st.target, rest).catch(() => undefined);
+        if (!next) { seg.streamOver = true; seg.streamed = seg.streamed! + more.slice(0, cut); return; }
+        seg.stream = next;
+        seg.streamBase = stable.length - rest.length;
+        seg.streamed = stable;
         return;
       }
       if (!seg.ref) {
@@ -1083,6 +1123,13 @@ export class ChannelRuntime {
       await seg.stream.stop().catch(() => {});
       // Nothing left out of the stream: no edit needed.
       if (finalView && finalView.trim() === seg.streamed) { if (this.turn) this.turn.delivered = true; return true; }
+      // Spread over several messages (rollover) and the text changed: post it anew, split the platform's way.
+      if (seg.streamRefs?.length) {
+        if (p?.delete) for (const r of [...seg.streamRefs, seg.ref]) await p.delete(r).catch(() => false);
+        if (finalView && seg.target) await p?.send(seg.target, finalView).catch(() => {});
+        if (finalView && this.turn) this.turn.delivered = true;
+        return true;
+      }
     }
     if (!finalView) { if (p?.delete) await p.delete(seg.ref).catch(() => false); return true; }
     const ok = await p?.edit?.(seg.ref, finalView).catch(() => false);
@@ -1171,13 +1218,14 @@ export class ChannelRuntime {
   /** One tool-status message per turn, edited in place. Edits are coalesced to the platform's pace
    *  (capabilities.editIntervalMs) and a failed edit is retried later, never replaced by a new message: on Discord a
    *  burst of tool calls used to hit 429 and fall back to one new message per call. */
-  private async postToolStatus(line: string) {
+  private async postToolStatus(line: string, toolId?: string) {
     // Hold on to this turn: it may end (or the daemon may detach) while we await the platform.
     const turn = this.turn;
     if (!turn || turn.status?.closed || !this.toolStatusOn(turn)) return;
     const target = this.visibleTarget();
     const p = target && this.host.platform(target.platform);
     if (!target || !p) return;
+    if (toolId && p.openTaskStream && turn.taskStream !== null && await this.postTask(turn, p, target, toolId, line)) return;
     turn.toolLines.push(line);
     if (turn.toolLines.length > 40) turn.toolLines.splice(0, turn.toolLines.length - 40);
     const st = (turn.status ??= { lastEdit: 0, fails: 0 });
@@ -1197,6 +1245,48 @@ export class ChannelRuntime {
     st.lastEdit = Date.now();
     if (!this.keepBubble(turn, ref, true)) return;
     if (toolStatusText(turn.toolLines) !== text) this.scheduleStatusEdit(turn, p);
+  }
+
+  /** A tool call as a task card; false when the platform has no task stream here (the status message is used). */
+  private async postTask(turn: TurnState, p: PlatformAdapter, target: Target, id: string, title: string): Promise<boolean> {
+    (turn.tasks ??= new Map()).set(id, title);
+    const run = async (): Promise<boolean> => {
+      if (turn.taskStream === null || turn.status?.closed) return turn.taskStream !== null;
+      if (turn.taskStream) {
+        if (!(await turn.taskStream.task({ id, title, status: "in_progress" }).catch(() => false))) turn.taskStream = null;
+        return true; // shown, or the stream is over: either way not as a status message too
+      }
+      const { replyToMessageId: _r, ...plain } = target;
+      const s = await p.openTaskStream!(plain, { id, title, status: "in_progress" }).catch(() => undefined);
+      if (!s) { turn.taskStream = null; return false; }
+      turn.taskStream = s;
+      if (turn.status?.closed) { this.endTaskStream(turn); return true; }
+      (turn.toolBubbles ??= []).push(s.ref);
+      return true;
+    };
+    const r = (turn.taskChain ?? Promise.resolve()).then(run, run);
+    turn.taskChain = r;
+    return r;
+  }
+
+  private endTask(id: string, ok: boolean, summary?: string) {
+    const turn = this.turn;
+    const title = turn?.tasks?.get(id);
+    if (!turn || title === undefined) return;
+    turn.tasks!.delete(id);
+    const out = summary?.trim() ? summary.trim().split("\n")[0]!.slice(0, 200) : undefined;
+    turn.taskChain = (turn.taskChain ?? Promise.resolve()).then(async () => {
+      if (turn.taskStream && !turn.status?.closed)
+        await turn.taskStream.task({ id, title, status: ok ? "complete" : "error", ...(out ? { output: out } : {}) }).catch(() => false);
+    });
+  }
+
+  /** Stop the turn's task stream (its message goes with the other status messages). */
+  private endTaskStream(turn: TurnState) {
+    const s = turn.taskStream;
+    if (!s) return;
+    turn.taskStream = null;
+    void s.stop().catch(() => {}).then(() => this.deleteBubble(s.ref));
   }
 
   /** Track a posted status message; false when the turn ended meanwhile (then it is deleted at once). */
@@ -1238,7 +1328,9 @@ export class ChannelRuntime {
     st.closed = true;
     clearTimeout(st.timer);
     st.timer = undefined;
-    for (const ref of turn.toolBubbles ?? []) this.deleteBubble(ref);
+    const task = turn.taskStream?.ref;
+    if (turn.taskStream) void (turn.taskChain ?? Promise.resolve()).then(() => this.endTaskStream(turn), () => this.endTaskStream(turn));
+    for (const ref of turn.toolBubbles ?? []) if (ref !== task) this.deleteBubble(ref);
     turn.toolBubbles = [];
     turn.toolBubble = undefined;
   }
