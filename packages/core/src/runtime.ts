@@ -132,6 +132,8 @@ interface TurnState {
   taskStream?: TaskStream | null;
   /** The last reply message and its text (for PlatformAdapter.finishReply at the end of the turn). */
   lastReply?: { ref: MsgRef; text: string };
+  /** Next steps the agent offered (suggest_replies), shown as buttons under the reply when the turn ends. */
+  replies?: string[];
   tasks?: Map<string, string>;
   taskChain?: Promise<unknown>;
   /** Coalesced edits of toolBubble (platform editIntervalMs). closed: the turn is over, nothing more is shown. */
@@ -1182,6 +1184,16 @@ export class ChannelRuntime {
     if (cleanText.trim()) await this.postVisible(cleanText);
   }
 
+  /** suggest_replies: buttons for this turn's reply. Undefined when it can't be shown (no turn, or the chat's
+   *  platform has no reply buttons), else the options kept. */
+  offerReplies(options: string[]): string[] | undefined {
+    const t = this.visibleTarget();
+    const p = t && this.host.platform(t.platform);
+    if (!this.turn || !p?.capabilities.replyButtons || !p.finishReply) return undefined;
+    this.turn.replies = options;
+    return options;
+  }
+
   private lastHumanOrigin() {
     const h = [...(this.turn?.origins ?? [])].reverse().find((o) => o.kind === "human");
     return h?.kind === "human" ? h : undefined;
@@ -1462,7 +1474,8 @@ export class ChannelRuntime {
     if (turn?.lastReply && reason === "done") {
       const { ref, text } = turn.lastReply;
       const p = this.host.platform(ref.platform);
-      if (p?.finishReply) await p.finishReply(ref, text).catch((e) => this.log.warn("finishReply failed", { e: String(e) }));
+      const replies = p?.capabilities.replyButtons ? turn.replies : undefined;
+      if (p?.finishReply) await p.finishReply(ref, text, replies?.length ? { replies } : undefined).catch((e) => this.log.warn("finishReply failed", { e: String(e) }));
     }
     if (turn) {
       this.record("turn_end", reason + (error ? `: ${error}` : ""), { reason, error });

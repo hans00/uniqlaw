@@ -17,7 +17,7 @@ export interface ToolGroupDef {
 // unknown names, so names from other versions/platforms (PowerShell, BashOutput, …) are listed too: in deny mode
 // they must be caught whatever the installed version calls them.
 export const TOOL_GROUPS: Record<ToolGroup, ToolGroupDef> = {
-  chat: { mcp: ["send_file"], claude: ["TaskCreate", "TaskGet", "TaskList", "TaskUpdate", "TodoWrite", "ToolSearch",
+  chat: { mcp: ["send_file", "suggest_replies", "chat_title"], claude: ["TaskCreate", "TaskGet", "TaskList", "TaskUpdate", "TodoWrite", "ToolSearch",
     "AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "ReportFindings"] },
   memory: { mcp: ["memory_write", "memory_search", "memory_get"], claude: [] },
   web: { mcp: [], claude: ["WebSearch", "WebFetch"] },

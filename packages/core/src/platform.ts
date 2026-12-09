@@ -104,6 +104,8 @@ export interface PlatformCapabilities {
   maxMessageLength: number;
   /** Minimum gap between edits of one message (rate limits). Tool-status edits are coalesced to this pace. */
   editIntervalMs?: number;
+  /** Suggested replies (suggest_replies) as buttons under a reply; a click comes back as the user's message. */
+  replyButtons?: boolean;
 }
 
 export interface PlatformCommand {
@@ -175,8 +177,11 @@ export interface PlatformAdapter {
    *  caller keeps its edited tool-status message. */
   openTaskStream?(target: Target, first: TaskUpdate): Promise<TaskStream | undefined>;
   /** A turn ended with this message as its reply (`markdown` = its text): a platform may add to it, e.g. feedback
-   *  buttons (Slack agent mode). Not called for a turn that failed or was interrupted. */
-  finishReply?(ref: MsgRef, markdown: string): Promise<void>;
+   *  buttons (Slack agent mode) and the replies the agent suggested (suggest_replies; only on platforms with
+   *  capabilities.replyButtons). Not called for a turn that failed or was interrupted. */
+  finishReply?(ref: MsgRef, markdown: string, o?: { replies?: string[] }): Promise<void>;
+  /** Name the chat (chat_title), where the platform shows one (Slack agent sessions). Returns why it was not set. */
+  setTitle?(target: Target, title: string): Promise<string | undefined>;
   /** Show buttons; resolves with the chosen option index, or null on timeout. */
   askChoice?(target: Target, req: ChoiceRequest): Promise<number | null>;
   setCommands?(cmds: PlatformCommand[]): Promise<void>;

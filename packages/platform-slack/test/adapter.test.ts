@@ -558,3 +558,57 @@ describe("agent mode in channel threads (agent.channels)", () => {
     expect(fake.callsOf("agents.sessions.setStatus")).toHaveLength(0);
   });
 });
+
+describe("suggested replies and agent titles", () => {
+  test("buttons under the reply; a click is the user's next message and the buttons give way to the choice", async () => {
+    const ref = await adapter.send({ platform: "slack", chatId: "C1", threadId: "1.5" }, "Done. What next?");
+    await adapter.finishReply(ref!, "Done. What next?", { replies: ["Run the tests", "Open a PR"] });
+    const u = fake.callsOf("chat.update").at(-1)!.body;
+    const actions = u.blocks.at(-1);
+    expect(actions).toMatchObject({ type: "actions", block_id: "uq_replies" });
+    expect(actions.elements.map((e: any) => [e.action_id, e.text.text, e.value])).toEqual([["uq_reply:0", "Run the tests", "Run the tests"], ["uq_reply:1", "Open a PR", "Open a PR"]]);
+    expect(u.blocks.some((b: any) => b.type === "context_actions")).toBe(false); // no feedback outside agent mode
+
+    inbox.length = 0;
+    fake.interactive({ type: "block_actions", user: { id: OWNER }, channel: { id: "C1" }, action_ts: "1700400000.000001",
+      message: { ts: ref!.messageId, thread_ts: "1.5", text: "Done. What next?", blocks: [{ type: "markdown", text: "Done. What next?" }, actions] },
+      actions: [{ type: "button", action_id: "uq_reply:1", value: "Open a PR", action_ts: "1700400000.000001" }] });
+    await waitFor(() => inbox.length === 1);
+    expect(inbox[0]).toMatchObject({ text: "Open a PR", sender: { id: OWNER }, addressed: true, replyTarget: { chatId: "C1", threadId: "1.5" } });
+    const after = fake.callsOf("chat.update").at(-1)!.body;
+    expect(after.blocks.map((b: any) => b.type)).toEqual(["markdown", "context"]);
+    expect(after.blocks[1].elements[0].text).toContain("→ Open a PR");
+  });
+
+  test("a click by someone not allowed is refused", async () => {
+    inbox.length = 0;
+    fake.interactive({ type: "block_actions", user: { id: STRANGER }, channel: { id: "C1" }, action_ts: "1700400001.000001",
+      message: { ts: "9.9", blocks: [] }, actions: [{ type: "button", action_id: "uq_reply:0", value: "x" }] });
+    await waitFor(() => fake.callsOf("chat.postEphemeral").length === 1);
+    expect(inbox).toHaveLength(0);
+  });
+
+  test("a reply over one message: the buttons get a message of their own", async () => {
+    const ref = { platform: "slack", chatId: "C1", messageId: "5.5", threadId: "1.5" };
+    await adapter.finishReply(ref, "x".repeat(30_000), { replies: ["More"] });
+    expect(fake.callsOf("chat.update")).toHaveLength(0);
+    const p = fake.callsOf("chat.postMessage").at(-1)!.body;
+    expect(p).toMatchObject({ channel: "C1", thread_ts: "1.5", text: "Suggested replies" });
+    expect(p.blocks[0].type).toBe("actions");
+  });
+
+  test("setTitle names an agent session, keeps a title the user set, and refuses elsewhere", async () => {
+    const a = (await plugin.create({ log: silentLogger, instanceId: "t", projectDir: dir, stateDir: dir, timezone: "UTC" },
+      plugin.configSchema.parse({ appToken: "xapp-test", botToken: "xoxb-test", webApiBase: fake.webApiBase, allowedUserIds: [OWNER], agent: { enabled: true } }))) as SlackAdapter;
+    await a.start({ message: () => {} });
+    expect(await a.setTitle({ platform: "slack", chatId: "DOWN", threadId: "1.5" }, "Offsite plan")).toBeUndefined();
+    expect(fake.callsOf("agents.sessions.rename").at(-1)!.body).toEqual({ channel_id: "DOWN", thread_ts: "1.5", title: "Offsite plan" });
+    fake.event({ type: "agent_session_title_changed", channel: "DOWN", thread_ts: "2.5", title: "Mine", user: OWNER });
+    await Bun.sleep(30);
+    expect(await a.setTitle({ platform: "slack", chatId: "DOWN", threadId: "2.5" }, "X")).toMatch(/user named/);
+    expect(await a.setTitle({ platform: "slack", chatId: "C1", threadId: "1.5" }, "X")).toMatch(/no title/);
+    expect(await adapter.setTitle({ platform: "slack", chatId: "DOWN", threadId: "1.5" }, "X")).toMatch(/no title/); // agent mode off
+    expect(fake.callsOf("agents.sessions.rename")).toHaveLength(1);
+    await a.stop();
+  });
+});

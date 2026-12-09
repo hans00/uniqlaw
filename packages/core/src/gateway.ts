@@ -37,7 +37,7 @@ export const SSE_KEEPALIVE_MS = 25_000;
 /** How long a request that arrives before the daemon is ready waits for it (then 503). */
 const READY_WAIT_MS = 30_000;
 
-export const GATEWAY_TOOL_NAMES = ["agents_list", "agent_ask", "agent_trigger", "notify", "send_file", "task_status", "worker_start", "worker_stop"];
+export const GATEWAY_TOOL_NAMES = ["agents_list", "agent_ask", "agent_trigger", "notify", "send_file", "suggest_replies", "chat_title", "task_status", "worker_start", "worker_stop"];
 
 export class McpGateway {
   private extra: GatewayTool[] = [];
@@ -289,6 +289,18 @@ export class McpGateway {
         }
         return mgr.sendFile(caller, a);
       }));
+
+    s.registerTool("suggest_replies", {
+      description: "Offer the human up to 5 short next steps as buttons under your reply (shown when your turn ends). "
+        + "A click sends that text as their next message. Use it when there are clear follow-ups; keep each under ~60 characters.",
+      inputSchema: { options: z.array(z.string()).min(1).max(5) } },
+      wrap(async ({ options }) => mgr.suggestReplies(caller, options)));
+
+    s.registerTool("chat_title", {
+      description: "Name this chat (shown where the platform has session titles, e.g. Slack's agent sessions). Call it once a "
+        + "conversation's topic is clear, with a few words; again only if the topic changes. A title the human set is kept.",
+      inputSchema: { title: z.string() } },
+      wrap(async ({ title }) => mgr.chatTitle(caller, title)));
 
     s.registerTool("task_status", { description: "Status/result of an agent_ask or agent_trigger task, with elapsed time. While it is "
       + "still working: whether it runs or waits in the session's queue, the latest assistant text and its recent activity.", inputSchema: { taskId: z.string() } },

@@ -15,6 +15,23 @@ import { markdownToMrkdwn, slackReactionName } from "./format.ts";
 /** Characters per message the runtime may plan with; a message carries up to 12,000 in its markdown blocks (blocks.ts). */
 export const SLACK_MSG_LIMIT = 12_000;
 /** A bot message still ending with the stream cursor is handled anyway after this long. */
+const REPLY_BLOCK_ID = "uq_replies";
+
+/** Suggested replies (suggest_replies) as buttons; the value is the text sent when clicked. */
+function replyButtons(replies: string[]): Record<string, unknown> {
+  return {
+    type: "actions",
+    block_id: REPLY_BLOCK_ID,
+    elements: replies.slice(0, 5).map((t, i) => ({
+      type: "button", action_id: `uq_reply:${i}`,
+      text: { type: "plain_text", text: [...t].length > 75 ? [...t].slice(0, 74).join("") + "…" : t, emoji: true },
+      value: t.slice(0, 2000),
+    })),
+  };
+}
+
+const mrkdwnEscape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
 /** 👍 / 👎 under a reply (context_actions + feedback_buttons). */
 const FEEDBACK_BLOCK = {
   type: "context_actions",
@@ -78,7 +95,7 @@ interface PendingChoice {
 export class SlackAdapter implements PlatformAdapter {
   readonly name = "slack";
   readonly capabilities: PlatformCapabilities = {
-    edit: true, delete: true, reactions: true, buttons: true, typing: false, maxMessageLength: SLACK_MSG_LIMIT,
+    edit: true, delete: true, reactions: true, buttons: true, typing: false, maxMessageLength: SLACK_MSG_LIMIT, replyButtons: true,
   };
 
   private readonly log: Logger;
@@ -314,13 +331,64 @@ export class SlackAdapter implements PlatformAdapter {
 
   /** Feedback buttons under a turn's reply (agent mode, `agent.feedback`): the message is set again to its text plus a
    *  context_actions block. Only for a reply that fits one message, in an agent-mode DM thread. */
-  async finishReply(ref: MsgRef, markdown: string): Promise<void> {
-    if (!this.opts.agent?.feedback || !(await this.agentSession(ref))) return;
+  async finishReply(ref: MsgRef, markdown: string, o: { replies?: string[] } = {}): Promise<void> {
+    const feedback = !!this.opts.agent?.feedback && !!(await this.agentSession(ref));
+    const replies = o.replies ?? [];
+    if (!feedback && !replies.length) return;
+    const extra = [...(replies.length ? [replyButtons(replies)] : []), ...(feedback ? [FEEDBACK_BLOCK] : [])];
     const { messages, oversize } = markdownToSlackMessages(markdown);
-    if (messages.length !== 1 || oversize.length || messages[0]!.blocks.length >= SLACK_LIMITS.blocks) return;
-    const m = messages[0]!;
-    const r = await this.web("chat.update", { channel: ref.chatId, ts: ref.messageId, text: m.text, blocks: [...m.blocks, FEEDBACK_BLOCK] });
-    if (!r?.ok) this.log.debug(`slack: feedback buttons not added: ${r?.error ?? "?"}`);
+    const m = messages[0];
+    if (m && messages.length === 1 && !oversize.length && m.blocks.length + extra.length <= SLACK_LIMITS.blocks) {
+      const r = await this.web("chat.update", { channel: ref.chatId, ts: ref.messageId, text: m.text, blocks: [...m.blocks, ...extra] });
+      if (r?.ok) return;
+      this.log.debug(`slack: buttons not added to the reply: ${r?.error ?? "?"}`);
+    }
+    // Not added to the reply itself (it spans messages, or the update failed): suggested replies get a message of their
+    // own below it; feedback is only offered on the reply.
+    if (replies.length) {
+      await this.web("chat.postMessage", { channel: ref.chatId, ...(ref.threadId ? { thread_ts: ref.threadId } : {}), text: "Suggested replies", blocks: [replyButtons(replies)] });
+    }
+  }
+
+  /** A suggested reply was clicked: it becomes that user's next message (through handleMessage, so the usual checks
+   *  apply), and the buttons give way to a line saying what was chosen. */
+  private async handleReplyClick(p: any, action: any): Promise<void> {
+    const userId = String(p.user?.id ?? "");
+    const channel = String(p.channel?.id ?? p.container?.channel_id ?? "");
+    const text = String(action.value ?? "");
+    const msg = p.message;
+    if (!userId || !channel || !text || !msg?.ts) return;
+    if (!this.opts.allowedUserIds.includes(userId) && !this.paired.has(userId)) {
+      await this.web("chat.postEphemeral", { channel, user: userId, text: "You are not allowed to answer this" });
+      return;
+    }
+    if (Array.isArray(msg.blocks)) {
+      const who = (await this.userName(userId)).name;
+      const blocks = msg.blocks.filter((b: any) => b.block_id !== REPLY_BLOCK_ID);
+      blocks.push({ type: "context", elements: [{ type: "mrkdwn", text: `→ ${mrkdwnEscape(text)} — ${mrkdwnEscape(who)}` }] });
+      const r = await this.web("chat.update", { channel, ts: msg.ts, text: msg.text ?? text, blocks });
+      if (!r?.ok) this.log.debug(`slack: chat.update after a reply click failed: ${r?.error ?? "?"}`);
+    }
+    const isDM = channel.startsWith("D");
+    const thread = msg.thread_ts;
+    await this.handleMessage({
+      type: "message", user: userId, channel, channel_type: isDM ? "im" : "channel",
+      // In a channel the bot only answers when addressed: the click is addressed to it.
+      text: isDM || !this.botUserId ? text : `<@${this.botUserId}> ${text}`,
+      ts: String(action.action_ts ?? p.action_ts ?? (Date.now() / 1000).toFixed(6)),
+      ...(thread ? { thread_ts: String(thread) } : {}),
+    });
+  }
+
+  /** chat_title: name an agent session (unless the user did). */
+  async setTitle(target: Target, title: string): Promise<string | undefined> {
+    const sess = await this.agentSession(target);
+    if (!sess) return "this chat has no title here (only Slack agent sessions do)";
+    const key = `${sess.channel}:${sess.thread_ts}`;
+    if (this.userTitled.has(key)) return "the user named this chat; their title is kept";
+    this.pendingTitles.delete(key);
+    const r = await this.web("agents.sessions.rename", { channel_id: sess.channel, thread_ts: sess.thread_ts, title });
+    return r?.ok ? undefined : `Slack refused the title: ${r?.error ?? "?"}`;
   }
 
   private async handleFeedback(p: any, action: any): Promise<void> {
@@ -337,6 +405,7 @@ export class SlackAdapter implements PlatformAdapter {
 
   private async handleBlockAction(p: any): Promise<void> {
     const action = p.actions?.[0];
+    if (String(action?.action_id ?? "").startsWith("uq_reply:")) return this.handleReplyClick(p, action);
     if (action?.type === "feedback_buttons") {
       this.log.debug(`slack: feedback ${JSON.stringify({ action, channel: p.channel, container: p.container, message: { ts: p.message?.ts, thread_ts: p.message?.thread_ts } })}`);
       return this.handleFeedback(p, action);

@@ -199,6 +199,28 @@ export class ChannelManager {
     return (await this.runtimes.get(key)?.stop()) ?? false;
   }
 
+  /** suggest_replies: buttons under the caller's reply for this turn. */
+  suggestReplies(from: string, options: string[]): { shown: string[] } {
+    const opts = [...new Set(options.map((o) => o.replace(/\s+/g, " ").trim()).filter(Boolean))].slice(0, 5);
+    if (!opts.length) throw new Error("give at least one option");
+    const rt = this.runtimes.get(from);
+    const kept = rt?.offerReplies(opts);
+    if (!kept) throw new Error("this chat can't show reply buttons (only Slack can, for now); list the options in your reply instead");
+    return { shown: kept };
+  }
+
+  /** chat_title: name the caller's chat where its platform shows a title. */
+  async chatTitle(from: string, title: string): Promise<{ title: string }> {
+    const t = title.replace(/\s+/g, " ").trim().slice(0, 60);
+    if (!t) throw new Error("empty title");
+    const target = this.runtimes.get(from)?.lastTarget() ?? this.targetForChannel(from);
+    const p = target && this.deps.platforms.get(target.platform);
+    if (!target || !p?.setTitle) throw new Error("this chat has no title to set");
+    const why = await p.setTitle(target, t);
+    if (why) throw new Error(why);
+    return { title: t };
+  }
+
   /** A reply was rated (InboundSink.feedback): kept in the chat's transcript; nothing else acts on it yet. */
   feedback(channelKey: string, f: { positive: boolean; messageId: string; userId: string }) {
     this.deps.log.info("reply feedback", { channelKey, ...f });

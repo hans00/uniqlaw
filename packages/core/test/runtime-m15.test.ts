@@ -475,3 +475,28 @@ test("finishReply after a native stream that needed no edit: the streamed text",
   await until(() => platform.finished.length === 1);
   expect(platform.finished[0]).toMatchObject({ text: "Streamed reply text here", ref: { messageId: "1" } });
 });
+
+test("suggest_replies: options go to finishReply with the turn's reply; refused where the platform has no reply buttons", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => { s = sess; });
+  await mgr.handleInbound(inbound("go"));
+  await until(() => !!s);
+  expect(() => mgr.suggestReplies("global", ["Run the tests"])).toThrow(/can't show reply buttons/);
+  platform.capabilities = { ...platform.capabilities, replyButtons: true };
+  expect(mgr.suggestReplies("global", [" Run   the tests ", "Run the tests", "Open a PR", "", "a", "b", "c", "d"]).shown)
+    .toEqual(["Run the tests", "Open a PR", "a", "b", "c"]);
+  s.emit({ type: "text", segmentId: "x", final: "Done." }, { type: "turn_end", turnId: s.turnId(), reason: "done" });
+  await until(() => platform.finished.length === 1);
+  expect(platform.finished[0]).toMatchObject({ text: "Done.", replies: ["Run the tests", "Open a PR", "a", "b", "c"] });
+});
+
+test("chat_title: the platform's setTitle for the caller's chat", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => { s = sess; });
+  await mgr.handleInbound(inbound("go"));
+  await until(() => !!s);
+  expect(await mgr.chatTitle("global", "  Q3   offsite plan  ")).toEqual({ title: "Q3 offsite plan" });
+  expect(platform.titles).toEqual([{ target: expect.objectContaining({ platform: "tg", chatId: "100" }), title: "Q3 offsite plan" }]);
+  await expect(mgr.chatTitle("global", "   ")).rejects.toThrow(/empty/);
+  s.emit({ type: "turn_end", turnId: s.turnId(), reason: "done" });
+});

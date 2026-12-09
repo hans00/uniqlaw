@@ -59,7 +59,7 @@ export class FakeProvider implements AgentProvider {
 
 export class FakePlatform implements PlatformAdapter {
   name = "tg";
-  capabilities = { edit: true, delete: true, reactions: true, buttons: true, typing: true, maxMessageLength: 4096 };
+  capabilities: import("../src/platform.ts").PlatformCapabilities = { edit: true, delete: true, reactions: true, buttons: true, typing: true, maxMessageLength: 4096 };
   sent: { target: Target; text: string }[] = [];
   reactions: { ref: MsgRef; emojis: string[] }[] = [];
   choices: ChoiceRequest[] = [];
@@ -90,8 +90,10 @@ export class FakePlatform implements PlatformAdapter {
   /** Characters a native stream holds (LiveStream.limit); undefined = no limit. */
   streamChars?: number;
   taskStream = false;
-  finished: { ref: MsgRef; text: string }[] = [];
-  async finishReply(ref: MsgRef, text: string) { this.finished.push({ ref, text }); }
+  finished: { ref: MsgRef; text: string; replies?: string[] }[] = [];
+  async finishReply(ref: MsgRef, text: string, o?: { replies?: string[] }) { this.finished.push({ ref, text, ...(o?.replies ? { replies: o.replies } : {}) }); }
+  titles: { target: Target; title: string }[] = [];
+  async setTitle(target: Target, title: string) { this.titles.push({ target, title }); return undefined; }
   taskStreams: { target: Target; tasks: import("../src/platform.ts").TaskUpdate[]; stopped: boolean }[] = [];
   async openTaskStream(target: Target, first: import("../src/platform.ts").TaskUpdate) {
     if (!this.taskStream) return undefined;
