@@ -1,13 +1,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { deflateSync } from "node:zlib";
 import { join } from "node:path";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall, type Api, type FauxResponseFactory, type Model } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import {
   DEFAULT_PERMISSIONS, silentLogger, type AgentEvent, type AgentSession, type Credential, type PermissionPolicy, type SessionSpec,
 } from "@uniqlaw/core";
 import { startTestGateway } from "@uniqlaw/testkit";
 import { PiProvider, classifyError, decide, excludedTools } from "../src/index.ts";
+import { ImageBudgeter, withImageLimit } from "../src/limits.ts";
 
 const ROOT = join(import.meta.dir, "..", ".work", "unit");
 const CWD = join(ROOT, "cwd");
@@ -332,5 +334,133 @@ describe("credentials → pi runtime", () => {
       await expect(h.open({ model: "nope-model", credential: { kind: "anthropic-api-key", key: { env: "UQ_TEST_OPENAI" } } })).rejects.toThrow(/unknown model "anthropic\/nope-model"/);
       await expect(h.open({ model: "gpt-4.1" })).rejects.toThrow(/provider prefix/);
     } finally { delete process.env.UQ_TEST_OPENAI; }
+  });
+});
+
+/** A noise PNG (incompressible), w×h RGB: big enough to need real resizing. */
+function noisePng(w: number, h: number): Buffer {
+  const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+  const crc = (b: Buffer) => { let c = 0xffffffff; for (const x of b) c = crcTable[(c ^ x) & 0xff]! ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  const chunk = (type: string, data: Buffer) => {
+    const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+    const td = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const c = Buffer.alloc(4); c.writeUInt32BE(crc(td));
+    return Buffer.concat([len, td, c]);
+  };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
+  const raw = Buffer.alloc((w * 3 + 1) * h);
+  for (let i = 0; i < raw.length; i++) raw[i] = i % (w * 3 + 1) === 0 ? 0 : (Math.random() * 256) | 0;
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+}
+
+type Block = { type: string; data?: string; text?: string };
+const imagesIn = (ctx: Parameters<FauxResponseFactory>[0]) =>
+  (ctx.messages as unknown as { content?: unknown }[]).flatMap((m) => Array.isArray(m.content) ? (m.content as Block[]) : []).filter((b) => b.type === "image");
+const textsIn = (ctx: Parameters<FauxResponseFactory>[0]) =>
+  (ctx.messages as unknown as { content?: unknown }[]).flatMap((m) => Array.isArray(m.content) ? (m.content as Block[]) : []).filter((b) => b.type === "text").map((b) => b.text ?? "");
+
+describe("system limits (HarnessTax gaps)", () => {
+  test("bash: a command with no timeout stops at the default and the model is told why", async () => {
+    let result: { isError?: boolean; content: { text?: string }[] } | undefined;
+    const { open } = harness([
+      () => fauxAssistantMessage([fauxToolCall("bash", { command: "echo started; sleep 8" })], { stopReason: "toolUse" }),
+      (ctx) => { result = lastToolResult(ctx); return fauxAssistantMessage("done"); },
+    ]);
+    const { s, until } = await open({ permissions: { allowTools: ["bash"] }, options: { bashTimeoutSec: 1, bashMaxTimeoutSec: 2 } });
+    const t0 = Date.now();
+    await s.send({ text: "run", attachments: [] });
+    await until((e) => e.type === "turn_end", 6000);
+    expect(Date.now() - t0).toBeLessThan(5000);
+    expect(result?.isError).toBe(true);
+    const text = result!.content.map((c) => c.text).join("");
+    expect(text).toContain("started");
+    expect(text).toContain("Command timed out after 1 seconds");
+    expect(text).toMatch(/default bash timeout of 1s/);
+  }, 15_000);
+
+  test("bash: an explicit timeout above the max is capped, and the tool says so", async () => {
+    let result: { content: { text?: string }[] } | undefined;
+    let desc = "";
+    const { open } = harness([
+      (ctx) => { desc = JSON.stringify(ctx); return fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 8", timeout: 600 })], { stopReason: "toolUse" }); },
+      (ctx) => { result = lastToolResult(ctx); return fauxAssistantMessage("done"); },
+    ]);
+    const { s, until } = await open({ permissions: { allowTools: ["bash"] }, options: { bashTimeoutSec: 1, bashMaxTimeoutSec: 1 } });
+    await s.send({ text: "run", attachments: [] });
+    await until((e) => e.type === "turn_end", 6000);
+    const text = result!.content.map((c) => c.text).join("");
+    expect(text).toContain("Command timed out after 1 seconds");
+    expect(text).toMatch(/600s was capped to the 1s maximum/);
+    expect(desc).toContain("Default timeout: 1s");
+  }, 15_000);
+
+  test("images: an attachment is downscaled to the per-image byte budget", async () => {
+    let imgs: Block[] = [];
+    const { open } = harness((ctx) => { imgs = imagesIn(ctx); return fauxAssistantMessage("seen"); });
+    const big = join(CWD, "noise.png");
+    writeFileSync(big, noisePng(1200, 900)); // ~3.2 MB raw, ~4.3 MB base64
+    const { s, until } = await open({ options: { imageMaxBytes: 200_000 } });
+    await s.send({ text: "look", attachments: [{ kind: "image", path: big }] });
+    await until((e) => e.type === "turn_end", 30_000);
+    expect(imgs).toHaveLength(1);
+    expect(imgs[0]!.data!.length).toBeLessThanOrEqual(200_000);
+  }, 40_000);
+
+  test("images: read-tool images are capped too, and the request's image total stays under budget", async () => {
+    const shots = [0, 1, 2, 3].map((i) => { const p = join(CWD, `shot${i}.png`); writeFileSync(p, noisePng(400, 300)); return p; });
+    const sizes: number[] = [];
+    let notes: string[] = [];
+    const step = (i: number): FauxResponseFactory => (ctx) => {
+      sizes.push(imagesIn(ctx).reduce((n, b) => n + b.data!.length, 0));
+      notes = textsIn(ctx);
+      return i < shots.length
+        ? fauxAssistantMessage([fauxToolCall("read", { path: shots[i]! })], { stopReason: "toolUse" })
+        : fauxAssistantMessage("done");
+    };
+    const { open } = harness([0, 1, 2, 3, 4].map(step));
+    // Each shot is ~480 KB base64 before pi's resize; per-image 150 KB, request total 400 KB.
+    const { s, until } = await open({ options: { imageMaxBytes: 150_000, requestImageBytes: 400_000 } });
+    await s.send({ text: "read the shots", attachments: [] });
+    await until((e) => e.type === "turn_end", 60_000);
+    expect(sizes).toHaveLength(5);
+    for (const n of sizes) expect(n).toBeLessThanOrEqual(400_000);
+    expect(sizes.at(-1)).toBeGreaterThan(0); // the newest images are kept
+    expect(notes.some((t) => t.includes("image omitted from this request"))).toBe(true);
+  }, 70_000);
+});
+
+describe("limits helpers", () => {
+  const img = (n: number, tag: string) => ({ type: "image", data: tag.repeat(n / tag.length), mimeType: "image/png" });
+  test("ImageBudgeter: oversize images out, oldest evicted to 3/4 and kept out; never empty content", () => {
+    const b = new ImageBudgeter({ perImage: 500, total: 1000 });
+    const msgs = () => [
+      { role: "user", content: [img(400, "a")] },
+      { role: "toolResult", content: [img(400, "b")] },
+      { role: "toolResult", content: [img(400, "c")] },
+      { role: "toolResult", content: [img(600, "d")] },
+    ];
+    const out = b.apply(msgs())!;
+    const kinds = out.map((m) => (m.content as Block[])[0]!.type);
+    expect(kinds).toEqual(["text", "text", "image", "text"]); // a,b evicted (1200 → 400 ≤ 750), d over per-image
+    expect((out[3]!.content as Block[])[0]!.text).toContain("per-image limit");
+    // Next call with one more small image: a/b stay out (stable prefix), total 800 ≤ 1000 needs no new eviction.
+    const next = b.apply([...msgs(), { role: "toolResult", content: [img(400, "e")] }])!;
+    expect(next.map((m) => (m.content as Block[])[0]!.type)).toEqual(["text", "text", "image", "text", "image"]);
+    expect(new ImageBudgeter({ perImage: 0, total: 0 }).apply(msgs())).toBeUndefined();
+  });
+  test("ImageBudgeter: re-reading an evicted image (same bytes, new message) gets through", () => {
+    const b = new ImageBudgeter({ perImage: 0, total: 1000 });
+    const tr = (id: string, tag: string) => ({ role: "toolResult", toolCallId: id, content: [img(400, tag)] });
+    const base = [tr("1", "a"), tr("2", "b"), tr("3", "c")];
+    expect(b.apply(structuredClone(base))!.map((m) => (m.content as Block[])[0]!.type)).toEqual(["text", "text", "image"]);
+    const again = b.apply([...structuredClone(base), tr("4", "a")])!;
+    expect(again.map((m) => (m.content as Block[])[0]!.type)).toEqual(["text", "text", "image", "image"]);
+  });
+  test("withImageLimit lowers but never raises the model's own limit", () => {
+    const m = { id: "x" } as unknown as Model<Api>;
+    expect(withImageLimit(m, 1000).inputLimits?.images?.resize?.maxBytes).toBe(1000);
+    const tight = { id: "x", inputLimits: { images: { resize: { maxBytes: 10, maxWidth: 5 } } } } as unknown as Model<Api>;
+    expect(withImageLimit(tight, 1000).inputLimits?.images?.resize).toEqual({ maxBytes: 10, maxWidth: 5 });
+    expect(withImageLimit(m, 0)).toBe(m);
   });
 });

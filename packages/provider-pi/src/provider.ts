@@ -18,6 +18,7 @@ import { PI_COMPAT_PROVIDER, PI_PROVIDER_FOR_KIND, azureDeploymentMap, piAuthFor
 import { decide, excludedTools, summarize } from "./policy.ts";
 import { EventQueue } from "./queue.ts";
 import { CodexAuthStore, codexAuthProblem } from "./codex-auth.ts";
+import { ImageBudgeter, withBashTimeout, withImageLimit } from "./limits.ts";
 
 export const configSchema = z.object({
   /** Fallback model when a profile has none, as "<pi provider>/<model id>". */
@@ -45,6 +46,16 @@ export const profileOptionsSchema = z.object({
   /** Model metadata for openai-compatible endpoints. */
   contextWindow: z.number().int().positive().default(128_000),
   maxTokens: z.number().int().positive().default(8192),
+  /** bash timeout when the model gives none, in seconds (0 = fall back to bashMaxTimeoutSec; pi itself waits forever). */
+  bashTimeoutSec: z.number().int().nonnegative().default(300),
+  /** Cap on any bash timeout, the model's own included (0 = no cap; both 0 = no timeout at all). */
+  bashMaxTimeoutSec: z.number().int().nonnegative().default(1800),
+  /** Per-image size sent to the model, base64 bytes; larger images are downscaled / re-encoded by pi
+   *  (pi's own default is 4.5 MB). 0 = pi's default. */
+  imageMaxBytes: z.number().int().nonnegative().default(750_000),
+  /** All images in one request together, base64 bytes; the oldest are left out past it. Keeps requests
+   *  under providers' byte caps (~30 MB) with room for text. 0 = no budget. */
+  requestImageBytes: z.number().int().nonnegative().default(20_000_000),
 }).passthrough();
 
 export const PI_CAPABILITIES: ProviderCapabilities = {
@@ -195,12 +206,15 @@ class PiAgentSession implements AgentSession {
   private usage = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
   private pending = new Map<string, Pending>();
   private busToolNames = new Set<string>();
+  private imageMaxBytes = 0;
 
   constructor(private spec: SessionSpec, private log: Logger) {}
 
   async start(a: StartArgs) {
     this.runtime = a.runtime;
+    this.imageMaxBytes = a.opts.imageMaxBytes;
     const spec = this.spec;
+    const images = new ImageBudgeter({ perImage: a.opts.imageMaxBytes, total: a.opts.requestImageBytes });
     for (const t of spec.nativeTools ?? []) this.busToolNames.add(t.name);
     const mcp = !spec.nativeTools?.length ? spec.mcp : undefined;
 
@@ -208,6 +222,11 @@ class PiAgentSession implements AgentSession {
       pi.on("tool_call", async (event: { toolCallId: string; toolName: string; input: unknown }) => {
         try { return await this.gate(event.toolCallId, event.toolName, event.input); }
         catch (e) { return { block: true, reason: `permission check failed: ${e instanceof Error ? e.message : String(e)}` }; }
+      });
+      // Runs on pi's per-request copy of the context: history keeps its images.
+      pi.on("context", async (event: { messages: unknown[] }) => {
+        const messages = images.apply(event.messages as never);
+        return messages ? { messages: messages as never } : undefined;
       });
       if (mcp) pi.registerMcpServer("uniqlaw", { url: mcp.url, exposure: "direct" } as never);
     };
@@ -228,11 +247,13 @@ class PiAgentSession implements AgentSession {
     mkdirSync(a.sessionDir, { recursive: true });
     const sessionManager = await this.sessionManager(a.sessionDir);
     const { session } = await createAgentSession({
-      cwd: spec.cwd, model: a.model, modelRuntime: a.runtime, resourceLoader, settingsManager, sessionManager,
+      cwd: spec.cwd, model: withImageLimit(a.model, a.opts.imageMaxBytes), modelRuntime: a.runtime, resourceLoader, settingsManager, sessionManager,
       ...(a.opts.thinkingLevel ? { thinkingLevel: a.opts.thinkingLevel } : {}),
       // pi runs in-process, so its bash tool would see the daemon's env: replace it with one that adds the session's
       // env (settings `env` / `profiles.<name>.env`). Same name = it takes the built-in's place.
-      customTools: [createBashToolDefinition(spec.cwd, { spawnHook: (c) => ({ ...c, env: { ...c.env, ...spec.env } }) }),
+      // It also gets a default / maximum timeout (pi has none: a hung command would block the turn forever).
+      customTools: [withBashTimeout(createBashToolDefinition(spec.cwd, { spawnHook: (c) => ({ ...c, env: { ...c.env, ...spec.env } }) }),
+        { defaultSec: a.opts.bashTimeoutSec, maxSec: a.opts.bashMaxTimeoutSec }),
         ...(spec.nativeTools ?? []).map(toPiTool)],
       excludeTools: excludedTools(spec.profile.permissions),
     } as never);
@@ -315,7 +336,7 @@ class PiAgentSession implements AgentSession {
       ? [model.slice(0, slash), model.slice(slash + 1)] : [cur?.provider ?? "", model];
     const m = this.runtime.getModel(provider, id);
     if (!m) throw new Error(`pi: unknown model "${provider}/${id}"`);
-    await this.pi.setModel(m);
+    await this.pi.setModel(withImageLimit(m, this.imageMaxBytes));
     this.events.push({ type: "model", model: `${provider}/${id}` });
   }
 
