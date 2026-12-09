@@ -404,3 +404,30 @@ describe("scope check at start", () => {
     expect(w[0]).toContain("assistant:write");
   });
 });
+
+describe("Slack's expansion of markdown blocks", () => {
+  test("markdownBlockCount: headings, rules and tables are blocks; what lies between is one", async () => {
+    const { markdownBlockCount } = await import("../src/blocks.ts");
+    expect(markdownBlockCount("one\n\ntwo")).toBe(1);
+    expect(markdownBlockCount("one\n\n- a\n- b\n\n```\n# not a heading\n```\n\n> q")).toBe(1);
+    expect(markdownBlockCount("one\n\n---\n\ntwo")).toBe(3);
+    expect(markdownBlockCount("# A\n\n## B\n\n### C")).toBe(3);
+    expect(markdownBlockCount("one\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\ntwo")).toBe(3);
+    expect(markdownBlockCount(Array.from({ length: 25 }, (_, i) => `## H${i}\n\npara ${i}`).join("\n\n"))).toBe(50);
+  });
+
+  test("many short sections are split across messages at headings, ≤ 50 blocks each after expansion", async () => {
+    const { markdownToSlackMessages, markdownBlockCount } = await import("../src/blocks.ts");
+    const md = Array.from({ length: 60 }, (_, i) => `## Section ${i}\n\nText ${i}.\n\n- a\n- b`).join("\n\n");
+    const { messages } = markdownToSlackMessages(md);
+    expect(messages.length).toBe(3);
+    for (const m of messages) {
+      expect(m.blocks.every((b) => b.type === "markdown")).toBe(true);
+      expect(m.blocks).toHaveLength(1);
+      expect(markdownBlockCount(String(m.blocks[0]!.text))).toBeLessThanOrEqual(50);
+      expect(String(m.blocks[0]!.text).startsWith("## Section")).toBe(true);
+      expect(Object.keys(m.blocks[0]!)).toEqual(["type", "text"]);
+    }
+    expect(messages.map((m) => m.blocks[0]!.text).join("\n\n")).toBe(md);
+  });
+});

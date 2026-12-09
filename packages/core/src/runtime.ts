@@ -1108,6 +1108,7 @@ export class ChannelRuntime {
         const next = await st.platform.openStream!(st.target, rest).catch(() => undefined);
         if (!next) { seg.streamOver = true; seg.streamed = seg.streamed! + more.slice(0, cut); return; }
         seg.stream = next;
+        seg.ref = next.ref;
         seg.streamBase = stable.length - rest.length;
         seg.streamed = stable;
         return;

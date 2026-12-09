@@ -6,6 +6,7 @@ import { markdownToMrkdwn } from "./format.ts";
 
 /** Slack's limits (docs.slack.dev table-block, markdown-block, chat.postMessage). */
 export const SLACK_LIMITS = {
+  /** Per message, counted after Slack expands markdown blocks (see markdownBlockCount). */
   blocks: 50,
   /** Cumulative over all markdown blocks of one message. */
   markdownChars: 12_000,
@@ -101,6 +102,48 @@ function captionFrom(prev: string | undefined): string {
   return (h ? cellPlainText(h.replace(/^#+[ \t]+|[ \t]+#+[ \t]*$/g, "")).trim() : "Table").slice(0, 200) || "Table";
 }
 
+/**
+ * How many blocks Slack stores for a markdown block (checked against real Slack, docs/spikes/S0-slack-agents.md): each
+ * heading, thematic break and pipe table becomes a block of its own; everything between them (paragraphs, lists, code,
+ * quotes) is one rich_text. A message holds 50 blocks after this expansion, so a reply with many short sections is
+ * refused (invalid_blocks / msg_blocks_too_long) long before the 12,000-character limit.
+ */
+export function markdownBlockCount(md: string): number {
+  let n = 0;
+  let run = false;
+  let fence: string | null = null;
+  let table = false;
+  for (const line of md.split("\n")) {
+    const f = /^\s{0,3}(```+|~~~+)/.exec(line);
+    if (fence) { if (f && line.trim().startsWith(fence)) fence = null; continue; }
+    if (f) { fence = f[1]!.slice(0, 3); if (!run) { n++; run = true; } table = false; continue; }
+    const t = line.trim();
+    if (!t) { table = false; continue; }
+    if (/^#{1,6}\s/.test(t) || /^([-*_])(\s*\1){2,}$/.test(t)) { n++; run = false; table = false; continue; }
+    if (t.startsWith("|")) { if (!table) { n++; table = true; run = false; } continue; }
+    table = false;
+    if (!run) { n++; run = true; }
+  }
+  return n;
+}
+
+/** Markdown text cut into pieces that each start at a heading or thematic break (outside code), so a message can end
+ *  between sections; a piece over `maxChars` is cut further. */
+function sections(md: string, maxChars: number): string[] {
+  const out: string[] = [];
+  let cur: string[] = [];
+  let fence: string | null = null;
+  for (const line of md.split("\n")) {
+    const f = /^\s{0,3}(```+|~~~+)/.exec(line);
+    if (fence) { if (f && line.trim().startsWith(fence)) fence = null; }
+    else if (f) fence = f[1]!.slice(0, 3);
+    else if (cur.some((l) => l.trim()) && (/^\s{0,3}#{1,6}\s/.test(line) || /^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line))) { out.push(cur.join("\n")); cur = []; }
+    cur.push(line);
+  }
+  if (cur.length) out.push(cur.join("\n"));
+  return out.map((s) => s.trimEnd()).filter((s) => s.trim()).flatMap((s) => (s.length > maxChars ? chunkText(s, maxChars) : [s]));
+}
+
 const cellChars = (t: MdTable) => [t.header, ...t.rows].reduce((a, r) => a + r.reduce((b, c) => b + c.length, 0), 0);
 
 /** Cut a table to Slack's table-block limits: at most 20 columns, 100 rows (incl. header), 10,000 cell characters. */
@@ -145,29 +188,43 @@ export function markdownToSlackMessages(md: string): { messages: SlackMessage[];
   let srcs: string[] = [];
   let mdChars = 0;
   let tableChars = 0;
+  let stored = 0; // blocks after Slack expands the markdown blocks
+  let open = -1; // index of the markdown block the current text part is filling, in this message
   const close = () => {
+    open = -1;
     if (!blocks.length) return;
-    messages.push({ text: fallbackText(srcs.join("\n")), blocks });
-    blocks = []; srcs = []; mdChars = 0; tableChars = 0;
+    messages.push({ text: fallbackText(srcs.map((x) => x.trim()).join("\n\n")), blocks });
+    blocks = []; srcs = []; mdChars = 0; tableChars = 0; stored = 0;
   };
-  const room = (mdLen: number, tblLen: number) =>
-    blocks.length + 1 <= SLACK_LIMITS.blocks && mdChars + mdLen <= SLACK_LIMITS.markdownChars && tableChars + tblLen <= SLACK_LIMITS.tableChars;
+  const room = (mdLen: number, tblLen: number, nStored = 1) =>
+    blocks.length + 1 <= SLACK_LIMITS.blocks && stored + nStored <= SLACK_LIMITS.blocks &&
+    mdChars + mdLen <= SLACK_LIMITS.markdownChars && tableChars + tblLen <= SLACK_LIMITS.tableChars;
 
   for (const [i, p] of parts.entries()) {
     if (p.kind === "text") {
       if (!p.md.trim()) continue;
-      for (const piece of chunkText(p.md, SLACK_LIMITS.markdownChars)) {
-        if (!room(piece.length, 0)) close();
-        blocks.push({ type: "markdown", text: piece });
-        srcs.push(piece);
-        mdChars += piece.length;
+      for (const piece of sections(p.md, SLACK_LIMITS.markdownChars)) {
+        const n = markdownBlockCount(piece);
+        if (!room(piece.length + 2, 0, n)) close();
+        // Sections of one text part share a markdown block while they fit in the message.
+        if (open >= 0) {
+          blocks[open]!.text = `${blocks[open]!.text}\n\n${piece}`;
+          srcs[srcs.length - 1] = `${srcs.at(-1)}\n\n${piece}`;
+        } else {
+          open = blocks.push({ type: "markdown", text: piece }) - 1;
+          srcs.push(piece);
+        }
+        mdChars += piece.length + 2;
+        stored += n;
       }
+      open = -1;
       continue;
     }
     const whole = cellChars(p.table);
     const fits = p.table.header.length <= SLACK_LIMITS.tableCols && p.table.rows.length < SLACK_LIMITS.tableRows && whole <= SLACK_LIMITS.tableChars;
     if (fits) {
       if (!room(0, whole)) close();
+      stored++;
       blocks.push(tableBlock(p.table));
       srcs.push(p.md);
       tableChars += whole;

@@ -684,7 +684,9 @@ export class SlackAdapter implements PlatformAdapter {
         return this.call(method, token, body, type, false);
       }
       if (method === "auth.test") this.grantedScopes = res.headers.get("x-oauth-scopes");
-      return await res.json().catch(() => null);
+      const json = await res.json().catch(() => null);
+      this.log.debug(`slack: ${method} ${json?.ok ? "ok" : `failed: ${json?.error ?? res.status}`}${json?.ts ? ` ts=${json.ts}` : ""}${body && body.length < 300 ? "" : ` (${body?.length ?? 0} bytes)`}`);
+      return json;
     } catch (err) {
       this.log.warn(`slack: ${method} request failed`, { err: String(err) });
       return null;

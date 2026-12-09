@@ -64,6 +64,21 @@ Other checks:
   `cant_delete_message` (and `appendStream` to it still succeeds). So a stream must be stopped before it is deleted
   (the runtime and adapter always do).
 
+## End-to-end run (UniQlaw itself, claude-sdk with Haiku, agent mode on)
+
+The user tried tools + a table, a long answer, a stop press, and looked at the task cards and the 150-row
+`data_table`: all looked right. The daemon log showed two bugs the screen hid, both fixed:
+
+- **50 blocks after expansion.** Slack stores a `markdown` block as several blocks: each heading, thematic break and
+  table is a block of its own, and everything between them (paragraphs, lists, code, quotes) is one `rich_text`
+  (probed element by element). A message holds 50 of those: 25 `## heading` + paragraph pairs are accepted, 26 are
+  refused (`invalid_blocks`; a long reply got `msg_blocks_too_long`), whatever the length in characters. The plain-text
+  fallback hid it. Streams are not limited this way (about 81 blocks appended fine).
+- **Rollover left a message behind**: after a rollover the runtime still pointed at the first stream message, so with
+  a changed final text it deleted that one twice and left the second.
+
+Also seen: `agents.sessions.rename` right after a new top-level DM message fails with `not_authorized` (see below).
+
 ## What changes
 
 - S1: keep `" "` for empty cells. `data_table` can replace "first 99 rows + CSV" for tables up to 200 rows (cells
