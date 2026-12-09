@@ -245,8 +245,16 @@ describe("targets", () => {
     expect(analyzeShell("python3 -m http.server").unresolvableReasons).toEqual(["python3 -m runs a module"]);
     expect((await describe_("find . -name '*.o' -delete", cwd)).targets[0]).toMatchObject({ effect: "delete", details: { matchesOnly: true } });
 
+    mkdirSync(join(cwd, "reports"), { recursive: true }); writeFileSync(join(cwd, "reports/plan.md"), "a");
     const edit = await describe_(`/bin/bash -lc "python3 - <<'PY'\nfrom pathlib import Path\np=Path('reports/plan.md')\ns=p.read_text().replace('a','b')\np.write_text(s)\nPY"`, cwd);
     expect(only(edit, "path")).toEqual([expect.objectContaining({ id: "reports/plan.md", effect: "modify", details: expect.objectContaining({ fromInlineCode: true }) })]);
+    // str.replace is not Path.replace: reading v1 and writing a computed v2 path leaves v1 a read.
+    const copy = await describe_(`/bin/bash -lc "python3 - <<'PY'\nfrom pathlib import Path\np=Path('reports/plan.md')\ns=p.read_text().replace('450,000','491,000').replace('a','b')\nq=Path(str(p).replace('plan','plan-v2'))\nq.write_text(s)\nPY"`, cwd);
+    expect(only(copy, "path").map((t) => [t.id, t.effect, !!t.unresolved])).toEqual([["reports/plan.md", "read", false], ["(a path the code builds at run time)", "modify", true]]);
+    const named = await describe_(`python3 -c "import os, shutil; src='a.txt'; out='new.txt'; open(out, 'w').write(open(src).read()); os.remove('old.txt'); shutil.move('b.txt', 'c.txt'); Path('d').unlink()"`, cwd);
+    expect(only(named, "path").map((t) => [t.id, t.effect]).sort()).toEqual([["a.txt", "read"], ["b.txt", "delete"], ["c.txt", "create"], ["d", "delete"], ["new.txt", "create"], ["old.txt", "delete"]]);
+    const rename = await describe_(`python3 -c "from pathlib import Path; Path('x.md').replace('y.md')"`, cwd);
+    expect(only(rename, "path").map((t) => [t.id, t.effect])).toEqual([["x.md", "delete"], ["y.md", "create"]]);
     const read = await describe_(`python3 -c "import json;print(json.load(open('data.json'))['k'])"`, cwd);
     expect(only(read, "path").map((t) => [t.id, t.effect])).toEqual([["data.json", "read"]]);
     const del = await describe_(`node -e "require('fs').rmSync('out', {recursive: true})"`, cwd);

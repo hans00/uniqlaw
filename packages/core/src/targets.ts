@@ -485,17 +485,88 @@ export function shellCommands(tool: string, input: unknown): string[] {
   return [...new Set(out)];
 }
 
-/** File calls whose first argument names a path (Python and JavaScript). */
+/** File calls whose first argument names a path (Python and JavaScript): the literal paths inline code names. */
 const CODE_PATH_CALL = /\b(?:Path|open|readFileSync|writeFileSync|appendFileSync|readFile|writeFile|appendFile|unlinkSync|unlink|rmSync|remove|rmtree|rename|renameSync|copyFile|copyFileSync|copyfile|copy2?|move|createReadStream|createWriteStream)\s*\(\s*(['"])([^'"\n]+)\1/g;
-const CODE_DELETES = /\b(unlink(Sync)?|rmSync|rmtree|rmdir(Sync)?|os\.remove)\s*\(|\.unlink\(/;
-const CODE_WRITES = /\.(write_text|write_bytes|touch|mkdir|rename|replace)\(|\b(writeFile|appendFile|createWriteStream|copyFile|copyfile|copy2?|move|rename)(Sync)?\s*\(|\bopen\s*\([^)]*,\s*(mode\s*=\s*)?['"][^'"]*[wax+]/;
-/** Literal paths named in interpreter code, all with the strongest effect the code has anywhere (a heuristic:
- *  the code may also touch paths it builds at run time; shape.unresolvable still says so). */
-function inlineCodePaths(code: string): Raw[] {
-  const effect: Effect = CODE_DELETES.test(code) ? "delete" : CODE_WRITES.test(code) ? "modify" : "read";
-  const seen = new Set<string>();
-  for (const m of code.matchAll(CODE_PATH_CALL)) seen.add(m[2]!);
-  return [...seen].slice(0, 20).map((p) => P(p, effect, { fromInlineCode: true }));
+/** `name = 'lit'` / `name = Path('lit')`: a name inline code binds to a literal path. */
+const CODE_BINDING = /(?:^|[\s;(,])([A-Za-z_]\w*)\s*=\s*(?:Path\(\s*)?(['"])([^'"\n]+)\2/gm;
+/** Calls that change files: `recv.name(` or `name(` (args read up to the matching paren). */
+const CODE_FILE_OP = /(?:(Path\(\s*['"][^'"\n]+['"]\s*\)|[A-Za-z_][\w.]*)\s*\.\s*)?\b(write_text|write_bytes|touch|mkdir|makedirs|mkdirSync|unlink|unlinkSync|rmdir|rmdirSync|rmSync|rm|rmtree|remove|removeSync|rename|renameSync|replace|symlink_to|hardlink_to|open|readFileSync|readFile|createReadStream|writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream|outputFile|copy|copy2|copyfile|copytree|copyFile|copyFileSync|cp|cpSync|move)\s*\(/g;
+/** Receivers that are modules, not paths: `os.remove(p)` acts on its argument. */
+const CODE_MODULES = /^(os|fs|fsp|shutil|pathlib|promises|fs\.promises|Deno|fse|nodefs)$/;
+const CODE_DELETE_FNS = new Set(["unlink", "unlinkSync", "rmdir", "rmdirSync", "rmSync", "rm", "rmtree", "remove", "removeSync"]);
+const CODE_WRITE_FNS = new Set(["writeFileSync", "writeFile", "appendFileSync", "appendFile", "createWriteStream", "outputFile"]);
+const CODE_CREATE_FNS = new Set(["mkdir", "makedirs", "mkdirSync"]);
+const CODE_COPY_FNS = new Set(["copy", "copy2", "copyfile", "copytree", "copyFile", "copyFileSync", "cp", "cpSync"]);
+const CODE_MOVE_FNS = new Set(["rename", "renameSync", "replace", "move"]);
+const CODE_WRITE_MODE = /^(?:mode\s*=\s*)?(['"])[^'"]*[wax+][^'"]*\1$/;
+
+/** Arguments of the call whose `(` ends at `open` (string literals kept whole; nested calls kept as text). */
+function callArgs(code: string, open: number): string[] {
+  const out: string[] = []; let depth = 0; let cur = ""; let q = "";
+  for (let i = open; i < code.length; i++) {
+    const c = code[i]!;
+    if (q) { cur += c; if (c === "\\") { cur += code[++i] ?? ""; continue; } if (c === q) q = ""; continue; }
+    if (c === "'" || c === '"' || c === "`") { q = c; cur += c; continue; }
+    if (c === "(" || c === "[" || c === "{") { depth++; cur += c; continue; }
+    if (c === ")" || c === "]" || c === "}") { if (depth-- === 0) break; cur += c; continue; }
+    if (c === "," && depth === 0) { out.push(cur.trim()); cur = ""; continue; }
+    if (c === "\n" && depth === 0 && !cur.trim()) continue;
+    cur += c;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+/** Paths inline code names as literals, each with the effect the code has on it (read unless a call that changes
+ *  files is aimed at it, directly or through a name bound to it). A change aimed at a path the code builds at run
+ *  time is reported as one unresolved target: the code writes somewhere these literals do not show. A heuristic over
+ *  common Python and JavaScript file calls; the judge reads `input` for the rest. */
+function inlineCodePaths(code: string, cwd: string): Raw[] {
+  const bound = new Map<string, string>();
+  for (const m of code.matchAll(CODE_BINDING)) bound.set(m[1]!, m[3]!);
+  const pathOf = (arg: string | undefined): string | undefined => {
+    if (!arg) return undefined;
+    let a = arg.trim();
+    const wrapped = /^Path\(\s*([\s\S]*?)\s*\)$/.exec(a); if (wrapped) a = wrapped[1]!.trim();
+    const lit = /^(['"])([^'"\n]+)\1$/.exec(a); if (lit) return lit[2];
+    return /^[A-Za-z_]\w*$/.test(a) ? bound.get(a) : undefined;
+  };
+  const RANK: Record<string, number> = { read: 0, create: 1, modify: 2, delete: 3 };
+  const effects = new Map<string, Effect>();
+  for (const m of code.matchAll(CODE_PATH_CALL)) effects.set(m[2]!, "read");
+  let computed: Effect | undefined;
+  const aim = (arg: string | undefined, e: Effect) => {
+    const p = pathOf(arg);
+    if (p === undefined) { if (computed === undefined || RANK[e]! > RANK[computed]!) computed = e === "create" ? "modify" : e; return; }
+    const prev = effects.get(p);
+    const eff = e === "modify" && !existsSync(absPath(p, cwd)) ? "create" : e;
+    if (prev === undefined || RANK[eff]! > RANK[prev]!) effects.set(p, eff);
+  };
+  for (const m of code.matchAll(CODE_FILE_OP)) {
+    const recv = m[1]; const name = m[2]!;
+    const args = callArgs(code, m.index! + m[0].length);
+    const onPath = recv !== undefined && !CODE_MODULES.test(recv) && !recv.startsWith("require");
+    if (onPath) {
+      // A method of a path object (pathlib): the receiver is the path.
+      if (name === "write_text" || name === "write_bytes" || name === "touch") aim(recv, "modify");
+      else if (name === "mkdir" || name === "symlink_to" || name === "hardlink_to") aim(recv, "create");
+      else if (name === "unlink" || name === "rmdir") aim(recv, "delete");
+      else if ((name === "rename" || name === "replace") && args.length === 1) { aim(recv, "delete"); aim(args[0], "modify"); }
+      else if (name === "open" && args[0] && CODE_WRITE_MODE.test(args[0])) aim(recv, "modify");
+      // str.replace(a, b), file.write(…), list.remove(x), …: not a file change.
+      continue;
+    }
+    if (name === "open") { if (args.slice(1).some((a) => CODE_WRITE_MODE.test(a))) aim(args[0], "modify"); else { const r = pathOf(args[0]); if (r && !effects.has(r)) effects.set(r, "read"); } }
+    else if (name === "readFileSync" || name === "readFile" || name === "createReadStream") { const r = pathOf(args[0]); if (r && !effects.has(r)) effects.set(r, "read"); }
+    else if (CODE_WRITE_FNS.has(name)) aim(args[0], "modify");
+    else if (CODE_DELETE_FNS.has(name)) { if (recv || name !== "remove") aim(args[0], "delete"); }
+    else if (CODE_CREATE_FNS.has(name)) aim(args[0], "create");
+    else if (CODE_COPY_FNS.has(name) && args.length >= 2) aim(args[1], "modify");
+    else if (CODE_MOVE_FNS.has(name) && args.length >= 2 && (recv || name !== "replace")) { aim(args[0], "delete"); aim(args[1], "modify"); }
+  }
+  const out = [...effects].slice(0, 20).map(([p, e]) => P(p, e, { fromInlineCode: true }));
+  if (computed) out.push({ ...P("(a path the code builds at run time)", computed, { fromInlineCode: true }), unresolved: true, reason: "inline code changes a path it computes at run time" });
+  return out;
 }
 
 function extractShell(line: string, cwd: string, dialect: ShellDialect = "unknown"): { targets: Raw[]; unrecognized: string[] } {
@@ -512,7 +583,7 @@ function extractShell(line: string, cwd: string, dialect: ShellDialect = "unknow
     if (got) { for (const t of got) targets.push({ via: words.slice(0, 3).join(" "), ...t }); continue; }
     if (!NO_TARGET.has(name)) unrecognized.push(f ? `${name} ${args.find((x) => !x.startsWith("-")) ?? ""}`.trim() : name);
   }
-  for (const ic of analysis.inlineCode) targets.push(...inlineCodePaths(ic.code).map((t) => ({ ...t, via: `inline ${ic.lang} code` })));
+  for (const ic of analysis.inlineCode) targets.push(...inlineCodePaths(ic.code, cwd).map((t) => ({ ...t, via: `inline ${ic.lang} code` })));
   for (const r of analysis.redirects) {
     if (isSink(r.target)) continue;
     targets.push({ ...P(r.target, r.op === "<" ? "read" : r.op === ">>" ? "modify" : existsSync(absPath(r.target, cwd)) ? "modify" : "create", { redirect: r.op }), via: `${r.op} redirect` });
@@ -616,7 +687,7 @@ function dirSize(p: string, budget = 2000): { size?: number; truncated?: boolean
 }
 
 KIND_PROVENANCE.set("path", async (t, ctx, cache) => {
-  if (t.remote) return;
+  if (t.remote || t.unresolved) return;
   if (/[*?[\]{}]/.test(t.id)) { t.unresolved = true; t.reason = "glob pattern"; return; }
   if (/[$`]/.test(t.id)) { t.unresolved = true; t.reason = "variable or substitution"; return; }
   const abs = absPath(t.id, ctx.cwd);
