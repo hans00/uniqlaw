@@ -31,7 +31,7 @@
 **Non-goals (first version)**
 
 - No live conversion of conversation history between providers (switching provider = new session, optionally with an injected summary).
-- No sandbox of our own. The security boundary is left to the provider's permission mechanism, our tool gate, and the OS/container.
+- No sandbox of our own. The security boundary is left to the provider's permission mechanism, our tool gate, and the OS/container. (Exception, §18: the agent's own desktop is a podman container that UniQlaw creates and manages.)
 
 ---
 
@@ -1378,3 +1378,186 @@ Status: M0, M1 and M2 done (2026-12-01); M3, M4, M5 and M6 done (2026-12-02); M7
 - M9: jobs CRUD / pause / run now (`PUT`/`DELETE /api/jobs/<name>`, `POST /api/jobs/<name>/run`, `/api/jobs/preview`); Dreams page after OpenClaw's; no manual dreaming sweep anywhere.
 - M10: settings form from `z.toJSONSchema(settingsSchema)` with descriptions extracted from the JSDoc in `config.ts` (`scripts/settings-docs.ts` → `settings-docs.json`); plugin forms from their config schemas.
 - M11: an agent is an instance. `GET /api/hub/events?ids=…` merges every instance's event stream (tagged `instance`, plus `link` up/down), so the console needs one connection whatever the number of instances. New event `{ type: "message", dir: in|out, platform, chat }` (no text), emitted on inbound messages and on every `send` / `sendFile` through `ChannelManager.platformOf()`. Graph: instance nodes (avatar), workers and subagents around them, chat platforms on an outer ring. Office: a room per instance (portrait, mailbox, outbox, workshop); chats share the main desk and extra working chats get doubles at hot desks (they leave 4 s after going quiet). Both drop sessions idle longer than the chosen window.
+
+## 18. Computer nodes (planned, 2026-12-09)
+
+Goal: give agents a computer they can drive, like ChatGPT dots (a computer of its own, plus "Allow access" to the user's computer, with Take over / Return control), but more usable: no app that must stay open, tasks that survive a dropped link, several computers per task, any provider.
+
+**Decisions (2026-12-09).**
+- A node is a **general remote host** (shell, files, GUI), not a GUI-only remote.
+- **Linux first.**
+- Computer use itself is **not built here**: reuse a provider's native computer use where it exists, else an established computer-use MCP. As of 2026-12, Claude Code's native computer use is macOS / Windows only and the Codex desktop app has none on Linux (the Codex CLI's is unconfirmed), so Linux uses MCP.
+- GUI drivers: **vercel-labs/agent-desktop** (Apache-2.0; accessibility-tree first, refs per element, `STALE_REF` and `error.disposition.retry`; `agent-desktop mcp`) and **trycua Cua Driver** (MIT; background input; `cua-driver mcp`). Configurable per desktop, one driver per desktop so the model does not see two overlapping tool sets. Deprecated cua packages (`cua-computer-server`, `cuabot`, …) are not used.
+- The agent's own desktop is **off by default**; when on, it is a container holding **only the desktop** (2026-12-10): the provider runs on the host as usual, and the container shares the work directories with it. A user's computer is driven **directly**, with no sandbox.
+- (2026-12-10) **Disconnect works like dots**: the user can disconnect their computer from the main agent at any time. Workers already running on it keep working; they just cannot reach the main agent, which is told. The user keeps chatting with the agent from the desktop app (§18.4, §18.6b).
+- (2026-12-10) **Provider logins on a node**: the computer's own `codex` / `claude` login first; otherwise the node borrows the main daemon's login through a model proxy (§18.5).
+- A user's computer is a **worker**: when its link drops it keeps working on its task, decoupled from the main agent, and reports when it is back.
+- (2026-12-10) A node is a **satellite instance**: the provider adapters, the approval broker and the MCP gateway run on the node; the main daemon is its operator (option (b) of the former open question in §18.4).
+- (2026-12-10) The price of (b) is installing UniQlaw on the user's computer, so a node comes with a **desktop app** (§18.6b) to start it, set it up, pair it with the main agent and talk to that agent.
+
+**Terms.** *Node*: the controlled computer, or the program `uniqlaw node` on it (a headless UniQlaw instance without chat platforms) that dials out to the main daemon. *Provider*: the coding-agent CLI that does the work (`codex`, `claude`, `opencode`, …), driven by an adapter. *Desktop container*: the agent's own desktop, a podman container with the virtual screen, the GUI driver and the apps on it; the provider is not in it. *Main daemon*: the user's usual UniQlaw instance, with the chat platforms and the main agent.
+
+### 18.1 Topology: the agent runs where the computer is
+
+```
+ node (Linux machine / container)                         UniQlaw daemon / hub
+┌───────────────────────────────────────────┐  WSS (node dials out)  ┌──────────────────────────┐
+│ uniqlaw node (systemd --user) = satellite │◄──────────────────────►│ node registry / leases   │
+│  ├ core: sessions, workers, kv, outbox    │  mux: control (tasks,  │ main agent, chats        │
+│  ├ provider adapters (unchanged)          │  approvals), events,   │ approval routing (§8.4)  │
+│  │   claude / codex / opencode / pi …     │  files, VNC            │ judge (⚠️ see §18.5)      │
+│  ├ approval broker (local deny rules)     │                        │ hub, VNC proxy, console  │
+│  ├ MCP gateway (local; relays to main)    │                        └──────────────────────────┘
+│  ├ GUI driver MCP + Guard                 │
+│  ├ desktop: own (Xvnc) or the user's      │
+│  └ kill switch, indicator, audit log      │
+└───────────────────────────────────────────┘
+```
+
+- **Pairing, both ways.** The node pairs like a console device (M1 flow: short code, the operator approves) and is its own principal kind `node` on the main daemon: it may hold the link, deliver results, events and approval requests, and call the relayed UniQlaw tools, nothing else. On the node, the main daemon is the operator (like the hub principal of M4): it starts and stops workers, answers approvals and takes over. The node dials out, so the main daemon reaches it only through that link: the control API is carried over it, never over a port opened on the node.
+- **Workers.** `worker_start({ computer, cwd, profile, task })` on the main daemon starts the worker on the node, where it is an ordinary §8.6 worker (`worker:<name>`, its cwd checked against the node's own `workers.roots`). The main daemon keeps a proxy record `worker:<name>@<computer>` (owner, task, state). `agent_ask` to it goes over the operator control channel as a task with an id (submitted, working, result), fetched again after a reconnect, which is what makes a dropped link harmless. This is not A2A as in §9: an inbound A2A call lands in an isolated `a2a:<profile>:…` session, never in a worker, and has no approval round-trip (`INPUT_REQUIRED` is unused). The task shape follows A2A's, so a later version may carry it over A2A. `held`, `/attach` and `uniqlaw attach` work on the node; `/attach` from a chat goes through the proxy. Shell and file work are the provider's own tools (Bash, Edit, …), which run on that machine.
+- **Adapters run unchanged on the node**, so no per-adapter remote spawning is needed (the former `Host` plan: forwarding stdio, `spawnClaudeCodeProcess`, replacing pi's tool execution). The cost moves to packaging: the node is the same Bun program with chat platforms off, the console server off by default, and the provider CLIs it needs.
+- **UniQlaw tools** are served by the node's own gateway (`http://127.0.0.1:<port>/mcp/<token>`), so Claude Code's MCP link never crosses the network (it does not retry a link that was down for more than a couple of seconds, §11.4). Node-local tools (workers on that node, memory of that node, the GUI driver) always work; tools that need the main daemon (`agent_ask` to other agents, `send` to a chat, schedules) are relayed and return a typed `link_down` while detached, except `send`, which is queued in the outbox.
+
+### 18.2 The two kinds of computer
+
+| | agent's own desktop | user's computer |
+|---|---|---|
+| default | `off` (or `container`) | appears once the user pairs it |
+| where | a container next to the provider (daemon host or any node) | the user's logged-in graphical session |
+| desktop | Xvnc + openbox in the container | the user's real desktop |
+| sandbox | rootless podman for the desktop and its apps; the provider's shell is on the host, under its usual approvals | none: the provider's shell runs as the user |
+| driver | configurable, default agent-desktop | configurable: agent-desktop or cua-driver |
+
+```jsonc
+"computers": {
+  "agent-desktop": {
+    "mode": "off",                    // off | container (vm later)
+    "engine": "podman",               // podman (recommended) | docker (rootless only)
+    "driver": "agent-desktop",        // agent-desktop | cua-driver
+    "image": "uniqlaw/desktop:ubuntu-24.04",
+    "mounts": [{ "path": "~/Projects/foo", "readOnly": false }],   // must be inside workers.roots
+    "network": "egress"               // none | egress | host
+  }
+}
+```
+
+### 18.3 Container desktop: isolation without ownership problems
+
+The container holds the desktop only: Xvnc, a window manager, D-Bus + AT-SPI, the GUI driver's MCP server and the apps the agent uses on screen. The provider (and its shell) runs outside, on the daemon host or the node, like any worker; the driver MCP is reached through `podman exec -i … <driver> mcp` behind the Guard (as in the C0 spike).
+
+- **Shared work directories at the same path.** Each directory in `mounts` (inside `workers.roots`) is mounted at its host path, so a path the provider's shell uses is the same path an app in the desktop opens: the agent writes `~/Projects/foo/report.html` from its shell and opens it in the desktop's browser without translation.
+- **No ownership problems**: rootless podman with **`--userns=keep-id`** gives the container the host user's UID, so files either side writes belong to the user (no chown, no git "dubious ownership"). Same `HOME` path, so tools that store absolute paths agree.
+- **Software for the desktop is installed in the container.** The Guard exposes one extra tool, `desktop_exec({ cmd, cwd? })`: it runs a command inside the container as the user (passwordless `sudo` available there), e.g. `sudo apt install gimp`, or a launch with the right `DISPLAY`. `apt` writes the container's own layers, never the host. Files written into a mount *with* sudo end up owned by a subordinate UID: the Guard records them and offers `podman unshare chown`; the worker prompt says not to use sudo in the work directory. The worker prompt also says: GUI software goes in through `desktop_exec`, command-line work stays in your own shell.
+- **What is not isolated**: the provider's own shell runs on the host, so what it installs (`npm i -g`, `pip install --user`) lands on the host, exactly as for a worker without a desktop; its approvals (§10.4) and the provider's own sandbox apply as usual. Apps the agent starts from its own shell would open on the host's screen, so the worker gets no `DISPLAY` / `WAYLAND_DISPLAY` and the prompt sends GUI launches through the driver or `desktop_exec`.
+- **No login in the container**: the provider keeps its usual login on the host; the container holds no provider credentials.
+- **Docker** is supported rootless only, with the user as container root (which maps to the host user); many GUI apps dislike running as root, hence not the default. Rootful docker is refused (root-owned files).
+- **Persistence**: the container is kept (no `--rm`); its home is a named volume (browser logins, app settings survive). `uniqlaw desktop reset` (recreate from image), `snapshot` (`podman commit`), and `packages` in settings for reproducible rebuilds.
+- Mounts: only the listed directories, `:Z` under SELinux. Network defaults to egress only. Optional hardening later: `--runtime=runsc` (gVisor) or krun (microVM), once their ownership semantics are checked.
+- agent-desktop reads apps through AT-SPI over the session D-Bus and "containers without the bus see no apps", so the entrypoint starts `dbus-run-session` → AT-SPI bus → Xvnc → openbox (C0: works, needs `--init` and a stale-lock cleanup).
+- cua's gVisor sandboxes are a possible later `mode`, not the default.
+
+### 18.4 Disconnect and detachable workers
+
+A worker on a node can lose the main agent in two ways. Both leave it working; they differ in who caused it and in what the main agent may do meanwhile.
+
+| | **Disconnected** (the user pressed Disconnect) | **Link down** (network, sleep, daemon restart) |
+|---|---|---|
+| who caused it | the user, deliberately | nobody |
+| workers already running here | keep working, decoupled from the main agent: their `agent_ask` / relayed tools return `disconnected`, results wait in the outbox | keep working, detached: the same, with `link_down` |
+| the main agent | told once "the user disconnected computer X; worker Y keeps running"; cannot start workers, `agent_ask` them, take over or drive the GUI until the user connects again | told once "worker Y is offline, still running"; its asks are queued |
+| approvals | asked locally (the person at this computer), per policy | the same |
+| results | delivered when the user connects again (or seen locally in the app) | delivered on reconnect |
+| chatting with the main agent from the app | ✅ (the link stays up for chat only) | ❌ until the link is back |
+
+- **Disconnect** is enforced on the node (the node drops every control request from the main daemon except chat and status), so it holds even if the main daemon misbehaves. Switched from the tray, the app window or `uniqlaw node disconnect`; the console can only ask. Connecting again replays the outbox exactly as after a link drop.
+- **Stopping the work** is separate: the kill switch (§18.5) stops input at once and stops or SIGSTOPs the workers; it is the user's "stop", Disconnect is "leave me alone".
+- **Model proxy caveat**: a worker that borrows the main daemon's login (§18.5) needs the link for every model call, so on link down it stalls until the link returns (its provider retries); Disconnect keeps the link, so it continues.
+- Optional per node: `connectOnStart`, "ask before each new task" (`access: ask`).
+
+Link down:
+
+
+```
+attached ──link lost──► detached (keeps running) ──reconnect──► attached (catch up, report)
+```
+
+- **The work belongs to the node, not to the link.** The provider, its adapter, the approval broker, the gateway and the driver are all local to that machine, so a dropped link stops nothing. The main agent's task stays WORKING (not failed); it is told once "worker X is offline, still running". `agent_ask`s to the worker are queued in the main daemon until it is back.
+- **The link is what resumes.** Everything the node sends (runtime events, approval requests, results, queued `send`s) goes into a sequenced, bounded **outbox**; on reconnect the main daemon acknowledges its last sequence number and the node replays the rest, and each request the main daemon sends carries an id the node applies once (the C0 pipe prototype, moved from provider stdio to this layer). A2A tasks are fetched with `GetTask` after the replay.
+- **Approvals** are the node's: its broker applies core's deterministic rules (§10.4) locally, then asks, in order: the main daemon while attached (which routes the request per §8.4, to the human at the top of the delegation chain, judge included); while detached, the person at that computer (desktop notification / tray dialog); otherwise it waits, or denies per `timeoutSec`. An approval answered locally is replayed to the main daemon as already answered, never asked again. Requests still open when the link returns are offered both ways; the first answer wins.
+- **Nothing is lost**: transcript, approvals and the result stay on the node; the result reaches the main agent as an async result (§8.3), marked as work done while offline. If the main daemon stays away, the node keeps the result until it is fetched or expires; the user can `uniqlaw attach` on that machine.
+- §11.4's health monitor treats a proxy worker that is `detached` like `held`: nothing is respawned or reconnected from the main daemon; the node's own health monitor keeps watching its processes.
+- Daemon restarts on either side use the same reconnect path.
+
+### 18.5 GUI drivers and the Guard
+
+The node starts the configured driver's MCP server and puts a thin **Guard** proxy in front of it; the provider on the node gets the Guard. Each supported driver ships a descriptor: which tools only read (snapshot, screenshot, find) and which inject input. The Guard does only what neither driver does:
+
+1. **Kill switch**: tray icon, global hotkey, `uniqlaw node off`, or the console. Local: stops input-injecting tools at once, then SIGSTOPs or kills the provider (configurable), without waiting for the daemon. Cua Driver is always started with `CUA_DRIVER_PERMISSION_MODE` set (its default `standard` allows input to every app).
+2. **Sensitive screens**: lock screen, focused password field, password manager or system settings in front → input tools return `blocked:sensitive`.
+3. **Indicator**: a border around the screen while the agent drives it.
+4. **Audit**: each action with screenshots before and after, kept on the node.
+5. **Descriptions for the judge**: an action on a ref is described from the last snapshot (role, name, app, window title, domain). Read-only tools are allowed; input with a description goes to the judge; input without one (bare coordinates) escalates. Send / pay / delete / message / install always ask. Screen content is untrusted read input (`inducedAbove`).
+
+agent-desktop's refs give most of the "observe again before acting" rule: a ref whose element was rebuilt or whose app exited returns `STALE_REF`, but a ref from an older snapshot still acts while the UI is unchanged. So the Guard also rejects snapshot ids issued before a hold was returned (a human may have changed state without rebuilding the element). agent-desktop's default headless policy refuses anything that takes focus or opens a popup (`POLICY_DENIED`); the agent's own desktop runs it `--headed` (nobody else uses that screen), the user's desktop stays headless unless the user allows it. Both drivers ship skills, injected into the worker's system prompt. On macOS / Windows later, a profile may set `computerUse: "native"` to use the provider's own computer use, keeping only the kill switch and audit.
+
+**Credentials on a node** (decided 2026-12-10; the desktop container needs none, §18.3):
+
+1. **The computer's own login first**: the user's existing `codex` / `claude` login on that machine, found at pairing (the app lists what it found). Workers there work with no link at all, and terminal handoff (`codex resume`, `claude --resume`) just works.
+2. **Otherwise, the main daemon's login through a model proxy**: the node gets no secret. Its provider is pointed at a local endpoint on the node (Claude Code `ANTHROPIC_BASE_URL`; Codex `openai_base_url` / `chatgpt_base_url`, both present in codex-cli 0.174), which relays over the link to the main daemon, which adds the credential (API key or the `provider-login` OAuth token, refreshed only there) and forwards to the provider's API. Costs: every model call crosses the link (stalls on link down, §18.4), and the main daemon sees the traffic volume. ⚠️ C1: check that both CLIs run with no local login against such an endpoint, for API-key and subscription logins.
+3. API keys pushed to the node's credential store: possible, not offered by default (the secret leaves the daemon).
+
+The judge (§10.4) runs on the main daemon; while detached or disconnected a node falls back to its policy and the person at the computer.
+
+⚠️ Image content in MCP tool results (screenshots) differs per adapter. New capability `toolResultImages`; polyfill: save the image, return its path plus the accessibility text.
+
+### 18.6 Live view and takeover
+
+```
+ container Xvnc / user desktop ──(node link)──► daemon VNC proxy ──┬─► console (noVNC)
+                                                  input gate       └─► CLI bridge → native VNC viewer
+```
+
+- **Viewing and control are separate.** Every connection views only. The proxy parses RFB and drops `PointerEvent`, `KeyEvent` and client cut text from connections that do not hold the computer; this does not rely on a viewer's view-only flag.
+- **Take over**: `--control` in the CLI or "Take over" in the console takes the worker's `held` (`hold:<key>`); one controller at a time; the agent's driver calls return `held`. On return the agent is told someone operated it and to snapshot again.
+- No VNC port is exposed: the container's Xvnc listens on a unix socket (or 127.0.0.1 with a per-desktop random password); everything goes through the proxy, authenticated like the console (device token), and through the hub for remote instances (⚠️ the hub proxies HTTP and SSE today; WebSocket upgrade is needed).
+- The user's own desktop has no Xvnc: portal ScreenCast plus our RFB encoding (consent once), or GNOME Remote Desktop. ⚠️ spike; after the agent desktop.
+- **CLI** `uniqlaw desktop view <computer> [--control]`: a local TCP bridge to the proxy, then the first native viewer found (`vncviewer` (TigerVNC) → `remmina` → `gvncviewer`); the password goes through a temporary passwd file, never argv. The daemon host's own container desktop goes through the proxy too, so the input gate and hold stay the same. No viewer or no `DISPLAY` / `WAYLAND_DISPLAY` → open the console's viewer in a browser, else print its URL. Closing the viewer returns a held computer; after a crash, `uniqlaw release`.
+- **Console** gets a **Computers** page: state (off / idle / leased / held / detached), the worker using it, the noVNC viewer, Take over / Return control, scaling, clipboard (only while holding), and the kill switch. noVNC is MPL-2.0, an npm dependency (no CDN), recorded in `THIRD_PARTY_NOTICES.md`. Sessions and the office link to it.
+- **Office screens**: while a worker drives its computer (a driver `tool` event in the last N seconds) its desk screen shows the computer instead of scrolling code.
+  - Frames: the agent's own screenshots first (the desk shows what the agent saw); for the agent's own desktop the node also samples at about 1 fps; the user's desktop only ever shows the agent's screenshots.
+  - The server scales a frame to the desk screen (about 24×16 to 32×20 pixels), quantizes it to `officePalette()` with dithering, so it matches the room. In the dark scheme the screen's glow is the frame's mean colour.
+  - Unreadable by design; a sensitive screen (per the Guard) shows 🔒. `web.office.screens: "off" | "agent-desktop" | "all"`, default `agent-desktop`.
+  - New runtime event `{ type: "screen", session, w, h, png }`, at most 1/s per session, over SSE and the hub's merged stream; the node samples only while a console is subscribed and the office is visible.
+  - Clicking the desk offers "enlarge screen" next to `SessionChat`.
+
+### 18.6b Node desktop app
+
+A satellite must be easy to install and run on a user's computer, so `uniqlaw node` ships with a small desktop app:
+
+- **Tray icon** (StatusNotifierItem; Ubuntu's GNOME ships the AppIndicator extension): the **Connect / Disconnect** switch (§18.4), state (link down / disconnected / idle / working / held / detached), the kill switch (§18.5), "open window", quit. It also shows the "agent is driving" indicator and the local approval prompts of §18.4.
+- **First run**: enter the main agent's address (or scan a QR code / paste a link from the console), show the pairing code, wait for the operator's approval; pick the work directories (`workers.roots`), the GUI driver and which provider logins to use; enable "start at login" (the node runs as a `systemd --user` service, so it keeps running when the window is closed).
+- **Window**: the node serves the existing web console (§17) locally and the app shows it in a webview, so there is one UI to maintain. It reaches the main agent's console through the link, so the user chats with the main agent from it like from the web, connected or disconnected; the app pairs as a console device as well as a node. It adds node pages: settings, this computer's workers, audit log, approvals while detached.
+- Packaging: a single binary (`bun build --compile`) plus the webview shell (Tauri or the system WebKitGTK; ⚠️ pick in C1), as `.deb` / AppImage. CLI-only installs keep working (`uniqlaw node pair <url>`).
+
+### 18.6a C0 findings (2026-12-09, `docs/spikes/C0-computer.md`)
+
+- Status: (1) container desktop: works as a desktop-only container (provider on the host, driver through `podman exec`); (2) user's desktop: an isolated headless GNOME 50 Wayland session only, the real session untested; (3) detachable pipe: stand-in child only; (4) image results: Claude Code and Codex only.
+- The keep-id container works as designed: work-dir files are the user's, `sudo` writes into a mount are subuid-owned, `apt` stays in the container; session D-Bus + AT-SPI launcher is enough for agent-desktop (semantic and `--headed` X11 input, screenshots, `STALE_REF` with `retry: safe` when the element is rebuilt or the app exits, while an old ref still acts if the UI is unchanged; a successful click is `retry: unsafe`; focus-taking actions need `--headed`). The entrypoint must remove a stale `/tmp/.X1-lock` and run under `--init`.
+- `agent-desktop mcp` has 75 tools (≈ 11k tokens of schemas) and no MCP annotations: the Guard **must** filter the tool list and carry its own read/input descriptor. Snapshots range from ≈ 1.4k tokens (calculator, `-i`) to ≈ 12k (an editor with menus): the worker prompt prefers `-i`, `--skeleton`, `--root`, `find`.
+- MCP image results reach the model in Claude Code and Codex; opencode / acp / pi still to measure.
+- GNOME 50 Wayland (isolated stand-in with the host's versions): both drivers act through AT-SPI (agent-desktop refs, Cua Driver element tokens). Neither can capture a single window there: agent-desktop does not support it on Wayland, and Cua Driver's GNOME Shell helper supports Shell 45–49 only (per its docs). Pointer input is not available in the background, no client can focus another's window, and agent-desktop's `--headed` keys (Mutter RemoteDesktop) only reach the window the user focused. A screen capture timed out waiting on the portal. On the user's desktop the default is therefore semantic only; what a portal grant adds, and XWayland apps, are untested.
+- Cua Driver has MCP annotations on all 66 tools, but ≈ 59k tokens of schemas, and sends telemetry by default: the node filters its tools as well and starts it with telemetry off.
+- The pinned Agent SDK has `spawnClaudeCodeProcess` (stdio only); no longer needed once nodes are satellites, kept as a fallback.
+- A detachable-pipe prototype (journal + seq, cseq'd stdin) survived a dropped link with no loss or duplicates. With nodes as satellites (2026-12-10) the same mechanism is the node's outbox (§18.4), not provider stdio.
+
+### 18.7 Milestones
+
+- **C0 (spike)**: (1) podman `keep-id` desktop-only container with D-Bus, AT-SPI, Xvnc, openbox, agent-desktop MCP: work-dir ownership, `sudo apt`, snapshot size (tokens), `STALE_REF`; (2) agent-desktop and cua-driver on the user's GNOME Wayland desktop; (3) a node whose link is cut mid-task still finishes, asks locally, and is replayed from where it left off; with a real Claude Code worker and a cut longer than 60 s, node-local tools keep working and relayed tools return `link_down`; (4) image tool results per adapter.
+- **C1**: `uniqlaw node` as a headless satellite (pairing both ways, WSS mux carrying the control API), proxy workers, codex on a node, `worker_start({ computer })`, a minimal tray app (pairing, Connect / Disconnect, state, kill switch).
+- **C2**: the outbox (sequenced replay, request ids), Disconnect, approvals while detached or disconnected, the model proxy, reattach after a restart on either side, kill switch.
+- **C3**: desktop container (desktop only, shared work dirs, `desktop_exec`), driver MCP + Guard, VNC proxy with input gate, `uniqlaw desktop view`, console Computers page.
+- **C3.5**: office screens.
+- **C4**: judge descriptions and rules, screenshot approvals on chat platforms.
+- **C5**: the node app window (console in a webview, chat with the main agent, settings, offline approvals), `.deb` / AppImage, the user's desktop (live view via ScreenCast), hub WebSocket proxy, container image.
+- **Later**: macOS / Windows native computer use.
