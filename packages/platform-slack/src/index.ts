@@ -25,6 +25,26 @@ export const slackConfigSchema = z.object({
   defaultMode: mode.default("channel"),
   channels: z.record(z.string(), z.object({ mode: mode.optional() }).passthrough()).prefault({}),
   webApiBase: z.string().url().default("https://slack.com/api"),
+  /** Slack agent mode (docs §19.5): the app's Messages tab / split view, one session per DM thread, status, stop
+   *  button. Needs features.agent_view in the app manifest and the assistant:write scope. */
+  agent: z.object({
+    enabled: z.boolean().default(false),
+    /** Shown at the top of the Messages tab (max 4). Leave empty when the manifest sets agent_view.suggested_prompts. */
+    suggestedPrompts: z.array(z.object({ title: z.string().min(1), message: z.string().min(1) })).max(4).default([]),
+    /** "auto": name a new session after the first line of its first message (until the user renames it). */
+    titles: z.enum(["auto", "off"]).default("auto"),
+    /** "native": replies stream with chat.startStream; "edit": the message is edited as on other platforms. */
+    streaming: z.enum(["native", "edit"]).default("native"),
+    /** Tool calls as task cards: "timeline" (one per call), "plan" (grouped in one plan block); "status" (only the
+     *  session's loading text, no message); "off" (the edited tool-status message). */
+    tasks: z.enum(["timeline", "plan", "status", "off"]).default("timeline"),
+    /** 👍 / 👎 buttons under the reply that ends each turn; a click goes into the chat's transcript. */
+    feedback: z.boolean().default(false),
+    /** Channel threads as agent sessions too (thread-per-message channels only): native streams with the asker as
+     *  recipient, task cards, session status and the stop button (any accepted user may press it). Off by default:
+     *  another bot in the channel (a peer UniQlaw) can't tell a paused native stream from a finished message. */
+    channels: z.boolean().default(false),
+  }).prefault({}),
 }).passthrough();
 
 export type SlackConfig = z.infer<typeof slackConfigSchema>;
@@ -48,6 +68,7 @@ export default definePlugin({
       operatorUserIds: cfg.operatorUserIds ?? cfg.allowedUserIds,
       defaultMode: cfg.defaultMode,
       channelModes: Object.fromEntries(Object.entries(cfg.channels).map(([k, v]) => [k, v.mode])),
+      agent: cfg.agent,
       attachmentsDir: join(ctx.stateDir, "attachments"),
       log: ctx.log.child("slack"),
     });
@@ -56,3 +77,4 @@ export default definePlugin({
 
 export { SlackAdapter } from "./adapter.ts";
 export { markdownToMrkdwn, slackReactionName } from "./format.ts";
+export { manifestIdentity, missingSlackScopes, slackManifest, slackManifestError, slackManifestUrl, SLACK_AGENT_SCOPES, SLACK_BOT_SCOPES, type ManifestIdentity, type ManifestOptions } from "./manifest.ts";

@@ -1,6 +1,6 @@
 // Owns all ChannelRuntimes: inbound routing, core slash commands, the message
 // bus (agents_list / agent_ask / agent_trigger / notify) and idle cleanup.
-import type { AgentProvider, PaneInspection, Profile, TurnInput, UsageLimit } from "./provider.ts";
+import type { AgentProvider, AgentQuestion, PaneInspection, Profile, TurnInput, UsageLimit } from "./provider.ts";
 import type { ChannelHealth } from "./channel-supervisor.ts";
 import { insideRoots, type HealthMonitor, type SessionHealth } from "./health.ts";
 import type { InboundRequest, RemoteAgent, ScheduledFire, Transcriber } from "./plugin.ts";
@@ -192,6 +192,50 @@ export class ChannelManager {
   sessionHealth(): SessionHealth[] { return this.healthMonitor?.sessions() ?? []; }
 
   /** The open session was given a gateway endpoint (has UniQlaw tools over MCP). */
+  /** The platform's own stop button (InboundSink.interrupt): /stop for that chat, or the worker attached to it. */
+  async interrupt(channelKey: string): Promise<boolean> {
+    const attached = this.deps.store.get(`chat-attach:${channelKey}`);
+    const key = attached && this.workerMeta(attached) ? attached : channelKey;
+    return (await this.runtimes.get(key)?.stop()) ?? false;
+  }
+
+  /** suggest_replies: buttons under the caller's reply for this turn. */
+  suggestReplies(from: string, options: string[]): { shown: string[] } {
+    const opts = [...new Set(options.map((o) => o.replace(/\s+/g, " ").trim()).filter(Boolean))].slice(0, 5);
+    if (!opts.length) throw new Error("give at least one option");
+    const rt = this.runtimes.get(from);
+    const kept = rt?.offerReplies(opts);
+    if (!kept) throw new Error("this chat can't show reply buttons (only Slack can, for now); list the options in your reply instead");
+    return { shown: kept };
+  }
+
+  /** ask_user: multiple-choice questions to the caller's human, answered in their chat (a form where the platform
+   *  has one). Waits for the answer. */
+  async askUser(from: string, questions: AgentQuestion[]) {
+    const rt = this.runtimes.get(from);
+    if (!rt) throw new Error("ask_user works only in a chat session");
+    return rt.askUser(questions);
+  }
+
+  /** chat_title: name the caller's chat where its platform shows a title. */
+  async chatTitle(from: string, title: string): Promise<{ title: string }> {
+    const t = title.replace(/\s+/g, " ").trim().slice(0, 60);
+    if (!t) throw new Error("empty title");
+    const target = this.runtimes.get(from)?.lastTarget() ?? this.targetForChannel(from);
+    const p = target && this.deps.platforms.get(target.platform);
+    if (!target || !p?.setTitle) throw new Error("this chat has no title to set");
+    const why = await p.setTitle(target, t);
+    if (why) throw new Error(why);
+    return { title: t };
+  }
+
+  /** A reply was rated (InboundSink.feedback): kept in the chat's transcript; nothing else acts on it yet. */
+  feedback(channelKey: string, f: { positive: boolean; messageId: string; userId: string }) {
+    this.deps.log.info("reply feedback", { channelKey, ...f });
+    try { this.deps.transcript?.append(channelKey, "system", `feedback: ${f.positive ? "👍" : "👎"} on reply ${f.messageId}`, { feedback: f.positive ? "positive" : "negative", messageId: f.messageId, userId: f.userId }); }
+    catch { /* transcript is best effort */ }
+  }
+
   hasMcp(key: string): boolean { return !!this.runtimes.get(key)?.mcpEnabled; }
 
   /** Every session we know of: persisted, open, and workers. */
@@ -397,8 +441,9 @@ export class ChannelManager {
     await rt.enqueue({
       origin,
       item: { text: [msg.text, transcript].filter(Boolean).join("\n\n"), receivedAt: msg.receivedAt, sourceLine: renderSourceLine(msg.platform, msg.sender),
-        ...(msg.replyTo ? { context: [renderReplyLine(msg.replyTo, this.deps.settings.timezone)],
-          reply: { author: msg.replyTo.author, fromBot: msg.replyTo.fromBot, snippet: msg.replyTo.snippet } } : {}) },
+        ...(msg.replyTo || msg.contextLines?.length
+          ? { context: [...(msg.contextLines ?? []), ...(msg.replyTo ? [renderReplyLine(msg.replyTo, this.deps.settings.timezone)] : [])] } : {}),
+        ...(msg.replyTo ? { reply: { author: msg.replyTo.author, fromBot: msg.replyTo.fromBot, snippet: msg.replyTo.snippet } } : {}) },
       attachments: msg.attachments,
     });
   }

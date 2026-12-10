@@ -74,7 +74,7 @@ uniqlaw status
 
 Coming from ClaudeClaw v2: have your agent follow [`docs/MIGRATE.md`](docs/MIGRATE.md) (`/uniqlaw:migrate` in Claude Code). Stop v2 first, because two pollers on one bot token fight.
 
-As a Claude Code plugin: `/plugin marketplace add hans00/uniqlaw`, then `/plugin install uniqlaw@uniqlaw`, and use `/uniqlaw:init`, `/uniqlaw:start`, `/uniqlaw:status`, … (`/uniqlaw:help` lists them). The `uniqlaw-agents` skill teaches agents the bus tools.
+As a Claude Code plugin: `/plugin marketplace add hans00/uniqlaw`, then `/plugin install uniqlaw@uniqlaw`, and use `/uniqlaw:init`, `/uniqlaw:start`, `/uniqlaw:status`, … (`/uniqlaw:help` lists them). The `uniqlaw-agents` skill teaches agents the bus tools, and `uniqlaw-setup` how to connect platforms and change the config.
 
 ## CLI
 
@@ -152,7 +152,7 @@ All commands take `--project DIR` (default: current directory). The daemon's HTT
 
 ## Known gaps
 
-- Telegram, Discord, Slack and LINE are tested against local fakes of their APIs (the end-to-end tests use real agents with a fake Telegram); none has been run against the real service yet.
+- Telegram, Discord, Slack and LINE are tested against local fakes of their APIs (the end-to-end tests use real agents with a fake Telegram). The Slack messages, streams and agent-mode calls were also checked once against a real Slack sandbox (findings in `docs/architecture.md` §19); the others have not been run against the real service yet.
 - `agy` and `pi` with real models, and ACP agents other than `opencode acp`, have had little live testing.
 - Terminal takeover (`uniqlaw attach`) of a `codex` worker is tested with fakes only; other providers besides `claude-tmux`, `claude-sdk` and `codex` support chat `/attach` only.
 

@@ -37,7 +37,8 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "uq-tg-"));
   adapter = (await plugin.create(
     { log: silentLogger, instanceId: "t", projectDir: dir, stateDir: dir, timezone: "UTC" },
-    plugin.configSchema.parse({ token: api.token, apiBase: api.apiBase, allowedUserIds: [OWNER, FRIEND], operatorUserIds: [OWNER], pollSeconds: 1 }),
+    // These tests cover the HTML path; rich messages have their own tests below.
+    plugin.configSchema.parse({ token: api.token, apiBase: api.apiBase, allowedUserIds: [OWNER, FRIEND], operatorUserIds: [OWNER], pollSeconds: 1, richMessages: false }),
   )) as TelegramAdapter;
   inbox = [];
   await adapter.start({ message: (m) => inbox.push(m) });
@@ -343,4 +344,87 @@ test("profile and group pictures are fetched by the adapter (the token stays in 
     expect(api.callsOf("getFile").at(-1)!.body.file_id).toBe("pic-big");
     expect(await a.picture({ chatId: "-100" })).toMatchObject({ type: "image/png" });
   } finally { api.stop(); }
+});
+
+describe("rich messages (Bot API 10.1)", () => {
+  const setup = async (o: { noRich?: boolean } = {}) => {
+    const api = startFakeBotApi(o);
+    const a = (await plugin.create({ log: silentLogger, instanceId: "t", projectDir: "/tmp", stateDir: "/tmp", timezone: "UTC" },
+      plugin.configSchema.parse({ token: api.token, apiBase: api.apiBase, allowedUserIds: [OWNER] }))) as TelegramAdapter;
+    return { api, a };
+  };
+
+  test("replies go out as rich Markdown: tables as is, risky syntax escaped, local links reduced to labels", async () => {
+    const { api, a } = await setup();
+    const md = "## Plan\n\n| a | b |\n|---|--:|\n| x || y |\n\ncost $5 == $5, a||b, <div>, see [app.ts](/repo/app.ts:12) and `$HOME <x>`";
+    const ref = await a.send({ platform: "telegram", chatId: String(OWNER), replyToMessageId: "3" }, md);
+    const [c] = api.callsOf("sendRichMessage");
+    expect(c!.body.reply_parameters).toEqual({ message_id: 3, allow_sending_without_reply: true });
+    expect(c!.body.rich_message.markdown).toBe("## Plan\n\n| a | b |\n|---|--:|\n| x || y |\n\ncost \\$5 \\=\\= \\$5, a\\|\\|b, \\<div>, see app.ts and `$HOME <x>`");
+    expect(api.callsOf("sendMessage")).toHaveLength(0);
+    expect(await a.edit(ref!, "**done**")).toBe(true);
+    expect(api.callsOf("editMessageText")[0]!.body).toEqual({ chat_id: String(OWNER), message_id: Number(ref!.messageId), rich_message: { markdown: "**done**" } });
+    api.stop();
+  });
+
+  test("a refused rich message is re-sent as HTML; a server without rich messages switches to HTML for good", async () => {
+    const { api, a } = await setup();
+    api.setRejectRich(true);
+    await a.send({ platform: "telegram", chatId: String(OWNER) }, "**x**");
+    expect(api.callsOf("sendMessage")[0]!.body).toMatchObject({ text: "<b>x</b>", parse_mode: "HTML" });
+    api.stop();
+
+    const old = await setup({ noRich: true });
+    await old.a.send({ platform: "telegram", chatId: String(OWNER) }, "one");
+    await old.a.send({ platform: "telegram", chatId: String(OWNER) }, "two");
+    expect(old.api.callsOf("sendRichMessage")).toHaveLength(1);
+    expect(old.api.callsOf("sendMessage").map((c) => c.body.text)).toEqual(["one", "two"]);
+    old.api.stop();
+  });
+
+  test("long replies split at blank lines outside code, each a rich message", async () => {
+    const { api, a } = await setup();
+    const para = "word ".repeat(2000).trim();
+    await a.send({ platform: "telegram", chatId: String(OWNER) }, [para, para, "```\n" + para + "\n\n" + para + "\n```"].join("\n\n"));
+    const parts = api.callsOf("sendRichMessage").map((c) => c.body.rich_message.markdown as string);
+    expect(parts.length).toBe(2);
+    expect(parts.every((p) => p.length <= 30_000)).toBe(true);
+    expect(parts[1]!.startsWith("```")).toBe(true);
+    api.stop();
+  });
+
+  test("reply context for a rich message: what we sent, else the text in its blocks", async () => {
+    const { api, a } = await setup();
+    const inbox: InboundMessage[] = [];
+    await a.start({ message: (m) => inbox.push(m) });
+    const ref = await a.send({ platform: "telegram", chatId: String(OWNER) }, "Here is **the plan**");
+    const chat = { id: OWNER, type: "private", first_name: "Owner" };
+    const user = { id: OWNER, is_bot: false, first_name: "Owner" };
+    const bot = { id: 999, is_bot: true, first_name: "Bot" };
+    api.pushUpdate({ message: { message_id: 50, date: 1_700_000_000, chat, from: user, text: "ok",
+      reply_to_message: { message_id: Number(ref!.messageId), date: 1_700_000_000, chat, from: bot, rich_message: { blocks: [] } } } } as never);
+    api.pushUpdate({ message: { message_id: 51, date: 1_700_000_000, chat, from: user, text: "and this",
+      reply_to_message: { message_id: 7, date: 1_700_000_000, chat, from: bot,
+        rich_message: { blocks: [{ type: "heading", level: 2, text: "Title" }, { type: "paragraph", text: ["Hello ", { type: "bold", text: "world" }] }] } } } } as never);
+    const deadline = Date.now() + 3000;
+    while (inbox.length < 2 && Date.now() < deadline) await Bun.sleep(10);
+    await a.stop();
+    expect(inbox[0]!.replyTo?.snippet).toBe("Here is **the plan**");
+    expect(inbox[1]!.replyTo?.snippet).toBe("Title Hello world");
+    api.stop();
+  });
+});
+
+test("a rich message from a user is read through its blocks", async () => {
+  const api = startFakeBotApi();
+  const a = (await plugin.create({ log: silentLogger, instanceId: "t", projectDir: "/tmp", stateDir: "/tmp", timezone: "UTC" },
+    plugin.configSchema.parse({ token: api.token, apiBase: api.apiBase, allowedUserIds: [OWNER] }))) as TelegramAdapter;
+  const got: InboundMessage[] = [];
+  await a.start({ message: (m) => got.push(m) });
+  api.pushUpdate({ message: { message_id: 60, date: 1_700_000_000, chat: { id: OWNER, type: "private", first_name: "Owner" },
+    from: { id: OWNER, is_bot: false, first_name: "Owner" }, rich_message: { blocks: [{ type: "paragraph", text: ["see ", { type: "bold", text: "this" }] }] } } } as never);
+  const end = Date.now() + 3000;
+  while (!got.length && Date.now() < end) await Bun.sleep(10);
+  await a.stop(); api.stop();
+  expect(got[0]?.text).toBe("see this");
 });

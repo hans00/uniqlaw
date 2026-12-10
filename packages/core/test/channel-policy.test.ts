@@ -88,9 +88,9 @@ test("no channels config = unrestricted (upgrade keeps current behavior); only a
 test("a channel without cron gets no cron_* tools (listed or callable); others keep them", async () => {
   const { gw, mgr } = setup({ channels: { "tg:-1": { tools: ["chat", "memory"] } } });
   const ep = gw.endpointFor("tg:-1")!;
-  expect(ep.toolNames).toEqual(["send_file"]);
+  expect(ep.toolNames).toEqual(["send_file", "suggest_replies", "chat_title", "ask_user"]);
   const { c, names } = await toolsOf(ep.url);
-  expect(names).toEqual(["send_file"]);
+  expect(names).toEqual(["ask_user", "chat_title", "send_file", "suggest_replies"]);
   const r = await c.callTool({ name: "cron_save", arguments: {} }) as { isError?: boolean };
   expect(r.isError).toBe(true);
   // a chat with no entry and no defaults is unrestricted

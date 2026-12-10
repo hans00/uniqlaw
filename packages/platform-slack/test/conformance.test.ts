@@ -51,6 +51,8 @@ beforeAll(async () => {
   const target = { platform: "slack", chatId: "C0000000001", threadId: "1700000002.000100" };
   const ref = (await adapter.send(target, "**bold** and a [link](https://example.com)"))!;
   await adapter.edit(ref, "edited");
+  await adapter.send(target, "# Title\n\n| **Name** | Score | Notes |\n|--|--:|:-:|\n| [Ann](https://e.com) | 1,200 | `code` ~~old~~ _new_ |\n| Bob |  | " + "long ".repeat(12) + "|\n\n- done");
+  await adapter.send({ platform: "slack", chatId: "C0000000001" }, "## Big\n\n| n | v |\n|---|---|\n" + Array.from({ length: 120 }, (_, i) => `| ${i} | v${i} |`).join("\n"));
   await adapter.react(ref, ["👍", "❤️", "🦄"]);
   await adapter.delete(ref);
   const choice = adapter.askChoice({ platform: "slack", chatId: "C0000000001" }, { title: "Run?", body: "ls", options: ["Allow", "Deny"], approverIds: [], timeoutMs: 5000 });
@@ -70,6 +72,7 @@ describe("slack ↔ @slack/web-api + @slack/types", () => {
     expect(() => check("ReactionsAdd", { channel: "C1", timestamp: "1.2" })).toThrow();              // missing name
     expect(() => check("ChatUpdate", { channel: "C1", ts: "1.2", text: "x", bogus: 1 })).toThrow();   // unknown field
     expect(() => check("SlackKnownBlock", { type: "actions", elements: [{ type: "button", text: "plain string" }] })).toThrow(); // text must be an object
+    expect(() => check("SlackKnownBlock", { type: "table", rows: [[{ type: "raw_text", text: "a" }]], column_settings: [{ align: "middle" }] })).toThrow();
   });
 
   test("every Web API request conforms to its method's argument type", () => {
@@ -102,5 +105,39 @@ describe("slack ↔ @slack/web-api + @slack/types", () => {
   test("inbound fixtures conform (file_share via runtime schema; plain messages via tsc in fixtures.ts)", () => {
     const { files: _f, ...rest } = fx.fileShare;
     check("FileShareEvent", { ...rest, files: [] });
+  });
+});
+
+describe("agent mode ↔ @slack/web-api", () => {
+  test("agents.sessions.setStatus / rename and assistant.threads.setSuggestedPrompts bodies conform", async () => {
+    const f = startFakeSlack();
+    const d = mkdtempSync(join(tmpdir(), "uq-sl-agent-"));
+    const a = (await plugin.create({ log: silentLogger, instanceId: "t", projectDir: d, stateDir: d, timezone: "UTC" },
+      plugin.configSchema.parse({ appToken: "xapp-test", botToken: "xoxb-test", webApiBase: f.webApiBase, allowedUserIds: [fx.OWNER],
+        agent: { enabled: true, feedback: true, suggestedPrompts: [{ title: "Today", message: "What happened today?" }] } }))) as SlackAdapter;
+    const got: InboundMessage[] = [];
+    await a.start({ message: (m) => got.push(m) });
+    f.event({ type: "app_home_opened", user: fx.OWNER, channel: "D0000000001", tab: "messages" });
+    f.event({ ...fx.imMessage, ts: "1700000099.000100" });
+    await waitFor(() => got.length === 1 && f.callsOf("assistant.threads.setSuggestedPrompts").length === 1);
+    await a.turnState(got[0]!.replyTarget, "working"); // the session exists now: its title follows
+    expect(f.callsOf("agents.sessions.rename")).toHaveLength(1);
+    const stream = (await a.openStream(got[0]!.replyTarget, "Hello"))!;
+    await stream.append(" world");
+    await stream.stop();
+    const tasks = (await a.openTaskStream(got[0]!.replyTarget, { id: "t1", title: "Bash: ls", status: "in_progress" }))!;
+    await tasks.task({ id: "t1", title: "Bash: ls", status: "error", output: "boom" });
+    await tasks.stop();
+    await a.finishReply(stream.ref, "Hello **world**\n\n| a |\n|---|\n| 1 |");
+    for (const s of ["waiting", "idle"] as const) await a.turnState(got[0]!.replyTarget, s);
+    const types: Record<string, string> = { "agents.sessions.setStatus": "AgentsSessionsSetStatus", "agents.sessions.rename": "AgentsSessionsRename",
+      "assistant.threads.setSuggestedPrompts": "AssistantThreadsSetSuggestedPrompts",
+      "chat.startStream": "ChatStartStream", "chat.appendStream": "ChatAppendStream", "chat.stopStream": "ChatStopStream", "chat.update": "ChatUpdate" };
+    let n = 0;
+    for (const c of f.calls) if (types[c.method]) { check(types[c.method]!, c.body); n++; }
+    expect(n).toBe(12);
+    expect(f.callsOf("chat.update")[0]!.body.blocks.at(-1).type).toBe("context_actions");
+    expect(() => check("AgentsSessionsSetStatus", { channel_id: "D1" })).toThrow(); // status is required
+    await a.stop(); f.stop(); rmSync(d, { recursive: true, force: true });
   });
 });

@@ -31,7 +31,7 @@
 **Non-goals (first version)**
 
 - No live conversion of conversation history between providers (switching provider = new session, optionally with an injected summary).
-- No sandbox of our own. The security boundary is left to the provider's permission mechanism, our tool gate, and the OS/container.
+- No sandbox of our own. The security boundary is left to the provider's permission mechanism, our tool gate, and the OS/container. (Exception, §18: the agent's own desktop is a podman container that UniQlaw creates and manages.)
 
 ---
 
@@ -1378,3 +1378,376 @@ Status: M0, M1 and M2 done (2026-12-01); M3, M4, M5 and M6 done (2026-12-02); M7
 - M9: jobs CRUD / pause / run now (`PUT`/`DELETE /api/jobs/<name>`, `POST /api/jobs/<name>/run`, `/api/jobs/preview`); Dreams page after OpenClaw's; no manual dreaming sweep anywhere.
 - M10: settings form from `z.toJSONSchema(settingsSchema)` with descriptions extracted from the JSDoc in `config.ts` (`scripts/settings-docs.ts` → `settings-docs.json`); plugin forms from their config schemas.
 - M11: an agent is an instance. `GET /api/hub/events?ids=…` merges every instance's event stream (tagged `instance`, plus `link` up/down), so the console needs one connection whatever the number of instances. New event `{ type: "message", dir: in|out, platform, chat }` (no text), emitted on inbound messages and on every `send` / `sendFile` through `ChannelManager.platformOf()`. Graph: instance nodes (avatar), workers and subagents around them, chat platforms on an outer ring. Office: a room per instance (portrait, mailbox, outbox, workshop); chats share the main desk and extra working chats get doubles at hot desks (they leave 4 s after going quiet). Both drop sessions idle longer than the chosen window.
+
+## 18. Computer nodes (planned, 2026-12-09)
+
+Goal: give agents a computer they can drive, like ChatGPT dots (a computer of its own, plus "Allow access" to the user's computer, with Take over / Return control), but more usable: no app that must stay open, tasks that survive a dropped link, several computers per task, any provider.
+
+**Decisions (2026-12-09).**
+- A node is a **general remote host** (shell, files, GUI), not a GUI-only remote.
+- **Linux first.**
+- Computer use itself is **not built here**: reuse a provider's native computer use where it exists, else an established computer-use MCP. As of 2026-12, Claude Code's native computer use is macOS / Windows only and the Codex desktop app has none on Linux (the Codex CLI's is unconfirmed), so Linux uses MCP.
+- GUI drivers: **vercel-labs/agent-desktop** (Apache-2.0; accessibility-tree first, refs per element, `STALE_REF` and `error.disposition.retry`; `agent-desktop mcp`) and **trycua Cua Driver** (MIT; background input; `cua-driver mcp`). Configurable per desktop, one driver per desktop so the model does not see two overlapping tool sets. Deprecated cua packages (`cua-computer-server`, `cuabot`, …) are not used.
+- The agent's own desktop is **off by default**; when on, it is a container holding **only the desktop** (2026-12-10): the provider runs on the host as usual, and the container shares the work directories with it. A user's computer is driven **directly**, with no sandbox.
+- (2026-12-10) **Disconnect works like dots**: the user can disconnect their computer from the main agent at any time. Workers already running on it keep working; they just cannot reach the main agent, which is told. The user keeps chatting with the agent from the desktop app (§18.4, §18.6b).
+- (2026-12-10) **Provider logins on a node**: the computer's own `codex` / `claude` login first; otherwise the node borrows the main daemon's login through a model proxy (§18.5).
+- A user's computer is a **worker**: when its link drops it keeps working on its task, decoupled from the main agent, and reports when it is back.
+- (2026-12-10) A node is a **satellite instance**: the provider adapters, the approval broker and the MCP gateway run on the node; the main daemon is its operator (option (b) of the former open question in §18.4).
+- (2026-12-10) The price of (b) is installing UniQlaw on the user's computer, so a node comes with a **desktop app** (§18.6b) to start it, set it up, pair it with the main agent and talk to that agent.
+
+**Terms.** *Node*: the controlled computer, or the program `uniqlaw node` on it (a headless UniQlaw instance without chat platforms) that dials out to the main daemon. *Provider*: the coding-agent CLI that does the work (`codex`, `claude`, `opencode`, …), driven by an adapter. *Desktop container*: the agent's own desktop, a podman container with the virtual screen, the GUI driver and the apps on it; the provider is not in it. *Main daemon*: the user's usual UniQlaw instance, with the chat platforms and the main agent.
+
+### 18.1 Topology: the agent runs where the computer is
+
+```
+ node (Linux machine / container)                         UniQlaw daemon / hub
+┌───────────────────────────────────────────┐  WSS (node dials out)  ┌──────────────────────────┐
+│ uniqlaw node (systemd --user) = satellite │◄──────────────────────►│ node registry / leases   │
+│  ├ core: sessions, workers, kv, outbox    │  mux: control (tasks,  │ main agent, chats        │
+│  ├ provider adapters (unchanged)          │  approvals), events,   │ approval routing (§8.4)  │
+│  │   claude / codex / opencode / pi …     │  files, VNC            │ judge (⚠️ see §18.5)      │
+│  ├ approval broker (local deny rules)     │                        │ hub, VNC proxy, console  │
+│  ├ MCP gateway (local; relays to main)    │                        └──────────────────────────┘
+│  ├ GUI driver MCP + Guard                 │
+│  ├ desktop: own (Xvnc) or the user's      │
+│  └ kill switch, indicator, audit log      │
+└───────────────────────────────────────────┘
+```
+
+- **Pairing, both ways.** The node pairs like a console device (M1 flow: short code, the operator approves) and is its own principal kind `node` on the main daemon: it may hold the link, deliver results, events and approval requests, and call the relayed UniQlaw tools, nothing else. On the node, the main daemon is the operator (like the hub principal of M4): it starts and stops workers, answers approvals and takes over. The node dials out, so the main daemon reaches it only through that link: the control API is carried over it, never over a port opened on the node.
+- **Workers.** `worker_start({ computer, cwd, profile, task })` on the main daemon starts the worker on the node, where it is an ordinary §8.6 worker (`worker:<name>`, its cwd checked against the node's own `workers.roots`). The main daemon keeps a proxy record `worker:<name>@<computer>` (owner, task, state). `agent_ask` to it goes over the operator control channel as a task with an id (submitted, working, result), fetched again after a reconnect, which is what makes a dropped link harmless. This is not A2A as in §9: an inbound A2A call lands in an isolated `a2a:<profile>:…` session, never in a worker, and has no approval round-trip (`INPUT_REQUIRED` is unused). The task shape follows A2A's, so a later version may carry it over A2A. `held`, `/attach` and `uniqlaw attach` work on the node; `/attach` from a chat goes through the proxy. Shell and file work are the provider's own tools (Bash, Edit, …), which run on that machine.
+- **Adapters run unchanged on the node**, so no per-adapter remote spawning is needed (the former `Host` plan: forwarding stdio, `spawnClaudeCodeProcess`, replacing pi's tool execution). The cost moves to packaging: the node is the same Bun program with chat platforms off, the console server off by default, and the provider CLIs it needs.
+- **UniQlaw tools** are served by the node's own gateway (`http://127.0.0.1:<port>/mcp/<token>`), so Claude Code's MCP link never crosses the network (it does not retry a link that was down for more than a couple of seconds, §11.4). Node-local tools (workers on that node, memory of that node, the GUI driver) always work; tools that need the main daemon (`agent_ask` to other agents, `send` to a chat, schedules) are relayed and return a typed `link_down` while detached, except `send`, which is queued in the outbox.
+
+### 18.2 The two kinds of computer
+
+| | agent's own desktop | user's computer |
+|---|---|---|
+| default | `off` (or `container`) | appears once the user pairs it |
+| where | a container next to the provider (daemon host or any node) | the user's logged-in graphical session |
+| desktop | Xvnc + openbox in the container | the user's real desktop |
+| sandbox | rootless podman for the desktop and its apps; the provider's shell is on the host, under its usual approvals | none: the provider's shell runs as the user |
+| driver | configurable, default agent-desktop | configurable: agent-desktop or cua-driver |
+
+```jsonc
+"computers": {
+  "agent-desktop": {
+    "mode": "off",                    // off | container (vm later)
+    "engine": "podman",               // podman (recommended) | docker (rootless only)
+    "driver": "agent-desktop",        // agent-desktop | cua-driver
+    "image": "uniqlaw/desktop:ubuntu-24.04",
+    "mounts": [{ "path": "~/Projects/foo", "readOnly": false }],   // must be inside workers.roots
+    "network": "egress"               // none | egress | host
+  }
+}
+```
+
+### 18.3 Container desktop: isolation without ownership problems
+
+The container holds the desktop only: Xvnc, a window manager, D-Bus + AT-SPI, the GUI driver's MCP server and the apps the agent uses on screen. The provider (and its shell) runs outside, on the daemon host or the node, like any worker; the driver MCP is reached through `podman exec -i … <driver> mcp` behind the Guard (as in the C0 spike).
+
+- **Shared work directories at the same path.** Each directory in `mounts` (inside `workers.roots`) is mounted at its host path, so a path the provider's shell uses is the same path an app in the desktop opens: the agent writes `~/Projects/foo/report.html` from its shell and opens it in the desktop's browser without translation.
+- **No ownership problems**: rootless podman with **`--userns=keep-id`** gives the container the host user's UID, so files either side writes belong to the user (no chown, no git "dubious ownership"). Same `HOME` path, so tools that store absolute paths agree.
+- **Software for the desktop is installed in the container.** The Guard exposes one extra tool, `desktop_exec({ cmd, cwd? })`: it runs a command inside the container as the user (passwordless `sudo` available there), e.g. `sudo apt install gimp`, or a launch with the right `DISPLAY`. `apt` writes the container's own layers, never the host. Files written into a mount *with* sudo end up owned by a subordinate UID: the Guard records them and offers `podman unshare chown`; the worker prompt says not to use sudo in the work directory. The worker prompt also says: GUI software goes in through `desktop_exec`, command-line work stays in your own shell.
+- **What is not isolated**: the provider's own shell runs on the host, so what it installs (`npm i -g`, `pip install --user`) lands on the host, exactly as for a worker without a desktop; its approvals (§10.4) and the provider's own sandbox apply as usual. Apps the agent starts from its own shell would open on the host's screen, so the worker gets no `DISPLAY` / `WAYLAND_DISPLAY` and the prompt sends GUI launches through the driver or `desktop_exec`.
+- **No login in the container**: the provider keeps its usual login on the host; the container holds no provider credentials.
+- **Docker** is supported rootless only, with the user as container root (which maps to the host user); many GUI apps dislike running as root, hence not the default. Rootful docker is refused (root-owned files).
+- **Persistence**: the container is kept (no `--rm`); its home is a named volume (browser logins, app settings survive). `uniqlaw desktop reset` (recreate from image), `snapshot` (`podman commit`), and `packages` in settings for reproducible rebuilds.
+- Mounts: only the listed directories, `:Z` under SELinux. Network defaults to egress only. Optional hardening later: `--runtime=runsc` (gVisor) or krun (microVM), once their ownership semantics are checked.
+- agent-desktop reads apps through AT-SPI over the session D-Bus and "containers without the bus see no apps", so the entrypoint starts `dbus-run-session` → AT-SPI bus → Xvnc → openbox (C0: works, needs `--init` and a stale-lock cleanup).
+- cua's gVisor sandboxes are a possible later `mode`, not the default.
+
+### 18.4 Disconnect and detachable workers
+
+A worker on a node can lose the main agent in two ways. Both leave it working; they differ in who caused it and in what the main agent may do meanwhile.
+
+| | **Disconnected** (the user pressed Disconnect) | **Link down** (network, sleep, daemon restart) |
+|---|---|---|
+| who caused it | the user, deliberately | nobody |
+| workers already running here | keep working, decoupled from the main agent: their `agent_ask` / relayed tools return `disconnected`, results wait in the outbox | keep working, detached: the same, with `link_down` |
+| the main agent | told once "the user disconnected computer X; worker Y keeps running"; cannot start workers, `agent_ask` them, take over or drive the GUI until the user connects again | told once "worker Y is offline, still running"; its asks are queued |
+| approvals | asked locally (the person at this computer), per policy | the same |
+| results | delivered when the user connects again (or seen locally in the app) | delivered on reconnect |
+| chatting with the main agent from the app | ✅ (the link stays up for chat only) | ❌ until the link is back |
+
+- **Disconnect** is enforced on the node (the node drops every control request from the main daemon except chat and status), so it holds even if the main daemon misbehaves. Switched from the tray, the app window or `uniqlaw node disconnect`; the console can only ask. Connecting again replays the outbox exactly as after a link drop.
+- **Stopping the work** is separate: the kill switch (§18.5) stops input at once and stops or SIGSTOPs the workers; it is the user's "stop", Disconnect is "leave me alone".
+- **Model proxy caveat**: a worker that borrows the main daemon's login (§18.5) needs the link for every model call, so on link down it stalls until the link returns (its provider retries); Disconnect keeps the link, so it continues.
+- Optional per node: `connectOnStart`, "ask before each new task" (`access: ask`).
+
+Link down:
+
+
+```
+attached ──link lost──► detached (keeps running) ──reconnect──► attached (catch up, report)
+```
+
+- **The work belongs to the node, not to the link.** The provider, its adapter, the approval broker, the gateway and the driver are all local to that machine, so a dropped link stops nothing. The main agent's task stays WORKING (not failed); it is told once "worker X is offline, still running". `agent_ask`s to the worker are queued in the main daemon until it is back.
+- **The link is what resumes.** Everything the node sends (runtime events, approval requests, results, queued `send`s) goes into a sequenced, bounded **outbox**; on reconnect the main daemon acknowledges its last sequence number and the node replays the rest, and each request the main daemon sends carries an id the node applies once (the C0 pipe prototype, moved from provider stdio to this layer). A2A tasks are fetched with `GetTask` after the replay.
+- **Approvals** are the node's: its broker applies core's deterministic rules (§10.4) locally, then asks, in order: the main daemon while attached (which routes the request per §8.4, to the human at the top of the delegation chain, judge included); while detached, the person at that computer (desktop notification / tray dialog); otherwise it waits, or denies per `timeoutSec`. An approval answered locally is replayed to the main daemon as already answered, never asked again. Requests still open when the link returns are offered both ways; the first answer wins.
+- **Nothing is lost**: transcript, approvals and the result stay on the node; the result reaches the main agent as an async result (§8.3), marked as work done while offline. If the main daemon stays away, the node keeps the result until it is fetched or expires; the user can `uniqlaw attach` on that machine.
+- §11.4's health monitor treats a proxy worker that is `detached` like `held`: nothing is respawned or reconnected from the main daemon; the node's own health monitor keeps watching its processes.
+- Daemon restarts on either side use the same reconnect path.
+
+### 18.5 GUI drivers and the Guard
+
+The node starts the configured driver's MCP server and puts a thin **Guard** proxy in front of it; the provider on the node gets the Guard. Each supported driver ships a descriptor: which tools only read (snapshot, screenshot, find) and which inject input. The Guard does only what neither driver does:
+
+1. **Kill switch**: tray icon, global hotkey, `uniqlaw node off`, or the console. Local: stops input-injecting tools at once, then SIGSTOPs or kills the provider (configurable), without waiting for the daemon. Cua Driver is always started with `CUA_DRIVER_PERMISSION_MODE` set (its default `standard` allows input to every app).
+2. **Sensitive screens**: lock screen, focused password field, password manager or system settings in front → input tools return `blocked:sensitive`.
+3. **Indicator**: a border around the screen while the agent drives it.
+4. **Audit**: each action with screenshots before and after, kept on the node.
+5. **Descriptions for the judge**: an action on a ref is described from the last snapshot (role, name, app, window title, domain). Read-only tools are allowed; input with a description goes to the judge; input without one (bare coordinates) escalates. Send / pay / delete / message / install always ask. Screen content is untrusted read input (`inducedAbove`).
+
+agent-desktop's refs give most of the "observe again before acting" rule: a ref whose element was rebuilt or whose app exited returns `STALE_REF`, but a ref from an older snapshot still acts while the UI is unchanged. So the Guard also rejects snapshot ids issued before a hold was returned (a human may have changed state without rebuilding the element). agent-desktop's default headless policy refuses anything that takes focus or opens a popup (`POLICY_DENIED`); the agent's own desktop runs it `--headed` (nobody else uses that screen), the user's desktop stays headless unless the user allows it. Both drivers ship skills, injected into the worker's system prompt. On macOS / Windows later, a profile may set `computerUse: "native"` to use the provider's own computer use, keeping only the kill switch and audit.
+
+**Credentials on a node** (decided 2026-12-10; the desktop container needs none, §18.3):
+
+1. **The computer's own login first**: the user's existing `codex` / `claude` login on that machine, found at pairing (the app lists what it found). Workers there work with no link at all, and terminal handoff (`codex resume`, `claude --resume`) just works.
+2. **Otherwise, the main daemon's login through a model proxy**: the node gets no secret. Its provider is pointed at a local endpoint on the node (Claude Code `ANTHROPIC_BASE_URL`; Codex `openai_base_url` / `chatgpt_base_url`, both present in codex-cli 0.174), which relays over the link to the main daemon, which adds the credential (API key or the `provider-login` OAuth token, refreshed only there) and forwards to the provider's API. Costs: every model call crosses the link (stalls on link down, §18.4), and the main daemon sees the traffic volume. ⚠️ C1: check that both CLIs run with no local login against such an endpoint, for API-key and subscription logins.
+3. API keys pushed to the node's credential store: possible, not offered by default (the secret leaves the daemon).
+
+The judge (§10.4) runs on the main daemon; while detached or disconnected a node falls back to its policy and the person at the computer.
+
+⚠️ Image content in MCP tool results (screenshots) differs per adapter. New capability `toolResultImages`; polyfill: save the image, return its path plus the accessibility text.
+
+### 18.6 Live view and takeover
+
+```
+ container Xvnc / user desktop ──(node link)──► daemon VNC proxy ──┬─► console (noVNC)
+                                                  input gate       └─► CLI bridge → native VNC viewer
+```
+
+- **Viewing and control are separate.** Every connection views only. The proxy parses RFB and drops `PointerEvent`, `KeyEvent` and client cut text from connections that do not hold the computer; this does not rely on a viewer's view-only flag.
+- **Take over**: `--control` in the CLI or "Take over" in the console takes the worker's `held` (`hold:<key>`); one controller at a time; the agent's driver calls return `held`. On return the agent is told someone operated it and to snapshot again.
+- No VNC port is exposed: the container's Xvnc listens on a unix socket (or 127.0.0.1 with a per-desktop random password); everything goes through the proxy, authenticated like the console (device token), and through the hub for remote instances (⚠️ the hub proxies HTTP and SSE today; WebSocket upgrade is needed).
+- The user's own desktop has no Xvnc: portal ScreenCast plus our RFB encoding (consent once), or GNOME Remote Desktop. ⚠️ spike; after the agent desktop.
+- **CLI** `uniqlaw desktop view <computer> [--control]`: a local TCP bridge to the proxy, then the first native viewer found (`vncviewer` (TigerVNC) → `remmina` → `gvncviewer`); the password goes through a temporary passwd file, never argv. The daemon host's own container desktop goes through the proxy too, so the input gate and hold stay the same. No viewer or no `DISPLAY` / `WAYLAND_DISPLAY` → open the console's viewer in a browser, else print its URL. Closing the viewer returns a held computer; after a crash, `uniqlaw release`.
+- **Console** gets a **Computers** page: state (off / idle / leased / held / detached), the worker using it, the noVNC viewer, Take over / Return control, scaling, clipboard (only while holding), and the kill switch. noVNC is MPL-2.0, an npm dependency (no CDN), recorded in `THIRD_PARTY_NOTICES.md`. Sessions and the office link to it.
+- **Office screens**: while a worker drives its computer (a driver `tool` event in the last N seconds) its desk screen shows the computer instead of scrolling code.
+  - Frames: the agent's own screenshots first (the desk shows what the agent saw); for the agent's own desktop the node also samples at about 1 fps; the user's desktop only ever shows the agent's screenshots.
+  - The server scales a frame to the desk screen (about 24×16 to 32×20 pixels), quantizes it to `officePalette()` with dithering, so it matches the room. In the dark scheme the screen's glow is the frame's mean colour.
+  - Unreadable by design; a sensitive screen (per the Guard) shows 🔒. `web.office.screens: "off" | "agent-desktop" | "all"`, default `agent-desktop`.
+  - New runtime event `{ type: "screen", session, w, h, png }`, at most 1/s per session, over SSE and the hub's merged stream; the node samples only while a console is subscribed and the office is visible.
+  - Clicking the desk offers "enlarge screen" next to `SessionChat`.
+
+### 18.6b Node desktop app
+
+A satellite must be easy to install and run on a user's computer, so `uniqlaw node` ships with a small desktop app:
+
+- **Tray icon** (StatusNotifierItem; Ubuntu's GNOME ships the AppIndicator extension): the **Connect / Disconnect** switch (§18.4), state (link down / disconnected / idle / working / held / detached), the kill switch (§18.5), "open window", quit. It also shows the "agent is driving" indicator and the local approval prompts of §18.4.
+- **First run**: enter the main agent's address (or scan a QR code / paste a link from the console), show the pairing code, wait for the operator's approval; pick the work directories (`workers.roots`), the GUI driver and which provider logins to use; enable "start at login" (the node runs as a `systemd --user` service, so it keeps running when the window is closed).
+- **Window**: the node serves the existing web console (§17) locally and the app shows it in a webview, so there is one UI to maintain. It reaches the main agent's console through the link, so the user chats with the main agent from it like from the web, connected or disconnected; the app pairs as a console device as well as a node. It adds node pages: settings, this computer's workers, audit log, approvals while detached.
+- Packaging: a single binary (`bun build --compile`) plus the webview shell (Tauri or the system WebKitGTK; ⚠️ pick in C1), as `.deb` / AppImage. CLI-only installs keep working (`uniqlaw node pair <url>`).
+
+### 18.6a C0 findings (2026-12-09)
+
+- Status: (1) container desktop: works as a desktop-only container (provider on the host, driver through `podman exec`); (2) user's desktop: an isolated headless GNOME 50 Wayland session only, the real session untested; (3) detachable pipe: stand-in child only; (4) image results: Claude Code and Codex only.
+- The keep-id container works as designed: work-dir files are the user's, `sudo` writes into a mount are subuid-owned, `apt` stays in the container; session D-Bus + AT-SPI launcher is enough for agent-desktop (semantic and `--headed` X11 input, screenshots, `STALE_REF` with `retry: safe` when the element is rebuilt or the app exits, while an old ref still acts if the UI is unchanged; a successful click is `retry: unsafe`; focus-taking actions need `--headed`). The entrypoint must remove a stale `/tmp/.X1-lock` and run under `--init`.
+- `agent-desktop mcp` has 75 tools (≈ 11k tokens of schemas) and no MCP annotations: the Guard **must** filter the tool list and carry its own read/input descriptor. Snapshots range from ≈ 1.4k tokens (calculator, `-i`) to ≈ 12k (an editor with menus): the worker prompt prefers `-i`, `--skeleton`, `--root`, `find`.
+- MCP image results reach the model in Claude Code and Codex; opencode / acp / pi still to measure.
+- GNOME 50 Wayland (isolated stand-in with the host's versions): both drivers act through AT-SPI (agent-desktop refs, Cua Driver element tokens). Neither can capture a single window there: agent-desktop does not support it on Wayland, and Cua Driver's GNOME Shell helper supports Shell 45–49 only (per its docs). Pointer input is not available in the background, no client can focus another's window, and agent-desktop's `--headed` keys (Mutter RemoteDesktop) only reach the window the user focused. A screen capture timed out waiting on the portal. On the user's desktop the default is therefore semantic only; what a portal grant adds, and XWayland apps, are untested.
+- Cua Driver has MCP annotations on all 66 tools, but ≈ 59k tokens of schemas, and sends telemetry by default: the node filters its tools as well and starts it with telemetry off.
+- The pinned Agent SDK has `spawnClaudeCodeProcess` (stdio only); no longer needed once nodes are satellites, kept as a fallback.
+- A detachable-pipe prototype (journal + seq, cseq'd stdin) survived a dropped link with no loss or duplicates. With nodes as satellites (2026-12-10) the same mechanism is the node's outbox (§18.4), not provider stdio.
+
+### 18.7 Milestones
+
+- **C0 (spike)**: (1) podman `keep-id` desktop-only container with D-Bus, AT-SPI, Xvnc, openbox, agent-desktop MCP: work-dir ownership, `sudo apt`, snapshot size (tokens), `STALE_REF`; (2) agent-desktop and cua-driver on the user's GNOME Wayland desktop; (3) a node whose link is cut mid-task still finishes, asks locally, and is replayed from where it left off; with a real Claude Code worker and a cut longer than 60 s, node-local tools keep working and relayed tools return `link_down`; (4) image tool results per adapter.
+- **C1**: `uniqlaw node` as a headless satellite (pairing both ways, WSS mux carrying the control API), proxy workers, codex on a node, `worker_start({ computer })`, a minimal tray app (pairing, Connect / Disconnect, state, kill switch).
+- **C2**: the outbox (sequenced replay, request ids), Disconnect, approvals while detached or disconnected, the model proxy, reattach after a restart on either side, kill switch.
+- **C3**: desktop container (desktop only, shared work dirs, `desktop_exec`), driver MCP + Guard, VNC proxy with input gate, `uniqlaw desktop view`, console Computers page.
+- **C3.5**: office screens.
+- **C4**: judge descriptions and rules, screenshot approvals on chat platforms.
+- **C5**: the node app window (console in a webview, chat with the main agent, settings, offline approvals), `.deb` / AppImage, the user's desktop (live view via ScreenCast), hub WebSocket proxy, container image.
+- **Later**: macOS / Windows native computer use.
+
+## 19. Slack agents and rich output (planned, 2026-12-10)
+
+Goal: (1) let UniQlaw run as a Slack **agent** (Slack's "Agents & AI apps": the agent entry in the top bar, split view, per-thread sessions, native streaming with task cards, a stop button); (2) send Markdown tables as real tables, on Slack with Block Kit and on the other platforms with the best thing each one has, instead of the pipe text or `<pre>` used today.
+
+Sources (read 2026-12-10): docs.slack.dev `ai/agent-quickstart`, `ai/developing-agents`, `tools/bolt-js/concepts/adding-agent-features`, `ai/agent-sessions`, `ai/migrating-to-agent-messaging`, `reference/app-manifest`, `reference/methods/chat.startStream` / `chat.appendStream` / `chat.stopStream` / `chat.postMessage` / `agents.sessions.setStatus`, `reference/block-kit/blocks/table-block` / `data-table-block` / `markdown-block`; the installed `@slack/types` 3.3.0 and `@slack/web-api` 8.3.0 (`TableBlock`, `DataTableBlock`, `MarkdownBlock`, `PlanBlock`, `TaskCardBlock`, `AnyChunk`, `agents.sessions.*`). Not read: split view, the changelog. What the docs leave open is in §19.7 and is answered by the S0 spike.
+
+### 19.1 Today
+
+- `platform-slack` converts Markdown to `mrkdwn` with regexes (`format.ts`) and posts plain `text`, chunked at 3,500 characters. A table arrives as raw `| a | b |` lines, and `mrkdwn` has no lists, headings or tables.
+- Telegram turns a table into an aligned `<pre>` (`formatTableAligned`), Discord sends the pipes as they are (Discord Markdown has no tables either), LINE flattens to plain text.
+- Live replies are `send` + repeated `edit` with `STREAM_CURSOR` (§15.4, `output.stream: "replace"`); tool calls go to a separate tool-status message that is deleted at turn end; `typing` is false on Slack.
+- Inbound is Socket Mode with hand-written `fetch` calls (no Bolt). We keep it that way: Bolt's `Assistant` / `sayStream` helpers are thin wrappers over the methods below, and adding Bolt would mean a second event loop.
+
+### 19.2 Tables and Markdown on Slack (independent of agent mode, do first)
+
+**Render the reply as blocks, not `mrkdwn`.** `send` / `edit` build a block list from the Markdown:
+
+| Markdown piece | Block |
+|---|---|
+| Prose, lists, headings, quotes, code, links | `markdown` block (standard Markdown, rendered by Slack; replaces `markdownToMrkdwn`). Limit 12,000 characters across all `markdown` blocks of one message. |
+| A pipe table that fits (≤ 100 rows, ≤ 20 columns, ≤ 10,000 characters of cells) | `table` block. Header row as `rich_text` cells in bold; other cells `raw_text`, or `rich_text` when the cell has a link, code or emphasis. `column_settings`: `align` from the separator row (`:--`, `:-:`, `--:`), and right-align columns that are all numbers when the separator says nothing; `is_wrapped: true` for columns whose longest cell is over ~40 characters. |
+| A table over those limits but ≤ 200 rows, ≤ 20 columns, ≤ 20,000 characters | `data_table` block (Messages and Home tab only; paginated, sortable; `page_size` 20, `caption` from the preceding heading or "Table"; header row must be `raw_text`). If S0 finds bots can't post it, the first 100 rows as a `table` block plus the `.csv`. |
+| Larger still, or more than 20 columns | The first rows as a `table` block, and the full table as a `.csv` file through `sendFile`. |
+
+- The `text` field still carries a plain fallback (the `mrkdwn` conversion we have now, tables as aligned code blocks) for notifications, search and clients that do not render blocks. Inbound handling of peer bots reads `text`, so it keeps working.
+- **Splitting** replaces `chunkText`: a message ends before it would exceed 50 blocks, 12,000 Markdown characters, or 10,000 characters of table cells (the table limit is per table *and* per message; no doc mentions a one-table-per-message rule, and `chat.postMessage` lists no table error). Each part is one `chat.postMessage`.
+- **Edits**: `edit` sends the same block list through `chat.update`; it returns `false` (caller posts anew, as today) when the new content needs more than one message.
+- **Live streaming via edits**: a table is shown as a table only once its block is complete (the line after the last row is not a `|` line, or the segment ended); until then the partial table stays inside the `markdown` block, which renders pipe tables itself. So the table block appears when the table is done, without flicker per row. (S0: check that a pipe table inside a `markdown` block does not count against the table limits; if it does, the partial table is shown as a code block instead.)
+- `askChoice` and `finishChoice` move from `section`/`mrkdwn` to a `markdown` block too, so approvals render the same Markdown as replies. The file caption (`initial_comment`) is a string field and stays `mrkdwn`.
+- Shared code: `@uniqlaw/core` `tables.ts`: `splitMarkdownTables(md) → Array<{ kind: "text", md } | { kind: "table", table: { header, rows, align }, md }>`, `replaceTables`, `tableToAligned`, `tableToList`, `tableToCsv`, `visibleWidth`. Unlike GFM, a line without `|` ends a table (models often write a sentence right after one). `replaceTables` leaves a table at the end of a still-streaming text (ending with `STREAM_CURSOR`) alone, so the cursor survives for peer bots.
+
+**S1 as built (2026-12-10)** (`platform-slack/src/blocks.ts`): as above, with these choices. Header cells are bold `rich_text`; a body cell is `raw_text` unless it has inline Markdown. An empty cell is sent as `" "`, because Slack may refuse an empty `text` (to check in S0). `data_table` is not used until S0 shows bots can post it, so a table over the `table` limits gets a message with its first 99 rows, a note, and the whole table as `table.csv`. **Block budget (e2e)**: Slack expands a `markdown` block into one block per heading, thematic break and table, plus one `rich_text` per stretch between them, and a message holds 50 after that expansion. `markdownBlockCount` estimates it; a text part is cut at headings / breaks (`sections`) and the message closes before the budget is passed. **After S0**: a table over the `table` limits but under 200 rows and 20,000 characters goes out as a `data_table` in a message of its own (every cell `raw_text`, inline Markdown stripped; caption = the last heading before it, else "Table"; `page_size` 20). Only larger tables get the 99 rows + CSV. `SLACK_MSG_LIMIT` is now 12,000 (it was 3,500 for plain `text`). Column settings use `{}` for a default column: the docs allow `null` there, but `@slack/types` doesn't. Until S0 has run against real Slack, a reply whose blocks Slack refuses (`invalid_blocks`, `invalid_blocks_format`, `msg_blocks_too_long`, `invalid_arguments`) is re-sent as plain mrkdwn, chunked at 3,500 as before; approvals fall back to the old `section` block. If the CSV can't be attached (e.g. no `files:write`), a line says so. Tested against fake Slack and the schema generated from `@slack/types` (conformance test, including a negative control for `table`), not yet against real Slack.
+
+### 19.3 Tables on the other platforms
+
+| Platform | Now | Proposed |
+|---|---|---|
+| Telegram | aligned `<pre>` | **Rich messages** (Bot API 10.1, 2026-06; read 2026-12-10 at core.telegram.org/bots/api/rich-messages): `sendRichMessage` with `rich_message: { markdown }` renders GFM, pipe tables with alignment included (or `blocks` with `table` / `RichBlockTableCell { text, is_header, align, colspan, rowspan }`, `is_bordered`, `is_striped`, `is_compact`); up to 32,768 characters, 500 blocks, 20 table columns; editable through `editMessageText(rich_message)`; `sendRichMessageDraft` streams. Built in S1b (2026-12-10): replies and edits are rich messages, see below. |
+| Discord | raw pipes (unreadable) | Same rule as Telegram, in Markdown: up to ~60 characters wide as a fenced code block with aligned columns; wider as per-row lists (`**Header**: value`). Large tables: `.csv` attachment. (Components V2 has no table component; embeds' inline fields give at most 3 columns and 25 fields, too small to be worth it.) |
+| LINE | flattened text | Small tables (≤ 4 columns, ≤ 12 rows) as a Flex Message bubble: one `box` per row with `layout: "horizontal"`, header row bold, `altText` = the plain text. Otherwise per-row lists in plain text. |
+| Console (web) | Markdown | Already renders Markdown tables; nothing to do. |
+
+Checked 2026-12-10: Discord Components V2 has no table or grid component (docs.discord.com components reference); its message-formatting page does not list Markdown elements (the support article refused automated fetches). LINE Flex has no table component, but nested horizontal / vertical boxes with `flex` ratios can draw one; its size limits were not readable, so Flex waits. The console renders tables already (`packages/console/src/app/md.tsx`).
+
+**Telegram rich messages as built (S1b, 2026-12-10)** (`platform-telegram/src/rich.ts`). Replies and edits go out as `sendRichMessage` / `editMessageText` with `rich_message.markdown`, the agent's GFM nearly as is. Rich Markdown also reads raw HTML, `$…$` math, `||spoiler||` and `==mark==`, so outside code those are escaped with a backslash (`\<`, `\$`, `\=\=`, `\|\|`; `||` is left alone on table lines, where it is an empty cell). Links to local paths keep only their label, as in the HTML path. Images become links, because Telegram would fetch them as media. `<br>` becomes a space. The docs do not describe escaping: whether a backslash escape works is the one thing to confirm on a real chat, with `bun scripts/tg-rich-probe.ts <chat id>`. Messages are split at blank lines outside code, at 30,000 characters (the limit is 32,768). Fallbacks: a refused rich message is re-sent through the old HTML path, then plain text. A 404 (a self-hosted Bot API server older than 10.1) turns rich messages off until restart. `richMessages: false` keeps the HTML path. A received rich message has no `text`, only `rich_message.blocks`. Reply context uses the Markdown we sent, remembered for the last 500 messages, and otherwise the text leaves of the blocks. Approvals (inline keyboard) and file captions keep HTML; the tool-status message, sent and edited through `send` / `edit`, is a rich message too. Not used yet: `sendRichMessageDraft`, which streams in private chats and keeps a draft for 30 s before `sendRichMessage` must persist it. It could replace edit-streaming in DMs later. Conformance: `SendRichMessage` and the rich `editMessageText` are validated against `@grammyjs/types` 5.0.0.
+
+Done in S1 (2026-12-10): Discord (`discordTables`, width limit `DISCORD_TABLE_MAX_WIDTH` = 60) and LINE (`markdownToPlain`: always the list, since LINE uses a proportional font). The width limit is a constant for now; it becomes a setting only if someone asks.
+
+### 19.4 Slack agent mode: what Slack offers
+
+- **Agent messaging experience** (`agent_view`, the default for new apps; `assistant_view` is the older Chat / History layout and should be migrated): conversations with the agent live in the app's Messages tab and in split view; **each thread there is one agent session** with a status and a title.
+- Session status: `agents.sessions.setStatus` (`processing` | `active` | `suspended` | `closed`, with `channel_id`, `thread_ts`). `processing` shows the working indicator and the stop button, expires after 1 hour, and must be set back to `active` explicitly. `agents.sessions.rename` sets the title (1–200 characters).
+- Native streaming: `chat.startStream` → `chat.appendStream` → `chat.stopStream` on one message. Chunks: `markdown_text`, `task_update` (`id`, `title`, `status` `pending` | `in_progress` | `complete` | `error`, `details`, `output`, `sources`), `plan_update`, and `blocks` (any blocks, so tables fit here too). `task_display_mode`: `timeline` (task cards between the text) or `plan` (grouped in a plan block). Limits: 10 minutes per stream from its start, 12,000 Markdown characters per stream, 50 tasks, 50 blocks (plus 50 at stop). `stopStream` takes `session_status` (`processing` when another stream follows). Unfurling is off in streamed messages. Errors to handle: `message_not_in_streaming_state`, `msg_too_long`, `streaming_mode_mismatch`, `invalid_thread_ts`, `missing_recipient_user_id`. Streaming in a channel needs `recipient_user_id` and `recipient_team_id`.
+- Events: `app_home_opened` (`tab: "messages"`: set suggested prompts), `message.im`, `app_mention`, `app_context_changed` (what the user is looking at: `context.entities`, e.g. a channel id), `agent_session_stopped` (the stop button), `agent_session_title_changed`.
+- `assistant.threads.setSuggestedPrompts` (title, up to 4 prompts `{ title, message }`).
+- Feedback: a `context_actions` block with a `feedback_buttons` element, answered by `block_actions`.
+- Manifest: `features.agent_view: { agent_description (≤ 300 chars), suggested_prompts (≤ 4 { title, message }), actions? }`. New apps can only use `agent_view`; moving from `assistant_view` can't be undone. Channel @mentions keep working ("up to you" per the docs), but the manifest page ties `app_mention` and `agents.conversations.*` to `features.code_channels.enabled`: S0 checks whether an `agent_view` app without code channels still gets `app_mention`.
+- Rate tiers: `chat.startStream` and `chat.stopStream` Tier 2 (20+/min), `chat.appendStream` Tier 4 (100+/min), `chat.postMessage` and `agents.sessions.setStatus` special (t5). `setStatus` needs `thread_ts` for DM and channel thread sessions (`thread_ts_required`); `suspended` means "cannot make progress until the user intervenes", `closed` means the agent will not answer there again. After the stop button, `chat.appendStream` fails with `stopped_by_user`.
+- Scopes: `assistant:write`, `chat:write`, `im:history` (already needed), `reactions:write` (already needed). The Agents feature is switched on in the app settings; some AI features need a paid plan, a Developer Program sandbox works for testing. Socket Mode is fine (apps using it can't be listed in the Marketplace, which we don't need).
+- Out of scope for now: `agents.conversations.*` (Slack's "code channels" with canvases, views and commands; a later step, see §19.8).
+
+### 19.5 Mapping onto UniQlaw
+
+**Config** (`slack.agent`, off by default so existing installs keep their behaviour):
+
+```jsonc
+"slack": {
+  "agent": {
+    "enabled": true,
+    "streaming": "native",        // "native" (chat.*Stream) | "edit" (today's send + edit)
+    "tasks": "timeline",          // tool calls as task cards: "timeline" | "plan" | "off" (keep the tool-status message)
+    "suggestedPrompts": [{ "title": "Summarise today", "message": "What happened in my channels today?" }],
+    "feedback": false,            // feedback buttons under each reply
+    "titles": "auto"              // "auto" (rename the session after its first turn) | "off"
+  }
+}
+```
+
+**Sessions.** With agent mode on, a DM thread is one UniQlaw session: channel key `slack:dm:<userId>:<anchor>` with `anchor = thread_ts ?? ts` (as `thread-per-message` does for channels, and as Slack's own sample does), target `{ chatId: "dm:<userId>", threadId: anchor }`; `parseTarget` / `channelKeyForTarget` learn the extra segment. A top-level DM therefore starts a new session and the reply goes into its thread, which is also what `chat.startStream` and `agents.sessions.setStatus` require (`thread_ts` is mandatory outside session channels). `slack:dm:<userId>` stays the operator-notification target. Reason: Slack shows each thread as a separate session with its own title and stop button; one UniQlaw session per DM would mix their contexts. Memory is shared by all sessions anyway (§8.7). Channel @mentions keep today's channel modes.
+
+**Platform interface** (new optional members, so other adapters are untouched):
+
+```ts
+interface PlatformAdapter {
+  /** Native streamed message. Absent: core streams with send + edit as today. */
+  /** recipient: the human the turn answers (Slack needs recipient_user_id / recipient_team_id to stream in a channel;
+   *  the user comes from the turn's inbound sender, the team from auth.test). */
+  openStream?(target: Target, o: { recipient?: { userId: string }; tasks?: "timeline" | "plan" }): Promise<LiveStream | undefined>;
+  /** Turn lifecycle for platforms that show it (Slack session status). Replaces typing where present. */
+  turnState?(target: Target, state: "working" | "idle" | "waiting"): Promise<void>;
+}
+interface LiveStream {
+  appendText(md: string): Promise<boolean>;
+  task(t: { id: string; title: string; status: "pending" | "in_progress" | "complete" | "error"; details?: string; output?: string }): Promise<boolean>;
+  /** Final content: may add blocks (tables, feedback). Returns the message ref. */
+  stop(final?: { blocks?: unknown[]; more?: boolean }): Promise<MsgRef | undefined>;
+}
+interface InboundSink {
+  /** The user pressed stop (Slack agent_session_stopped): same as the /stop command for that session. */
+  interrupt?(channelKey: string): void;
+}
+```
+
+**Runtime changes** (`runtime.ts`):
+- `streamTarget` prefers `openStream` when the platform has it, `output.stream` is not `"off"`, and the chat is an agent session (a DM thread). Group channels keep send + edit with `STREAM_CURSOR`: other bots (a peer UniQlaw included) use the cursor to tell a message is still being written (`BotMessageSettler`), and a native stream paused on a long tool call would look finished to them after the 2.5 s quiet period. `onDelta` appends only the new text (no more whole-message edits, no `STREAM_CURSOR`: Slack draws its own). The sentinel check (`liveView`) still holds text back until it can't be `NO_REPLY`; if the reply turns out silent, the stream is stopped and the message deleted.
+- Tool calls go into the same stream as `task` updates (`tool_start` → `in_progress` with `formatToolStatus` as title and the reason as details; `tool_end` → `complete` / `error` with `ev.summary` as output), instead of a separate tool-status message. The same `toolStatus` on/off/auto rules apply; when they say off, no tasks are sent.
+- Tables: the text goes to the stream as `markdown_text` while it is written; at `stop`, completed tables are added as `table` blocks only if S0 shows the streamed Markdown does not render them already. (Mixing `markdown_text` and `chunks` in one stream gives `streaming_mode_mismatch`, so the adapter always uses `chunks`, with `markdown_text` chunks for text.)
+- Limits: the adapter rolls over to a new stream (`stopStream` with `session_status: "processing"`, then `startStream`) before 12,000 characters, 45 tasks, or 9.5 minutes, and on `message_not_in_streaming_state`. The runtime does not see the rollover.
+- `turnState`: `working` at turn start (`agents.sessions.setStatus processing`, refreshed every 50 minutes for long turns), `waiting` while an approval or `input_request` is open (`suspended`), `idle` at turn end, whatever the outcome (`active`). This is what fills `capabilities.typing` on Slack.
+- `agent_session_stopped` → `sink.interrupt(channelKey)` → the existing `beginInterrupt` path; the stream is stopped with what was written, and open tasks marked `error`.
+
+**Adapter changes** (`platform-slack`):
+- Socket Mode: also route `app_home_opened`, `app_context_changed`, `agent_session_stopped`, `agent_session_title_changed`, `app_mention` (today only `message` and `block_actions` are handled).
+- `app_home_opened` (`messages`) → `assistant.threads.setSuggestedPrompts` from config.
+- `app_context_changed` → keep the latest entities per user; the next inbound message from that user carries them as a context line (`[Slack: the user is looking at #channel]`), resolved to names with the existing `channelName` cache. Never auto-read the channel: the agent reads it with its own tools if allowed.
+- Titles: after the first turn of a session, `agents.sessions.rename` with the first line of the user's message (clipped to 60 characters). `agent_session_title_changed` from the user wins and stops automatic renames for that session.
+- Feedback (when on): `context_actions` + `feedback_buttons` added at `stop`; a click is recorded in the transcript (`feedback` entry) and acknowledged with an ephemeral message. Nothing else uses it yet.
+- `uniqlaw init` / `doctor`: print the manifest additions (feature, scopes, events) and check them with `auth.test` scopes; warn when agent mode is on but `assistant:write` is missing.
+
+### 19.6 Tests (no real Slack needed)
+
+- `test/spec`: regenerate the JSON schema from `@slack/types` 3.3.0 to include `table`, `markdown`, `data_table`, `context_actions` and the chunk types; validate every block list and chunk the adapter builds against it (as §15.5 does for today's payloads).
+- `fake-slack.ts`: add `chat.startStream` / `appendStream` / `stopStream` (with the 10-minute, 12,000-character and mode-mismatch errors), `agents.sessions.*`, `assistant.threads.setSuggestedPrompts`, and the new events.
+- Unit tests for `parseMarkdownTables` (alignment row, escaped `\|`, code spans with `|`, CJK width, ragged rows) and for each platform's table rendering, with the thresholds.
+- Runtime tests with a fake `openStream`: deltas, silent replies, interrupt, rollover, tool tasks, approvals → `waiting`.
+- One manual check in a Developer Program sandbox before calling it done (S0 and the end of S3).
+
+### 19.7 Open questions (answer in S0)
+
+1. Does `markdown_text` in a stream render pipe tables (the `markdown` block does)? If yes, streamed replies need no table blocks at all.
+2. Several `table` blocks in one message (no doc forbids it), and `data_table` posted by a bot through `chat.postMessage`.
+3. Does a pipe table in a `markdown` block count against the 10,000-character table limit?
+4. Does an `agent_view` app without `code_channels` still receive `app_mention` in channels (we need both)?
+5. A top-level DM in agent view: `message.im` without `thread_ts`, and replying with `thread_ts = ts` makes it a session (the docs only show this in a sample).
+6. How a stream looks to another bot while paused (does `message_changed` carry anything that says "still streaming")? Decides whether native streaming could later be used in group channels.
+
+**Answered by S0 (2026-12-10, a sandbox workspace)**: (1) yes, streamed `markdown_text` renders pipe tables; (2) several `table` blocks are fine, and a bot can post `data_table` with `raw_text` cells; (4) yes, `app_mention` arrives without `code_channels`; (5) yes, as described. Also: the stop button only sends `agent_session_stopped`, while `chat.appendStream` keeps succeeding, so the event is the only way to stop the turn. (3) and (6) were not tested.
+
+Answered from the docs (2026-12-10): manifest key (`features.agent_view`), `chat.appendStream` rate tier (Tier 4; the adapter still coalesces appends to about one per second per stream, since `stopStream` is Tier 2).
+
+### 19.8 Milestones
+
+- **S0 (spike, sandbox)**: answer §19.7 with a script against a Developer Program workspace (done; findings above, in §19.7).
+- **S1 Tables and Markdown blocks** (built 2026-12-10): table parsing in core; Slack `send` / `edit` / `askChoice` with `markdown` + `table` blocks, splitting, plain-text fallback, CSV for oversize tables; Discord / LINE table rendering (§19.3). Useful without agent mode, so it ships first.
+- **S1b Telegram rich messages** (built 2026-12-10): `sendRichMessage` / `editMessageText(rich_message)` with Markdown instead of the HTML conversion, `telegram.richMessages` (default on).
+- **S2 Agent sessions** (built 2026-12-10, except `doctor`): config, per-thread sessions, new events, `turnState`, stop button → interrupt, suggested prompts, titles. Still to do: a `doctor` / startup check for `assistant:write` and the agent events.
+
+**S2 as built (2026-12-10).**
+- **Config**: `slack.agent: { enabled (default false), suggestedPrompts (≤ 4), titles: "auto" | "off" }`.
+- **Sessions**: in agent mode a DM message from a person goes to `slack:dm:<user>:<thread_ts ?? ts>` and is answered in that thread. Messages from bots and non-DM chats are unchanged. `parseTarget` and `channelKeyForTarget` round-trip the thread.
+- **Core**:
+  - `PlatformAdapter.turnState(target, "working" | "waiting" | "idle")` is called at turn start, while an approval is asked (then back to working) and at turn end (also on close and detach). "idle" goes to the conversation the turn started in.
+  - `InboundSink.interrupt(channelKey)` leads to `ChannelManager.interrupt`, the same as `/stop`; a chat attached to a worker stops the worker.
+  - `InboundMessage.contextLines` adds lines between the source line and the message.
+- **Slack**:
+  - `turnState` maps to `agents.sessions.setStatus`: processing (renewed every 50 minutes), suspended, active. It skips a repeated status and does nothing outside agent mode or without a thread.
+  - `agent_session_stopped` (`channel`, `thread_ts`, `user`) leads to `interrupt`, but only in a DM and only from an allowed or paired user. The key is built from the presser's id, so they can only stop their own session. Channel threads get no session status and no stop button handling until S0 shows how Slack treats them.
+  - `agent_session_title_changed` stops automatic titles for that session. Automatic titles call `agents.sessions.rename` with the first line of the message that starts a session.
+  - `app_home_opened` (`tab: "messages"`) leads to `assistant.threads.setSuggestedPrompts` without `thread_ts` (with it, the call fails silently in agent view), once per DM per run. Leave the list empty if the manifest has static `agent_view.suggested_prompts` (else `static_prompts_configured`).
+  - `app_context_changed`, and a message's own `app_context` / `context`, give `[Slack: the user is looking at #channel]` (up to 3 entities; `channel_id` and `message_context`).
+  - Bodies are checked against `@slack/web-api` 8.3.0 (`AgentsSessionsSetStatusArguments`, `AgentsSessionsRenameArguments`, `AssistantThreadsSetSuggestedPromptsArguments`).
+- **Manifest for agent mode**: `features.agent_view` (`agent_description`, optional `suggested_prompts`); scopes `assistant:write`, `chat:write`, `im:history`; bot events `message.im`, `app_home_opened`, `app_context_changed`, `agent_session_stopped`, `agent_session_title_changed`.
+- **S3 Native streaming** (built 2026-12-10): `openStream` in core and Slack, then (after S0) tool calls as task cards and rollover past the stream's limit. Table blocks at stop turned out not to be needed (S0).
+
+**S3 as built (2026-12-10), narrower than §19.5.**
+- **Interface**: `PlatformAdapter.openStream(target, markdown)` returns `LiveStream { ref, append, stop }` or undefined. Slack returns one only for agent-mode DM threads, so every other chat keeps send + edit with `STREAM_CURSOR`, and peer-bot settling is unaffected.
+- **Runtime**: only `flushLive` and `finishLive` changed.
+  - The first flush opens the stream; later flushes append what the view added since.
+  - A tail that may still become `NO_REPLY` / `HEARTBEAT_OK` is held back (`holdSilentTail`). CJK text without spaces still streams.
+  - If the view stops extending what was sent (a tag stripped, a stream that is over), appends stop.
+  - At the end the stream is stopped. If the final text equals what was streamed, nothing more is sent. Otherwise the message is edited to the final text, or deleted when silent, through the existing path, which falls back to delete + post anew if the edit is refused. That edit also turns pipe tables into table blocks, so S1 works on streamed replies without the S0 answer.
+- **Slack**:
+  - `chat.startStream` takes `markdown_text` and `thread_ts`. `chat.appendStream` is called once per runtime flush (≥ 1.5 s apart).
+  - `chat.stopStream` passes the session's current status (`processing` while the turn goes on), since it would otherwise set `active` after the first text segment.
+  - `stopped_by_user`, `message_not_in_streaming_state`, `msg_too_long` and `message_not_found` end the stream without retries. A stream stops itself before 11,500 characters; the final edit or a new message carries the rest.
+  - Tool calls stay in the tool-status message.
+- **Task cards (after S0)**: `PlatformAdapter.openTaskStream(target, first)` returns a `TaskStream { ref, task(update), stop }`. When the platform has one, a turn's tool calls go there instead of the edited tool-status message: `tool_start` → `{id, title, status: "in_progress"}`, `tool_end` → `complete` / `error` with the first line of the summary as `output`. Updates run in order per turn. At the end of the turn the stream is stopped and deleted with the other status messages (same rule as before: tool status is shown while the turn runs). Slack opens it with `task_display_mode: "timeline"` and `chunks` only, in agent-mode DM threads (S0: such a stream accepts only `chunks`; the `markdown_text` parameter gives `streaming_mode_mismatch`).
+- **Rollover (after S0)**: `LiveStream.limit` (Slack: 11,500) is the characters one stream holds. When the text outgrows it, the runtime ends the current message at the last paragraph break outside a code fence (else a line break, else the limit; `rolloverCut`), stops it, and opens a new stream below with the rest. At the end: same text → nothing more; changed text → all the stream messages are deleted and the final text posted the normal way (split by the platform).
+- **Checked in S0**: `chat.update` is accepted on a finished stream, and streamed pipe tables render as tables, so no table blocks are needed at stop.
+- **Conformance**: bodies are checked against `ChatStartStreamArguments`, `ChatAppendStreamArguments` and `ChatStopStreamArguments`.
+- **S4** (built 2026-12-10): feedback buttons, `app_context_changed` context lines (done in S2), `plan` mode, plus the remaining §19.5 options and channel threads.
+  - Options: `agent.streaming` (`native` | `edit`), `agent.tasks` (`timeline` | `plan` | `status` | `off`), `agent.feedback` (default off), `agent.channels` (default off).
+  - **`tasks: "status"`**: `PlatformAdapter.showActivity(target, line)` takes a tool call before task cards and the status message; Slack sets it as the session's loading text (`agents.sessions.setStatus` with the current status and `loading_messages: [line]`, checked on real Slack: accepted, as by `assistant.threads.setStatus`; free text in `status` is refused). One call in flight per thread, the latest line waiting behind it; the status going back to `active` at the end of the turn clears it. Nothing stays in the thread afterwards.
+  - **Feedback**: `PlatformAdapter.finishReply(ref, markdown)` is called once per turn that ended `done`, with the turn's last reply message and its text (the streamed text when no edit was needed; the part in the last message after a rollover). Slack sets that message again to its blocks plus a `context_actions` block with `feedback_buttons` (only when it fits one message, in an agent session). A click (`block_actions`, element `feedback_buttons`) from an accepted user goes to `InboundSink.feedback`, which the manager writes into the chat's transcript (`system` entry, meta `feedback`); an ephemeral message thanks the user. Nothing else reads it yet. Checked on real Slack: the buttons are accepted on a finished stream and in a channel.
+  - **Channel threads** (`agent.channels`, thread-per-message channels only): native streams carry `recipient_user_id` (the last accepted human who wrote in the thread) and `recipient_team_id` (from `auth.test`), task cards, session status, feedback and the stop button work there as in DMs (checked on real Slack: `setStatus`, `rename`, text and task streams in a channel thread). Any accepted user may press stop. Off by default for the reason above: a peer bot can't tell a paused native stream from a finished message. Titles stay DM-only.
+  - **Agent tools** (`chat` group): `suggest_replies(options)` keeps up to 5 next steps for the turn; when it ends `done`, `finishReply` gets them and Slack (`capabilities.replyButtons`) adds an `actions` block of buttons to the reply (or posts them as a message of their own under a reply that spans messages). A click by an accepted user goes through `handleMessage` as that user's message in the same thread (addressed to the bot in channels), and the buttons are replaced by a line naming the choice. Other platforms refuse the tool, so the agent lists the options in text. `chat_title(title)` calls `PlatformAdapter.setTitle`: Slack renames the agent session (not one the user renamed); the first-line title set at the start stays until the agent picks a better one.
+  - **Telling the agent**: tool descriptions alone were not enough (e2e: a small model never called either tool), so `PlatformAdapter.sessionPrompt(channelKey, toolNames)` adds a `platform` fragment to the system prompt of a chat session (not workers or internal sessions). Slack's, for agent sessions only, asks for `chat_title` in the first reply (DMs), `suggest_replies` when next steps are clear, and AskUserQuestion for a choice before going on. A system prompt, not per-message context lines: it costs once per session and is cached.
+  - **AskUserQuestion**: a `permission_request` of kind `question` is never judged; `Runtime.askQuestions` asks in the chat of the human the turn answers (only they may answer): with `PlatformAdapter.askQuestions` as one form, else each question with `askChoice` (option descriptions in the body). Slack's form is one message: a section per question with radio buttons (one choice) or checkboxes (multiSelect, labels joined by ", "), option descriptions under the labels, an optional `Other` text input per question (Claude Code's own answer: it replaces a single choice, or adds to the ticked boxes), a Submit button and a `💬 Chat about this` button; the choices are read from the submit payload's `state.values`, a missing answer gets an ephemeral "Please answer: …", and the form is then replaced by the questions with their answers (checked on real Slack: the form message is accepted). claude-sdk sends the questions structured (`questions`) and takes the labels back through `AgentSession.answerQuestions`, which allows the tool with `answers` (question text → label); Codex's `request_user_input` does the same when every question has options and none is secret (answers by question id; an own answer through the form's Other; a denial puts its reason in each answer); open or secret questions stay a typed `input_request`. claude-tmux's scraped dialog stays buttons and gets the chosen option's number (it cannot take an own answer). opencode's `question.asked` with options does the same (answers in question order, a multi-select one split back into labels). For agents without a question tool of their own (pi, ACP agents), the UniQlaw tool `ask_user(questions)` (`chat` group) asks the same way from inside the tool call and returns `{answers}` or `{unanswered: why}`; while it waits it counts as a pending permission (no stall; an interrupt cancels it). `Runtime.askHuman` is shared by both paths. Unanswered in time → denied, telling the agent to ask in its reply. *Chat about this* (Slack's button, or the last option where questions are asked with `askChoice`) → denied, telling the agent not to guess and to wait for the user's next message. Without a form (other platforms) a multi-select question takes one choice by button; more go in a reply.
+- **Later**: Slack code channels (`agents.conversations.*`: a channel per worker with a canvas and commands) as a home for §8.6 workers and §18 computer tasks.

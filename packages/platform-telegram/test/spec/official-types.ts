@@ -6,6 +6,7 @@ export type GetMe = O["getMe"];
 export type GetUpdates = O["getUpdates"];
 export type SendMessage = O["sendMessage"];
 export type EditMessageText = O["editMessageText"];
+export type SendRichMessage = O["sendRichMessage"];
 export type DeleteMessage = O["deleteMessage"];
 export type SetMessageReaction = O["setMessageReaction"];
 export type SendChatAction = O["sendChatAction"];

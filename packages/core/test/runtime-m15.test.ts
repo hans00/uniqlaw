@@ -274,3 +274,366 @@ test("tool status bubbles are removed when the turn ends: with a reply, on error
   await until(() => platform.deletes.length === 3);
   expect(platform.sent.filter((m) => m.text.includes("ls")).length).toBe(3); // one bubble per turn, each deleted
 });
+
+test("native stream: deltas are appended, no cursor; no final edit when nothing changed, an edit when it did", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => { s = sess; });
+  platform.nativeStream = true;
+  await mgr.handleInbound(inbound("tell me a story"));
+  await until(() => !!s);
+  for (const w of "Once upon a time there was a small daemon that".split(" ")) s.emit({ type: "text", segmentId: "a", delta: w + " " });
+  await until(() => platform.streams.length === 1, 3000);
+  expect(platform.streams[0]!.parts[0]).toBe("Once upon a time there was a small daemon that");
+  s.emit({ type: "text", segmentId: "a", delta: "loved its users." });
+  await until(() => platform.streams[0]!.parts.length === 2, 4000);
+  expect(platform.streams[0]!.parts.join("")).toBe("Once upon a time there was a small daemon that loved its users.");
+  s.emit({ type: "text", segmentId: "a", final: "Once upon a time there was a small daemon that loved its users." },
+    { type: "text", segmentId: "b", delta: "And then it rested for a long while. " },
+    { type: "text", segmentId: "b", final: "And then it rested. [react:❤️]" },
+    { type: "turn_end", turnId: s.turnId(), reason: "done" });
+  await until(() => platform.reactions.length === 1);
+  await Bun.sleep(50);
+  expect(platform.streams[0]!.stopped).toBe(true);
+  expect(platform.sent.every((m) => !m.text.includes("▍"))).toBe(true);
+  // Segment a ended as streamed: no edit. Segment b never streamed (final came first): posted as usual.
+  expect(platform.edits).toHaveLength(0);
+  expect(platform.sent.at(-1)!.text).toBe("And then it rested.");
+});
+
+test("native stream: the final text differs (a tag, a cut stream) → the message is edited to it; silent → deleted", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => { s = sess; });
+  platform.nativeStream = true;
+  platform.streamLimit = 1; // the stream is over after its first text
+  await mgr.handleInbound(inbound("go"));
+  await until(() => !!s);
+  s.emit({ type: "text", segmentId: "a", delta: "First part of a long answer that keeps going" });
+  await until(() => platform.streams.length === 1, 3000);
+  s.emit({ type: "text", segmentId: "a", delta: " and going beyond what the stream takes" });
+  await Bun.sleep(1700);
+  s.emit({ type: "text", segmentId: "a", final: "First part of a long answer that keeps going and going beyond what the stream takes" });
+  await until(() => platform.edits.length === 1);
+  expect(platform.edits[0]!.text).toBe("First part of a long answer that keeps going and going beyond what the stream takes");
+
+  s.emit({ type: "text", segmentId: "c", delta: "Something that will turn out silent after all " });
+  await until(() => platform.streams.length === 2, 3000);
+  s.emit({ type: "text", segmentId: "c", final: "NO_REPLY" }, { type: "turn_end", turnId: s.turnId(), reason: "done" });
+  await until(() => platform.deletes.length === 1);
+  expect(platform.streams[1]!.stopped).toBe(true);
+});
+
+test("holdSilentTail keeps back only a possible start of a silent token", () => {
+  expect(core.holdSilentTail("ok so NO_RE")).toBe("ok so");
+  expect(core.holdSilentTail("Checking AWS")).toBe("Checking AWS");
+  expect(core.holdSilentTail("中文沒有空格也能串流")).toBe("中文沒有空格也能串流");
+});
+
+test("task cards: tool calls go to a task stream, updated on end; it is stopped and deleted when the turn ends", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => { s = sess; }, { output: { toolStatus: true, stream: "replace" } });
+  platform.taskStream = true;
+  await mgr.handleInbound(inbound("go"));
+  await until(() => !!s);
+  s.emit({ type: "tool_start", id: "a", name: "Bash", input: { command: "ls" } },
+    { type: "tool_start", id: "b", name: "Bash", input: { command: "cat x" } },
+    { type: "tool_end", id: "a", ok: true, summary: "3 files\nmore" },
+    { type: "tool_end", id: "b", ok: false });
+  await until(() => platform.taskStreams[0]?.tasks.length === 4);
+  const t = platform.taskStreams[0]!.tasks;
+  expect(platform.taskStreams).toHaveLength(1);
+  expect(t.map((x) => [x.id, x.status])).toEqual([["a", "in_progress"], ["b", "in_progress"], ["a", "complete"], ["b", "error"]]);
+  expect(t[2]!.output).toBe("3 files");
+  expect(t[2]!.title).toBe(t[0]!.title);
+  expect(platform.sent.filter((m) => !m.text.startsWith("[tasks]"))).toHaveLength(0); // no status message besides
+  s.emit({ type: "text", segmentId: "x", final: "answer" }, { type: "turn_end", turnId: s.turnId(), reason: "done" });
+  await until(() => platform.deletes.length === 1);
+  expect(platform.taskStreams[0]!.stopped).toBe(true);
+  expect(platform.deletes[0]!.messageId).toBe("1");
+});
+
+test("task cards: a platform without them here keeps the edited status message", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => { s = sess; }, { output: { toolStatus: true, stream: "replace" } });
+  await mgr.handleInbound(inbound("go"));
+  await until(() => !!s);
+  s.emit({ type: "tool_start", id: "a", name: "Bash", input: { command: "ls" } });
+  await until(() => platform.sent.length === 1);
+  expect(platform.sent[0]!.text).toContain("ls");
+  s.emit({ type: "turn_end", turnId: s.turnId(), reason: "done" });
+});
+
+test("native stream rollover: a full stream ends at a paragraph break and the text goes on in a new one", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => { s = sess; });
+  platform.nativeStream = true;
+  platform.streamChars = 60;
+  await mgr.handleInbound(inbound("go"));
+  await until(() => !!s);
+  const p1 = "First paragraph that is about forty chars.";
+  const p2 = "Second paragraph, also some length here.";
+  s.emit({ type: "text", segmentId: "a", delta: p1 });
+  await until(() => platform.streams.length === 1, 3000);
+  s.emit({ type: "text", segmentId: "a", delta: "\n\n" + p2 });
+  await until(() => platform.streams.length === 2, 4000);
+  expect(platform.streams[0]!.stopped).toBe(true);
+  expect(platform.streams[0]!.parts.join("")).toBe(p1);
+  expect(platform.streams[1]!.parts.join("")).toBe(p2);
+  // Same final text: nothing more. (Rendering is the platform's: each message holds a whole paragraph.)
+  s.emit({ type: "text", segmentId: "a", final: `${p1}\n\n${p2}` }, { type: "turn_end", turnId: s.turnId(), reason: "done" });
+  await until(() => platform.streams[1]!.stopped);
+  await Bun.sleep(50);
+  expect(platform.deletes).toHaveLength(0);
+  expect(platform.edits).toHaveLength(0);
+});
+
+test("native stream rollover: a changed final text replaces all the stream messages", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => { s = sess; });
+  platform.nativeStream = true;
+  platform.streamChars = 60;
+  await mgr.handleInbound(inbound("go"));
+  await until(() => !!s);
+  s.emit({ type: "text", segmentId: "a", delta: "First paragraph that is about forty chars. " });
+  await until(() => platform.streams.length === 1, 3000);
+  s.emit({ type: "text", segmentId: "a", delta: "\n\nSecond paragraph, also some length here. " });
+  await until(() => platform.streams.length === 2, 4000);
+  s.emit({ type: "text", segmentId: "a", final: "Short." }, { type: "turn_end", turnId: s.turnId(), reason: "done" });
+  await until(() => platform.sent.at(-1)!.text === "Short.");
+  expect(platform.deletes).toHaveLength(2);
+});
+
+test("rolloverCut: paragraph break, not inside a code fence; else a line break; else the limit", () => {
+  expect(core.rolloverCut("", "aaaa\n\nbbbb\n\ncccc", 12)).toBe(10);
+  expect(core.rolloverCut("", "```\nx\n\ny\n```\n\nz", 12)).toBe(12);
+  expect(core.rolloverCut("", "```\nx\n\ny\n```\n\nz", 13)).toBe(12);
+  expect(core.rolloverCut("", "aaaa\nbbbb\ncccc", 12)).toBe(9);
+  expect(core.rolloverCut("", "abcdefghijklmnop", 5)).toBe(5);
+});
+
+test("native stream rollover with short deltas: the first paragraph break near the limit, never inside a code fence", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => { s = sess; });
+  platform.nativeStream = true;
+  platform.streamChars = 400; // soft zone starts at 300
+  await mgr.handleInbound(inbound("go"));
+  await until(() => !!s);
+  const words = (n: number) => Array.from({ length: n }, (_, i) => `w${i}`).join(" ");
+  // ~250 chars of prose, then a fence that crosses the soft line, then a paragraph after it.
+  const text = `${words(60)}\n\n\`\`\`\n${words(20)}\n\n${words(10)}\n\`\`\`\n\nAfter the fence ${words(30)}`;
+  for (let i = 0; i < text.length; i += 15) {
+    s.emit({ type: "text", segmentId: "a", delta: text.slice(i, i + 15) });
+    if (i % 150 === 0) await Bun.sleep(1600); // a flush every so often
+  }
+  await Bun.sleep(1700);
+  s.emit({ type: "text", segmentId: "a", final: text }, { type: "turn_end", turnId: s.turnId(), reason: "done" });
+  await until(() => platform.streams.every((x) => x.stopped) && platform.streams.length >= 1);
+  await Bun.sleep(50);
+  const msgs = platform.streams.map((x) => x.parts.join(""));
+  expect(msgs.length).toBe(2);
+  for (const m of msgs) expect((m.match(/^```/gm)?.length ?? 0) % 2).toBe(0); // no fence split
+  expect(msgs.join("\n\n")).toBe(text); // split at a paragraph break, nothing lost
+  expect(msgs.every((m) => m.length <= 400)).toBe(true);
+}, 30_000);
+
+test("paragraphBreak: the last one that fits, outside fences", () => {
+  expect(core.paragraphBreak("x", "ab\n\ncd\n\nef", 100)).toBe(6);
+  expect(core.paragraphBreak("x", "ab\n\ncd\n\nef", 7)).toBe(2);
+  expect(core.paragraphBreak("```\n", "ab\n\ncd", 100)).toBe(-1);
+  expect(core.paragraphBreak("```\nx", "\n```\n\nok", 100)).toBe(4);
+  expect(core.paragraphBreak("x", "no breaks here", 100)).toBe(-1);
+});
+
+test("finishReply: the last reply of a finished turn, with its text; not for a failed turn", async () => {
+  let turnNo = 0;
+  const { mgr, platform } = setup((_i, s) => {
+    turnNo++;
+    if (turnNo === 1) s.emit({ type: "text", segmentId: "a", final: "first part" }, { type: "text", segmentId: "b", final: "the answer [react:👍]" },
+      { type: "turn_end", turnId: s.turnId(), reason: "done" });
+    if (turnNo === 2) s.emit({ type: "text", segmentId: "c", final: "half" }, { type: "turn_end", turnId: s.turnId(), reason: "error", error: "boom" });
+    if (turnNo === 3) s.emit({ type: "text", segmentId: "d", final: "NO_REPLY" }, { type: "turn_end", turnId: s.turnId(), reason: "done" });
+  });
+  await mgr.handleInbound(inbound("one"));
+  await until(() => platform.finished.length === 1);
+  expect(platform.finished[0]!.text).toBe("the answer");
+  expect(platform.finished[0]!.ref.messageId).toBe(String(platform.sent.findIndex((m) => m.text === "the answer") + 1));
+  await mgr.handleInbound(inbound("two"));
+  await until(() => platform.sent.some((m) => m.text === "half"));
+  await mgr.handleInbound(inbound("three"));
+  await Bun.sleep(300);
+  expect(platform.finished).toHaveLength(1);
+});
+
+test("finishReply after a native stream that needed no edit: the streamed text", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => { s = sess; });
+  platform.nativeStream = true;
+  await mgr.handleInbound(inbound("go"));
+  await until(() => !!s);
+  s.emit({ type: "text", segmentId: "a", delta: "Streamed reply text here" });
+  await until(() => platform.streams.length === 1, 3000);
+  s.emit({ type: "text", segmentId: "a", final: "Streamed reply text here" }, { type: "turn_end", turnId: s.turnId(), reason: "done" });
+  await until(() => platform.finished.length === 1);
+  expect(platform.finished[0]).toMatchObject({ text: "Streamed reply text here", ref: { messageId: "1" } });
+});
+
+test("suggest_replies: options go to finishReply with the turn's reply; refused where the platform has no reply buttons", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => { s = sess; });
+  await mgr.handleInbound(inbound("go"));
+  await until(() => !!s);
+  expect(() => mgr.suggestReplies("global", ["Run the tests"])).toThrow(/can't show reply buttons/);
+  platform.capabilities = { ...platform.capabilities, replyButtons: true };
+  expect(mgr.suggestReplies("global", [" Run   the tests ", "Run the tests", "Open a PR", "", "a", "b", "c", "d"]).shown)
+    .toEqual(["Run the tests", "Open a PR", "a", "b", "c"]);
+  s.emit({ type: "text", segmentId: "x", final: "Done." }, { type: "turn_end", turnId: s.turnId(), reason: "done" });
+  await until(() => platform.finished.length === 1);
+  expect(platform.finished[0]).toMatchObject({ text: "Done.", replies: ["Run the tests", "Open a PR", "a", "b", "c"] });
+});
+
+test("chat_title: the platform's setTitle for the caller's chat", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => { s = sess; });
+  await mgr.handleInbound(inbound("go"));
+  await until(() => !!s);
+  expect(await mgr.chatTitle("global", "  Q3   offsite plan  ")).toEqual({ title: "Q3 offsite plan" });
+  expect(platform.titles).toEqual([{ target: expect.objectContaining({ platform: "tg", chatId: "100" }), title: "Q3 offsite plan" }]);
+  await expect(mgr.chatTitle("global", "   ")).rejects.toThrow(/empty/);
+  s.emit({ type: "turn_end", turnId: s.turnId(), reason: "done" });
+});
+
+test("AskUserQuestion: each question goes to the asker's chat as buttons (only they may answer), not to the judge", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => {
+    s = sess;
+    s.emit({ type: "permission_request", id: "q1", tool: "AskUserQuestion", input: {}, title: "Which DB?", kind: "question", questions: [
+      { question: "Which DB?", header: "Database", options: [{ label: "Postgres", description: "the usual" }, { label: "SQLite" }] },
+      { question: "Which features?", options: [{ label: "Auth" }, { label: "Billing" }], multiSelect: true },
+    ] });
+  });
+  platform.choiceAnswer = 1;
+  await mgr.handleInbound(inbound("go"));
+  await until(() => s?.answers.length === 1);
+  expect(s.answers[0]).toEqual({ id: "q1", answers: { "Which DB?": "SQLite", "Which features?": "Billing" } });
+  expect(platform.choices).toHaveLength(2);
+  expect(platform.choices[0]).toMatchObject({ title: "❓ Database", options: ["Postgres", "SQLite", "💬 Chat about this"], approverIds: ["7"] });
+  expect(platform.choices[0]!.body).toContain("**Postgres**: the usual");
+  expect(platform.choices[1]!.body).toContain("choose several");
+  expect(s.permissions).toHaveLength(0);
+});
+
+test("AskUserQuestion from a TUI dialog (no structured answers): the chosen option's number", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => {
+    s = sess;
+    s.structuredAnswers = false;
+    s.emit({ type: "permission_request", id: "q1", tool: "AskUserQuestion", input: "Pick a color", title: "t", kind: "question", options: ["Red", "Blue", "Type something"] });
+  });
+  platform.choiceAnswer = 1;
+  await mgr.handleInbound(inbound("go"));
+  await until(() => s?.permissions.length === 1);
+  expect(s.permissions[0]).toMatchObject({ id: "q1", d: { behavior: "allow" }, idx: 2 });
+  expect(platform.choices[0]!.body).toBe("Pick a color");
+});
+
+test("AskUserQuestion on a platform with forms: all questions in one askQuestions call", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => {
+    s = sess;
+    s.emit({ type: "permission_request", id: "q1", tool: "AskUserQuestion", input: {}, title: "Which DB?", kind: "question", questions: [
+      { question: "Which DB?", options: [{ label: "Postgres" }, { label: "SQLite" }] },
+      { question: "Which extras?", options: [{ label: "Tests" }, { label: "CI" }], multiSelect: true },
+    ] });
+  });
+  const forms: import("../src/platform.ts").QuestionsRequest[] = [];
+  (platform as unknown as { askQuestions: unknown }).askQuestions = async (_t: unknown, req: import("../src/platform.ts").QuestionsRequest) => {
+    forms.push(req);
+    return { "Which DB?": "Postgres", "Which extras?": "Tests, CI" };
+  };
+  await mgr.handleInbound(inbound("go"));
+  await until(() => s?.answers.length === 1);
+  expect(s.answers[0]!.answers).toEqual({ "Which DB?": "Postgres", "Which extras?": "Tests, CI" });
+  expect(forms).toHaveLength(1);
+  expect(forms[0]).toMatchObject({ approverIds: ["7"] });
+  expect(forms[0]!.questions).toHaveLength(2);
+  expect(platform.choices).toHaveLength(0);
+});
+
+test("AskUserQuestion: Chat about this denies the tool, telling the agent to wait for the user", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => {
+    s = sess;
+    s.emit({ type: "permission_request", id: "q1", tool: "AskUserQuestion", input: {}, title: "Q", kind: "question",
+      questions: [{ question: "Q?", options: [{ label: "A" }, { label: "B" }] }] });
+  });
+  platform.choiceAnswer = 2;
+  await mgr.handleInbound(inbound("go"));
+  await until(() => s?.permissions.length === 1);
+  expect(s.permissions[0]!.d).toMatchObject({ behavior: "deny" });
+  expect((s.permissions[0]!.d as { message: string }).message).toMatch(/talk about these questions.*wait for their next message/);
+  expect(s.answers).toHaveLength(0);
+});
+
+test("AskUserQuestion from a TUI dialog stays buttons even where the platform has forms", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => {
+    s = sess;
+    s.structuredAnswers = false;
+    s.emit({ type: "permission_request", id: "q1", tool: "AskUserQuestion", input: "Pick a color", title: "t", kind: "question", options: ["Red", "Blue"] });
+  });
+  let forms = 0;
+  (platform as unknown as { askQuestions: unknown }).askQuestions = async () => { forms++; return null; };
+  platform.choiceAnswer = 0;
+  await mgr.handleInbound(inbound("go"));
+  await until(() => s?.permissions.length === 1);
+  expect(forms).toBe(0);
+  expect(s.permissions[0]).toMatchObject({ d: { behavior: "allow" }, idx: 1 });
+});
+
+test("ask_user: the same questions from a tool call (buttons here, a form where the platform has one); chat → unanswered", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => { s = sess; });
+  await expect(mgr.askUser("global", [{ question: "Q?", options: [{ label: "A" }, { label: "B" }] }])).rejects.toThrow();
+  await mgr.handleInbound(inbound("go"));
+  await until(() => !!s);
+  platform.choiceAnswer = 1;
+  expect(await mgr.askUser("global", [{ question: "Q?", options: [{ label: "A" }, { label: "B" }] }])).toEqual({ answers: { "Q?": "B" } });
+  expect(platform.choices.at(-1)!.options).toEqual(["A", "B", "💬 Chat about this"]);
+  platform.choiceAnswer = 2;
+  expect(await mgr.askUser("global", [{ question: "Q?", options: [{ label: "A" }, { label: "B" }] }])).toMatchObject({ unanswered: expect.stringContaining("talk about") });
+  (platform as unknown as { askQuestions: unknown }).askQuestions = async () => ({ "Q?": "my own" });
+  expect(await mgr.askUser("global", [{ question: "Q?", options: [{ label: "A" }, { label: "B" }] }])).toEqual({ answers: { "Q?": "my own" } });
+  s.emit({ type: "turn_end", turnId: s.turnId(), reason: "done" });
+});
+
+test("AskUserQuestion goes to the human even under auto-allow / auto-deny approval", async () => {
+  for (const mode of ["auto-allow", "auto-deny"]) {
+    let s!: import("./fakes.ts").FakeSession;
+    const { mgr, platform } = setup((_i, sess) => {
+      s = sess;
+      s.emit({ type: "permission_request", id: "q1", tool: "AskUserQuestion", input: {}, title: "Q", kind: "question",
+        questions: [{ question: "Q?", options: [{ label: "A" }, { label: "B" }] }] });
+    }, { profiles: { main: { provider: "fake", permissions: { approval: { mode } } } } });
+    platform.choiceAnswer = 1;
+    await mgr.handleInbound(inbound("go"));
+    await until(() => s?.answers.length === 1);
+    expect(s.answers[0]!.answers).toEqual({ "Q?": "B" });
+    expect(s.permissions).toHaveLength(0);
+  }
+});
+
+test("showActivity: a platform that shows tool calls itself gets no status message or task card", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => { s = sess; }, { output: { toolStatus: "on" } });
+  const shown: string[] = [];
+  (platform as unknown as { showActivity: unknown }).showActivity = async (_t: unknown, line: string) => { shown.push(line); return true; };
+  platform.taskStream = true;
+  await mgr.handleInbound(inbound("go"));
+  await until(() => !!s);
+  s.emit({ type: "tool_start", id: "t1", name: "Bash", input: { command: "ls" } }, { type: "tool_end", id: "t1", ok: true },
+    { type: "text", segmentId: "x", final: "Done." }, { type: "turn_end", turnId: s.turnId(), reason: "done" });
+  await until(() => platform.sent.some((m) => m.text === "Done."));
+  expect(shown).toHaveLength(1);
+  expect(shown[0]).toContain("ls");
+  expect(platform.sent.map((m) => m.text)).toEqual(["Done."]);
+  expect(platform.taskStreams ?? []).toHaveLength(0);
+});

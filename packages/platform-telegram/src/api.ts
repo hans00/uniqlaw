@@ -44,6 +44,8 @@ export interface TgMessage {
   from?: TgUser;
   chat: TgChat;
   date: number;
+  /** Bot API 10.1: set instead of `text` for a rich message. */
+  rich_message?: { blocks?: unknown[]; is_rtl?: boolean };
   text?: string;
   caption?: string;
   entities?: TgEntity[];

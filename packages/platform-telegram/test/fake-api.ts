@@ -3,7 +3,7 @@ import type { TgUpdate } from "../src/api.ts";
 
 export interface Call { method: string; body: Record<string, any> }
 
-export function startFakeBotApi(opts: { token?: string; botUsername?: string; botId?: number; rejectUpload?: string[] } = {}) {
+export function startFakeBotApi(opts: { token?: string; botUsername?: string; botId?: number; rejectUpload?: string[]; noRich?: boolean } = {}) {
   const token = opts.token ?? "TEST:TOKEN";
   const calls: Call[] = [];
   const updates: TgUpdate[] = [];
@@ -12,6 +12,8 @@ export function startFakeBotApi(opts: { token?: string; botUsername?: string; bo
   let nextMsgId = 1000;
   /** When true, sendMessage with parse_mode=HTML fails like a bad-entity error. */
   let rejectHtml = false;
+  /** When true, rich messages fail like a Markdown Telegram can't parse. */
+  let rejectRich = false;
   let updateSeq = 1;
 
   const ok = (result: unknown) => Response.json({ ok: true, result });
@@ -50,11 +52,20 @@ export function startFakeBotApi(opts: { token?: string; botUsername?: string; bo
           if (rejectHtml && body.parse_mode === "HTML") return fail(400, "Bad Request: can't parse entities");
           return ok({ message_id: nextMsgId++, chat: { id: Number(body.chat_id) }, text: body.text });
         }
+        case "sendRichMessage": {
+          if (opts.noRich) return fail(404, "Not Found: method not found");
+          if (rejectRich) return fail(400, "Bad Request: can't parse rich message");
+          return ok({ message_id: nextMsgId++, chat: { id: Number(body.chat_id) }, rich_message: { blocks: [] } });
+        }
         case "sendPhoto": case "sendAudio": case "sendVoice": case "sendVideo": case "sendDocument": {
           if (opts.rejectUpload?.includes(method)) return fail(400, "Bad Request: wrong file type");
           return ok({ message_id: nextMsgId++, chat: { id: Number(body.chat_id) } });
         }
-        case "editMessageText": return ok(true);
+        case "editMessageText": {
+          if (body.rich_message && opts.noRich) return fail(400, "Bad Request: unknown parameter rich_message");
+          if (body.rich_message && rejectRich) return fail(400, "Bad Request: can't parse rich message");
+          return ok(true);
+        }
         case "deleteMessage": return ok(true);
         case "setMessageReaction": return ok(true);
         case "setMyCommands": return ok(true);
@@ -82,6 +93,7 @@ export function startFakeBotApi(opts: { token?: string; botUsername?: string; bo
     },
     addFile(fileId: string, path: string, data: Uint8Array) { files.set(fileId, { path, data }); },
     setRejectHtml(v: boolean) { rejectHtml = v; },
+    setRejectRich(v: boolean) { rejectRich = v; },
     stop: () => server.stop(true),
   };
 }

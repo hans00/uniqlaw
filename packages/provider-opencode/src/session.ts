@@ -1,6 +1,6 @@
 // One UniQlaw session = one `opencode serve` + one opencode session. Maps raw SSE
 // events onto AgentEvent and tracks turns (busy → first idle; stale idles dropped).
-import { dialectOfShell, type AgentEvent, type AgentSession, type Logger, type PermissionDecision, type ProviderCapabilities, type TurnInput, type Usage } from "@uniqlaw/core";
+import { dialectOfShell, type AgentEvent, type AgentQuestion, type AgentSession, type Logger, type PermissionDecision, type ProviderCapabilities, type TurnInput, type Usage } from "@uniqlaw/core";
 import { AsyncQueue } from "./queue.ts";
 import type { OpencodeServer, RawEvent } from "./server.ts";
 import { errorCode, parseModel } from "./mapping.ts";
@@ -45,6 +45,8 @@ export class OpencodeSession implements AgentSession {
   private toolStarted = new Set<string>();
   private toolEnded = new Set<string>();
   private permsSeen = new Set<string>();
+  /** Open multiple-choice questions (question.asked), by request id. */
+  private questions = new Map<string, { question: string; multiple: boolean }[]>();
   private usageByMsg = new Map<string, Usage>();
   private lastInterruptedEndAt = 0;
 
@@ -108,8 +110,25 @@ export class OpencodeSession implements AgentSession {
   }
 
   async respondPermission(id: string, d: PermissionDecision): Promise<void> {
+    const qs = this.questions.get(id);
+    if (qs) {
+      // A question not answered (timed out, or the user would rather talk about it): say so in each answer.
+      this.questions.delete(id);
+      const why = (d.behavior === "deny" && d.message) || "The user did not answer.";
+      await this.server.api("POST", `/question/${id}/reply`, { answers: qs.map(() => [why]) });
+      return;
+    }
     const reply = d.behavior === "allow" ? (d.scope === "session" ? "always" : "once") : "reject";
     await this.server.api("POST", `/permission/${id}/reply`, { reply });
+  }
+
+  /** A question.asked answered from the chat: answers in question order, each the chosen labels. */
+  async answerQuestions(id: string, got: Record<string, string>): Promise<void> {
+    const qs = this.questions.get(id);
+    if (!qs) return;
+    this.questions.delete(id);
+    const answers = qs.map((q) => { const a = got[q.question] ?? ""; return q.multiple ? a.split(", ").filter(Boolean) : [a]; });
+    await this.server.api("POST", `/question/${id}/reply`, { answers });
   }
 
   async respondInput(id: string, value: string): Promise<void> {
@@ -232,7 +251,15 @@ export class OpencodeSession implements AgentSession {
         break;
       }
       case "question.asked": {
-        const qs: { question?: string; header?: string; options?: { label: string }[] }[] = p.questions ?? [];
+        const qs: { question?: string; header?: string; multiple?: boolean; options?: { label: string; description?: string }[] }[] = p.questions ?? [];
+        // Multiple choice: the chat's question form (or buttons). Otherwise a typed answer.
+        if (qs.length && qs.every((q) => typeof q.question === "string" && q.options?.length)) {
+          const questions: AgentQuestion[] = qs.map((q) => ({ question: q.question!, ...(q.header ? { header: q.header } : {}),
+            options: q.options!.map((o) => ({ label: o.label, ...(o.description ? { description: o.description } : {}) })), ...(q.multiple ? { multiSelect: true } : {}) }));
+          this.questions.set(p.id, qs.map((q) => ({ question: q.question!, multiple: !!q.multiple })));
+          this.emit({ type: "permission_request", id: p.id, tool: "question", input: { questions: qs }, title: questions[0]!.question, kind: "question", questions });
+          break;
+        }
         const title = qs.map((q) => [q.header, q.question, q.options?.length ? `(${q.options.map((o) => o.label).join(" / ")})` : ""].filter(Boolean).join(" ")).join("\n");
         this.emit({ type: "input_request", id: p.id, kind: "elicitation", title: title || "The agent has a question" });
         break;
