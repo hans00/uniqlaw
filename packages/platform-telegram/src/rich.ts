@@ -33,7 +33,8 @@ export function toRichMarkdown(md: string): string {
   }).join("\n");
 }
 
-/** Split at blank lines outside fenced code, each piece ≤ max (a single longer paragraph is cut at line ends). */
+/** Split at blank lines outside fenced code, each piece ≤ max (a single longer paragraph is cut at line ends, a
+ *  single longer line into pieces of max). */
 export function chunkRichMarkdown(md: string, max = TG_RICH_LIMIT): string[] {
   if (md.length <= max) return md ? [md] : [];
   const paras: string[] = [];
@@ -57,7 +58,12 @@ export function chunkRichMarkdown(md: string, max = TG_RICH_LIMIT): string[] {
     if (p.length <= max) { push(p); continue; }
     for (const line of p.split("\n")) {
       if (buf && buf.length + 1 + line.length > max) { out.push(buf); buf = ""; }
-      buf = buf ? `${buf}\n${line}` : line.slice(0, max);
+      if (line.length <= max) { buf = buf ? `${buf}\n${line}` : line; continue; }
+      // A single line over the limit: in pieces, none of it dropped.
+      for (let i = 0; i < line.length; i += max) {
+        const piece = line.slice(i, i + max);
+        if (piece.length === max || i + max < line.length) out.push(piece); else buf = piece;
+      }
     }
   }
   if (buf) out.push(buf);
