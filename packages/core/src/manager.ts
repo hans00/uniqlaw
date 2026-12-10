@@ -397,12 +397,12 @@ export class ChannelManager {
 
   /** A task handed to a computer's worker: kv `computer-task:<taskId>` keeps what delivering its result needs, so
    *  it survives a restart of this daemon (the node's task table is the source of truth, docs §18.4). */
-  private async askComputer(from: string, c: ComputerLink, worker: string, message: string, wait: boolean) {
+  private async askComputer(from: string, c: ComputerLink, worker: string, message: string, wait: boolean, atHop?: number) {
     this.usableComputer(c.name, "take new work");
     const to = `${WORKER_PREFIX}${worker}@${c.name}`;
     const by = this.attachedChat(to);
     if (by) throw new Error(`${to} is being driven by a human (${by}); try again after they detach`);
-    const hop = this.checkHop(from);
+    const hop = this.checkHop(from, atHop);
     const rounds = wait ? 0 : this.checkRounds(from);
     const fan = this.admitFanOut(from, !wait);
     const { chain } = fan;
@@ -1013,13 +1013,13 @@ export class ChannelManager {
   async ask(from: string, to: string, message: string, wait: boolean, busMode: "ask" | "worker" = "ask",
     extra: { rootTarget?: Target; hop?: number; untimed?: boolean } = {}): Promise<{ taskId: string; result?: { ok: boolean; text: string } }> {
     const remote = this.remotes.get(to);
-    if (remote) return this.askRemote(from, remote, message, wait);
+    // A task from another daemon (a computer's main daemon, docs §18) arrives at that chain's hop, on every route.
+    if (remote) return this.askRemote(from, remote, message, wait, extra.hop);
     const cw = splitComputerWorker(to);
-    if (cw && this.computers.has(cw.computer)) return this.askComputer(from, this.computer(cw.computer), this.workerKey(cw.name).slice(WORKER_PREFIX.length), message, wait);
+    if (cw && this.computers.has(cw.computer)) return this.askComputer(from, this.computer(cw.computer), this.workerKey(cw.name).slice(WORKER_PREFIX.length), message, wait, extra.hop);
     const target = this.resolveAgent(to);
     if (target === from) throw new Error("cannot ask yourself");
     this.checkNotHeld(target);
-    // A task from another daemon (a computer's main daemon, docs §18) arrives at that chain's hop.
     const hop = this.checkHop(from, extra.hop);
     // A blocking ask that would only be answered after the restart: refuse now instead of hanging the caller.
     if (wait && this.draining && !this.isBusy(from)) throw new Error("UniQlaw is restarting; ask again in a moment (or use wait=false: it runs after the restart)");
@@ -1048,8 +1048,8 @@ export class ChannelManager {
     return { taskId, result };
   }
 
-  private async askRemote(from: string, remote: RemoteAgent, message: string, wait: boolean) {
-    const hop = this.checkHop(from);
+  private async askRemote(from: string, remote: RemoteAgent, message: string, wait: boolean, atHop?: number) {
+    const hop = this.checkHop(from, atHop);
     const rounds = wait ? 0 : this.checkRounds(from);
     const fan = this.admitFanOut(from, !wait);
     const { chain } = fan;
@@ -1391,7 +1391,8 @@ export class ChannelManager {
   }
 
   /** worker_stop: close the worker's agent. forget=true also deletes its conversation and record (files are untouched). */
-  async stopWorker(name: string, forget = false): Promise<{ worker: string; forgotten: boolean }> {
+  /** force (the kill switch): stop it even while a human drives it; the hold stays, so it isn't handed other work. */
+  async stopWorker(name: string, forget = false, o: { force?: boolean } = {}): Promise<{ worker: string; forgotten: boolean }> {
     const cw = splitComputerWorker(name);
     if (cw) {
       const c = this.usableComputer(cw.computer, "stop workers");
@@ -1402,7 +1403,7 @@ export class ChannelManager {
     const key = this.workerKey(name);
     if (!this.workerMeta(key)) throw new Error(`unknown worker "${name}"`);
     const by = this.heldBy(key);
-    if (by) throw new Error(`${key} is held by ${by}; wait until the human detaches`);
+    if (by && !o.force) throw new Error(`${key} is held by ${by}; wait until the human detaches`);
     const rt = this.runtimes.get(key);
     if (rt) { await rt.close(); this.runtimes.delete(key); }
     // Its unfinished tasks end now, as failed: nobody else will answer them (the asker would wait forever).
@@ -1463,20 +1464,21 @@ export class ChannelManager {
         m = await this.usableComputer(at.computer, "be driven from here").attach({ worker: at.name, chat: chatKey });
       } catch (e) { return `⚠️ ${e instanceof Error ? e.message : String(e)}`; }
     } else m = this.workerMeta(key)!;
-    if (cur) await this.detachChat(chatKey);
+    // On the same computer the attach above already moved this chat's hold there to the new worker.
+    if (cur) await this.detachChat(chatKey, at?.computer);
     this.deps.store.set(`chat-attach:${chatKey}`, key);
     if (at) this.deps.store.set(`remote-attach:${chatKey}`, JSON.stringify({ computer: at.computer, worker: at.name, target }));
     return `Attached to ${key} (${m.profile} in ${m.cwd}${at ? ` on computer ${at.computer}` : ""}). Your messages now go to it and its replies come here; /stop, /new, /model, /status apply to it. /detach to return.`;
   }
 
-  private async detachChat(chatKey: string) {
+  private async detachChat(chatKey: string, replacedOn?: string) {
     const cur = this.deps.store.get(`chat-attach:${chatKey}`);
     const remote = this.remoteAttach(chatKey);
     this.deps.store.del(`chat-attach:${chatKey}`);
     if (remote) {
       this.deps.store.del(`remote-attach:${chatKey}`);
       // Offline: the computer drops the hold at its next attach.sync.
-      await this.computers.get(remote.computer)?.detach(chatKey).catch(() => {});
+      if (remote.computer !== replacedOn) await this.computers.get(remote.computer)?.detach(chatKey).catch(() => {});
     } else if (cur) this.noteHumanDone(cur);
   }
 
@@ -1513,7 +1515,9 @@ export class ChannelManager {
     const ch = this.attachChannel(chat);
     const by = this.heldBy(key);
     if (by && by !== ch) throw new Error(`${key} is already held by ${by} on this computer`);
+    const prev = this.deps.store.get(`chat-attach:${ch}`);
     this.deps.store.set(`chat-attach:${ch}`, key);
+    if (prev && prev !== key) this.noteHumanDone(prev); // the chat moved on to another worker here
     return { profile: m.profile, cwd: m.cwd };
   }
   detachFromMain(chat: string) { this.deps.store.del(`chat-attach:${this.attachChannel(chat)}`); }

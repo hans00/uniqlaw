@@ -245,6 +245,30 @@ test("/attach from a chat here drives a worker on a computer: replies and its ap
   await waitFor(() => said(/echo: back home/), 5000, "own session again");
 }, 40_000);
 
+test("review fixes: switching /attach between workers on one computer; the kill switch stops a held worker; a relayed hop is checked on every route", async () => {
+  const p = await pair();
+  const tg = instances.at(-1)!;
+  for (const name of ["sa", "sb"]) await p.main.manager.startWorker("global", { name, profile: "main", computer: p.computer });
+  await waitFor(() => mainLink(p).workers().filter((w) => w.name === "sa" || w.name === "sb").length === 2, 5000, "workers listed");
+  const said = (re: RegExp) => tg.sent.some((m) => m.target.chatId === "7" && re.test(m.text));
+  await dm(tg, "7", "/attach sa@laptop");
+  await waitFor(() => said(/Attached to worker:sa@laptop/), 5000, "attached to sa");
+  // Straight to another worker on the same computer: the new hold there must survive the switch.
+  await dm(tg, "7", "/attach sb@laptop");
+  await waitFor(() => said(/Attached to worker:sb@laptop/), 5000, "attached to sb");
+  await waitFor(() => p.node.manager.heldBy("worker:sb") === "uplink:attach:tg:7", 5000, "sb held there");
+  expect(p.node.manager.heldBy("worker:sa")).toBeUndefined();
+  await dm(tg, "7", "to sb");
+  await waitFor(() => said(/echo: to sb/), 10_000, "sb answers");
+  // A hop from another daemon is checked before routing to a computer.
+  await expect(p.main.manager.ask("worker:x@elsewhere", "worker:sa@laptop", "deep", true, "ask", { hop: 99 })).rejects.toThrow(/delegation chain too deep/);
+  // The kill switch stops sb although a human drives it.
+  const runtimes = (p.node.manager as unknown as { runtimes: Map<string, unknown> }).runtimes;
+  expect(runtimes.has("worker:sb")).toBe(true);
+  await p.node.uplink!.kill();
+  expect(runtimes.has("worker:sb")).toBe(false);
+}, 40_000);
+
 test("a chat that detached while the computer was offline releases the worker there once it is back", async () => {
   const p = await pair();
   const tg = instances.at(-1)!;

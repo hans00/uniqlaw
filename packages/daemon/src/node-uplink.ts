@@ -227,11 +227,12 @@ export class NodeUplink {
     void this.refreshMainAgents();
   }
 
-  /** Kill switch: disconnect and stop every worker here (their running tasks fail; the main agent hears on connect). */
+  /** Kill switch: disconnect and stop every worker here, those a human drives included (their running tasks fail;
+   *  the main agent hears on connect). Holds stay: while disconnected nobody from the main daemon reaches them. */
   async kill() {
     this.disconnect();
     for (const w of this.o.manager.listWorkers()) {
-      try { await this.o.manager.stopWorker(w.key, false); } catch (e) { this.o.log.warn("node: kill: stop failed", { worker: w.key, e: String(e) }); }
+      try { await this.o.manager.stopWorker(w.key, false, { force: true }); } catch (e) { this.o.log.warn("node: kill: stop failed", { worker: w.key, e: String(e) }); }
     }
     this.workersChanged();
   }
