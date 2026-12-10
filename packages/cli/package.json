@@ -12,7 +12,8 @@
     "@uniqlaw/daemon": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.32.0",
     "@uniqlaw/credentials": "workspace:*",
-    "@uniqlaw/transcriber": "workspace:*"
+    "@uniqlaw/transcriber": "workspace:*",
+    "@uniqlaw/platform-slack": "workspace:*"
   },
   "devDependencies": {
     "@uniqlaw/testkit": "workspace:*"

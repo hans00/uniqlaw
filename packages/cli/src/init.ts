@@ -5,6 +5,7 @@ import { createInterface } from "node:readline";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseSettings, type Credential, type SecretRef } from "@uniqlaw/core";
+import { slackManifest, slackManifestUrl } from "@uniqlaw/platform-slack";
 
 export const PROVIDERS = ["claude-tmux", "claude-sdk", "codex", "opencode", "agy", "pi"] as const;
 export type ProviderName = (typeof PROVIDERS)[number];
@@ -41,6 +42,8 @@ export interface PlatformAnswers {
   /** Secret refs keyed by the platform's config field (token, botToken, appToken, channelAccessToken, channelSecret). */
   secrets: Record<string, SecretRef>;
   allowedUserIds: string[];
+  /** Slack: agent mode (plugins.slack.agent.enabled); the manifest written for the app follows it. */
+  agent?: boolean;
 }
 
 export interface InitAnswers {
@@ -112,7 +115,7 @@ export function buildSettings(a: InitAnswers): Record<string, unknown> {
   for (const name of PLATFORMS) {
     const p = a.platforms[name];
     if (!p) continue;
-    plugins[name] = { enabled: true, ...p.secrets, allowedUserIds: p.allowedUserIds };
+    plugins[name] = { enabled: true, ...p.secrets, allowedUserIds: p.allowedUserIds, ...(p.agent ? { agent: { enabled: true } } : {}) };
   }
   if (a.heartbeat) plugins.heartbeat = { enabled: true, interval: 60 };
   const settings = {
@@ -252,7 +255,10 @@ export async function interactiveAnswers(r: LineReader, available: ProviderName[
       ids = parseIdList(await r.ask(`${name} allowed user ids (comma separated; empty = nobody can talk to the bot)`));
       if (ids.length || await r.yesNo("  No users allowed — the bot will ignore everyone. Continue anyway?", false)) break;
     }
-    platforms[name] = { secrets, allowedUserIds: ids };
+    const agent = name === "slack"
+      ? await r.yesNo("  Slack agent mode (each thread in the app's Messages tab is a session; streamed replies, task cards, stop button)?", true)
+      : undefined;
+    platforms[name] = { secrets, allowedUserIds: ids, ...(agent !== undefined ? { agent } : {}) };
   }
   const web = await r.yesNo("Enable the local web dashboard (127.0.0.1)?", true);
   const heartbeat = await r.yesNo("Enable the hourly heartbeat (agent checks in on its own)?", false);
@@ -282,14 +288,14 @@ export function answersFromFlags(flags: Record<string, string | boolean>, availa
     for (const [key, env] of Object.entries(PLATFORM_SECRETS[name])) secrets[key] = parseSecretRef(str(`${name}-${kebab(key)}`) ?? env);
     const ids = users ? parseIdList(users) : [];
     if (!ids.length && !flags["allow-empty"]) throw new Error(`${name}: no --${name}-users given — the bot would ignore everyone (pass --allow-empty to accept)`);
-    platforms[name] = { secrets, allowedUserIds: ids };
+    platforms[name] = { secrets, allowedUserIds: ids, ...(name === "slack" ? { agent: !flags["slack-no-agent"] } : {}) };
   }
   return { provider, model, credential, platforms, web: !flags["no-web"], heartbeat: !!flags.heartbeat };
 }
 
 function kebab(s: string) { return s.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`); }
 
-export interface InitResult { settingsPath: string; created: string[]; warnings: string[] }
+export interface InitResult { settingsPath: string; created: string[]; warnings: string[]; /** Next steps to print. */ notes: string[] }
 
 export function writeSettings(projectDir: string, a: InitAnswers, opts: { force?: boolean } = {}): InitResult {
   const path = join(projectDir, ".uniqlaw", "settings.json");
@@ -303,5 +309,34 @@ export function writeSettings(projectDir: string, a: InitAnswers, opts: { force?
   if (a.provider === "claude-tmux" && !Bun.which("tmux")) warnings.push("tmux is not on PATH — claude-tmux needs it");
   if (a.provider === "agy") warnings.push("agy keeps its Google login in the system keyring: every UniQlaw instance on this machine shares that account");
   for (const [n, p] of Object.entries(a.platforms)) if (!p!.allowedUserIds.length) warnings.push(`${n}: allowedUserIds is empty — the bot ignores everyone until you add ids`);
-  return { settingsPath: path, created: scaffoldPrompts(projectDir), warnings };
+  const created = scaffoldPrompts(projectDir);
+  const notes: string[] = [];
+  if (a.platforms.slack) {
+    const m = writeSlackManifest(projectDir, !!a.platforms.slack.agent);
+    created.push(m.path);
+    notes.push(...slackSetupNotes(m.url));
+  }
+  return { settingsPath: path, created, warnings, notes };
 }
+
+/** .uniqlaw/slack-manifest.json for this config, and the link that creates the app from it. */
+export function writeSlackManifest(projectDir: string, agent: boolean): { path: string; url: string } {
+  const manifest = slackManifest({ agent });
+  const path = join(projectDir, ".uniqlaw", "slack-manifest.json");
+  mkdirSync(join(projectDir, ".uniqlaw"), { recursive: true });
+  writeFileSync(path, JSON.stringify(manifest, null, 2) + "\n");
+  return { path, url: slackManifestUrl(manifest) };
+}
+
+export function slackSetupNotes(url: string): string[] {
+  return [
+    "Slack app — create it from the manifest (the link opens Slack with it filled in; or paste .uniqlaw/slack-manifest.json",
+    "  into api.slack.com/apps → Create New App → From a manifest):",
+    `  ${url}`,
+    "  Then install it to the workspace; the bot token (xoxb-…) is under OAuth & Permissions, and an app-level token with",
+    "  connections:write (xapp-…) is made under Basic Information → App-Level Tokens. Put them where the references in",
+    "  settings.json point. No \"Create New App\" button (Developer Program sandboxes)? See docs/INSTALL.md (Slack CLI).",
+    "  An app made from an older manifest: paste the new one under App Manifest and reinstall.",
+  ];
+}
+

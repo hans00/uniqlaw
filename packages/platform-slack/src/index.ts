@@ -77,3 +77,4 @@ export default definePlugin({
 
 export { SlackAdapter } from "./adapter.ts";
 export { markdownToMrkdwn, slackReactionName } from "./format.ts";
+export { missingSlackScopes, slackManifest, slackManifestUrl, SLACK_AGENT_SCOPES, SLACK_BOT_SCOPES, type ManifestOptions } from "./manifest.ts";

@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { resolveSecret, type Credential, type SecretRef } from "@uniqlaw/core";
 import { validateCredential } from "@uniqlaw/credentials";
 import { claimsDir, isAlive, loadSettings, readRuntime } from "@uniqlaw/daemon";
+import { missingSlackScopes } from "@uniqlaw/platform-slack";
 
 /** ClaudeClaw v2 daemon liveness (its pid file), so doctor can flag two pollers on one bot. */
 export function detectRunningV2(dir: string): { running: boolean; pid?: number } {
@@ -25,6 +26,8 @@ const PLATFORMS = new Set(["telegram", "discord", "slack", "line"]);
 export interface DoctorDeps {
   which: (bin: string) => string | null;
   portFree: (host: string, port: number) => boolean;
+  /** Network calls to chat platforms (Slack auth.test / apps.connections.open). */
+  fetch?: typeof fetch;
 }
 
 const defaultDeps: DoctorDeps = {
@@ -91,6 +94,7 @@ export async function runDoctor(projectDirIn: string, deps: DoctorDeps = default
 
   // ── platforms ──
   const myTokens = new Map<string, string>(); // platform → resolved secret (kept in memory only, never printed)
+  const slackSecrets: Record<string, string> = {}; // resolved Slack botToken / appToken, for the Slack check
   for (const [name, raw] of Object.entries(settings.plugins)) {
     if (!PLATFORMS.has(name) || !raw.enabled) continue;
     const cfg = raw as Record<string, unknown>;
@@ -106,12 +110,17 @@ export async function runDoctor(projectDirIn: string, deps: DoctorDeps = default
         const s = await resolveSecret(v as SecretRef);
         if (!s) throw new Error("resolves to an empty value");
         add("ok", "platforms", `${name}.${k} resolves`);
+        if (name === "slack") slackSecrets[k] = s;
         if (["token", "botToken", "channelAccessToken"].includes(k)) myTokens.set(name, s);
       } catch (e) { add("fail", "platforms", `${name}.${k}: ${e instanceof Error ? e.message : String(e)}`); }
     }
     const users = Array.isArray(cfg.allowedUserIds) ? cfg.allowedUserIds : [];
     if (!users.length) add("warn", "platforms", `${name}.allowedUserIds is empty — the bot ignores everyone`);
   }
+
+  // ── Slack: the tokens work, and the bot token has the scopes this config needs ──
+  const slackCfg = settings.plugins.slack as Record<string, unknown> | undefined;
+  if (slackCfg?.enabled && slackSecrets.botToken) await checkSlack(slackCfg, slackSecrets, add, deps.fetch ?? fetch);
 
   // ── bot-token claims by other instances ──
   for (const [name, secret] of myTokens) {
@@ -166,6 +175,34 @@ export async function runDoctor(projectDirIn: string, deps: DoctorDeps = default
     }
   }
   return out;
+}
+
+async function checkSlack(cfg: Record<string, unknown>, secrets: Record<string, string>, add: (l: Level, a: string, m: string) => void, f: typeof fetch) {
+  const base = String(cfg.webApiBase ?? "https://slack.com/api");
+  const agent = !!(cfg.agent as { enabled?: boolean } | undefined)?.enabled;
+  const call = async (method: string, token: string) => {
+    const r = await f(`${base}/${method}`, { method: "POST", headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000) });
+    return { body: await r.json() as { ok?: boolean; error?: string; user?: string; team?: string }, scopes: r.headers.get("x-oauth-scopes") };
+  };
+  try {
+    const me = await call("auth.test", secrets.botToken!);
+    if (!me.body.ok) { add("fail", "slack", `the bot token is refused by Slack (${me.body.error ?? "?"}) — copy it again from OAuth & Permissions`); return; }
+    add("ok", "slack", `bot token works (${me.body.user ?? "?"} in ${me.body.team ?? "?"})`);
+    if (me.scopes !== null) {
+      const missing = missingSlackScopes(me.scopes, agent);
+      for (const m of missing) add(m.scope === "assistant:write" ? "fail" : "warn", "slack", `the bot token lacks ${m.scope} (${m.for})`);
+      if (missing.length) add("warn", "slack", "update the app: `uniqlaw slack-manifest`, paste the manifest under App Manifest, then reinstall the app");
+      else add("ok", "slack", `the bot token has the scopes${agent ? " agent mode needs" : " it needs"}`);
+    }
+  } catch (e) { add("warn", "slack", `could not reach Slack: ${e instanceof Error ? e.message : String(e)}`); return; }
+  if (secrets.appToken) {
+    try {
+      const c = await call("apps.connections.open", secrets.appToken);
+      if (c.body.ok) add("ok", "slack", "app token works (Socket Mode)");
+      else add("fail", "slack", `the app token is refused by Slack (${c.body.error ?? "?"}) — it needs connections:write, and Socket Mode must be on`);
+    } catch (e) { add("warn", "slack", `could not reach Slack: ${e instanceof Error ? e.message : String(e)}`); }
+  }
+  add("ok", "slack", `not checked from here: the app's events, interactivity${agent ? " and agent view" : ""}; \`uniqlaw slack-manifest\` writes the manifest they come from`);
 }
 
 export function formatChecks(checks: Check[]): string {

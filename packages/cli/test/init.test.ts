@@ -131,3 +131,67 @@ describe("doctor", () => {
     expect(checks.at(-1)).toMatchObject({ level: "fail", area: "settings" });
   });
 });
+
+describe("Slack setup", () => {
+  test("init: agent mode by default, the manifest written for it, and the link to create the app", () => {
+    const d = tmp();
+    const res = writeSettings(d, answersFromFlags({ yes: true, provider: "pi", slack: true, "slack-users": "U1" }, ["pi"]));
+    expect(read(d).plugins.slack).toMatchObject({ enabled: true, agent: { enabled: true }, allowedUserIds: ["U1"] });
+    const m = JSON.parse(readFileSync(join(d, ".uniqlaw", "slack-manifest.json"), "utf8"));
+    expect(m.features.agent_view).toBeDefined();
+    expect(m.oauth_config.scopes.bot).toContain("assistant:write");
+    expect(m.settings.interactivity.is_enabled).toBe(true);
+    expect(res.notes.join("\n")).toContain("https://api.slack.com/apps?new_app=1&manifest_json=");
+    expect(res.created).toContain(join(d, ".uniqlaw", "slack-manifest.json"));
+  });
+
+  test("init --slack-no-agent: no agent mode, a manifest without agent view", () => {
+    const d = tmp();
+    writeSettings(d, answersFromFlags({ yes: true, provider: "pi", slack: true, "slack-users": "U1", "slack-no-agent": true }, ["pi"]));
+    expect(read(d).plugins.slack.agent).toBeUndefined();
+    const m = JSON.parse(readFileSync(join(d, ".uniqlaw", "slack-manifest.json"), "utf8"));
+    expect(m.features.agent_view).toBeUndefined();
+    expect(m.oauth_config.scopes.bot).not.toContain("assistant:write");
+    expect(m.settings.event_subscriptions.bot_events).not.toContain("agent_session_stopped");
+  });
+
+  test("no Slack: no manifest", () => {
+    const d = tmp();
+    const res = writeSettings(d, answersFromFlags({ yes: true, provider: "pi", telegram: true, "telegram-users": "1" }, ["pi"]));
+    expect(res.notes).toEqual([]);
+    expect(existsSync(join(d, ".uniqlaw", "slack-manifest.json"))).toBe(false);
+  });
+
+  test("slack-manifest follows the project's agent setting unless told otherwise", () => {
+    const d = tmp();
+    mkdirSync(join(d, ".uniqlaw"), { recursive: true });
+    writeFileSync(join(d, ".uniqlaw", "settings.json"), JSON.stringify({ plugins: { slack: { enabled: true, agent: { enabled: false } } } }));
+    const run = (...a: string[]) => Bun.spawnSync(["bun", MAIN, "slack-manifest", "--project", d, ...a]).stdout.toString();
+    expect(run()).toContain("agent mode off");
+    expect(JSON.parse(readFileSync(join(d, ".uniqlaw", "slack-manifest.json"), "utf8")).features.agent_view).toBeUndefined();
+    expect(run("--agent")).toContain("agent mode on");
+    expect(JSON.parse(readFileSync(join(d, ".uniqlaw", "slack-manifest.json"), "utf8")).features.agent_view).toBeDefined();
+  });
+
+  test("doctor: Slack tokens checked against Slack, missing scopes named; agent mode without assistant:write fails", async () => {
+    const d = tmp();
+    mkdirSync(join(d, ".uniqlaw"), { recursive: true });
+    writeFileSync(join(d, ".uniqlaw", "settings.json"), JSON.stringify({ profiles: { main: { provider: "pi" } },
+      plugins: { slack: { enabled: true, botToken: { command: "printf xoxb-test" }, appToken: { command: "printf xapp-test" }, allowedUserIds: ["U1"], agent: { enabled: true } } } }));
+    const calls: string[] = [];
+    const fakeFetch = (async (url: string, init: RequestInit) => {
+      calls.push(`${String(url).split("/").pop()} ${(init.headers as Record<string, string>).authorization}`);
+      if (String(url).endsWith("auth.test")) return new Response(JSON.stringify({ ok: true, user: "uq", team: "T" }), { headers: { "x-oauth-scopes": "chat:write,im:history,im:read,im:write,files:write" } });
+      return new Response(JSON.stringify({ ok: false, error: "invalid_auth" }));
+    }) as unknown as typeof fetch;
+    const checks = await runDoctor(d, { which: (b) => `/usr/bin/${b}`, portFree: () => true, fetch: fakeFetch });
+    const text = checks.filter((c) => c.area === "slack").map((c) => `${c.level} ${c.message}`).join("\n");
+    expect(calls).toEqual(["auth.test Bearer xoxb-test", "apps.connections.open Bearer xapp-test"]);
+    expect(text).toContain("ok bot token works (uq in T)");
+    expect(text).toMatch(/fail the bot token lacks assistant:write/);
+    expect(text).toMatch(/warn the bot token lacks reactions:write \(reactions\)/);
+    expect(text).toMatch(/uniqlaw slack-manifest/);
+    expect(text).toMatch(/fail the app token is refused by Slack \(invalid_auth\)/);
+    expect(text).not.toContain("xoxb-test");
+  });
+});

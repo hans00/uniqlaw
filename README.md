@@ -74,7 +74,7 @@ uniqlaw status
 
 Coming from ClaudeClaw v2: have your agent follow [`docs/MIGRATE.md`](docs/MIGRATE.md) (`/uniqlaw:migrate` in Claude Code). Stop v2 first, because two pollers on one bot token fight.
 
-As a Claude Code plugin: `/plugin marketplace add hans00/uniqlaw`, then `/plugin install uniqlaw@uniqlaw`, and use `/uniqlaw:init`, `/uniqlaw:start`, `/uniqlaw:status`, … (`/uniqlaw:help` lists them). The `uniqlaw-agents` skill teaches agents the bus tools.
+As a Claude Code plugin: `/plugin marketplace add hans00/uniqlaw`, then `/plugin install uniqlaw@uniqlaw`, and use `/uniqlaw:init`, `/uniqlaw:start`, `/uniqlaw:status`, … (`/uniqlaw:help` lists them). The `uniqlaw-agents` skill teaches agents the bus tools, and `uniqlaw-setup` how to connect platforms and change the config.
 
 ## CLI
 
