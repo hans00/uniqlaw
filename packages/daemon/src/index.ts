@@ -16,6 +16,7 @@ import { acquireLock, claim, deriveInstanceId, registerInstance, stateDirOf, wri
 import { startApi } from "./api.ts";
 import { NodeHub } from "./nodes.ts";
 import { NodeUplink, readNodeConfig } from "./node-uplink.ts";
+import { NodeNotifications } from "./node-notify.ts";
 import { hostname } from "node:os";
 
 export * from "./instance.ts";
@@ -23,6 +24,8 @@ export * from "./hub.ts";
 export * from "./identity.ts";
 export * from "./nodes.ts";
 export * from "./node-uplink.ts";
+export * from "./node-notify.ts";
+export * from "./dbus.ts";
 export { writeSettingsFile } from "./settings-file.ts";
 
 export const VERSION = "0.1.0";
@@ -89,6 +92,10 @@ export interface Daemon {
   gatewayPort?: number;
   /** Chat platforms, started in the background (their health: channels.health()). */
   channels: ChannelSupervisor;
+  /** Paired computers (main daemon side, docs §18). */
+  nodes: NodeHub;
+  /** This instance as a computer node (when `.uniqlaw/node.json` exists). */
+  uplink?: NodeUplink;
 }
 
 /** Deadline of each shutdown step (a platform that hangs must not hold up a restart). */
@@ -109,7 +116,10 @@ export interface DaemonOptions {
   /** Session health timings (tests). */
   health?: Partial<HealthOptions>;
   /** Computer node link timings (tests). */
-  node?: { heartbeatMs?: number };
+  node?: { heartbeatMs?: number; linkDownNoticeMs?: number;
+    /** Desktop notifications of a node: false = off; an address = that bus. Default: the session bus, except under
+     *  `bun test` (NODE_ENV=test), where only an explicit address turns them on (tests never reach a real desktop). */
+    notifications?: false | { address: string } };
 }
 
 export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}): Promise<Daemon> {
@@ -249,12 +259,20 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     cleanups.push(() => manager.stop());
     // Computers (docs §18): as the main daemon, paired computers dial in through the web API; as a node
     // (`.uniqlaw/node.json`, written by `uniqlaw node pair`), this instance dials out to its main daemon.
-    const nodes = new NodeHub(manager, log.child("nodes"), store);
+    const nodes = new NodeHub(manager, log.child("nodes"), store, opts.node?.linkDownNoticeMs !== undefined ? { linkDownNoticeMs: opts.node.linkDownNoticeMs } : {});
+    cleanups.push(() => nodes.close());
     const nodeConfig = readNodeConfig(stateDir);
-    const uplink = nodeConfig ? new NodeUplink({ manager, store, log: log.child("uplink"), config: nodeConfig, version: VERSION, name: nodeConfig.computer ?? hostname(), ...opts.node,
+    const uplink = nodeConfig ? new NodeUplink({ manager, store, log: log.child("uplink"), config: nodeConfig, version: VERSION, name: nodeConfig.computer ?? hostname(),
+      ...(opts.node?.heartbeatMs ? { heartbeatMs: opts.node.heartbeatMs } : {}),
       profiles: Object.entries(settings.profiles).filter(([n]) => !settings.workers.profiles.length || settings.workers.profiles.includes(n))
         .map(([name, p]) => ({ name, provider: p.provider, ...(p.model ? { model: p.model } : {}) })) }) : undefined;
     if (uplink) { manager.setUplink(uplink.platform); cleanups.push(() => uplink.stop()); }
+    const nopt = opts.node?.notifications;
+    if (uplink && nodeConfig?.notifications !== false && nopt !== false && (nopt || process.env.NODE_ENV !== "test")) {
+      // In the background: a slow or missing bus never holds up the daemon.
+      const started = NodeNotifications.start({ uplink, manager, log: log.child("notify"), ...(nopt ? { address: nopt.address } : {}) });
+      cleanups.push(async () => (await started)?.close());
+    }
     // Session health: MCP recovery for reattached sessions, pane watchdog (docs §11.4).
     const health = new HealthMonitor(manager, gateway, log.child("health"), opts.health);
     manager.setHealth(health);
@@ -316,7 +334,7 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     if (settings.web.enabled) {
       const token = settings.web.token ? await resolveSecret(settings.web.token as SecretRef) : undefined;
       const cronDir = (settings.plugins.cron as { dir?: string } | undefined)?.dir ?? ".uniqlaw/jobs";
-      const api = startApi({ manager, store, instanceId, nodes, hub: new Hub({ stateDir, selfId: instanceId, selfName: basename(resolve(projectDir)), version: VERSION, log: log.child("hub") }),
+      const api = startApi({ manager, store, instanceId, nodes, ...(uplink ? { uplink } : {}), hub: new Hub({ stateDir, selfId: instanceId, selfName: basename(resolve(projectDir)), version: VERSION, log: log.child("hub") }),
         host: settings.web.host, port: settings.web.port, log: log.child("api"), version: VERSION, token, localTrust: settings.web.localTrust, restart,
         sessionForToken: (t) => gateway.sessionForToken(t),
         logFile: join(stateDir, "logs", "daemon.log"), jobsDir: resolve(projectDir, cronDir), timezone: settings.timezone,
@@ -359,7 +377,7 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
 
     let stopped: Promise<void> | undefined;
     return {
-      manager, restart, webPort, gatewayPort, channels,
+      manager, restart, webPort, gatewayPort, channels, nodes, uplink,
       // Idempotent and single-flight: a second call (SIGTERM during a restart) waits for the first.
       stop: () => (stopped ??= (async () => {
         log.info("stopping");

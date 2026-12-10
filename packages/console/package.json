@@ -5,7 +5,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/build.ts"
+    ".": "./src/build.ts",
+    "./chat-model": "./src/app/chat-model.ts"
   },
   "dependencies": {
     "@preact/signals": "^2.11.4",

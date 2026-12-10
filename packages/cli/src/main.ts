@@ -42,6 +42,8 @@ const USAGE = `uniqlaw <command> [options]
   console  [open|list|approve <code>|deny <code>|revoke <id>|rename <id> <name>]  web console: URL, paired
                                                browsers and their pairing requests
   node     pair <main-url> [--name N] [--allow-insecure] | status | unpair
+           connect | disconnect (the main agent can't act here; workers keep running) | kill (disconnect + stop all workers)
+           approvals | answer <id> <allow|deny|option#>
                                                make this instance a computer the main agent can work on (docs §18):
                                                pair asks the main daemon for approval and writes .uniqlaw/node.json;
                                                the daemon then dials out to it (restart it after pairing)
@@ -464,7 +466,38 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
         console.log(rt && isAlive(rt.pid) ? "the daemon is running: `uniqlaw restart` connects it" : "start the daemon (`uniqlaw start`, or `uniqlaw service install`) to connect");
         return;
       }
-      if (!action || action === "status") { console.log(nd.nodeStatus(stateDir)); return; }
+      if (!action || action === "status") {
+        console.log(nd.nodeStatus(stateDir));
+        const rt = readRuntime(projectDir);
+        if (rt && isAlive(rt.pid) && rt.webPort) {
+          const r = await api(projectDir, "/api/node");
+          if (r.ok) console.log(nd.liveStatus(r as never));
+        }
+        return;
+      }
+      if (action === "connect" || action === "disconnect" || action === "kill") {
+        const r = await api(projectDir, "/api/node", { action });
+        if (!r.ok) throw new Error(String(r.error));
+        console.log(nd.liveStatus(r as never));
+        return;
+      }
+      if (action === "approvals") {
+        const r = await api(projectDir, "/api/node");
+        if (!r.ok) throw new Error(String(r.error));
+        console.log(nd.approvalsText(r as never));
+        return;
+      }
+      if (action === "answer" && url && pos[2]) {
+        const r = await api(projectDir, "/api/node");
+        if (!r.ok) throw new Error(String(r.error));
+        const a = (r as never as import("./node.ts").LiveStatus).approvals.find((x) => x.id === url);
+        if (!a) throw new Error(`no open approval ${url} (\`uniqlaw node approvals\`)`);
+        const choice = nd.choiceIndex(a.options, pos[2]);
+        const res = await api(projectDir, "/api/node", { action: "answer", id: url, choice });
+        if (!res.ok) throw new Error(String(res.error));
+        console.log(`answered: ${a.options[choice]}`);
+        return;
+      }
       if (action === "unpair") {
         console.log(nd.unpairNode(stateDir) ? "unpaired (node.json removed); `uniqlaw restart` disconnects it. Revoke it on the main daemon too: `uniqlaw computers revoke <id>`" : "not paired");
         return;

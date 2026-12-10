@@ -4,14 +4,14 @@ import type { AgentProvider, PaneInspection, Profile, TurnInput, UsageLimit } fr
 import type { ChannelHealth } from "./channel-supervisor.ts";
 import { insideRoots, type HealthMonitor, type SessionHealth } from "./health.ts";
 import type { InboundRequest, RemoteAgent, ScheduledFire, Transcriber } from "./plugin.ts";
-import type { InboundMessage, OutboundFile, PlatformAdapter, Target } from "./platform.ts";
+import type { ChoiceRequest, InboundMessage, OutboundFile, PlatformAdapter, Target } from "./platform.ts";
 import type { Origin } from "./origin.ts";
 import type { GroupMode } from "./config.ts";
 import { ChannelRuntime, type QueuedInput, type RuntimeHost } from "./runtime.ts";
 import { PairingService } from "./pairing.ts";
 import { ConsoleDevices, prettyConsoleCode } from "./console-devices.ts";
 import { CONSOLE_PLATFORM, ConsolePlatform } from "./console-platform.ts";
-import { COMPUTER_NAME, UPLINK_PLATFORM, splitComputerWorker, type ComputerLink } from "./computers.ts";
+import { COMPUTER_CHAT_PREFIX, COMPUTER_NAME, UPLINK_PLATFORM, splitComputerWorker, type ComputerLink } from "./computers.ts";
 import { resolveToolPolicy, type ToolPolicy } from "./channel-policy.ts";
 import { A2A_TOOL_POLICY, a2aPermissions, a2aSessionDir, a2aSessionKey, isA2ASession } from "./a2a-policy.ts";
 import { formatTimestamp, isPassthroughSlashCommand, renderReplyLine, renderSourceLine } from "./format.ts";
@@ -266,7 +266,42 @@ export class ChannelManager {
   }
   computerNames(): string[] { return [...this.computers.keys()]; }
   /** Paired computers for the workers prompt: name, whether reachable, and what they offer. */
-  computerSummaries() { return [...this.computers.values()].map((c) => ({ name: c.name, online: c.online(), ...c.offers() })); }
+  computerSummaries() { return [...this.computers.values()].map((c) => ({ name: c.name, online: c.online(), access: c.access(), ...c.offers() })); }
+
+  /** A computer the main daemon may act on now, or why not. */
+  private usableComputer(name: string, doing: string): ComputerLink {
+    const c = this.computer(name);
+    if (c.online() && c.access() === "disconnected") {
+      throw new Error(`the user disconnected computer "${name}": it takes no work from you (${doing}) until they connect it again; workers already running there keep going and their results come then`);
+    }
+    if (!c.online()) throw new Error(`computer "${name}" is offline; its workers keep running, but it can't ${doing} until it is back`);
+    return c;
+  }
+
+  /** The person at a computer says something to the main agent (docs §18.6d): a trusted message (the computer was
+   *  paired by an operator) in that computer's own chat session `computer:<name>`; replies, live output and
+   *  permission prompts come back as console events for `computer:<name>`, which the link forwards. */
+  async computerChat(computer: string, text: string, sender: string) {
+    if (!this.computers.has(computer)) throw new Error(`unknown computer "${computer}"`);
+    if (!text.trim()) throw new Error("empty message");
+    const key = `${COMPUTER_CHAT_PREFIX}${computer}`;
+    const replyTarget = { platform: CONSOLE_PLATFORM, chatId: key, threadId: key };
+    await this.handleInbound({ platform: CONSOLE_PLATFORM, channelKey: key, replyTarget, ref: { ...replyTarget, messageId: `in${Date.now().toString(36)}` },
+      sender: { id: key, name: sender.slice(0, 64) || computer }, trusted: true, multiparty: false, text: text.slice(0, 100_000), attachments: [], receivedAt: Date.now() });
+  }
+
+  /** Tell each session waiting on a task at this computer, once, as a note it reads on its next turn (no turn of its
+   *  own: it can't do anything about it). */
+  computerNotice(computer: string, text: string) {
+    const askers = new Set<string>();
+    for (const taskId of this.openComputerTasks(computer)) {
+      try { askers.add((JSON.parse(this.deps.store.get(`computer-task:${taskId}`)!) as { from: string }).from); } catch { /* gone */ }
+    }
+    for (const a of askers) {
+      if (!this.runtimes.has(a) && !this.deps.store.getSession(a)) continue; // CLI / API callers
+      this.deps.store.pushPending(a, "peer-result", { label: `computer ${computer}`, text });
+    }
+  }
 
   private computer(name: string): ComputerLink {
     const c = this.computers.get(name);
@@ -277,7 +312,7 @@ export class ChannelManager {
   /** A task handed to a computer's worker: kv `computer-task:<taskId>` keeps what delivering its result needs, so
    *  it survives a restart of this daemon (the node's task table is the source of truth, docs §18.4). */
   private async askComputer(from: string, c: ComputerLink, worker: string, message: string, wait: boolean) {
-    if (!c.online()) throw new Error(`computer "${c.name}" is offline; its workers keep running, but it can't take new work until it is back`);
+    this.usableComputer(c.name, "take new work");
     const to = `${WORKER_PREFIX}${worker}@${c.name}`;
     const hop = this.checkHop(from);
     const rounds = wait ? 0 : this.checkRounds(from);
@@ -421,6 +456,12 @@ export class ChannelManager {
       const emit = (t: Target) => { try { this.events.emit("event", { type: "message", dir: "out", platform: name, chat: `${t.platform}:${t.chatId}`, at: Date.now() } satisfies RuntimeEvent); } catch { /* listeners */ } };
       w = new Proxy(p, { get: (target, key, recv) => {
         const v = Reflect.get(target, key, recv);
+        // A computer's chat (docs §18.6d): its prompts are asked at the computer and of the operators at once.
+        if (key === "askChoice" && name === CONSOLE_PLATFORM && typeof v === "function") {
+          return (t: Target, req: ChoiceRequest) => t.chatId.startsWith(COMPUTER_CHAT_PREFIX)
+            ? this.askComputerChat(t, req, (tt, rr) => (v as PlatformAdapter["askChoice"])!.call(target, tt, rr))
+            : (v as PlatformAdapter["askChoice"])!.call(target, t, req);
+        }
         if ((key === "send" || key === "sendFile") && typeof v === "function") {
           return async (t: Target, ...rest: unknown[]) => { const r = await (v as (...a: unknown[]) => Promise<unknown>).call(target, t, ...rest); if (r !== undefined) emit(t); return r; };
         }
@@ -431,6 +472,29 @@ export class ChannelManager {
     return w;
   }
   private counted = new WeakMap<PlatformAdapter, PlatformAdapter>();
+
+  /** A permission prompt in a computer's chat: the person at the computer and the operators (their first chat) may
+   *  both answer; the first answer wins and the other copy is withdrawn. Either side running out of time alone
+   *  decides nothing. */
+  private askComputerChat(t: Target, req: ChoiceRequest, atComputer: (t: Target, r: ChoiceRequest) => Promise<number | null>): Promise<number | null> {
+    const op = this.host.operatorTargets()[0];
+    const opPlatform = op && this.platformOf(op.platform);
+    if (!op || !opPlatform?.askChoice) return atComputer(t, req);
+    const computer = t.chatId.slice(COMPUTER_CHAT_PREFIX.length);
+    const acs = [new AbortController(), new AbortController()];
+    req.signal?.addEventListener("abort", () => { for (const a of acs) a.abort(); }, { once: true });
+    const asks = [
+      atComputer(t, { ...req, signal: acs[0]!.signal }),
+      opPlatform.askChoice(op, { ...req, body: `in the chat of computer **${computer}**\n${req.body ?? ""}`, signal: acs[1]!.signal }),
+    ];
+    return new Promise((resolve) => {
+      let open = asks.length;
+      asks.forEach((p, i) => p.catch(() => null).then((choice) => {
+        if (choice !== null && open > 0) { open = 0; acs[1 - i]!.abort(); resolve(choice); return; }
+        if (--open === 0) resolve(null);
+      }));
+    });
+  }
 
   /** A chat user's or group's picture from its platform (the web console's avatars). */
   async platformPicture(platform: string, o: { userId: string } | { chatId: string }) {
@@ -460,7 +524,11 @@ export class ChannelManager {
     }
     const platform = this.platformOf(msg.platform);
     const reply = (t: string) => platform?.send({ ...msg.replyTarget, replyToMessageId: msg.ref.messageId }, t);
+    // A computer's chat (docs §18.6d) is the person at that computer, not an operator of this daemon: no pairing
+    // approvals, no taking over workers from there.
+    const fromComputer = msg.channelKey.startsWith(COMPUTER_CHAT_PREFIX);
     const att = msg.text.trim().match(/^\/(attach|detach)(?:@\S+)?(?:\s+(\S+))?\s*$/i);
+    if (att && msg.trusted && fromComputer) { await reply("Not from a computer's chat: attach from a chat or a terminal on the main daemon."); return; }
     if (att && msg.trusted) { await reply(this.chatAttachCommand(msg.channelKey, att[1]!.toLowerCase(), att[2])); return; }
     // A chat attached to a worker talks to the worker instead of its own session.
     const attached = this.deps.store.get(`chat-attach:${msg.channelKey}`);
@@ -484,6 +552,7 @@ export class ChannelManager {
     const prof = msg.text.trim().match(/^\/profile(?:@\S+)?(?:\s+(\S+))?\s*$/i);
     if (prof && msg.trusted) { await reply(await this.profileCommand(sessionKey, prof[1])); return; }
     const pair = msg.text.trim().match(/^\/pair(?:@\S+)?(?:\s+(.+))?$/i);
+    if (pair && msg.trusted && fromComputer) { await reply("Pairing requests are approved by an operator of the main daemon, not from a computer."); return; }
     if (pair && msg.trusted) { await reply(await this.pairCommand(pair[1], `chat:${msg.platform}:${msg.sender.id}`)); return; }
     const act = msg.text.trim().match(/^\/activation(?:@\S+)?(?:\s+(\S+))?\s*$/i);
     if (act && msg.trusted && msg.multiparty) { await reply(this.activationCommand(msg.channelKey, act[1]?.toLowerCase())); return; }
@@ -1150,8 +1219,7 @@ export class ChannelManager {
     const split = splitComputerWorker(o.name);
     const computer = o.computer ?? split?.computer;
     if (computer) {
-      const c = this.computer(computer);
-      if (!c.online()) throw new Error(`computer "${computer}" is offline; it can't start workers until it is back`);
+      const c = this.usableComputer(computer, "start workers");
       const name = this.workerKey(split?.name ?? o.name).slice(WORKER_PREFIX.length);
       const r = await c.startWorker({ name, ...(o.profile ? { profile: o.profile } : {}), ...(o.cwd ? { cwd: o.cwd } : {}), from });
       const base = { worker: `${WORKER_PREFIX}${name}@${computer}`, cwd: r.cwd, profile: r.profile, created: r.created };
@@ -1195,8 +1263,7 @@ export class ChannelManager {
   async stopWorker(name: string, forget = false): Promise<{ worker: string; forgotten: boolean }> {
     const cw = splitComputerWorker(name);
     if (cw) {
-      const c = this.computer(cw.computer);
-      if (!c.online()) throw new Error(`computer "${cw.computer}" is offline`);
+      const c = this.usableComputer(cw.computer, "stop workers");
       const n = this.workerKey(cw.name).slice(WORKER_PREFIX.length);
       const r = await c.stopWorker({ name: n, forget });
       return { worker: `${WORKER_PREFIX}${n}@${cw.computer}`, forgotten: r.forgotten };
@@ -1207,6 +1274,10 @@ export class ChannelManager {
     if (by) throw new Error(`${key} is held by ${by}; wait until the human detaches`);
     const rt = this.runtimes.get(key);
     if (rt) { await rt.close(); this.runtimes.delete(key); }
+    // Its unfinished tasks end now, as failed: nobody else will answer them (the asker would wait forever).
+    for (const t of this.deps.store.openTasks()) {
+      if (t.toSession === key) this.completeTask(t.taskId, false, `the worker ${key.slice(WORKER_PREFIX.length)} was stopped before it finished this task`);
+    }
     if (forget) {
       for (const k of ["worker-meta", "session-cwd", "session-profile", "hold"]) this.deps.store.del(`${k}:${key}`);
       for (const [k, v] of this.deps.store.entries("chat-attach:")) if (v === key) this.deps.store.del(k);
@@ -1545,6 +1616,8 @@ export class ChannelManager {
   }
 
   private targetForChannel(key: string): Target | undefined {
+    // A computer's chat (docs §18.6d): a chat whose channel is the console platform, delivered over the node link.
+    if (key.startsWith(COMPUTER_CHAT_PREFIX) && this.computers.has(key.slice(COMPUTER_CHAT_PREFIX.length))) return { platform: CONSOLE_PLATFORM, chatId: key, threadId: key };
     const [p] = key.split(":");
     return p ? this.deps.platforms.get(p)?.parseTarget(key) : undefined;
   }

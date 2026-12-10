@@ -9,7 +9,7 @@ import { FakeProvider } from "../../../core/test/fakes.ts";
 export default definePlugin({
   kind: "provider", name: "node-fake", configSchema: z.object({}).passthrough(),
   create: () => new FakeProvider(async (input, s) => {
-    const line = input.text.split("\n").at(-1) ?? "";
+    const line = (input.text.split("\n").at(-1) ?? "").replace(/^Message: /, "");
     const say = (t: string) => s.emit({ type: "text", segmentId: "a", final: t }, { type: "turn_end", turnId: s.turnId(), reason: "done" });
     let m = /^perm (.*)$/.exec(line);
     if (m) {

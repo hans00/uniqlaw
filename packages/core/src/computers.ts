@@ -22,6 +22,11 @@ export interface RemoteWorkerInfo {
   heldBy?: string;
 }
 
+/** Whether the person at a computer lets the main daemon act there (docs §18.4). "disconnected": the link stays
+ *  up for status (and later chat), but the node refuses every other request and holds its results; enforced on the
+ *  node, so it holds even if the main daemon misbehaves. */
+export type NodeAccess = "connected" | "disconnected";
+
 /** A worker profile a computer offers (what the main agent may pass as worker_start's profile there). */
 export interface ComputerProfile { name: string; provider: string; model?: string }
 
@@ -29,14 +34,31 @@ export type NodeOp =
   // main → node
   | "worker.start" | "worker.ask" | "worker.stop" | "workers.list" | "task.get"
   // node → main
-  | "approval.ask";
+  | "approval.ask"
+  // node → main: the person at the computer chats with the main agent (allowed while disconnected)
+  | "chat.send" | "chat.history" | "chat.choice";
+
+/** Ops a disconnected computer still uses: chatting is the user's own doing. */
+export const CHAT_OPS: ReadonlySet<NodeOp> = new Set(["chat.send", "chat.history", "chat.choice"]);
+
+/** Runtime events of a computer's chat session that the link carries to the node (its desktop app's live view). */
+export const CHAT_EVENTS: ReadonlySet<string> = new Set(["console", "transcript", "turn_start", "turn_end", "tool", "state"]);
+
+/** The main daemon's chat session for the person at a computer: `computer:<name>`. Its replies go back over the link. */
+export const COMPUTER_CHAT_PREFIX = "computer:";
 
 /** One frame on the link. `req` / `res` are request and answer (either direction); `evt` is node → main and carries a
  *  sequence number the main daemon acknowledges (`ack`), so the node can send unacknowledged events again after a
  *  reconnect. Persisting them across a node restart is C2; until then the node's task table is the source of truth
  *  and the main daemon asks it (`task.get`) for every open task on each (re)connect. */
 export type NodeFrame =
-  | { t: "hello"; v: number; name: string; version: string; workers: RemoteWorkerInfo[]; profiles?: ComputerProfile[]; roots?: string[] }
+  | { t: "hello"; v: number; name: string; version: string; workers: RemoteWorkerInfo[]; profiles?: ComputerProfile[]; roots?: string[]; access?: NodeAccess }
+  /** Node → main: the person at the computer pressed Connect / Disconnect. */
+  | { t: "access"; access: NodeAccess }
+  /** Node → main: stop waiting on a request this node sent (an approval answered at the computer). */
+  | { t: "cancel"; id: string }
+  /** Main → node: live output of the computer's chat session (a "console" runtime event). */
+  | { t: "chat"; ev: Record<string, unknown> }
   | { t: "welcome"; v: number; computer: string }
   | { t: "req"; id: string; op: NodeOp; args: Record<string, unknown> }
   | { t: "res"; id: string; ok: boolean; result?: unknown; error?: string }
@@ -57,6 +79,8 @@ export function parseFrame(raw: string | Buffer): NodeFrame | undefined {
 export interface ComputerLink {
   readonly name: string;
   online(): boolean;
+  /** Connect / Disconnect as the node last reported it. */
+  access(): NodeAccess;
   /** Workers as last reported by the node (also while offline). */
   workers(): RemoteWorkerInfo[];
   /** Worker profiles and directories the node offered in its last hello. */

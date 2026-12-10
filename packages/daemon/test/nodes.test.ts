@@ -4,7 +4,8 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startDaemon, writeNodeConfig, linkUrl, type Daemon } from "../src/index.ts";
+import { DBus, startDaemon, writeNodeConfig, linkUrl, type Daemon } from "../src/index.ts";
+import { privateBus } from "./fixtures/private-bus.ts";
 import { instances } from "./fixtures/fake-platform.ts";
 
 const FIX = join(import.meta.dir, "fixtures");
@@ -30,13 +31,15 @@ const waitFor = async (cond: () => boolean | Promise<boolean>, ms = 10_000, what
 };
 
 /** A main daemon with a fake chat platform, and a node paired with it through the HTTP pairing flow. */
-async function pair(opts: { nodeName?: string; mainExtra?: Record<string, unknown>; via?: (mainPort: number) => number; heartbeatMs?: number } = {}) {
+const freePort = () => { const s = Bun.serve({ port: 0, fetch: () => new Response() }); const p = s.port!; s.stop(true); return p; };
+
+async function pair(opts: { nodeName?: string; mainExtra?: Record<string, unknown>; via?: (mainPort: number) => number; heartbeatMs?: number; nodeWeb?: boolean; linkDownNoticeMs?: number; notifyBus?: string } = {}) {
   // A fixed port, so the main daemon can be restarted where the node expects it.
-  const probe = Bun.serve({ port: 0, fetch: () => new Response() });
-  const port = probe.port!;
-  probe.stop(true);
+  const port = freePort();
+  const nodePort = opts.nodeWeb ? freePort() : 0;
   const mainDir = project({ ...opts.mainExtra, web: { ...(opts.mainExtra?.web as object | undefined), port } }, true);
-  let main = await startDaemon(mainDir);
+  const mainOpts = opts.linkDownNoticeMs !== undefined ? { node: { linkDownNoticeMs: opts.linkDownNoticeMs } } : {};
+  let main = await startDaemon(mainDir, mainOpts);
   cleanups.push(() => main.stop());
   const base = `http://127.0.0.1:${port}`;
   const req = await (await fetch(`${base}/api/nodes/pair`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: opts.nodeName ?? "Laptop" }) })).json() as { requestId: string; code: string; pollToken: string };
@@ -44,19 +47,19 @@ async function pair(opts: { nodeName?: string; mainExtra?: Record<string, unknow
   const polled = await (await fetch(`${base}/api/nodes/pair/poll`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ requestId: req.requestId, pollToken: req.pollToken }) })).json() as { status: string; token: string; computer: string };
   expect(polled.status).toBe("approved");
   expect(polled.token.startsWith("uqn_")).toBe(true);
-  const nodeDir = project({ web: { enabled: false }, workers: { roots: [] } }, false);
+  const nodeDir = project({ web: opts.nodeWeb ? { port: nodePort } : { enabled: false }, workers: { roots: [] } }, false);
   // The node may reach the main daemon through a proxy (silent-drop test).
   const nodeMain = opts.via ? `http://127.0.0.1:${opts.via(port)}` : base;
   writeNodeConfig(join(nodeDir, ".uniqlaw"), { main: nodeMain, token: polled.token, computer: polled.computer });
-  const nodeOpts = opts.heartbeatMs ? { node: { heartbeatMs: opts.heartbeatMs } } : {};
+  const nodeOpts = { node: { ...(opts.heartbeatMs ? { heartbeatMs: opts.heartbeatMs } : {}), ...(opts.notifyBus ? { notifications: { address: opts.notifyBus } } : {}) } };
   let node = await startDaemon(nodeDir, nodeOpts);
   cleanups.push(() => node.stop());
   const online = async () => main.manager.listAgents() && (await nodeOnline(main, polled.computer));
   await waitFor(online, 10_000, "node online");
-  return { base, nodeDir, computer: polled.computer, token: polled.token,
+  return { base, nodeDir, computer: polled.computer, token: polled.token, nodeBase: `http://127.0.0.1:${nodePort}`,
     get main() { return main; }, get node() { return node; },
     stopNode: () => node.stop(), startNode: async () => { node = await startDaemon(nodeDir, nodeOpts); },
-    stopMain: () => main.stop(), startMain: async () => { main = await startDaemon(mainDir); } };
+    stopMain: () => main.stop(), startMain: async () => { main = await startDaemon(mainDir, mainOpts); } };
 }
 
 /** Whether the main daemon sees the computer online (asks the manager, so it works without web credentials). */
@@ -189,7 +192,7 @@ test("a chat that hands a computer worker a task gets exactly one result turn, a
   const p = await pair();
   let tg = instances.at(-1)!;
   await dm(tg, "5", "hi");
-  await waitFor(() => tg.sent.some((m) => m.text.includes("echo: Message: hi")), 5000, "chat session up");
+  await waitFor(() => tg.sent.some((m) => m.text.includes("echo: hi")), 5000, "chat session up");
   await p.main.manager.startWorker("tg:5", { name: "rw", profile: "main", computer: p.computer, task: "slow 200 first", wait: false });
   await waitFor(() => tg.sent.some((m) => m.text.includes("done first")), 10_000, "result turn");
   await Bun.sleep(300);
@@ -214,7 +217,7 @@ test("a computer worker's approval goes to whoever handed it the task, even afte
   tg.askChoice = async (t, req) => { asked.push(t.chatId); return orig(t, req); };
   tg.holdChoices = true;
   await dm(tg, "5", "hi");
-  await waitFor(() => tg.sent.some((m) => m.text.includes("echo: Message: hi")), 5000, "chat 5 up");
+  await waitFor(() => tg.sent.some((m) => m.text.includes("echo: hi")), 5000, "chat 5 up");
   // Chat 5's session hands out the task; the approval must come back to chat 5.
   const r = await p.main.manager.startWorker("tg:5", { name: "ap", profile: "main", computer: p.computer, task: "perm deploy", wait: false });
   await waitFor(() => asked.length === 1, 10_000, "approval asked");
@@ -240,3 +243,232 @@ test("a computer keeps its name across restarts, and a revoked name is never han
   const list = await (await fetch(`${p.base}/api/nodes`)).json() as { computers: { id: string; computer: string }[] };
   expect(list.computers.find((c) => c.id === d.id)?.computer).toBe("box-2");
 }, 40_000);
+
+/** The node's own control API (`/api/node`): what `uniqlaw node …` and the tray use. */
+async function nodeApi(p: { nodeBase: string }, body?: unknown) {
+  const r = await fetch(`${p.nodeBase}/api/node`, body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  return r.json() as Promise<{ ok: boolean; error?: string; access: string; linked: boolean; approvals: { id: string; title: string; options: string[] }[] }>;
+}
+const mainLink = (p: { main: Daemon; computer: string }) => p.main.nodes.linkOf(p.computer)!;
+const pendingNotes = (main: Daemon, key: string) => (main.manager as unknown as { deps: { store: { drainPending(k: string): { payload: string }[] } } }).deps.store.drainPending(key).map((x) => JSON.parse(x.payload) as { label: string; text: string });
+
+test("Disconnect is enforced on the node: the main daemon can't act there, even past its own checks; workers keep running", async () => {
+  const p = await pair({ nodeWeb: true });
+  const tg = instances.at(-1)!;
+  await dm(tg, "5", "hi");
+  await waitFor(() => tg.sent.some((m) => m.text.includes("echo: hi")), 5000, "chat 5 up");
+  await p.main.manager.startWorker("tg:5", { name: "dc", profile: "main", computer: p.computer, task: "slow 800 long job", wait: false });
+  const off = await nodeApi(p, { action: "disconnect" });
+  expect(off.ok).toBe(true);
+  expect(off.access).toBe("disconnected");
+  await waitFor(() => mainLink(p).access() === "disconnected", 5000, "main sees disconnected");
+  // The main daemon's own checks refuse, with a reason the agent can act on.
+  await expect(p.main.manager.startWorker("tg:5", { name: "dc2", profile: "main", computer: p.computer })).rejects.toThrow(/disconnected computer/);
+  await expect(p.main.manager.ask("tg:5", `worker:dc@${p.computer}`, "more", false)).rejects.toThrow(/disconnected computer/);
+  // The node refuses on its own, too (a misbehaving main daemon sending raw requests).
+  await expect(mainLink(p).request("worker.start", { name: "sneak", from: "x" })).rejects.toThrow(/disconnected this computer/);
+  await expect(mainLink(p).request("task.get", { mainTaskId: "whatever-123" })).rejects.toThrow(/disconnected this computer/);
+  expect(((await mainLink(p).request<{ workers: { name: string }[] }>("workers.list", {})).workers).map((w) => w.name)).toEqual(["dc"]);
+  // The chat waiting on that computer was told once.
+  const notes = pendingNotes(p.main, "tg:5");
+  expect(notes.filter((n) => n.text.includes("disconnected computer")).length).toBe(1);
+  // Workers keep running: the job finishes on the node, but its result is held there.
+  await Bun.sleep(1500);
+  expect(tg.sent.some((m) => m.text.includes("done long job"))).toBe(false);
+  expect((await nodeApi(p, { action: "connect" })).access).toBe("connected");
+  await waitFor(() => tg.sent.some((m) => m.text.includes("done long job")), 10_000, "held result after connect");
+  await Bun.sleep(300);
+  expect(tg.sent.filter((m) => m.text.includes("done long job")).length).toBe(1);
+}, 40_000);
+
+test("a result held while disconnected survives a node restart (the state too) and arrives once on connect", async () => {
+  const p = await pair({ nodeWeb: true });
+  const tg = instances.at(-1)!;
+  await dm(tg, "5", "hi");
+  await waitFor(() => tg.sent.some((m) => m.text.includes("echo: hi")), 5000, "chat 5 up");
+  const r = await p.main.manager.startWorker("tg:5", { name: "hold", profile: "main", computer: p.computer, task: "slow 300 kept", wait: false });
+  await nodeApi(p, { action: "disconnect" });
+  // Done on the node (its own task table), before it restarts.
+  const nodeStore = () => (p.node.manager as unknown as { deps: { store: { get(k: string): string | undefined; getTask(id: string): { state: string } | undefined } } }).deps.store;
+  await waitFor(() => { const id = nodeStore().get(`uplink-task:${r.taskId}`); return !!id && nodeStore().getTask(id)?.state === "completed"; }, 10_000, "job done on the node");
+  await p.stopNode();
+  await p.startNode();
+  await waitFor(() => nodeOnline(p.main, p.computer), 10_000, "node back");
+  // Still disconnected after the restart: nothing was delivered.
+  expect(mainLink(p).access()).toBe("disconnected");
+  expect((await nodeApi(p)).access).toBe("disconnected");
+  await Bun.sleep(500);
+  expect(p.main.manager.taskStatus(r.taskId!)?.state).toBe("working");
+  await nodeApi(p, { action: "connect" });
+  await waitFor(() => p.main.manager.taskStatus(r.taskId!)?.state === "completed", 10_000, "result after connect");
+  await waitFor(() => tg.sent.some((m) => m.text.includes("done kept")), 10_000, "result turn");
+  await Bun.sleep(300);
+  expect(tg.sent.filter((m) => m.text.includes("done kept")).length).toBe(1);
+}, 40_000);
+
+test("an approval open at the main daemon is withdrawn on Disconnect and answered at the computer", async () => {
+  const p = await pair({ nodeWeb: true });
+  const tg = instances.at(-1)!;
+  tg.holdChoices = true;
+  const r = await p.main.manager.startWorker("global", { name: "ap", profile: "main", computer: p.computer, task: "perm deploy", wait: false });
+  await waitFor(() => tg.held.length === 1, 10_000, "asked at the main daemon");
+  // Open here too from the start.
+  expect((await nodeApi(p)).approvals.length).toBe(1);
+  await nodeApi(p, { action: "disconnect" });
+  // Withdrawn at the main daemon (its prompt resolved as aborted); answering it there no longer counts.
+  await waitFor(() => tg.choices.length === 1 && !!tg.choices[0]!.signal?.aborted, 5000, "withdrawn at main");
+  const open = (await nodeApi(p)).approvals;
+  expect(open.length).toBe(1);
+  const allow = open[0]!.options.findIndex((o) => /allow/i.test(o));
+  expect((await nodeApi(p, { action: "answer", id: open[0]!.id, choice: allow })).ok).toBe(true);
+  expect((await nodeApi(p)).approvals.length).toBe(0);
+  await nodeApi(p, { action: "connect" });
+  await waitFor(() => p.main.manager.taskStatus(r.taskId!)?.state === "completed", 10_000, "task done");
+  expect(p.main.manager.taskStatus(r.taskId!)?.result).toBe("allowed deploy");
+  expect(tg.choices.length).toBe(1); // not asked again at the main daemon
+}, 40_000);
+
+test("an approval answered at the computer while connected is withdrawn at the main daemon", async () => {
+  const p = await pair({ nodeWeb: true });
+  const tg = instances.at(-1)!;
+  tg.holdChoices = true;
+  const r = await p.main.manager.startWorker("global", { name: "ap2", profile: "main", computer: p.computer, task: "perm wipe", wait: false });
+  await waitFor(() => tg.held.length === 1, 10_000, "asked at the main daemon");
+  const a = (await nodeApi(p)).approvals[0]!;
+  const deny = a.options.findIndex((o) => /deny/i.test(o));
+  await nodeApi(p, { action: "answer", id: a.id, choice: deny });
+  await waitFor(() => !!tg.choices[0]!.signal?.aborted, 5000, "withdrawn at main");
+  await waitFor(() => p.main.manager.taskStatus(r.taskId!)?.state === "completed", 10_000, "task done");
+  expect(p.main.manager.taskStatus(r.taskId!)?.result).toBe("denied wipe");
+}, 40_000);
+
+test("sessions waiting on a computer whose link stays down are told once", async () => {
+  const p = await pair({ linkDownNoticeMs: 300 });
+  const tg = instances.at(-1)!;
+  await dm(tg, "5", "hi");
+  await waitFor(() => tg.sent.some((m) => m.text.includes("echo: hi")), 5000, "chat 5 up");
+  await p.main.manager.startWorker("tg:5", { name: "ld", profile: "main", computer: p.computer, task: "slow 3000 x", wait: false });
+  await p.stopNode();
+  await Bun.sleep(800);
+  const notes = pendingNotes(p.main, "tg:5");
+  expect(notes.filter((n) => n.text.includes("is offline")).length).toBe(1);
+}, 40_000);
+
+test("the person at a computer chats with the main agent over the link, also while disconnected; replies and prompts come back only there", async () => {
+  const p = await pair({ nodeWeb: true });
+  const tg = instances.at(-1)!;
+  tg.holdChoices = true;
+  const seen: { op: string; text?: string; id?: string; channelKey: string }[] = [];
+  p.node.manager.events.on("event", (ev) => { if (ev.type === "console") seen.push(ev as never); });
+  const chat = (text: string) => fetch(`${p.nodeBase}/api/node/chat`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }) }).then((r) => r.json() as Promise<{ ok: boolean; key: string; error?: string }>);
+  const sent = await chat("hello there");
+  expect(sent).toMatchObject({ ok: true, key: `computer:${p.computer}` });
+  await waitFor(() => seen.some((e) => e.text?.includes("echo: hello there")), 10_000, "reply streamed to the node");
+  expect(seen.every((e) => e.channelKey === `computer:${p.computer}`)).toBe(true);
+  // Disconnected: the agent can't act there, but chatting still works.
+  await nodeApi(p, { action: "disconnect" });
+  await waitFor(() => mainLink(p).access() === "disconnected", 5000, "disconnected");
+  expect((await chat("still here?")).ok).toBe(true);
+  await waitFor(() => seen.some((e) => e.text?.includes("still here?")), 10_000, "reply while disconnected");
+  // A permission prompt in that chat is answered from the computer.
+  expect((await chat("perm reboot")).ok).toBe(true);
+  await waitFor(() => seen.some((e) => e.op === "choice"), 10_000, "prompt at the computer");
+  const q = seen.find((e) => e.op === "choice")! as unknown as { id: string; options: string[] };
+  const hist = await (await fetch(`${p.nodeBase}/api/node/chat`)).json() as { ok: boolean; entries: unknown[]; choices: { id: string }[] };
+  expect(hist.ok).toBe(true);
+  expect(hist.entries.length).toBeGreaterThan(0);
+  expect(hist.choices.map((c) => c.id)).toEqual([q.id]);
+  const allow = q.options.findIndex((o) => /allow/i.test(o));
+  const ans = await (await fetch(`${p.nodeBase}/api/node/chat/choice`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: q.id, index: allow }) })).json() as { ok: boolean };
+  expect(ans.ok).toBe(true);
+  await waitFor(() => seen.some((e) => e.text?.includes("allowed reboot")), 10_000, "allowed");
+  // The operators were asked too (either side may answer); the computer answered first, so their copy is withdrawn.
+  expect(tg.choices.length).toBe(1);
+  expect(tg.choices[0]!.body).toContain(`in the chat of computer **${p.computer}**`);
+  expect(tg.choices[0]!.signal?.aborted).toBe(true);
+  // This time the operator answers: the computer's copy goes away.
+  expect((await chat("perm upgrade")).ok).toBe(true);
+  await waitFor(() => tg.held.length === 2, 10_000, "asked the operator again");
+  const second = seen.filter((e) => e.op === "choice").at(-1)!;
+  tg.held[1]!(1); // Deny
+  await waitFor(() => seen.some((e) => e.text?.includes("denied upgrade")), 10_000, "denied by the operator");
+  expect(seen.some((e) => e.op === "choice_done" && e.id === second.id)).toBe(true);
+  // Replies never went to the main daemon's chat platform (only the operator's copy of the prompt did).
+  expect(tg.sent.some((m) => /hello there|still here|reboot|upgrade/.test(m.text))).toBe(false);
+  // A computer's chat is no operator chat: no pairing approvals, no takeovers from there.
+  const pend = await (await fetch(`${p.base}/api/nodes/pair`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Sneaky" }) })).json() as { code: string };
+  expect((await chat(`/pair approve ${pend.code}`)).ok).toBe(true);
+  await waitFor(() => seen.some((e) => e.text?.includes("approved by an operator of the main daemon")), 10_000, "refused");
+  expect(p.main.manager.nodeDevices.pending().length).toBe(1);
+  expect((await chat("/attach x")).ok).toBe(true);
+  await waitFor(() => seen.some((e) => e.text?.includes("Not from a computer's chat")), 10_000, "attach refused");
+  // A computer can't answer prompts of other sessions.
+  await expect(p.node.uplink!.request("chat.choice", { id: "cc999", index: 0 })).rejects.toThrow(/no longer open/);
+}, 40_000);
+
+test("kill: a worker mid-task and one waiting on an approval are stopped; the main agent gets one failed result each, on connect", async () => {
+  const p = await pair({ nodeWeb: true });
+  const tg = instances.at(-1)!;
+  tg.holdChoices = true;
+  const busy = await p.main.manager.startWorker("global", { name: "k1", profile: "main", computer: p.computer, task: "slow 20000 never", wait: false });
+  const asking = await p.main.manager.startWorker("global", { name: "k2", profile: "main", computer: p.computer, task: "perm wipe", wait: false });
+  await waitFor(async () => (await nodeApi(p)).approvals.length === 1, 10_000, "approval open");
+  const killed = await nodeApi(p, { action: "kill" });
+  expect(killed.access).toBe("disconnected");
+  // Nothing is delivered while disconnected; the approval is gone here too.
+  await Bun.sleep(500);
+  expect((await nodeApi(p)).approvals).toEqual([]);
+  expect(p.main.manager.taskStatus(busy.taskId!)?.state).toBe("working");
+  const nodeStore = (p.node.manager as unknown as { deps: { store: { get(k: string): string | undefined; getTask(id: string): { state: string } | undefined } } }).deps.store;
+  const nodeState = (mainTask: string) => nodeStore.getTask(nodeStore.get(`uplink-task:${mainTask}`)!)?.state ?? "missing";
+  expect(["failed", "canceled"]).toContain(nodeState(busy.taskId!));
+  expect(["failed", "canceled"]).toContain(nodeState(asking.taskId!));
+  await nodeApi(p, { action: "connect" });
+  await waitFor(() => p.main.manager.taskStatus(busy.taskId!)?.state === "failed" && p.main.manager.taskStatus(asking.taskId!)?.state === "failed", 10_000, "failed results on connect");
+  expect(p.main.manager.openComputerTasks(p.computer)).toEqual([]);
+  // The approval the main daemon had open was withdrawn.
+  expect(tg.choices[0]!.signal?.aborted).toBe(true);
+}, 40_000);
+
+test("desktop notifications: approvals at a computer are pushed with buttons; a button answers, an answer elsewhere withdraws", async () => {
+  const bus = await privateBus();
+  if (!bus) return; // no dbus-daemon here
+  cleanups.push(() => bus.stop());
+  // A stand-in notification service (what the desktop provides), with action buttons.
+  const notifyd = await DBus.session(bus.address);
+  cleanups.push(() => notifyd.close());
+  expect(await notifyd.requestName("org.freedesktop.Notifications")).toBe(true);
+  const posted: { id: number; summary: string; actions: string[] }[] = [];
+  const closed: number[] = [];
+  notifyd.export("/org/freedesktop/Notifications", "org.freedesktop.Notifications", { methods: {
+    GetCapabilities: { out: "as", fn: () => ["actions", "body"] },
+    Notify: { in: "susssasa{sv}i", out: "u", fn: (...a) => { const id = posted.length + 1; posted.push({ id, summary: String(a[3]), actions: a[5] as string[] }); return id; } },
+    CloseNotification: { in: "u", fn: (id) => { closed.push(Number(id)); } },
+  } });
+  const click = (id: number, key: string) => notifyd.emit("/org/freedesktop/Notifications", "org.freedesktop.Notifications", "ActionInvoked", "us", [id, key]);
+  const p = await pair({ nodeWeb: true, notifyBus: bus.address });
+  const tg = instances.at(-1)!;
+  tg.holdChoices = true;
+  // 1. A worker's approval: notified with its options as buttons; a button answers it (and withdraws main's copy).
+  const r = await p.main.manager.startWorker("global", { name: "nt", profile: "main", computer: p.computer, task: "perm deploy", wait: false });
+  await waitFor(() => posted.length === 1, 10_000, "notified");
+  expect(posted[0]!.summary).toContain("Approval needed");
+  const opts = (await nodeApi(p)).approvals[0]!.options;
+  expect(posted[0]!.actions).toEqual(opts.flatMap((o, i) => [String(i), o]));
+  click(posted[0]!.id, String(opts.findIndex((o) => /allow/i.test(o))));
+  await waitFor(() => p.main.manager.taskStatus(r.taskId!)?.state === "completed", 10_000, "answered from the notification");
+  expect(p.main.manager.taskStatus(r.taskId!)?.result).toBe("allowed deploy");
+  expect(tg.choices[0]!.signal?.aborted).toBe(true);
+  // 2. Answered somewhere else (the main daemon's chat): the notification is withdrawn.
+  const r2 = await p.main.manager.startWorker("global", { name: "nt2", profile: "main", computer: p.computer, task: "perm wipe", wait: false });
+  await waitFor(() => posted.length === 2 && tg.held.length === 2, 10_000, "notified again");
+  tg.held[1]!(1);
+  await waitFor(() => closed.includes(posted[1]!.id), 10_000, "withdrawn");
+  await waitFor(() => p.main.manager.taskStatus(r2.taskId!)?.state === "completed", 10_000, "task done");
+  // 3. A prompt in this computer's chat with the main agent is pushed too, and its button answers it.
+  await fetch(`${p.nodeBase}/api/node/chat`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "perm reboot" }) });
+  await waitFor(() => posted.length === 3, 10_000, "chat prompt notified");
+  expect(posted[2]!.summary).toContain("The main agent asks");
+  click(posted[2]!.id, "0");
+  await waitFor(() => tg.choices.at(-1)!.signal?.aborted === true, 10_000, "operator copy withdrawn");
+}, 60_000);

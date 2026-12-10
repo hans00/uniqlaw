@@ -1,0 +1,100 @@
+// The real window (GPUIX) driven like a user would: Disconnect, chat, answer an approval. Only through
+// scripts/gui-test.sh (private Xvfb, software Vulkan, private D-Bus); skipped everywhere else, so a test run never
+// opens a window on the user's desktop.
+import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { locateNode } from "../src/client.ts";
+import { DBus, Variant } from "@uniqlaw/daemon";
+import { cleanup, cleanups, pairedNode, waitFor } from "./pair.ts";
+
+const isolated = process.env.UNIQLAW_GUI_TEST === "1" && !!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
+process.env.XDG_STATE_HOME = mkdtempSync(join(tmpdir(), "uq-desktop-gui-xdg-"));
+afterEach(cleanup);
+
+/** The X screen as a PNG (GPUIX can't capture its surface on Linux yet), for a person to look at after the run. */
+async function shot(name: string) {
+  const dir = process.env.UNIQLAW_GUI_SHOTS;
+  if (!dir) return;
+  await Bun.spawn(["import", "-window", "root", join(dir, `${name}.png`)]).exited;
+}
+
+test.skipIf(!isolated)("the desktop app: state, Disconnect / Connect, chat, approval at the computer", async () => {
+  // A stand-in notification service (what the desktop provides); the node daemon posts to it.
+  const notifyd = await DBus.session();
+  cleanups.push(() => notifyd.close());
+  expect(await notifyd.requestName("org.freedesktop.Notifications")).toBe(true);
+  const notes: string[] = [];
+  notifyd.export("/org/freedesktop/Notifications", "org.freedesktop.Notifications", { methods: {
+    GetCapabilities: { out: "as", fn: () => ["actions", "body"] },
+    Notify: { in: "susssasa{sv}i", out: "u", fn: (...a) => { notes.push(`notify:${String(a[3])}`); return 7; } },
+    CloseNotification: { in: "u", fn: (id) => { notes.push(`close:${String(id)}`); } },
+  } });
+  const p = await pairedNode({ notifyBus: process.env.DBUS_SESSION_BUS_ADDRESS! });
+  const client = await locateNode(p.nodeDir);
+  // A stand-in tray host on the private session bus (gui-test.sh starts one per run).
+  const bus = await DBus.session();
+  cleanups.push(() => bus.close());
+  expect(await bus.requestName("org.kde.StatusNotifierWatcher")).toBe(true);
+  const items: string[] = [];
+  bus.export("/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher", { methods: { RegisterStatusNotifierItem: { in: "s", fn: (s) => { items.push(String(s)); } } } });
+  const menu = (id: number) => bus.call({ destination: items[0]!, path: "/MenuBar", interface: "com.canonical.dbusmenu", member: "Event", signature: "isvu", body: [id, "clicked", new Variant("i", 0), 0] });
+  const layout = async () => JSON.stringify(await bus.call({ destination: items[0]!, path: "/MenuBar", interface: "com.canonical.dbusmenu", member: "GetLayout", signature: "iias", body: [0, -1, []] }));
+  // Imported here: on a platform without the native binary the file still loads (and skips).
+  const { launch } = await import("@gpuix/react/automation");
+  const app = await launch({ command: process.execPath, args: [join(import.meta.dir, "..", "src", "main.tsx"), "--project", p.nodeDir],
+    env: { GPUIX_BACKGROUND: "1", UNIQLAW_DESKTOP_POLL_MS: "300" } });
+  cleanups.push(() => app.close().catch(() => {}));
+
+  await app.getByText("Connected").waitFor({ timeoutMs: 20_000 });
+  await shot("1-connected");
+
+  await app.getByTestId("toggle").click();
+  await app.getByText("Disconnected — the agent can't act here").waitFor();
+  await waitFor(() => p.main.nodes.linkOf(p.computer)!.access() === "disconnected", 5000, "main sees it");
+
+  // Chat while disconnected.
+  await app.getByTestId("composer").fill("hello from the desk");
+  await app.getByTestId("composer").press("enter");
+  // Our message as a bubble (a <text>); the agent's reply is <markdown>, painted inside GPUI, so it is checked in
+  // the transcript, and seen on the screenshot.
+  await app.getByText("hello from the desk").waitFor({ timeoutMs: 15_000 });
+  await waitFor(async () => (await client.chatHistory()).entries.some((e) => e.kind === "assistant" && e.text.includes("echo: hello from the desk")), 10_000, "reply");
+  await Bun.sleep(500);
+  await shot("2-chat-disconnected");
+
+  await app.getByTestId("toggle").click();
+  await app.getByText("Connected").waitFor();
+
+  // A worker's approval shows up here and is answered with a click.
+  const r = await p.main.manager.startWorker("global", { name: "gw", profile: "main", computer: p.computer, task: "perm format disk", wait: false });
+  await waitFor(async () => (await client.status()).approvals.length === 1, 10_000, "approval");
+  const a = (await client.status()).approvals[0]!;
+  await app.getByTestId(`approval-${a.id}`).waitFor();
+  await waitFor(() => notes.includes("notify:Approval needed: Run a command"), 5000, "desktop notification");
+  await shot("3-approval");
+  const deny = a.options.findIndex((o) => /deny/i.test(o));
+  await app.getByTestId(`answer-${a.id}-${deny}`).click();
+  await waitFor(() => p.main.manager.taskStatus(r.taskId!)?.state === "completed", 10_000, "task done");
+  expect(p.main.manager.taskStatus(r.taskId!)?.result).toBe("denied format disk");
+  await waitFor(() => notes.includes("close:7"), 5000, "notification withdrawn once answered");
+
+  await app.getByTestId("tab-workers").click();
+  await app.getByText("gw").waitFor();
+  await shot("4-workers");
+
+  // The tray: registered, its menu follows the state, Disconnect works from it, Stop all asks in the window.
+  await waitFor(() => items.length === 1, 5000, "tray registered");
+  await waitFor(async () => (await layout()).includes("Disconnect"), 5000, "tray menu");
+  await menu(4);
+  await waitFor(() => p.main.nodes.linkOf(p.computer)!.access() === "disconnected", 5000, "disconnected from the tray");
+  await app.getByText("Disconnected — the agent can't act here").waitFor();
+  await waitFor(async () => (await layout()).includes("\"Connect\""), 5000, "tray shows Connect");
+  await menu(5);
+  await app.getByTestId("kill-confirm").waitFor();
+  await shot("5-stop-all-from-tray");
+  expect((await client.status()).workers.length).toBe(1); // nothing stopped before the confirm
+  await app.getByTestId("kill-confirm").click();
+  await waitFor(async () => (await client.status()).workers.every((w) => w.state !== "working"), 10_000, "stopped");
+}, 120_000);

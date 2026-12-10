@@ -4,7 +4,7 @@
 // it about each task still open here, so a dropped link or a restart of either side loses no result.
 import type { ServerWebSocket } from "bun";
 import {
-  COMPUTER_NAME, NODE_PROTOCOL, parseFrame, type ChannelManager, type ComputerLink, type ConsoleDevice, type Logger, type NodeFrame, type NodeOp, type RemoteWorkerInfo, type StateStore, type ComputerProfile,
+  CHAT_EVENTS, CHAT_OPS, COMPUTER_CHAT_PREFIX, COMPUTER_NAME, NODE_PROTOCOL, parseFrame, type RuntimeEvent, type ChannelManager, type ComputerLink, type ConsoleDevice, type Logger, type NodeFrame, type NodeOp, type RemoteWorkerInfo, type StateStore, type ComputerProfile, type NodeAccess,
 } from "@uniqlaw/core";
 
 export interface NodeSocketData { kind: "node"; deviceId: string }
@@ -27,12 +27,19 @@ class NodeLink implements ComputerLink {
   private readonly pending = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   private list: RemoteWorkerInfo[] = [];
   private offered: { profiles: ComputerProfile[]; roots: string[] } = { profiles: [], roots: [] };
-  /** Requests from the node in flight (an approval waiting for a human), aborted when the link goes. */
-  private readonly inbound = new Set<AbortController>();
+  /** Requests from the node in flight (an approval waiting for a human), by request id; aborted when the link goes,
+   *  when the user disconnects the computer, or when the node cancels one (answered at the computer). */
+  private readonly inbound = new Map<string, AbortController>();
+  private accessState: NodeAccess = "connected";
+  /** Pending "offline" notice (sent only if the link stays down a while: a blip is not news). */
+  private downTimer?: ReturnType<typeof setTimeout>;
+  /** Whether the askers were told this computer is gone (offline or disconnected); reset when it is usable again. */
+  private told = false;
 
   constructor(readonly deviceId: string, readonly name: string, private readonly hub: NodeHub) {}
 
   online() { return !!this.ws; }
+  access() { return this.accessState; }
   workers() { return this.list; }
   offers() { return this.offered; }
 
@@ -51,12 +58,45 @@ class NodeLink implements ComputerLink {
     this.dropped();
     this.hub.log.info("computer offline", { computer: this.name });
     this.hub.emitState();
+    clearTimeout(this.downTimer);
+    if (this.accessState === "connected" && !this.told) {
+      this.downTimer = setTimeout(() => {
+        if (this.ws || this.told || this.hub.closed) return;
+        this.told = true;
+        this.hub.manager.computerNotice(this.name, `Computer "${this.name}" is offline (link down). Its workers keep running there; their results come when it is back. You can't start, ask or stop workers there meanwhile.`);
+      }, this.hub.linkDownNoticeMs);
+    }
   }
 
   private dropped() {
     for (const [id, p] of this.pending) { clearTimeout(p.timer); p.reject(new Error(`computer "${this.name}" went offline`)); this.pending.delete(id); }
-    for (const ac of this.inbound) ac.abort();
+    this.withdraw();
+  }
+
+  private withdraw() {
+    for (const ac of this.inbound.values()) ac.abort();
     this.inbound.clear();
+  }
+
+  /** The node reports Connect / Disconnect. */
+  private setAccess(a: NodeAccess, initial: boolean) {
+    const was = this.accessState;
+    this.accessState = a === "disconnected" ? "disconnected" : "connected";
+    if (this.accessState === "disconnected") {
+      // Approvals asked here are now the person at the computer's to answer: the node asks them there.
+      this.withdraw();
+      if (was !== "disconnected" || initial) this.hub.log.info("computer disconnected by its user", { computer: this.name });
+      if (!this.told) {
+        this.told = true;
+        this.hub.manager.computerNotice(this.name, `The user disconnected computer "${this.name}". Its workers keep running there, decoupled from you; their results come when the user connects it again. Until then you can't start, ask or stop workers there.`);
+      }
+    } else {
+      this.told = false;
+      clearTimeout(this.downTimer);
+      if (!initial && was === "disconnected") this.hub.log.info("computer connected again by its user", { computer: this.name });
+      void this.sync();
+    }
+    this.hub.emitState();
   }
 
   async message(ws: ServerWebSocket<NodeSocketData>, raw: string | Buffer) {
@@ -71,13 +111,16 @@ class NodeLink implements ComputerLink {
       this.list = Array.isArray(f.workers) ? f.workers : [];
       this.offered = { profiles: Array.isArray(f.profiles) ? f.profiles.slice(0, 50) : [], roots: Array.isArray(f.roots) ? f.roots.map(String).slice(0, 50) : [] };
       this.send({ t: "welcome", v: NODE_PROTOCOL, computer: this.name });
-      this.hub.log.info("computer online", { computer: this.name, version: f.version });
-      this.hub.emitState();
-      void this.sync();
+      this.hub.log.info("computer online", { computer: this.name, version: f.version, access: f.access ?? "connected" });
+      clearTimeout(this.downTimer);
+      // Connected: sync its open tasks (setAccess). Disconnected: its results wait until the user connects it.
+      this.setAccess(f.access ?? "connected", true);
       return;
     }
     if (ws !== this.ws) return;
     if (f.t === "ping") { this.send({ t: "pong" }); return; }
+    if (f.t === "access") { this.setAccess(f.access, false); return; }
+    if (f.t === "cancel") { this.inbound.get(String(f.id))?.abort(); return; }
     if (f.t === "res") {
       const p = this.pending.get(f.id);
       if (!p) return;
@@ -87,6 +130,7 @@ class NodeLink implements ComputerLink {
       return;
     }
     if (f.t === "evt") {
+      if (f.type === "task.done" && this.accessState === "disconnected") return; // not acked: the node sends it again on connect
       if (f.type === "task.done") this.hub.manager.computerTaskResult(this.name, f.data.mainTaskId, f.data.ok, String(f.data.text ?? ""));
       else if (f.type === "workers") { this.list = Array.isArray(f.data.workers) ? f.data.workers : this.list; this.hub.emitState(); }
       this.send({ t: "ack", seq: f.seq });
@@ -94,18 +138,40 @@ class NodeLink implements ComputerLink {
     }
     if (f.t === "req") {
       const ac = new AbortController();
-      this.inbound.add(ac);
+      const id = String(f.id);
+      this.inbound.get(id)?.abort();
+      this.inbound.set(id, ac);
       try {
+        if (this.accessState === "disconnected" && !CHAT_OPS.has(f.op)) throw new Error("this computer is disconnected");
         const result = await this.serve(f.op, f.args, ac.signal);
         this.send({ t: "res", id: f.id, ok: true, result });
       } catch (e) {
         this.send({ t: "res", id: f.id, ok: false, error: e instanceof Error ? e.message : String(e) });
-      } finally { this.inbound.delete(ac); }
+      } finally { if (this.inbound.get(id) === ac) this.inbound.delete(id); }
     }
   }
 
+  /** Live output of this computer's chat session: forwarded while linked (missed output is in chat.history). */
+  forwardChat(ev: Record<string, unknown>) { if (this.ws) this.send({ t: "chat", ev }); }
+
   /** Requests a node may make: only these. */
   private async serve(op: NodeOp, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
+    const chatKey = `${COMPUTER_CHAT_PREFIX}${this.name}`;
+    if (op === "chat.send") {
+      await this.hub.manager.computerChat(this.name, String(args.text ?? ""), String(args.sender ?? ""));
+      return { key: chatKey };
+    }
+    if (op === "chat.history") {
+      const limit = Math.min(Number(args.limit) || 200, 500);
+      return { key: chatKey, entries: this.hub.manager.transcript?.list(chatKey, limit, Number(args.after) || 0) ?? [],
+        choices: this.hub.manager.console.openChoices(chatKey) };
+    }
+    if (op === "chat.choice") {
+      // Only prompts of this computer's own chat.
+      const id = String(args.id ?? "");
+      if (!this.hub.manager.console.openChoices(chatKey).some((c) => c.id === id)) throw new Error("that question is no longer open");
+      return { ok: this.hub.manager.console.answer(id, Number(args.index)) };
+    }
     if (op === "approval.ask") {
       const options = Array.isArray(args.options) ? args.options.map(String).slice(0, 10) : ["Allow", "Deny"];
       const timeoutMs = Math.min(Math.max(Number(args.timeoutMs) || 0, 0), 24 * 3600_000);
@@ -113,7 +179,8 @@ class NodeLink implements ComputerLink {
         title: String(args.title ?? "Permission request").slice(0, 200), body: String(args.body ?? "").slice(0, 4000), options, timeoutMs,
         ...(typeof args.worker === "string" ? { worker: args.worker.slice(0, 64) } : {}),
       }, signal);
-      return { choice };
+      // Withdrawn (disconnected, answered at the computer, link replaced): not an answer; the node keeps asking there.
+      return signal.aborted ? { choice: null, withdrawn: true } : { choice };
     }
     throw new Error(`unknown request "${op}"`);
   }
@@ -130,8 +197,9 @@ class NodeLink implements ComputerLink {
     });
   }
 
-  /** After a (re)connect: ask about every task still open here. */
+  /** After a (re)connect, or the user connecting the computer again: ask about every task still open here. */
   private async sync() {
+    if (this.accessState === "disconnected") return;
     for (const taskId of this.hub.manager.openComputerTasks(this.name)) {
       try {
         const s = await this.taskState(taskId);
@@ -157,14 +225,20 @@ class NodeLink implements ComputerLink {
     try { this.list = (await this.request<{ workers: RemoteWorkerInfo[] }>("workers.list", {})).workers; this.hub.emitState(); } catch { /* offline */ }
   }
   /** Revoked: close and forget. */
+  /** The daemon is stopping: no more timers. */
+  shutdown() { clearTimeout(this.downTimer); clearTimeout(this.helloTimer); }
   kick(reason: string) { try { (this.ws ?? this.pendingSocket)?.close(4003, reason); } catch { /* gone */ } }
 }
 
 /** The main daemon's paired computers. */
 export class NodeHub {
   private readonly links = new Map<string, NodeLink>();
+  /** How long a computer's link may be down before the sessions waiting on it are told (default 60 s). */
+  readonly linkDownNoticeMs: number;
 
-  constructor(readonly manager: ChannelManager, readonly log: Logger, private readonly store: StateStore) {
+  constructor(readonly manager: ChannelManager, readonly log: Logger, private readonly store: StateStore, o: { linkDownNoticeMs?: number } = {}) {
+    this.linkDownNoticeMs = o.linkDownNoticeMs ?? 60_000;
+    manager.events.on("event", this.onEvent);
     for (const d of manager.nodeDevices.list()) this.ensure(d);
   }
 
@@ -191,6 +265,19 @@ export class NodeHub {
     return token.startsWith("uqn_") ? this.manager.nodeDevices.verify(token, ip ? { ip } : undefined) : undefined;
   }
 
+  closed = false;
+  private readonly onEvent = (ev: RuntimeEvent) => {
+    // Everything live about a computer's chat session (transcript rows, turns, tools, replies, prompts).
+    const key = "channelKey" in ev ? ev.channelKey : undefined;
+    if (!key?.startsWith(COMPUTER_CHAT_PREFIX) || !CHAT_EVENTS.has(ev.type)) return;
+    this.linkOf(key.slice(COMPUTER_CHAT_PREFIX.length))?.forwardChat(ev as unknown as Record<string, unknown>);
+  };
+  /** The daemon is stopping (its store closes next): drop pending timers. */
+  close() { this.closed = true; this.manager.events.off("event", this.onEvent); for (const l of this.links.values()) l.shutdown(); }
+
+  /** The link of a computer by name (tests: drive the protocol directly, past the manager's own checks). */
+  linkOf(computer: string) { return [...this.links.values()].find((l) => l.name === computer); }
+
   revoke(id: string): boolean {
     const ok = this.manager.nodeDevices.revoke(id);
     const l = this.links.get(id);
@@ -202,7 +289,7 @@ export class NodeHub {
   list() {
     return this.manager.nodeDevices.list().map((d) => {
       const l = this.ensure(d);
-      return { id: d.id, name: d.name, computer: l.name, online: l.online(), approvedBy: d.approvedBy, lastSeenAt: d.lastSeenAt, ...(d.lastIp ? { lastIp: d.lastIp } : {}), workers: l.workers() };
+      return { id: d.id, name: d.name, computer: l.name, online: l.online(), access: l.access(), approvedBy: d.approvedBy, lastSeenAt: d.lastSeenAt, ...(d.lastIp ? { lastIp: d.lastIp } : {}), workers: l.workers() };
     });
   }
 

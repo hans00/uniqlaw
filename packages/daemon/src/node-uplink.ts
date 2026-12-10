@@ -5,13 +5,18 @@
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  NODE_PROTOCOL, UPLINK_PLATFORM, WORKER_PREFIX, parseFrame,
+  CHAT_EVENTS, CHAT_OPS, COMPUTER_CHAT_PREFIX, NODE_PROTOCOL, UPLINK_PLATFORM, WORKER_PREFIX, parseFrame,
   type ChannelManager, type ChoiceRequest, type Logger, type MsgRef, type NodeFrame, type NodeOp, type PlatformAdapter, type PlatformCapabilities,
-  type RemoteWorkerInfo, type RuntimeEvent, type ComputerProfile, type StateStore, type Target,
+  type RemoteWorkerInfo, type RuntimeEvent, type ComputerProfile, type StateStore, type Target, type NodeAccess,
 } from "@uniqlaw/core";
 
 /** `.uniqlaw/node.json` (0600), written by `uniqlaw node pair`: where the main daemon is and this node's token. */
-export interface NodeConfig { main: string; token: string; computer?: string; allowInsecure?: boolean }
+export interface NodeConfig { main: string; token: string; computer?: string; allowInsecure?: boolean;
+  /** Desktop notifications for approvals waiting here (default true; needs a notification service on the session bus). */
+  notifications?: boolean }
+
+/** An approval opening or ending at this computer (desktop notifications follow these). */
+export type ApprovalEvent = { op: "open"; approval: { id: string; title: string; body?: string; options: string[] } } | { op: "done"; id: string };
 
 export const nodeConfigPath = (stateDir: string) => join(stateDir, "node.json");
 
@@ -46,6 +51,16 @@ export function linkUrl(main: string, allowInsecure = false): string {
 
 const REQUEST_TIMEOUT_MS = 30_000;
 const FROM = "uplink";
+const ACCESS_KEY = "node-access";
+
+/** An approval a worker here is waiting for: asked at the main daemon while connected, and always open to the person
+ *  at this computer (`uniqlaw node approvals`, the tray). The first answer wins. */
+export interface LocalApproval {
+  id: string; title: string; body?: string; options: string[]; mainTaskId: string; createdAt: number;
+  /** Request id of the copy asked at the main daemon, while one is open there. */
+  remote?: string;
+  settle(choice: number | null): void;
+}
 
 export class NodeUplink {
   private ws?: WebSocket;
@@ -64,6 +79,11 @@ export class NodeUplink {
   private lastPong = 0;
   /** What the main daemon calls this computer (from its welcome). */
   computer?: string;
+  private readonly approvals = new Map<string, LocalApproval>();
+  private readonly approvalListeners: ((e: ApprovalEvent) => void)[] = [];
+  onApproval(f: (e: ApprovalEvent) => void) { this.approvalListeners.push(f); }
+  private approvalEvent(e: ApprovalEvent) { for (const f of this.approvalListeners) { try { f(e); } catch { /* a listener's problem */ } } }
+  private approvalSeq = 0;
   readonly platform: UplinkPlatform;
 
   constructor(private readonly o: { manager: ChannelManager; store: StateStore; log: Logger; config: NodeConfig; version: string; name: string;
@@ -74,10 +94,109 @@ export class NodeUplink {
   }
 
   online() { return this.ready; }
+  /** Connect / Disconnect (docs §18.4), kept across restarts: a node restart never quietly reconnects. */
+  access(): NodeAccess { return this.o.store.get(ACCESS_KEY) === "disconnected" ? "disconnected" : "connected"; }
+  /** Linked and connected: the main daemon may act here. */
+  private usable() { return this.ready && this.access() === "connected"; }
+
+  /** The person at this computer: stop taking requests from the main daemon. Workers keep running; their results
+   *  and approvals stay here until connect(). */
+  disconnect() {
+    if (this.access() === "disconnected") return;
+    this.o.store.set(ACCESS_KEY, "disconnected");
+    this.o.log.info("node: disconnected by the user (the main daemon can no longer act here)");
+    this.send({ t: "access", access: "disconnected" });
+    // Copies of approvals open at the main daemon are withdrawn there (on the access frame); they stay open here.
+    for (const a of this.approvals.values()) a.remote = undefined;
+    for (const [id, p] of this.pending) { clearTimeout(p.timer); p.reject(new Error("disconnected")); this.pending.delete(id); }
+  }
+
+  connect() {
+    if (this.access() === "connected") return;
+    this.o.store.del(ACCESS_KEY);
+    this.o.log.info("node: connected again by the user");
+    this.send({ t: "access", access: "connected" });
+    this.catchUp();
+  }
+
+  /** Kill switch: disconnect and stop every worker here (their running tasks fail; the main agent hears on connect). */
+  async kill() {
+    this.disconnect();
+    for (const w of this.o.manager.listWorkers()) {
+      try { await this.o.manager.stopWorker(w.key, false); } catch (e) { this.o.log.warn("node: kill: stop failed", { worker: w.key, e: String(e) }); }
+    }
+    this.workersChanged();
+  }
+
+  /** Chat with the main agent (works while disconnected; needs the link). */
+  chatSend(text: string, sender: string) { return this.request<{ key: string }>("chat.send", { text, sender }); }
+  chatHistory(after = 0, limit = 200) { return this.request<{ key: string; entries: unknown[]; choices: unknown[] }>("chat.history", { after, limit }); }
+  chatChoice(id: string, index: number) { return this.request<{ ok: boolean }>("chat.choice", { id, index }); }
+
+  status() {
+    return { main: this.o.config.main, computer: this.computer ?? this.o.config.computer, linked: this.ready, access: this.access(),
+      workers: this.workers(), approvals: this.pendingApprovals() };
+  }
+
+  pendingApprovals() {
+    return [...this.approvals.values()].map(({ id, title, body, options, createdAt }) => ({ id, title, ...(body ? { body } : {}), options, createdAt }));
+  }
+
+  /** The person at this computer answers an approval. */
+  answer(id: string, choice: number): boolean {
+    const a = this.approvals.get(id);
+    if (!a || !Number.isInteger(choice) || choice < 0 || choice >= a.options.length) return false;
+    a.settle(choice);
+    return true;
+  }
+
+  /** Linked and connected again: held results go out, and open approvals are asked at the main daemon too. */
+  private catchUp() {
+    if (!this.usable()) return;
+    for (const e of [...this.unacked.values()]) this.send(e);
+    for (const a of this.approvals.values()) this.askRemote(a);
+  }
+
+  /** Open an approval here, and at the main daemon while connected. */
+  askApproval(mainTaskId: string, req: ChoiceRequest): Promise<number | null> {
+    return new Promise((resolve) => {
+      const id = `a${Date.now().toString(36)}${(++this.approvalSeq).toString(36)}`;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const a: LocalApproval = { id, title: req.title, ...(req.body ? { body: req.body } : {}), options: req.options, mainTaskId, createdAt: Date.now(),
+        settle: (choice) => {
+          if (!this.approvals.delete(id)) return;
+          clearTimeout(timer);
+          this.approvalEvent({ op: "done", id });
+          if (a.remote) { this.send({ t: "cancel", id: a.remote }); a.remote = undefined; }
+          resolve(choice);
+        } };
+      this.approvals.set(id, a);
+      this.approvalEvent({ op: "open", approval: { id, title: a.title, ...(a.body ? { body: a.body } : {}), options: a.options } });
+      if (req.timeoutMs > 0) timer = setTimeout(() => a.settle(null), req.timeoutMs);
+      req.signal?.addEventListener("abort", () => a.settle(null), { once: true });
+      this.o.log.info("node: approval waiting", { id, title: req.title, asked: this.usable() ? "main daemon and here" : "here (`uniqlaw node approvals`)" });
+      this.askRemote(a);
+    });
+  }
+
+  private askRemote(a: LocalApproval) {
+    if (a.remote || !this.usable() || !this.approvals.has(a.id)) return;
+    const rid = this.nextRequestId();
+    a.remote = rid;
+    this.request<{ choice: number | null; withdrawn?: boolean }>("approval.ask",
+      { mainTaskId: a.mainTaskId, title: a.title, ...(a.body ? { body: a.body } : {}), options: a.options, timeoutMs: 0 }, 7 * 24 * 3600_000, rid)
+      .then((r) => {
+        if (a.remote !== rid) return;
+        a.remote = undefined;
+        if (r.withdrawn) return; // still open here
+        a.settle(typeof r.choice === "number" && r.choice >= 0 && r.choice < a.options.length ? r.choice : null);
+      })
+      .catch(() => { if (a.remote === rid) a.remote = undefined; /* link down / disconnected: still open here */ });
+  }
 
   start() {
     this.o.manager.events.on("event", this.onEvent);
-    this.connect();
+    this.dial();
   }
 
   async stop() {
@@ -90,7 +209,7 @@ export class NodeUplink {
     this.dropped();
   }
 
-  private connect() {
+  private dial() {
     if (this.stopped) return;
     let url: string;
     try { url = linkUrl(this.o.config.main, this.o.config.allowInsecure); } catch (e) { this.o.log.error("node: cannot connect", { e: String(e) }); return; }
@@ -99,7 +218,7 @@ export class NodeUplink {
     const ws = new WS(url, { headers: { authorization: `Bearer ${this.o.config.token}` } } as unknown as string[]);
     this.ws = ws;
     ws.onopen = () => {
-      this.send({ t: "hello", v: NODE_PROTOCOL, name: this.o.name, version: this.o.version, workers: this.workers(), profiles: this.o.profiles ?? [], roots: this.o.manager.workerRoots() });
+      this.send({ t: "hello", v: NODE_PROTOCOL, name: this.o.name, version: this.o.version, workers: this.workers(), profiles: this.o.profiles ?? [], roots: this.o.manager.workerRoots(), access: this.access() });
     };
     ws.onmessage = (m) => { void this.message(typeof m.data === "string" ? m.data : Buffer.from(m.data as ArrayBuffer)); };
     ws.onclose = (ev) => {
@@ -110,7 +229,7 @@ export class NodeUplink {
       if (was) this.o.log.info("node: link down", { code: ev.code, reason: ev.reason });
       if (ev.code === 4003) { this.o.log.error("node: the main daemon refused this computer (pairing revoked?); run `uniqlaw node pair` again", { reason: ev.reason }); return; }
       if (ev.code === 4002) this.o.log.error("node: protocol mismatch", { reason: ev.reason });
-      this.retryTimer = setTimeout(() => this.connect(), this.retryMs);
+      this.retryTimer = setTimeout(() => this.dial(), this.retryMs);
       this.retryMs = Math.min(this.retryMs * 2, 30_000);
     };
     ws.onerror = () => { /* onclose follows */ };
@@ -122,7 +241,7 @@ export class NodeUplink {
     this.ws = undefined;
     try { ws.close(4004, "heartbeat lost"); } catch { /* gone */ }
     this.dropped();
-    this.retryTimer = setTimeout(() => this.connect(), 0);
+    this.retryTimer = setTimeout(() => this.dial(), 0);
   }
 
   private dropped() {
@@ -155,11 +274,18 @@ export class NodeUplink {
         if (Date.now() - this.lastPong > beat * 2.5) { this.o.log.warn("node: no answer from the main daemon; reconnecting"); this.abandon(ws); return; }
         this.send({ t: "ping" });
       }, beat);
-      for (const e of [...this.unacked.values()]) this.send(e);
+      this.catchUp();
       return;
     }
     if (f.t === "ack") { this.unacked.delete(f.seq); return; }
     if (f.t === "pong") { this.lastPong = Date.now(); return; }
+    // The main agent's chat output: re-emitted here as a console event, so this node's own /api/events (the desktop
+    // app) streams it.
+    if (f.t === "chat") {
+      const ev = f.ev;
+      if (ev && typeof ev === "object" && CHAT_EVENTS.has(String(ev.type)) && String(ev.channelKey ?? "").startsWith(COMPUTER_CHAT_PREFIX)) this.o.manager.events.emit("event", ev as unknown as RuntimeEvent);
+      return;
+    }
     if (f.t === "res") {
       const p = this.pending.get(f.id);
       if (!p) return;
@@ -176,6 +302,8 @@ export class NodeUplink {
   /** What the main daemon may ask of this node: only these. */
   private async serve(op: NodeOp, a: Record<string, unknown>): Promise<unknown> {
     const m = this.o.manager;
+    // Disconnected: enforced here, whatever the main daemon thinks (status only).
+    if (this.access() === "disconnected" && op !== "workers.list") throw new Error(`the user disconnected this computer (${this.computer ?? "node"}); it takes no requests until they connect it again`);
     switch (op) {
       case "worker.start": {
         const r = await m.startWorker(FROM, { name: String(a.name), ...(typeof a.profile === "string" ? { profile: a.profile } : {}), ...(typeof a.cwd === "string" ? { cwd: a.cwd } : {}) });
@@ -226,7 +354,7 @@ export class NodeUplink {
   private event(e: { type: "task.done"; data: { mainTaskId: string; ok: boolean; text: string } } | { type: "workers"; data: { workers: RemoteWorkerInfo[] } }) {
     const f = { t: "evt", seq: ++this.seq, ...e } as NodeFrame;
     if (e.type === "task.done") this.unacked.set((f as { seq: number }).seq, f);
-    if (this.ready) this.send(f);
+    if (e.type === "task.done" ? this.usable() : this.ready) this.send(f);
   }
 
   private workersChanged() {
@@ -242,9 +370,11 @@ export class NodeUplink {
     });
   }
 
-  request<T>(op: NodeOp, args: Record<string, unknown>, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
+  private nextRequestId() { return `n${++this.reqSeq}`; }
+
+  request<T>(op: NodeOp, args: Record<string, unknown>, timeoutMs = REQUEST_TIMEOUT_MS, id = this.nextRequestId()): Promise<T> {
     if (!this.ready) return Promise.reject(new Error("link to the main daemon is down"));
-    const id = `n${++this.reqSeq}`;
+    if (this.access() === "disconnected" && !CHAT_OPS.has(op)) return Promise.reject(new Error("disconnected"));
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`the main daemon did not answer ${op}`)); }, timeoutMs);
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
@@ -260,18 +390,10 @@ export class UplinkPlatform implements PlatformAdapter {
   constructor(private readonly link: NodeUplink) {}
   async start() {}
   async stop() {}
-  /** Notices to "the operators" of a node (C1: logged only; relaying them to the main daemon's chats is C2). */
+  /** Notices to "the operators" of a node (logged only; relaying them to the main daemon's chats comes later). */
   async send(_t: Target, _markdown: string): Promise<MsgRef | undefined> { return undefined; }
-  async askChoice(target: Target, req: ChoiceRequest): Promise<number | null> {
-    // While the link is down nobody can answer here yet (asking the person at this computer is C2): deny.
-    if (!this.link.online()) return null;
-    try {
-      const r = await this.link.request<{ choice: number | null }>("approval.ask",
-        { mainTaskId: target.chatId, title: req.title, ...(req.body ? { body: req.body } : {}), options: req.options, timeoutMs: req.timeoutMs },
-        req.timeoutMs > 0 ? req.timeoutMs + 30_000 : 7 * 24 * 3600_000); // 0 = wait for a human indefinitely
-      return typeof r.choice === "number" && r.choice >= 0 && r.choice < req.options.length ? r.choice : null;
-    } catch { return null; }
-  }
+  /** Asked at the main daemon while connected and at this computer always; the timeout (timeoutSec) runs here. */
+  askChoice(target: Target, req: ChoiceRequest): Promise<number | null> { return this.link.askApproval(target.chatId, req); }
   operatorTargets(): Target[] { return [{ platform: UPLINK_PLATFORM, chatId: "operators" }]; }
   parseTarget(): Target | undefined { return undefined; }
   channelKeyForTarget(t: Target): string { return `${UPLINK_PLATFORM}:${t.chatId}`; }
