@@ -27,6 +27,7 @@
         "@uniqlaw/core": "workspace:*",
         "@uniqlaw/credentials": "workspace:*",
         "@uniqlaw/daemon": "workspace:*",
+        "@uniqlaw/platform-slack": "workspace:*",
         "@uniqlaw/transcriber": "workspace:*",
       },
       "devDependencies": {

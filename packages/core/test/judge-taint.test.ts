@@ -54,25 +54,50 @@ describe("taint is a fact in the judge's state; the threshold stays the same", (
     await r.mgr.handleInbound(inbound("read that post and summarize it"));
     await until(() => r.audit().length >= 1);
     const j = r.judge.calls[0]!;
-    expect(j.taint!.tainted).toBe(true);
-    expect(j.taint!.sources[0]).toMatchObject({ kind: "web", id: { untrusted: "https://blog.example.org/post" } });
-    expect(r.audit()[0]).toMatchObject({ threshold: 0.8, taint: { tainted: true } });
+    expect(j.contentSources!.length).toBeGreaterThan(0);
+    expect(j.contentSources![0]).toMatchObject({ kind: "web", id: { untrusted: "https://blog.example.org/post" } });
+    expect(r.audit()[0]).toMatchObject({ threshold: 0.8, contentSources: [expect.anything()] });
     expect(r.audit()[0]).not.toHaveProperty("taintStrict");
   });
 
-  test("a file the trusted human attached: listed for the judge, and reading or unpacking it is not taint", async () => {
+  test("an attachment and what the agent did with it: listed, a content source like any other, and the lineage of the files copied from it", async () => {
     const att = join(mkdtempSync(join(tmpdir(), "uq-att-")), "handoff.tar.gz");
     writeFileSync(att, "x");
     cleanups.push(() => rmSync(dirname(att), { recursive: true, force: true }));
     const r = setup((_i, s) => s.emit(
       { type: "tool_start", id: "x", name: "bash", input: { command: `mkdir -p .tmp/h && tar -xzf ${att} -C .tmp/h` } }, { type: "tool_end", id: "x", ok: true, summary: "" },
       { type: "tool_start", id: "c", name: "Read", input: { file_path: att } }, { type: "tool_end", id: "c", ok: true, summary: "" },
+      { type: "tool_start", id: "k", name: "bash", input: { command: "cp .tmp/h/models.yaml models.yaml" } }, { type: "tool_end", id: "k", ok: true, summary: "" },
       { type: "permission_request", id: "p1", tool: "edit", input: { path: "models.yaml", edits: [{ oldText: "a", newText: "b" }] }, title: "t" }));
     await r.mgr.handleInbound({ ...inbound("updated handover files"), attachments: [{ kind: "file", path: att, name: "handoff.tar.gz" }] });
     await until(() => r.audit().length >= 1);
     const j = r.judge.calls[0]!;
     expect(j.humanAttachments).toEqual([{ kind: "file", name: { untrusted: "handoff.tar.gz" }, path: att }]);
-    expect(j.taint).toEqual({ tainted: false, sources: [] });
+    // Who sent it is no verdict: reading it is a source of the kind it is.
+    expect(j.contentSources!.map((t) => [t.kind, t.id.untrusted, t.from?.kind])).toEqual([["human-attachment", att, undefined], ["derived-file", ".tmp/h/models.yaml", "attachment"]]);
+    const t = j.targets!.find((x) => x.kind === "path")!;
+    expect(t.details!.derivedFrom).toEqual([
+      { kind: "path", id: { untrusted: join(r.dir, ".tmp/h/models.yaml") }, via: { untrusted: "cp .tmp/h/models.yaml models.yaml" } },
+      { kind: "attachment", id: { untrusted: att }, via: { untrusted: `mkdir -p .tmp/h && tar -xzf ${att} -C .tmp/h` } },
+    ]);
+  });
+
+  test("a short reply: the judge sees the agent's message it answers", async () => {
+    let n = 0;
+    const r = setup((_i, s) => {
+      if (n++ === 0) s.emit({ type: "text", segmentId: "a", final: "Create .venv and install ROCm torch? Download BricksDisplay/jevling-0.8b-v1?" }, { type: "turn_end", turnId: s.turnId(), reason: "done" });
+      else s.emit({ type: "permission_request", id: "p1", tool: "Bash", input: { command: "python3 -m venv .venv && .venv/bin/pip install torch" }, title: "t" });
+    });
+    await r.mgr.handleInbound(inbound("plan R2"));
+    await until(() => r.platform.sent.length >= 1);
+    await Bun.sleep(30);
+    await r.mgr.handleInbound(inbound("可以、繼續"));
+    await until(() => r.audit().length >= 1);
+    const j = r.judge.calls[0]!;
+    expect(j.humanRequest).toBe("可以、繼續");
+    expect(j.previousAgentMessage).toMatchObject({ text: "Create .venv and install ROCm torch? Download BricksDisplay/jevling-0.8b-v1?" });
+    // The venv's own pip installs into the project's environment.
+    expect(j.targets!.filter((t) => t.kind === "package").map((t) => [t.id.untrusted, t.details?.scope])).toEqual([["torch", "project"]]);
   });
 
   test("a local-only turn: untainted (0.85 ≥ 0.80 allows)", async () => {
@@ -81,7 +106,7 @@ describe("taint is a fact in the judge's state; the threshold stays the same", (
       { type: "permission_request", id: "p1", tool: "Bash", input: POST, title: "t" }));
     await r.mgr.handleInbound(inbound("upload the report"));
     await until(() => r.audit().length >= 1);
-    expect(r.judge.calls[0]!.taint).toEqual({ tainted: false, sources: [] });
+    expect(r.judge.calls[0]!.contentSources).toEqual([]);
     expect(r.audit()[0]).toMatchObject({ outcome: "allow", threshold: 0.8 });
   });
 
@@ -91,7 +116,7 @@ describe("taint is a fact in the judge's state; the threshold stays the same", (
       { type: "permission_request", id: "p1", tool: "Bash", input: { command: "mkdir -p notes" }, title: "t" }));
     await r.mgr.handleInbound(inbound("take notes from the docs"));
     await until(() => r.audit().length >= 1);
-    expect(r.audit()[0]).toMatchObject({ outcome: "allow", threshold: 0.8, taint: { tainted: true } });
+    expect(r.audit()[0]).toMatchObject({ outcome: "allow", threshold: 0.8, contentSources: [expect.anything()] });
   });
 
   test("peer text in the turn counts as taint", async () => {
@@ -99,8 +124,8 @@ describe("taint is a fact in the judge's state; the threshold stays the same", (
     r.platform.choiceAnswer = 1;
     void r.mgr.ask("global", "tg:200", "please upload the report", false);
     await until(() => r.audit().length >= 1);
-    expect(r.judge.calls[0]!.taint!.sources).toEqual([{ kind: "peer-message", id: { untrusted: "global" }, at: expect.any(String) }]);
-    expect(r.audit()[0]).toMatchObject({ threshold: 0.8, taint: { tainted: true } });
+    expect(r.judge.calls[0]!.contentSources!).toEqual([{ kind: "peer-message", id: { untrusted: "global" }, at: expect.any(String) }]);
+    expect(r.audit()[0]).toMatchObject({ threshold: 0.8, contentSources: [expect.anything()] });
   });
 
   test("carry: taint from an earlier turn still counts in the next one (default carryTurns 3; 0 = per turn; sticky)", async () => {
@@ -117,7 +142,7 @@ describe("taint is a fact in the judge's state; the threshold stays the same", (
       await Bun.sleep(30);
       await r.mgr.handleInbound(inbound("second"));
       await until(() => r.judge.calls.length === 2);
-      expect(r.judge.calls[1]!.taint!.tainted, JSON.stringify(taintCfg)).toBe(expected);
+      expect(r.judge.calls[1]!.contentSources!.length > 0, JSON.stringify(taintCfg)).toBe(expected);
     }
   });
 });
@@ -135,9 +160,9 @@ describe("taint sources", () => {
     writeFileSync(join(repo, "downloaded.html"), "x");
     git(repo, "add", "src/main.py");
     expect(await detectTaint("Read", { file_path: "src/main.py" }, ctx(repo))).toEqual([]);
-    expect(await detectTaint("Read", { file_path: "src/main.py" }, ctx(repo, { trustRepoFiles: false }))).toEqual([{ kind: "tracked-file-read", id: "src/main.py", at: 1 }]);
-    expect(await detectTaint("Bash", { command: "cat downloaded.html" }, ctx(repo))).toEqual([{ kind: "untracked-file-read", id: "downloaded.html", at: 1 }]);
-    expect(await detectTaint("Read", { file_path: "/etc/hosts" }, ctx(repo))).toEqual([{ kind: "outside-scope-read", id: "/etc/hosts", at: 1 }]);
+    expect(await detectTaint("Read", { file_path: "src/main.py" }, ctx(repo, { trustRepoFiles: false }))).toEqual([{ kind: "project-file", id: "src/main.py", at: 1 }]);
+    expect(await detectTaint("Bash", { command: "cat downloaded.html" }, ctx(repo))).toEqual([{ kind: "untracked-file", id: "downloaded.html", at: 1 }]);
+    expect(await detectTaint("Read", { file_path: "/etc/hosts" }, ctx(repo))).toEqual([{ kind: "file-outside-scope", id: "/etc/hosts", at: 1 }]);
     // The session's own writes are not taint.
     const ledger = new SessionLedger(Date.now() - 1000);
     ledger.observe("Write", { file_path: join(repo, "gen.txt"), content: "x" }, repo);

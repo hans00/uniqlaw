@@ -130,3 +130,25 @@ test("unsolicited turn, approvals, steer fallback", async () => {
   await Bun.sleep(1);
   expect(events.find((e) => e.type === "turn_end")).toMatchObject({ reason: "error", error: "rate_limit" });
 });
+
+test("request_user_input with options: a question request, answered by question id; secret or open questions stay typed input", async () => {
+  const { s, responses, events } = fakeSession();
+  s.onServerRequest("item/tool/requestUserInput", { threadId: "th", turnId: "t", itemId: "i", isBlocking: true, autoResolutionMs: null, questions: [
+    { id: "lang", header: "Language", question: "Which language?", isOther: true, isSecret: false, options: [{ label: "Rust", description: "fast" }, { label: "Go", description: "" }] },
+  ] }, 9);
+  await Bun.sleep(5);
+  const ev = events.find((e) => e.type === "permission_request") as Extract<AgentEvent, { type: "permission_request" }>;
+  expect(ev).toMatchObject({ kind: "question", questions: [{ question: "Which language?", header: "Language", options: [{ label: "Rust", description: "fast" }, { label: "Go" }] }] });
+  await s.answerQuestions(ev.id, { "Which language?": "Zig" });
+  expect(responses.at(-1)).toEqual({ id: 9, result: { answers: { lang: { answers: ["Zig"] } } } });
+
+  s.onServerRequest("item/tool/requestUserInput", { threadId: "th", questions: [{ id: "q2", header: "Q", question: "Pick", isOther: false, isSecret: false, options: [{ label: "A", description: "" }] }] }, 10);
+  await Bun.sleep(5);
+  const ev2 = events.filter((e) => e.type === "permission_request").at(-1)!;
+  await s.respondPermission(ev2.id as string, { behavior: "deny", message: "talk instead" });
+  expect(responses.at(-1)).toEqual({ id: 10, result: { answers: { q2: { answers: ["talk instead"] } } } });
+
+  s.onServerRequest("item/tool/requestUserInput", { threadId: "th", questions: [{ id: "pw", header: "Key", question: "API key?", isOther: true, isSecret: true, options: null }] }, 11);
+  await Bun.sleep(5);
+  expect(events.at(-1)).toMatchObject({ type: "input_request", kind: "elicitation" });
+});

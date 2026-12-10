@@ -8,7 +8,7 @@ const dir = import.meta.dir;
 const pkg = JSON.parse(readFileSync(join(dir, "../../node_modules/@grammyjs/types/package.json"), "utf8"));
 const program = TJS.getProgramFromFiles([join(dir, "official-types.ts")], { strict: true, skipLibCheck: true, moduleResolution: 100, module: 99, target: 99 }, join(dir, "../.."));
 const gen = TJS.buildGenerator(program, { required: true, noExtraProps: true, ignoreErrors: true, ref: true, aliasRef: false })!;
-const want = ["GetMe", "GetUpdates", "SendMessage", "EditMessageText", "DeleteMessage", "SetMessageReaction", "SendChatAction", "SetMyCommands", "AnswerCallbackQuery", "GetFile", "TgUpdate"];
+const want = ["GetMe", "GetUpdates", "SendMessage", "SendRichMessage", "EditMessageText", "DeleteMessage", "SetMessageReaction", "SendChatAction", "SetMyCommands", "AnswerCallbackQuery", "GetFile", "TgUpdate"];
 const names = gen.getUserSymbols().filter((n) => want.includes(n));
 const schema = gen.getSchemaForSymbols(names) as Record<string, unknown>;
 schema.$comment = `Generated from @grammyjs/types@${pkg.version} on ${new Date().toISOString().slice(0, 10)} by test/spec/generate.ts`;

@@ -247,7 +247,8 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
       gatewayFor: (key) => gateway.endpointFor(key),
       approvalJudge: (profile) => judges.get(profile.name),
       approvalAudit,
-      systemPrompt: (profile, multiparty, toolNames, session) => buildSystemPrompt(projectDir, settings, profile, multiparty, toolNames, session, memory, () => manager.computerSummaries()),
+      systemPrompt: (profile, multiparty, toolNames, session) => buildSystemPrompt(projectDir, settings, profile, multiparty, toolNames, session, memory,
+        (key, tools) => platforms.get(key.split(":")[0]!)?.sessionPrompt?.(key, tools), () => manager.computerSummaries()),
       // The dream session reads memory as data; hints are for sessions that talk to someone.
       ...(recall ? { recall: { hint: (k, o, t) => (k === DREAM_SESSION ? undefined : recall.hint(k, o, t)), forget: (k) => recall.forget(k) } } : {}),
       providerEnv: async (profile, o) => {
@@ -314,6 +315,8 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     const channels = new ChannelSupervisor(platforms, (name) => ({
       message: (m) => void manager.handleInbound(m).catch((e) => log.error("inbound failed", { platform: name, e: String(e) })),
       unknownSender: (u) => void manager.pairing.onUnknownSender(u).catch((e) => log.error("pairing failed", { platform: name, e: String(e) })),
+      interrupt: (key) => void manager.interrupt(key).catch((e) => log.error("interrupt failed", { platform: name, e: String(e) })),
+      feedback: (key, f) => manager.feedback(key, f),
     }), log.child("channels"), opts.channels, async (_name, p) => {
       if (!p.setCommands) return;
       await withDeadline(CLEANUP_TIMEOUT_MS, "setCommands", () => p.setCommands!([
@@ -444,7 +447,9 @@ async function claimSecret(cfg: Record<string, unknown>): Promise<string | undef
 export const DREAM_SESSION = "dream";
 
 export async function buildSystemPrompt(projectDir: string, settings: Settings, profile: Profile, multiparty: boolean, toolNames: string[],
-  session?: SessionContext, memory?: MemoryStore, computers?: () => Parameters<typeof workersPrompt>[2]): Promise<SystemPromptParts> {
+  session?: SessionContext, memory?: MemoryStore,
+  platformPrompt?: (channelKey: string, toolNames: string[]) => string | undefined,
+  computers?: () => Parameters<typeof workersPrompt>[2]): Promise<SystemPromptParts> {
   // Inbound A2A: a remote caller drives the session. It gets the exposed profile's own prompt and nothing of the
   // operator's (no brand, persona files, memory, workers, absolute paths).
   if (session?.a2a) {
@@ -468,6 +473,8 @@ export async function buildSystemPrompt(projectDir: string, settings: Settings, 
   fragments.push({ id: "reactions", text: REACTION_PROMPT });
   if (toolNames.length) fragments.push({ id: "bus-tools", text: busToolsPrompt(toolNames) });
   if (session?.internal) fragments.push({ id: "internal-session", text: internalSessionPrompt(session.channelKey) });
+  const chat = session && !session.worker && !session.internal ? platformPrompt?.(session.channelKey, toolNames)?.trim() : undefined;
+  if (chat) fragments.push({ id: "platform", text: chat });
   // Memory: chats and internal sessions share one memory; workers work on code elsewhere and don't get it.
   if (memory && !session?.worker && session?.channelKey !== DREAM_SESSION && toolNames.includes("memory_search")) {
     fragments.push({ id: "memory", text: memoryPrompt(memory.injectText(), { canWrite: true, promotable: !session?.internal && !multiparty }) });

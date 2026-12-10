@@ -13,6 +13,8 @@ export function startFakeSlack(opts: { botUserId?: string; botId?: string } = {}
   const files = new Map<string, Uint8Array>();
   const uploads: { id: string; name: string; size: number }[] = [];
   let port = 0;
+  /** Refuse any request that carries blocks with invalid_blocks (as Slack does for a block it doesn't accept). */
+  const flags = { refuseBlocks: false, appendError: "", maxBlockChars: Infinity };
   const server = Bun.serve({
     port: 0, hostname: "127.0.0.1",
     async fetch(req, srv) {
@@ -37,11 +39,15 @@ export function startFakeSlack(opts: { botUserId?: string; botId?: string } = {}
       const body = !text ? {} : ctype.includes("json") ? JSON.parse(text) : ctype.includes("urlencoded") ? Object.fromEntries(new URLSearchParams(text)) : {};
       calls.push({ method, token, body });
       const ok = (o: Record<string, unknown> = {}) => Response.json({ ok: true, ...o });
+      if (flags.refuseBlocks && Array.isArray(body.blocks) && body.blocks.length) return Response.json({ ok: false, error: "invalid_blocks" });
+      // Stand-in for Slack's size limit after expansion (not predictable from outside): JSON length of the blocks.
+      if (Array.isArray(body.blocks) && JSON.stringify(body.blocks).length > flags.maxBlockChars) return Response.json({ ok: false, error: "msg_blocks_too_long" });
       switch (method) {
-        case "auth.test": return token === "xoxb-test" ? ok({ user_id: botUserId, bot_id: opts.botId ?? "BBOT", user: "uqbot" }) : Response.json({ ok: false, error: "invalid_auth" });
+        case "auth.test": return token === "xoxb-test" ? ok({ user_id: botUserId, bot_id: opts.botId ?? "BBOT", user: "uqbot", team_id: "T0TEAM" }) : Response.json({ ok: false, error: "invalid_auth" });
         case "apps.connections.open": return token === "xapp-test" ? ok({ url: `ws://127.0.0.1:${port}/socket` }) : Response.json({ ok: false, error: "invalid_auth" });
         case "users.info": return ok({ user: { name: `n${body.user}`, real_name: `Real ${body.user}`, profile: { display_name: "" } } });
-        case "chat.postMessage": return ok({ ts: `${ts++}.000100`, channel: body.channel });
+        case "chat.postMessage": case "chat.startStream": return ok({ ts: `${ts++}.000100`, channel: body.channel });
+        case "chat.appendStream": return flags.appendError ? Response.json({ ok: false, error: flags.appendError }) : ok();
         case "files.getUploadURLExternal": return ok({ upload_url: `http://127.0.0.1:${port}/upload/F${body.length}`, file_id: `F${body.length}` });
         case "conversations.open": return ok({ channel: { id: `D${body.users}` } });
         default: return ok();
@@ -56,7 +62,7 @@ export function startFakeSlack(opts: { botUserId?: string; botId?: string } = {}
   port = server.port!;
   const base = `http://127.0.0.1:${server.port}`;
   return {
-    botUserId, calls, acks, uploads, webApiBase: `${base}/api`, fileBase: `${base}/files`,
+    botUserId, calls, acks, uploads, flags, webApiBase: `${base}/api`, fileBase: `${base}/files`,
     addFile(name: string, data: Uint8Array) { files.set(name, data); },
     event(event: unknown) { const id = `e${++env}`; socket?.send(JSON.stringify({ type: "events_api", envelope_id: id, payload: { event } })); return id; },
     interactive(payload: unknown) { const id = `i${++env}`; socket?.send(JSON.stringify({ type: "interactive", envelope_id: id, payload })); return id; },

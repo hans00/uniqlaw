@@ -117,15 +117,24 @@ describe("turn tracking", () => {
     srv.fire("permission.v2.asked", ses({ id: "per_1", action: "bash", resources: ["ls"] }));
     srv.fire("message.part.updated", { part: { id: "t1", callID: "c1", sessionID: "ses_1", messageID: "m1", type: "tool", tool: "bash", state: { status: "completed", input: { command: "ls" }, output: "a" } } });
     srv.fire("question.asked", ses({ id: "que_1", questions: [{ question: "Which?", options: [{ label: "A" }, { label: "B" }] }] }));
+    srv.fire("question.asked", ses({ id: "que_2", questions: [{ question: "Name?", options: [] }] }));
+    srv.fire("question.asked", ses({ id: "que_3", questions: [{ question: "Extras?", multiple: true, options: [{ label: "X", description: "x" }, { label: "Y" }] }] }));
     await tick();
-    expect(evs.filter((e) => e.type === "permission_request")).toHaveLength(1);
+    expect(evs.filter((e) => e.type === "permission_request" && e.kind !== "question")).toHaveLength(1);
     expect(evs.find((e) => e.type === "tool_start")).toMatchObject({ name: "bash", input: { command: "ls" } });
-    expect(evs.find((e) => e.type === "input_request")).toMatchObject({ id: "que_1", title: "Which? (A / B)" });
+    // Multiple choice → a question request; open questions → a typed answer.
+    expect(evs.filter((e) => e.type === "permission_request" && e.kind === "question").map((e) => (e as { id: string }).id)).toEqual(["que_1", "que_3"]);
+    expect(evs.find((e) => e.type === "permission_request" && e.id === "que_3")).toMatchObject({ questions: [{ question: "Extras?", multiSelect: true, options: [{ label: "X", description: "x" }, { label: "Y" }] }] });
+    expect(evs.find((e) => e.type === "input_request")).toMatchObject({ id: "que_2" });
     await s.respondPermission!("per_1", { behavior: "allow", scope: "session" });
-    await s.respondInput!("que_1", "A");
-    expect(srv.calls.slice(-2)).toEqual([
+    await s.answerQuestions!("que_1", { "Which?": "B" });
+    await s.answerQuestions!("que_3", { "Extras?": "X, Y" });
+    await s.respondInput!("que_2", "Bob");
+    expect(srv.calls.slice(-4)).toEqual([
       { method: "POST", path: "/permission/per_1/reply", body: { reply: "always" } },
-      { method: "POST", path: "/question/que_1/reply", body: { answers: [["A"]] } },
+      { method: "POST", path: "/question/que_1/reply", body: { answers: [["B"]] } },
+      { method: "POST", path: "/question/que_3/reply", body: { answers: [["X", "Y"]] } },
+      { method: "POST", path: "/question/que_2/reply", body: { answers: [["Bob"]] } },
     ]);
     srv.fire("session.idle", ses({}));
     await s.send({ text: "/review src", attachments: [], slashCommand: true });

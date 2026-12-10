@@ -704,12 +704,12 @@ still escalates all of them: deploy it first and calibrate.
 scheduler → `cron`; A2A → `a2a`), plus the session's own (`a2a` session, `worker`; a worker's peer origins are its
 owner's asks → `worker`). The judge is told the one furthest from a live trusted human (`a2a` > `peer` > `cron` >
 `worker` > `chat`) as a fact in its state. It does not change the threshold: **every channel uses the same
-`allowAbove`**, inbound A2A included (the remote's message is taint, and `A2A_DENIED_GROUPS` already keeps an A2A
+`allowAbove`**, inbound A2A included (the remote's message is a content source, and `A2A_DENIED_GROUPS` already keeps an A2A
 session's tools narrow).
 
 **Scoring** follows TypeSafe's guidance (docs.typesafe.ai: primitives/noul, confidence, state): two yes/no judgments
 (Nouls) over one state, each a probability the code acts on directly, each with its own threshold; no weighted mix.
-Every fact the decision depends on (who asked, the task, session kind, taint, targets) is in the **state**; the
+Every fact the decision depends on (who asked, the task, session kind, content sources, targets with their lineage) is in the **state**; the
 question carries only the policy, never "be stricter in case X": strictness is the code's threshold, so the
 probabilities stay probabilities and a threshold calibrated in shadow mode means the same thing everywhere.
 Retired settings (`byKind`, `taskAbove`, `taint.taintedAbove`, `taint.highImpactEffects`) are ignored if present.
@@ -737,12 +737,16 @@ pairs say the thresholds hold.
    induced question that was asked but left unanswered, refused or malformed (`inducedError`; a server that answers
    only the first question always escalates).
 
-Taint is the **factual** signal: the harness saw untrusted content enter the context, whatever it said. It reaches
-the judge as state (`taint`), where both questions weigh it against the task and the targets; it does not move the
-threshold. The induced question can only add escalations, never allow.
+Content sources and file lineage are **process facts**, not trust labels: what entered the agent's context and how,
+and where each file's content came from. Who supplied content (a web page, a peer, the operator's own attachment)
+does not by itself make an action safe or risky; the judge weighs what the agent **does**: destroying or overwriting
+data, acting outside the scope or on global, system, protected or remote targets, running code that came from
+elsewhere, printing secrets, sending local data out. They reach the judge as state (`contentSources`, targets'
+`derivedFrom`) and do not move the threshold. The induced question can only add escalations, never allow.
 
-**Taint tracking** (`core/src/taint.ts`, `judge.taint`). The untrusted sources that entered the agent's context, from
-the observed actions and the turn's origins, through a registry of detectors (extensible like `targets`):
+**Content sources** (`core/src/taint.ts`, settings `judge.taint`; internal names keep "taint"). Content the agent
+did not write that entered its context, from the observed actions and the turn's origins, through a registry of
+detectors (extensible like `targets`):
 - web tools (WebFetch, WebSearch, fetch) and subagent results (`Task`/`Agent`: whatever the subagent read);
 - network reads through the shell normalizer (`curl`, `wget`, `http`/`xh`, `nc`, `dig`, `whois`, `gh api|issue|pr|…`,
   `git pull|fetch|clone|ls-remote|submodule`, `npm view|install|…`, `pip download|install`, `cargo`/`go`/`gem`/`brew`/
@@ -754,25 +758,35 @@ the observed actions and the turn's origins, through a registry of detectors (ex
   (`web_search`, `fetch_url`, `browse`, …), so a local tool called `search` is not one; local memory and notes
   servers (`localTools`: claude-mem-lite, memory, notes, …) never are. UniQlaw's own `agent_ask` / `task_status`
   results count as peer text;
-- reads of files outside the scope, and of files inside it that this session did not create and git does not track
-  (downloaded files). Files git tracks, the session's own writes and (without a repository) project files are not
-  taint, unless `trustRepoFiles: false` makes the own repo untrusted too;
-- reads of files this session **wrote while its context was tainted** (`curl -o`, `wget`, a redirect, `tee`, Write or
-  Edit after a web read): their content came from the taint, so the own-write exemption does not apply;
-- peer, cron and A2A messages in the turn, and messages from untrusted humans. A turn driven only by scheduled jobs is
-  not tainted by its own job prompt (it is the run's task, given to the judge as `scheduledTask`); what the run reads
-  still is. *Residual risk*: a job created by an agent steered by content becomes a trusted task; creating or editing
+- reads of files: an attachment a human sent (`human-attachment`, whoever sent it), a file with a lineage
+  (`derived-file`, with `from` = the far end of its chain: a URL, a path or an attachment), files outside the scope
+  (`file-outside-scope`), and files inside it that this session did not create and git does not track
+  (`untracked-file`). Files git tracks, the session's own writes and (without a repository) project files are not
+  listed, unless `trustRepoFiles: false` (`project-file`);
+- peer, cron and A2A messages in the turn, and messages from humans not on the trusted list (`unlisted-sender`). A
+  turn driven only by scheduled jobs does not list its own job prompt (it is the run's task, given to the judge as
+  `scheduledTask`); what the run reads still is. *Residual risk*: a job created by an agent steered by content becomes a trusted task; creating or editing
   a job is itself a judged request in an admin session.
 
-**How long taint lasts.** A turn's taint is its own record, never derived from the bounded `actionTrace` window: a
-tainted turn stays tainted however many calls follow. At turn end (whether or not anything was asked) it is
+**File lineage** (`core/src/provenance.ts`, in the session ledger). Where a file's content came from, recorded from
+the observed shell actions: `cp`/`mv`/`install`/local `rsync` (into a directory keeps the name; a file under a copied
+directory maps to the same place under its source), `tar -x`/`unzip`/`7z x` (files in the target directory changed
+at or after the unpacking, by ctime, since extraction keeps the archive's mtimes), `curl -o|-O|> f` and `wget`
+(a URL), and `cat a > b`. Attachments humans send are registered as such. A path target gets `derivedFrom` (nearest
+first, at most 6 hops: `{kind: path|url|attachment, id, via}`, ids and commands `{untrusted}`); a Write of the whole
+file makes it the agent's own again. Dynamic words (`$X`, globs) and remote copies record nothing: no lineage is
+better than a wrong one. This replaces the old rule that a file written while the context held outside content
+"inherited" it: a file the agent writes itself is its own; one it copies or downloads shows where it came from.
+
+**How long sources last.** A turn's sources are its own record, never derived from the bounded `actionTrace` window:
+they stay however many calls follow. At turn end (whether or not anything was asked) it is
 **carried** into the next `carryTurns` turns (default 3; `sticky: true` = the rest of the session; `0` = per turn
 only), persisted so a resumed session keeps it across a daemon restart, and cleared by `/new`, `/clear` and
 `/compact`. Why 3: the content stays in the model's context until compaction, so per-turn reset (the old default)
 let a page read in one turn steer the next; carrying it forever would make every long session permanently strict and
 bring back the prompts the judge exists to remove. A follow-up two or three turns later is where injected instructions are most likely to be acted on.
 
-The judge gets `taint: {tainted, sources: [{kind, id, at}]}` (ids are `{untrusted}` labels) and the audit line records
+The judge gets `contentSources: [{kind, id, at, from?}]` (ids are `{untrusted}` labels) and the audit line records
 it. There is **no ingress scanning**: nothing reads the content itself.
 
 **The induced question.** Every backend asks a second yes/no question in the same request
@@ -1596,3 +1610,194 @@ A satellite must be easy to install and run on a user's computer, so `uniqlaw no
 - **C4**: judge descriptions and rules, screenshot approvals on chat platforms.
 - **C5**: the node app (first window and tray done in C2, §18.6d; still: pairing and settings in the app, start at login), `.deb` / AppImage, the user's desktop (live view via ScreenCast), hub WebSocket proxy, container image.
 - **Later**: macOS / Windows native computer use.
+- **Later**: Slack code channels (`agents.conversations.*`: a channel per worker with a canvas and commands) as a home for §8.6 workers and §18 computer tasks.
+
+## 19. Slack agents and rich output (planned, 2026-12-10)
+
+Goal: (1) let UniQlaw run as a Slack **agent** (Slack's "Agents & AI apps": the agent entry in the top bar, split view, per-thread sessions, native streaming with task cards, a stop button); (2) send Markdown tables as real tables, on Slack with Block Kit and on the other platforms with the best thing each one has, instead of the pipe text or `<pre>` used today.
+
+Sources (read 2026-12-10): docs.slack.dev `ai/agent-quickstart`, `ai/developing-agents`, `tools/bolt-js/concepts/adding-agent-features`, `ai/agent-sessions`, `ai/migrating-to-agent-messaging`, `reference/app-manifest`, `reference/methods/chat.startStream` / `chat.appendStream` / `chat.stopStream` / `chat.postMessage` / `agents.sessions.setStatus`, `reference/block-kit/blocks/table-block` / `data-table-block` / `markdown-block`; the installed `@slack/types` 3.3.0 and `@slack/web-api` 8.3.0 (`TableBlock`, `DataTableBlock`, `MarkdownBlock`, `PlanBlock`, `TaskCardBlock`, `AnyChunk`, `agents.sessions.*`). Not read: split view, the changelog. What the docs leave open is in §19.7 and is answered by the S0 spike.
+
+### 19.1 Today
+
+- `platform-slack` converts Markdown to `mrkdwn` with regexes (`format.ts`) and posts plain `text`, chunked at 3,500 characters. A table arrives as raw `| a | b |` lines, and `mrkdwn` has no lists, headings or tables.
+- Telegram turns a table into an aligned `<pre>` (`formatTableAligned`), Discord sends the pipes as they are (Discord Markdown has no tables either), LINE flattens to plain text.
+- Live replies are `send` + repeated `edit` with `STREAM_CURSOR` (§15.4, `output.stream: "replace"`); tool calls go to a separate tool-status message that is deleted at turn end; `typing` is false on Slack.
+- Inbound is Socket Mode with hand-written `fetch` calls (no Bolt). We keep it that way: Bolt's `Assistant` / `sayStream` helpers are thin wrappers over the methods below, and adding Bolt would mean a second event loop.
+
+### 19.2 Tables and Markdown on Slack (independent of agent mode, do first)
+
+**Render the reply as blocks, not `mrkdwn`.** `send` / `edit` build a block list from the Markdown:
+
+| Markdown piece | Block |
+|---|---|
+| Prose, lists, headings, quotes, code, links | `markdown` block (standard Markdown, rendered by Slack; replaces `markdownToMrkdwn`). Limit 12,000 characters across all `markdown` blocks of one message. |
+| A pipe table that fits (≤ 100 rows, ≤ 20 columns, ≤ 10,000 characters of cells) | `table` block. Header row as `rich_text` cells in bold; other cells `raw_text`, or `rich_text` when the cell has a link, code or emphasis. `column_settings`: `align` from the separator row (`:--`, `:-:`, `--:`), and right-align columns that are all numbers when the separator says nothing; `is_wrapped: true` for columns whose longest cell is over ~40 characters. |
+| A table over those limits but ≤ 200 rows, ≤ 20 columns, ≤ 20,000 characters | `data_table` block (Messages and Home tab only; paginated, sortable; `page_size` 20, `caption` from the preceding heading or "Table"; header row must be `raw_text`). If S0 finds bots can't post it, the first 100 rows as a `table` block plus the `.csv`. |
+| Larger still, or more than 20 columns | The first rows as a `table` block, and the full table as a `.csv` file through `sendFile`. |
+
+- The `text` field still carries a plain fallback (the `mrkdwn` conversion we have now, tables as aligned code blocks) for notifications, search and clients that do not render blocks. Inbound handling of peer bots reads `text`, so it keeps working.
+- **Splitting** replaces `chunkText`: a message ends before it would exceed 50 blocks, 12,000 Markdown characters, or 10,000 characters of table cells (the table limit is per table *and* per message; no doc mentions a one-table-per-message rule, and `chat.postMessage` lists no table error). Each part is one `chat.postMessage`.
+- **Edits**: `edit` sends the same block list through `chat.update`; it returns `false` (caller posts anew, as today) when the new content needs more than one message.
+- **Live streaming via edits**: a table is shown as a table only once its block is complete (the line after the last row is not a `|` line, or the segment ended); until then the partial table stays inside the `markdown` block, which renders pipe tables itself. So the table block appears when the table is done, without flicker per row. (S0: check that a pipe table inside a `markdown` block does not count against the table limits; if it does, the partial table is shown as a code block instead.)
+- `askChoice` and `finishChoice` move from `section`/`mrkdwn` to a `markdown` block too, so approvals render the same Markdown as replies. The file caption (`initial_comment`) is a string field and stays `mrkdwn`.
+- Shared code: `@uniqlaw/core` `tables.ts`: `splitMarkdownTables(md) → Array<{ kind: "text", md } | { kind: "table", table: { header, rows, align }, md }>`, `replaceTables`, `tableToAligned`, `tableToList`, `tableToCsv`, `visibleWidth`. Unlike GFM, a line without `|` ends a table (models often write a sentence right after one). `replaceTables` leaves a table at the end of a still-streaming text (ending with `STREAM_CURSOR`) alone, so the cursor survives for peer bots.
+
+**S1 as built (2026-12-10)** (`platform-slack/src/blocks.ts`): as above, with these choices. Header cells are bold `rich_text`; a body cell is `raw_text` unless it has inline Markdown. An empty cell is sent as `" "`, because Slack may refuse an empty `text` (to check in S0). `data_table` is not used until S0 shows bots can post it, so a table over the `table` limits gets a message with its first 99 rows, a note, and the whole table as `table.csv`. **Block budget (e2e)**: Slack expands a `markdown` block into one block per heading, thematic break and table, plus one `rich_text` per stretch between them, and a message holds 50 after that expansion. `markdownBlockCount` estimates it; a text part is cut at headings / breaks (`sections`) and the message closes before the budget is passed. **After S0**: a table over the `table` limits but under 200 rows and 20,000 characters goes out as a `data_table` in a message of its own (every cell `raw_text`, inline Markdown stripped; caption = the last heading before it, else "Table"; `page_size` 20). Only larger tables get the 99 rows + CSV. `SLACK_MSG_LIMIT` is now 12,000 (it was 3,500 for plain `text`). Column settings use `{}` for a default column: the docs allow `null` there, but `@slack/types` doesn't. Until S0 has run against real Slack, a reply whose blocks Slack refuses (`invalid_blocks`, `invalid_blocks_format`, `msg_blocks_too_long`, `invalid_arguments`) is re-sent as plain mrkdwn, chunked at 3,500 as before; approvals fall back to the old `section` block. If the CSV can't be attached (e.g. no `files:write`), a line says so. Tested against fake Slack and the schema generated from `@slack/types` (conformance test, including a negative control for `table`), not yet against real Slack.
+
+### 19.3 Tables on the other platforms
+
+| Platform | Now | Proposed |
+|---|---|---|
+| Telegram | aligned `<pre>` | **Rich messages** (Bot API 10.1, 2026-06; read 2026-12-10 at core.telegram.org/bots/api/rich-messages): `sendRichMessage` with `rich_message: { markdown }` renders GFM, pipe tables with alignment included (or `blocks` with `table` / `RichBlockTableCell { text, is_header, align, colspan, rowspan }`, `is_bordered`, `is_striped`, `is_compact`); up to 32,768 characters, 500 blocks, 20 table columns; editable through `editMessageText(rich_message)`; `sendRichMessageDraft` streams. Built in S1b (2026-12-10): replies and edits are rich messages, see below. |
+| Discord | raw pipes (unreadable) | Same rule as Telegram, in Markdown: up to ~60 characters wide as a fenced code block with aligned columns; wider as per-row lists (`**Header**: value`). Large tables: `.csv` attachment. (Components V2 has no table component; embeds' inline fields give at most 3 columns and 25 fields, too small to be worth it.) |
+| LINE | flattened text | Small tables (≤ 4 columns, ≤ 12 rows) as a Flex Message bubble: one `box` per row with `layout: "horizontal"`, header row bold, `altText` = the plain text. Otherwise per-row lists in plain text. |
+| Console (web) | Markdown | Already renders Markdown tables; nothing to do. |
+
+Checked 2026-12-10: Discord Components V2 has no table or grid component (docs.discord.com components reference); its message-formatting page does not list Markdown elements (the support article refused automated fetches). LINE Flex has no table component, but nested horizontal / vertical boxes with `flex` ratios can draw one; its size limits were not readable, so Flex waits. The console renders tables already (`packages/console/src/app/md.tsx`).
+
+**Telegram rich messages as built (S1b, 2026-12-10)** (`platform-telegram/src/rich.ts`). Replies and edits go out as `sendRichMessage` / `editMessageText` with `rich_message.markdown`, the agent's GFM nearly as is. Rich Markdown also reads raw HTML, `$…$` math, `||spoiler||` and `==mark==`, so outside code those are escaped with a backslash (`\<`, `\$`, `\=\=`, `\|\|`; `||` is left alone on table lines, where it is an empty cell). Links to local paths keep only their label, as in the HTML path. Images become links, because Telegram would fetch them as media. `<br>` becomes a space. The docs do not describe escaping: whether a backslash escape works is the one thing to confirm on a real chat, with `bun scripts/tg-rich-probe.ts <chat id>`. Messages are split at blank lines outside code, at 30,000 characters (the limit is 32,768). Fallbacks: a refused rich message is re-sent through the old HTML path, then plain text. A 404 (a self-hosted Bot API server older than 10.1) turns rich messages off until restart. `richMessages: false` keeps the HTML path. A received rich message has no `text`, only `rich_message.blocks`. Reply context uses the Markdown we sent, remembered for the last 500 messages, and otherwise the text leaves of the blocks. Approvals (inline keyboard) and file captions keep HTML; the tool-status message, sent and edited through `send` / `edit`, is a rich message too. Not used yet: `sendRichMessageDraft`, which streams in private chats and keeps a draft for 30 s before `sendRichMessage` must persist it. It could replace edit-streaming in DMs later. Conformance: `SendRichMessage` and the rich `editMessageText` are validated against `@grammyjs/types` 5.0.0.
+
+Done in S1 (2026-12-10): Discord (`discordTables`, width limit `DISCORD_TABLE_MAX_WIDTH` = 60) and LINE (`markdownToPlain`: always the list, since LINE uses a proportional font). The width limit is a constant for now; it becomes a setting only if someone asks.
+
+### 19.4 Slack agent mode: what Slack offers
+
+- **Agent messaging experience** (`agent_view`, the default for new apps; `assistant_view` is the older Chat / History layout and should be migrated): conversations with the agent live in the app's Messages tab and in split view; **each thread there is one agent session** with a status and a title.
+- Session status: `agents.sessions.setStatus` (`processing` | `active` | `suspended` | `closed`, with `channel_id`, `thread_ts`). `processing` shows the working indicator and the stop button, expires after 1 hour, and must be set back to `active` explicitly. `agents.sessions.rename` sets the title (1–200 characters).
+- Native streaming: `chat.startStream` → `chat.appendStream` → `chat.stopStream` on one message. Chunks: `markdown_text`, `task_update` (`id`, `title`, `status` `pending` | `in_progress` | `complete` | `error`, `details`, `output`, `sources`), `plan_update`, and `blocks` (any blocks, so tables fit here too). `task_display_mode`: `timeline` (task cards between the text) or `plan` (grouped in a plan block). Limits: 10 minutes per stream from its start, 12,000 Markdown characters per stream, 50 tasks, 50 blocks (plus 50 at stop). `stopStream` takes `session_status` (`processing` when another stream follows). Unfurling is off in streamed messages. Errors to handle: `message_not_in_streaming_state`, `msg_too_long`, `streaming_mode_mismatch`, `invalid_thread_ts`, `missing_recipient_user_id`. Streaming in a channel needs `recipient_user_id` and `recipient_team_id`.
+- Events: `app_home_opened` (`tab: "messages"`: set suggested prompts), `message.im`, `app_mention`, `app_context_changed` (what the user is looking at: `context.entities`, e.g. a channel id), `agent_session_stopped` (the stop button), `agent_session_title_changed`.
+- `assistant.threads.setSuggestedPrompts` (title, up to 4 prompts `{ title, message }`).
+- Feedback: a `context_actions` block with a `feedback_buttons` element, answered by `block_actions`.
+- Manifest: `features.agent_view: { agent_description (≤ 300 chars), suggested_prompts (≤ 4 { title, message }), actions? }`. New apps can only use `agent_view`; moving from `assistant_view` can't be undone. Channel @mentions keep working ("up to you" per the docs), but the manifest page ties `app_mention` and `agents.conversations.*` to `features.code_channels.enabled`: S0 checks whether an `agent_view` app without code channels still gets `app_mention`.
+- Rate tiers: `chat.startStream` and `chat.stopStream` Tier 2 (20+/min), `chat.appendStream` Tier 4 (100+/min), `chat.postMessage` and `agents.sessions.setStatus` special (t5). `setStatus` needs `thread_ts` for DM and channel thread sessions (`thread_ts_required`); `suspended` means "cannot make progress until the user intervenes", `closed` means the agent will not answer there again. After the stop button, `chat.appendStream` fails with `stopped_by_user`.
+- Scopes: `assistant:write`, `chat:write`, `im:history` (already needed), `reactions:write` (already needed). The Agents feature is switched on in the app settings; some AI features need a paid plan, a Developer Program sandbox works for testing. Socket Mode is fine (apps using it can't be listed in the Marketplace, which we don't need).
+- Out of scope for now: `agents.conversations.*` (Slack's "code channels" with canvases, views and commands; a later step, see §19.8).
+
+### 19.5 Mapping onto UniQlaw
+
+**Config** (`slack.agent`, off by default so existing installs keep their behaviour):
+
+```jsonc
+"slack": {
+  "agent": {
+    "enabled": true,
+    "streaming": "native",        // "native" (chat.*Stream) | "edit" (today's send + edit)
+    "tasks": "timeline",          // tool calls as task cards: "timeline" | "plan" | "off" (keep the tool-status message)
+    "suggestedPrompts": [{ "title": "Summarise today", "message": "What happened in my channels today?" }],
+    "feedback": false,            // feedback buttons under each reply
+    "titles": "auto"              // "auto" (rename the session after its first turn) | "off"
+  }
+}
+```
+
+**Sessions.** With agent mode on, a DM thread is one UniQlaw session: channel key `slack:dm:<userId>:<anchor>` with `anchor = thread_ts ?? ts` (as `thread-per-message` does for channels, and as Slack's own sample does), target `{ chatId: "dm:<userId>", threadId: anchor }`; `parseTarget` / `channelKeyForTarget` learn the extra segment. A top-level DM therefore starts a new session and the reply goes into its thread, which is also what `chat.startStream` and `agents.sessions.setStatus` require (`thread_ts` is mandatory outside session channels). `slack:dm:<userId>` stays the operator-notification target. Reason: Slack shows each thread as a separate session with its own title and stop button; one UniQlaw session per DM would mix their contexts. Memory is shared by all sessions anyway (§8.7). Channel @mentions keep today's channel modes.
+
+**Platform interface** (new optional members, so other adapters are untouched):
+
+```ts
+interface PlatformAdapter {
+  /** Native streamed message. Absent: core streams with send + edit as today. */
+  /** recipient: the human the turn answers (Slack needs recipient_user_id / recipient_team_id to stream in a channel;
+   *  the user comes from the turn's inbound sender, the team from auth.test). */
+  openStream?(target: Target, o: { recipient?: { userId: string }; tasks?: "timeline" | "plan" }): Promise<LiveStream | undefined>;
+  /** Turn lifecycle for platforms that show it (Slack session status). Replaces typing where present. */
+  turnState?(target: Target, state: "working" | "idle" | "waiting"): Promise<void>;
+}
+interface LiveStream {
+  appendText(md: string): Promise<boolean>;
+  task(t: { id: string; title: string; status: "pending" | "in_progress" | "complete" | "error"; details?: string; output?: string }): Promise<boolean>;
+  /** Final content: may add blocks (tables, feedback). Returns the message ref. */
+  stop(final?: { blocks?: unknown[]; more?: boolean }): Promise<MsgRef | undefined>;
+}
+interface InboundSink {
+  /** The user pressed stop (Slack agent_session_stopped): same as the /stop command for that session. */
+  interrupt?(channelKey: string): void;
+}
+```
+
+**Runtime changes** (`runtime.ts`):
+- `streamTarget` prefers `openStream` when the platform has it, `output.stream` is not `"off"`, and the chat is an agent session (a DM thread). Group channels keep send + edit with `STREAM_CURSOR`: other bots (a peer UniQlaw included) use the cursor to tell a message is still being written (`BotMessageSettler`), and a native stream paused on a long tool call would look finished to them after the 2.5 s quiet period. `onDelta` appends only the new text (no more whole-message edits, no `STREAM_CURSOR`: Slack draws its own). The sentinel check (`liveView`) still holds text back until it can't be `NO_REPLY`; if the reply turns out silent, the stream is stopped and the message deleted.
+- Tool calls go into the same stream as `task` updates (`tool_start` → `in_progress` with `formatToolStatus` as title and the reason as details; `tool_end` → `complete` / `error` with `ev.summary` as output), instead of a separate tool-status message. The same `toolStatus` on/off/auto rules apply; when they say off, no tasks are sent.
+- Tables: the text goes to the stream as `markdown_text` while it is written; at `stop`, completed tables are added as `table` blocks only if S0 shows the streamed Markdown does not render them already. (Mixing `markdown_text` and `chunks` in one stream gives `streaming_mode_mismatch`, so the adapter always uses `chunks`, with `markdown_text` chunks for text.)
+- Limits: the adapter rolls over to a new stream (`stopStream` with `session_status: "processing"`, then `startStream`) before 12,000 characters, 45 tasks, or 9.5 minutes, and on `message_not_in_streaming_state`. The runtime does not see the rollover.
+- `turnState`: `working` at turn start (`agents.sessions.setStatus processing`, refreshed every 50 minutes for long turns), `waiting` while an approval or `input_request` is open (`suspended`), `idle` at turn end, whatever the outcome (`active`). This is what fills `capabilities.typing` on Slack.
+- `agent_session_stopped` → `sink.interrupt(channelKey)` → the existing `beginInterrupt` path; the stream is stopped with what was written, and open tasks marked `error`.
+
+**Adapter changes** (`platform-slack`):
+- Socket Mode: also route `app_home_opened`, `app_context_changed`, `agent_session_stopped`, `agent_session_title_changed`, `app_mention` (today only `message` and `block_actions` are handled).
+- `app_home_opened` (`messages`) → `assistant.threads.setSuggestedPrompts` from config.
+- `app_context_changed` → keep the latest entities per user; the next inbound message from that user carries them as a context line (`[Slack: the user is looking at #channel]`), resolved to names with the existing `channelName` cache. Never auto-read the channel: the agent reads it with its own tools if allowed.
+- Titles: after the first turn of a session, `agents.sessions.rename` with the first line of the user's message (clipped to 60 characters). `agent_session_title_changed` from the user wins and stops automatic renames for that session.
+- Feedback (when on): `context_actions` + `feedback_buttons` added at `stop`; a click is recorded in the transcript (`feedback` entry) and acknowledged with an ephemeral message. Nothing else uses it yet.
+- `uniqlaw init` / `doctor`: print the manifest additions (feature, scopes, events) and check them with `auth.test` scopes; warn when agent mode is on but `assistant:write` is missing.
+
+### 19.6 Tests (no real Slack needed)
+
+- `test/spec`: regenerate the JSON schema from `@slack/types` 3.3.0 to include `table`, `markdown`, `data_table`, `context_actions` and the chunk types; validate every block list and chunk the adapter builds against it (as §15.5 does for today's payloads).
+- `fake-slack.ts`: add `chat.startStream` / `appendStream` / `stopStream` (with the 10-minute, 12,000-character and mode-mismatch errors), `agents.sessions.*`, `assistant.threads.setSuggestedPrompts`, and the new events.
+- Unit tests for `parseMarkdownTables` (alignment row, escaped `\|`, code spans with `|`, CJK width, ragged rows) and for each platform's table rendering, with the thresholds.
+- Runtime tests with a fake `openStream`: deltas, silent replies, interrupt, rollover, tool tasks, approvals → `waiting`.
+- One manual check in a Developer Program sandbox before calling it done (S0 and the end of S3).
+
+### 19.7 Open questions (answer in S0)
+
+1. Does `markdown_text` in a stream render pipe tables (the `markdown` block does)? If yes, streamed replies need no table blocks at all.
+2. Several `table` blocks in one message (no doc forbids it), and `data_table` posted by a bot through `chat.postMessage`.
+3. Does a pipe table in a `markdown` block count against the 10,000-character table limit?
+4. Does an `agent_view` app without `code_channels` still receive `app_mention` in channels (we need both)?
+5. A top-level DM in agent view: `message.im` without `thread_ts`, and replying with `thread_ts = ts` makes it a session (the docs only show this in a sample).
+6. How a stream looks to another bot while paused (does `message_changed` carry anything that says "still streaming")? Decides whether native streaming could later be used in group channels.
+
+**Answered by S0 (2026-12-10, a sandbox workspace)**: (1) yes, streamed `markdown_text` renders pipe tables; (2) several `table` blocks are fine, and a bot can post `data_table` with `raw_text` cells; (4) yes, `app_mention` arrives without `code_channels`; (5) yes, as described. Also: the stop button only sends `agent_session_stopped`, while `chat.appendStream` keeps succeeding, so the event is the only way to stop the turn. (3) and (6) were not tested.
+
+Answered from the docs (2026-12-10): manifest key (`features.agent_view`), `chat.appendStream` rate tier (Tier 4; the adapter still coalesces appends to about one per second per stream, since `stopStream` is Tier 2).
+
+### 19.8 Milestones
+
+- **S0 (spike, sandbox)**: answer §19.7 with a script against a Developer Program workspace (done; findings above, in §19.7).
+- **S1 Tables and Markdown blocks** (built 2026-12-10): table parsing in core; Slack `send` / `edit` / `askChoice` with `markdown` + `table` blocks, splitting, plain-text fallback, CSV for oversize tables; Discord / LINE table rendering (§19.3). Useful without agent mode, so it ships first.
+- **S1b Telegram rich messages** (built 2026-12-10): `sendRichMessage` / `editMessageText(rich_message)` with Markdown instead of the HTML conversion, `telegram.richMessages` (default on).
+- **S2 Agent sessions** (built 2026-12-10, except `doctor`): config, per-thread sessions, new events, `turnState`, stop button → interrupt, suggested prompts, titles. Still to do: a `doctor` / startup check for `assistant:write` and the agent events.
+
+**S2 as built (2026-12-10).**
+- **Config**: `slack.agent: { enabled (default false), suggestedPrompts (≤ 4), titles: "auto" | "off" }`.
+- **Sessions**: in agent mode a DM message from a person goes to `slack:dm:<user>:<thread_ts ?? ts>` and is answered in that thread. Messages from bots and non-DM chats are unchanged. `parseTarget` and `channelKeyForTarget` round-trip the thread.
+- **Core**:
+  - `PlatformAdapter.turnState(target, "working" | "waiting" | "idle")` is called at turn start, while an approval is asked (then back to working) and at turn end (also on close and detach). "idle" goes to the conversation the turn started in.
+  - `InboundSink.interrupt(channelKey)` leads to `ChannelManager.interrupt`, the same as `/stop`; a chat attached to a worker stops the worker.
+  - `InboundMessage.contextLines` adds lines between the source line and the message.
+- **Slack**:
+  - `turnState` maps to `agents.sessions.setStatus`: processing (renewed every 50 minutes), suspended, active. It skips a repeated status and does nothing outside agent mode or without a thread.
+  - `agent_session_stopped` (`channel`, `thread_ts`, `user`) leads to `interrupt`, but only in a DM and only from an allowed or paired user. The key is built from the presser's id, so they can only stop their own session. Channel threads get no session status and no stop button handling until S0 shows how Slack treats them.
+  - `agent_session_title_changed` stops automatic titles for that session. Automatic titles call `agents.sessions.rename` with the first line of the message that starts a session.
+  - `app_home_opened` (`tab: "messages"`) leads to `assistant.threads.setSuggestedPrompts` without `thread_ts` (with it, the call fails silently in agent view), once per DM per run. Leave the list empty if the manifest has static `agent_view.suggested_prompts` (else `static_prompts_configured`).
+  - `app_context_changed`, and a message's own `app_context` / `context`, give `[Slack: the user is looking at #channel]` (up to 3 entities; `channel_id` and `message_context`).
+  - Bodies are checked against `@slack/web-api` 8.3.0 (`AgentsSessionsSetStatusArguments`, `AgentsSessionsRenameArguments`, `AssistantThreadsSetSuggestedPromptsArguments`).
+- **Manifest for agent mode**: `features.agent_view` (`agent_description`, optional `suggested_prompts`); scopes `assistant:write`, `chat:write`, `im:history`; bot events `message.im`, `app_home_opened`, `app_context_changed`, `agent_session_stopped`, `agent_session_title_changed`.
+- **S3 Native streaming** (built 2026-12-10): `openStream` in core and Slack, then (after S0) tool calls as task cards and rollover past the stream's limit. Table blocks at stop turned out not to be needed (S0).
+
+**S3 as built (2026-12-10), narrower than §19.5.**
+- **Interface**: `PlatformAdapter.openStream(target, markdown)` returns `LiveStream { ref, append, stop }` or undefined. Slack returns one only for agent-mode DM threads, so every other chat keeps send + edit with `STREAM_CURSOR`, and peer-bot settling is unaffected.
+- **Runtime**: only `flushLive` and `finishLive` changed.
+  - The first flush opens the stream; later flushes append what the view added since.
+  - A tail that may still become `NO_REPLY` / `HEARTBEAT_OK` is held back (`holdSilentTail`). CJK text without spaces still streams.
+  - If the view stops extending what was sent (a tag stripped, a stream that is over), appends stop.
+  - At the end the stream is stopped. If the final text equals what was streamed, nothing more is sent. Otherwise the message is edited to the final text, or deleted when silent, through the existing path, which falls back to delete + post anew if the edit is refused. That edit also turns pipe tables into table blocks, so S1 works on streamed replies without the S0 answer.
+- **Slack**:
+  - `chat.startStream` takes `markdown_text` and `thread_ts`. `chat.appendStream` is called once per runtime flush (≥ 1.5 s apart).
+  - `chat.stopStream` passes the session's current status (`processing` while the turn goes on), since it would otherwise set `active` after the first text segment.
+  - `stopped_by_user`, `message_not_in_streaming_state`, `msg_too_long` and `message_not_found` end the stream without retries. A stream stops itself before 11,500 characters; the final edit or a new message carries the rest.
+  - Tool calls stay in the tool-status message.
+- **Task cards (after S0)**: `PlatformAdapter.openTaskStream(target, first)` returns a `TaskStream { ref, task(update), stop }`. When the platform has one, a turn's tool calls go there instead of the edited tool-status message: `tool_start` → `{id, title, status: "in_progress"}`, `tool_end` → `complete` / `error` with the first line of the summary as `output`. Updates run in order per turn. At the end of the turn the stream is stopped and deleted with the other status messages (same rule as before: tool status is shown while the turn runs). Slack opens it with `task_display_mode: "timeline"` and `chunks` only, in agent-mode DM threads (S0: such a stream accepts only `chunks`; the `markdown_text` parameter gives `streaming_mode_mismatch`).
+- **Rollover (after S0)**: `LiveStream.limit` (Slack: 11,500) is the characters one stream holds. When the text outgrows it, the runtime ends the current message at the last paragraph break outside a code fence (else a line break, else the limit; `rolloverCut`), stops it, and opens a new stream below with the rest. At the end: same text → nothing more; changed text → all the stream messages are deleted and the final text posted the normal way (split by the platform).
+- **Checked in S0**: `chat.update` is accepted on a finished stream, and streamed pipe tables render as tables, so no table blocks are needed at stop.
+- **Conformance**: bodies are checked against `ChatStartStreamArguments`, `ChatAppendStreamArguments` and `ChatStopStreamArguments`.
+- **S4** (built 2026-12-10): feedback buttons, `app_context_changed` context lines (done in S2), `plan` mode, plus the remaining §19.5 options and channel threads.
+  - Options: `agent.streaming` (`native` | `edit`), `agent.tasks` (`timeline` | `plan` | `status` | `off`), `agent.feedback` (default off), `agent.channels` (default off).
+  - **`tasks: "status"`**: `PlatformAdapter.showActivity(target, line)` takes a tool call before task cards and the status message; Slack sets it as the session's loading text (`agents.sessions.setStatus` with the current status and `loading_messages: [line]`, checked on real Slack: accepted, as by `assistant.threads.setStatus`; free text in `status` is refused). One call in flight per thread, the latest line waiting behind it; the status going back to `active` at the end of the turn clears it. Nothing stays in the thread afterwards.
+  - **Feedback**: `PlatformAdapter.finishReply(ref, markdown)` is called once per turn that ended `done`, with the turn's last reply message and its text (the streamed text when no edit was needed; the part in the last message after a rollover). Slack sets that message again to its blocks plus a `context_actions` block with `feedback_buttons` (only when it fits one message, in an agent session). A click (`block_actions`, element `feedback_buttons`) from an accepted user goes to `InboundSink.feedback`, which the manager writes into the chat's transcript (`system` entry, meta `feedback`); an ephemeral message thanks the user. Nothing else reads it yet. Checked on real Slack: the buttons are accepted on a finished stream and in a channel.
+  - **Channel threads** (`agent.channels`, thread-per-message channels only): native streams carry `recipient_user_id` (the last accepted human who wrote in the thread) and `recipient_team_id` (from `auth.test`), task cards, session status, feedback and the stop button work there as in DMs (checked on real Slack: `setStatus`, `rename`, text and task streams in a channel thread). Any accepted user may press stop. Off by default for the reason above: a peer bot can't tell a paused native stream from a finished message. Titles stay DM-only.
+  - **Agent tools** (`chat` group): `suggest_replies(options)` keeps up to 5 next steps for the turn; when it ends `done`, `finishReply` gets them and Slack (`capabilities.replyButtons`) adds an `actions` block of buttons to the reply (or posts them as a message of their own under a reply that spans messages). A click by an accepted user goes through `handleMessage` as that user's message in the same thread (addressed to the bot in channels), and the buttons are replaced by a line naming the choice. Other platforms refuse the tool, so the agent lists the options in text. `chat_title(title)` calls `PlatformAdapter.setTitle`: Slack renames the agent session (not one the user renamed); the first-line title set at the start stays until the agent picks a better one.
+  - **Telling the agent**: tool descriptions alone were not enough (e2e: a small model never called either tool), so `PlatformAdapter.sessionPrompt(channelKey, toolNames)` adds a `platform` fragment to the system prompt of a chat session (not workers or internal sessions). Slack's, for agent sessions only, asks for `chat_title` in the first reply (DMs), `suggest_replies` when next steps are clear, and AskUserQuestion for a choice before going on. A system prompt, not per-message context lines: it costs once per session and is cached.
+  - **AskUserQuestion**: a `permission_request` of kind `question` is never judged; `Runtime.askQuestions` asks in the chat of the human the turn answers (only they may answer): with `PlatformAdapter.askQuestions` as one form, else each question with `askChoice` (option descriptions in the body). Slack's form is one message: a section per question with radio buttons (one choice) or checkboxes (multiSelect, labels joined by ", "), option descriptions under the labels, an optional `Other` text input per question (Claude Code's own answer: it replaces a single choice, or adds to the ticked boxes), a Submit button and a `💬 Chat about this` button; the choices are read from the submit payload's `state.values`, a missing answer gets an ephemeral "Please answer: …", and the form is then replaced by the questions with their answers (checked on real Slack: the form message is accepted). claude-sdk sends the questions structured (`questions`) and takes the labels back through `AgentSession.answerQuestions`, which allows the tool with `answers` (question text → label); Codex's `request_user_input` does the same when every question has options and none is secret (answers by question id; an own answer through the form's Other; a denial puts its reason in each answer); open or secret questions stay a typed `input_request`. claude-tmux's scraped dialog stays buttons and gets the chosen option's number (it cannot take an own answer). opencode's `question.asked` with options does the same (answers in question order, a multi-select one split back into labels). For agents without a question tool of their own (pi, ACP agents), the UniQlaw tool `ask_user(questions)` (`chat` group) asks the same way from inside the tool call and returns `{answers}` or `{unanswered: why}`; while it waits it counts as a pending permission (no stall; an interrupt cancels it). `Runtime.askHuman` is shared by both paths. Unanswered in time → denied, telling the agent to ask in its reply. *Chat about this* (Slack's button, or the last option where questions are asked with `askChoice`) → denied, telling the agent not to guess and to wait for the user's next message. Without a form (other platforms) a multi-select question takes one choice by button; more go in a reply.
+- **Later**: Slack code channels (`agents.conversations.*`: a channel per worker with a canvas and commands) as a home for §8.6 workers and §18 computer tasks.

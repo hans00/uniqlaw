@@ -5,7 +5,9 @@ import type {
   Attachment, ChoiceRequest, InboundMessage, InboundSink, Logger, MsgRef, PlatformAdapter,
   OutboundFile, PlatformCapabilities, PlatformCommand, ReplyContext, Target,
 } from "@uniqlaw/core";
-import { BotMessageSettler, STREAM_CURSOR, endsWithStreamCursor, fetchImage, replySnippet, type PlatformImage } from "@uniqlaw/core";
+import {
+  BotMessageSettler, STREAM_CURSOR, alignedWidth, endsWithStreamCursor, fetchImage, replaceTables, replySnippet, tableToAligned, tableToList, type PlatformImage,
+} from "@uniqlaw/core";
 import { chunkText, downloadTo, extFromName, kindFromMime, sleep } from "./download.ts";
 
 export const DISCORD_MSG_LIMIT = 1900;
@@ -390,7 +392,7 @@ export class DiscordAdapter implements PlatformAdapter {
     const channelId = await this.resolveChannel(target.chatId);
     if (!channelId) return undefined;
     let first: MsgRef | undefined;
-    const chunks = chunkText(markdown, DISCORD_MSG_LIMIT);
+    const chunks = chunkText(discordTables(markdown), DISCORD_MSG_LIMIT);
     for (let i = 0; i < chunks.length; i++) {
       const body: Record<string, unknown> = { content: chunks[i], allowed_mentions: { parse: ["users"], replied_user: false } };
       if (i === 0 && target.replyToMessageId) body.message_reference = { message_id: target.replyToMessageId, fail_if_not_exists: false };
@@ -423,7 +425,7 @@ export class DiscordAdapter implements PlatformAdapter {
   }
 
   async edit(ref: MsgRef, markdown: string): Promise<boolean> {
-    const chunks = chunkText(markdown, DISCORD_MSG_LIMIT);
+    const chunks = chunkText(discordTables(markdown), DISCORD_MSG_LIMIT);
     if (chunks.length !== 1) return false;
     const r = await this.rest("PATCH", `/channels/${ref.chatId}/messages/${ref.messageId}`, { content: chunks[0] });
     if (!r.ok) this.log.warn(`discord: edit failed (${r.status})`);
@@ -615,4 +617,15 @@ export function discordMediaLabel(m: any): string {
   if (st) return st.name ? `[sticker: ${st.name}]` : "[sticker]";
   if (Array.isArray(m?.embeds) && m.embeds.length) return "[embed]";
   return "[message]";
+}
+
+/** Discord Markdown has no tables (nor do embeds or Components V2): a narrow table becomes an aligned code block, a
+ *  wider one a list per row, which reads better on a phone than a code block that scrolls sideways (docs §19.3). */
+export const DISCORD_TABLE_MAX_WIDTH = 60;
+export function discordTables(md: string): string {
+  return replaceTables(md, (t) => {
+    const code = "```\n" + tableToAligned(t) + "\n```";
+    // A code block split across two messages loses its fence in the second: a list splits cleanly.
+    return alignedWidth(t) <= DISCORD_TABLE_MAX_WIDTH && code.length <= DISCORD_MSG_LIMIT ? code : tableToList(t, { bold: true });
+  });
 }

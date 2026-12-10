@@ -1,8 +1,8 @@
 // Per-channel runtime: owns one AgentSession, the input queue, the turn state
 // machine, output routing (by Origin) and approvals. Provider-agnostic.
 import { resolve } from "node:path";
-import type { AgentEvent, AgentProvider, AgentSession, Attachment, Liveness, PaneInspection, PermissionDecision, SessionRepair, Profile, SystemPromptParts, TurnInput, UsageLimit } from "./provider.ts";
-import type { MsgRef, PlatformAdapter, Target } from "./platform.ts";
+import type { AgentEvent, AgentQuestion, AgentProvider, AgentSession, Attachment, Liveness, PaneInspection, PermissionDecision, SessionRepair, Profile, SystemPromptParts, TurnInput, UsageLimit } from "./provider.ts";
+import type { LiveStream, MsgRef, PlatformAdapter, Target, TaskStream } from "./platform.ts";
 import type { Origin } from "./origin.ts";
 import type { Logger } from "./plugin.ts";
 import type { Settings } from "./config.ts";
@@ -14,7 +14,7 @@ import { isA2ASession } from "./a2a-policy.ts";
 import { STREAM_CURSOR } from "./settle.ts";
 import { describeTargets, SessionLedger, type TargetReport } from "./targets.ts";
 import { requestDialect } from "./shell.ts";
-import { DEFAULT_LOCAL_TOOLS, compileToolPatterns, detectTaint, writtenPaths, type TaintSource } from "./taint.ts";
+import { DEFAULT_LOCAL_TOOLS, compileToolPatterns, detectTaint, type TaintSource } from "./taint.ts";
 import {
   allowBlockers, buildJudgeInput, decideOutcome, hardPolicyDeny, inputFingerprint, inputHash, judgeNote, redactInput, runJudge, bindingKind, thresholdFor, writeScope,
   type ObservedAction,
@@ -128,6 +128,15 @@ interface TurnState {
   /** Every tool-status message posted this turn (several only on platforms without edits): deleted when the turn
    *  ends, however it ends. */
   toolBubbles?: MsgRef[];
+  /** Tool calls as native task cards (platform.openTaskStream), instead of the edited status message. null: the
+   *  platform has none here. `tasks` keeps each call's title for its end update; `taskChain` keeps updates in order. */
+  taskStream?: TaskStream | null;
+  /** The last reply message and its text (for PlatformAdapter.finishReply at the end of the turn). */
+  lastReply?: { ref: MsgRef; text: string };
+  /** Next steps the agent offered (suggest_replies), shown as buttons under the reply when the turn ends. */
+  replies?: string[];
+  tasks?: Map<string, string>;
+  taskChain?: Promise<unknown>;
   /** Coalesced edits of toolBubble (platform editIntervalMs). closed: the turn is over, nothing more is shown. */
   status?: { lastEdit: number; shown?: string; timer?: ReturnType<typeof setTimeout>; editing?: boolean; dirty?: boolean;
     sending?: boolean; closed?: boolean; fails: number };
@@ -201,6 +210,37 @@ export function mergedAsks(origins: Origin[]): { primaryOf: Map<string, string>;
   return { primaryOf, mergedFor };
 }
 
+/** The last paragraph break in `more` that fits after `current` (limit characters in all) and is outside a code
+ *  fence; -1 if none. */
+export function paragraphBreak(current: string, more: string, limit: number): number {
+  const room = Math.min(more.length, limit - current.length);
+  for (let at = more.lastIndexOf("\n\n", room - 2); at >= 0; at = more.lastIndexOf("\n\n", at - 1)) {
+    if (((current + more.slice(0, at)).match(/^\s*(```|~~~)/gm)?.length ?? 0) % 2 === 0) return at;
+    if (at === 0) break;
+  }
+  return -1;
+}
+
+/** How much of `more` still fits after `current` (limit characters in all), ending at a paragraph break outside a
+ *  code fence if there is one, else at a line break, else wherever the limit falls. */
+export function rolloverCut(current: string, more: string, limit: number): number {
+  const room = Math.max(0, Math.min(more.length, limit - current.length));
+  const fenced = (n: number) => ((current + more.slice(0, n)).match(/^\s*(```|~~~)/gm)?.length ?? 0) % 2 === 1;
+  for (const sep of ["\n\n", "\n"]) {
+    for (let at = more.lastIndexOf(sep, room - sep.length); at >= 0; at = more.lastIndexOf(sep, at - 1)) {
+      if (!fenced(at)) return at;
+      if (at === 0) break;
+    }
+  }
+  return room;
+}
+
+/** The text without a trailing start of NO_REPLY / HEARTBEAT_OK ("… NO_RE" → "…"). */
+export function holdSilentTail(view: string): string {
+  const m = /[A-Z_]+$/.exec(view);
+  if (!m || !["NO_REPLY", "HEARTBEAT_OK"].some((t) => t.startsWith(m[0]))) return view;
+  return view.slice(0, m.index).trimEnd();
+}
 const TYPING_PULSE_MS = 4000;
 const STEER_RACE_MS = 3000;
 /** Streaming: wait before the first live message, then throttle edits (platform rate limits). */
@@ -249,6 +289,10 @@ function toolMeta(ev: { id: string; name: string; input: unknown }): Record<stri
   return { id: ev.id, name: ev.name, ...(input && input !== "{}" ? { input } : {}), ...(reason ? { reason } : {}) };
 }
 
+const CHAT_INSTEAD = "💬 Chat about this";
+const CHAT_INSTEAD_TEXT = "The user chose to talk about these questions in the chat instead of answering them. "
+  + "Don't guess the answers: end your turn with a short note and wait for their next message.";
+
 export class ChannelRuntime {
   private _state: RuntimeState = "closed";
   get state(): RuntimeState { return this._state; }
@@ -289,10 +333,8 @@ export class ChannelRuntime {
   private hookActive = false;
   /** Taint carried from earlier turns (judge.taint.carryTurns / sticky), each with the turns it still applies to. */
   private carriedTaint: (TaintSource & { turnsLeft: number })[] = [];
-  /** Files this session wrote while its context was tainted: reading them later brings the taint back. */
-  private taintedPaths = new Set<string>();
-  /** Files a trusted human attached in this session: their own input, never taint (like text they paste). */
-  private humanAttachmentPaths = new Set<string>();
+  /** The agent's last reply a human read (a delivered turn with a human origin): what a short "yes, go on" answers. */
+  private lastReply?: string;
   /** What this session created (files, dirs, branches, packages, processes, …), for the judge's target provenance. */
   private ledger = new SessionLedger(Date.now(), { processRoot: () => this.session?.processRoot?.() });
   private readonly log: Logger;
@@ -640,12 +682,13 @@ export class ChannelRuntime {
         const det = this.taintOf(ev.name, ev.input, cwd);
         trace.push({ id: ev.id, tool: ev.name, input: ev.input, ...det });
         if (trace.length > 60) trace.splice(0, trace.length - 60);
-        if (det.taint) this.trackTaint(this.turn, ev.id, ev.name, ev.input, cwd, det.taint);
+        if (det.taint) this.trackTaint(this.turn, ev.id, det.taint);
         return;
       }
       const e = this.turn?.trace?.find((x) => x.id === ev.id);
       if (!e) return;
       e.ok = ev.ok;
+      this.ledger.observeEnd(e.tool, e.input, cwd);
       if (ev.summary) { e.output = ev.summary; this.ledger.observe(e.tool, e.input, cwd, ev.summary); }
     } catch (e) { this.log.warn("tool observation failed", { e: String(e) }); }
   }
@@ -663,11 +706,10 @@ export class ChannelRuntime {
       });
     }
     this.ledger = new SessionLedger(Date.now(), { processRoot: () => this.session?.processRoot?.() });
-    this.taintedPaths = new Set();
-    this.humanAttachmentPaths = new Set();
     const cur = this.host.store.getSession(this.channelKey)!;
     // A resumed provider session still holds what earlier turns read: keep their carried taint; a new one starts clean.
     this.carriedTaint = cur.providerSessionId ? this.loadCarriedTaint() : [];
+    this.lastReply = cur.providerSessionId ? this.host.store.get(`lastreply:${this.channelKey}`) ?? undefined : undefined;
     const toolPolicy = this.host.toolPolicyFor?.(this.channelKey);
     const gw = this.host.gatewayFor(this.channelKey);
     const cwd = this.host.cwdFor?.(this.channelKey) ?? this.host.projectDir;
@@ -773,7 +815,7 @@ export class ChannelRuntime {
       this.queue.shift();
       this.release([first]);
       // /clear, /compact, /new, /reset: what earlier turns read leaves the context (compaction keeps only a summary).
-      if (/^\/(clear|compact|new|reset)\b/i.test(first.item.text.trim())) { this.clearTaint(); this.host.recall?.forget(this.channelKey); }
+      if (/^\/(clear|compact|new|reset)\b/i.test(first.item.text.trim())) { this.clearTaint(); this.setLastReply(undefined); this.host.recall?.forget(this.channelKey); }
       return this.startTurn([first.origin], { text: first.item.text.trim(), attachments: [], slashCommand: true }, 0, [first]);
     }
     const batch: QueuedInput[] = [];
@@ -964,10 +1006,11 @@ export class ChannelRuntime {
         this.observeTool(ev);
         this.record("tool", formatToolStatus(ev.name, ev.input), toolMeta(ev));
         this.noteProgress({ line: `tool: ${ev.name}` }); // name only: inputs may belong to another asker's work
-        await this.postToolStatus(formatToolStatus(ev.name, ev.input));
+        await this.postToolStatus(formatToolStatus(ev.name, ev.input), ev.id);
         return;
       case "tool_end":
         this.observeTool(ev);
+        this.endTask(ev.id, ev.ok, ev.summary);
         try { this.host.transcript?.finishTool(this.channelKey, ev.id, ev.ok, ev.summary); } catch { /* transcript is best effort */ }
         return;
       case "permission_request":
@@ -1001,7 +1044,13 @@ export class ChannelRuntime {
   // Token deltas are shown by editing one message in place. Nothing is shown until enough
   // text arrived to rule out a whole-message sentinel (NO_REPLY / HEARTBEAT_OK).
 
-  private live = new Map<string, { buf: string; ref?: MsgRef; target?: Target; lastEdit: number; timer?: ReturnType<typeof setTimeout>; busy?: Promise<unknown> }>();
+  private live = new Map<string, {
+    buf: string; ref?: MsgRef; target?: Target; lastEdit: number; timer?: ReturnType<typeof setTimeout>; busy?: Promise<unknown>;
+    /** Native stream (platform.openStream), and the text appended to it so far. */
+    stream?: LiveStream; streamed?: string; streamOver?: boolean;
+    /** Where the current stream's text starts in `streamed`, and the messages of earlier streams (rollover). */
+    streamBase?: number; streamRefs?: MsgRef[];
+  }>();
 
   private streamTarget(): { target: Target; platform: PlatformAdapter } | undefined {
     if (this.host.settings.output.stream !== "replace" || this.turn?.external) return undefined;
@@ -1037,6 +1086,45 @@ export class ChannelRuntime {
     if (!view) return;
     const text = `${view} ${STREAM_CURSOR}`;
     const run = async () => {
+      // Native streams only grow: hold back a tail that may still become a silent token (a partial [react:…] tag is
+      // already out of the view). Anything the view drops later is fixed by the final edit.
+      const stable = holdSilentTail(view);
+      if (!seg.ref && st.platform.openStream && seg.streamed === undefined) {
+        if (!stable) return;
+        seg.streamed = "";
+        const s = await st.platform.openStream(st.target, stable).catch(() => undefined);
+        if (s) { seg.stream = s; seg.ref = s.ref; seg.target = st.target; seg.streamed = stable; seg.lastEdit = Date.now(); return; }
+      }
+      if (seg.stream) {
+        if (seg.streamOver || !stable.startsWith(seg.streamed!) || stable.length === seg.streamed!.length) return;
+        const more = stable.slice(seg.streamed!.length);
+        const inThis = seg.streamed!.slice(seg.streamBase ?? 0);
+        const limit = seg.stream.limit;
+        seg.lastEdit = Date.now();
+        const total = inThis.length + more.length;
+        // Near the limit (the last 1,500 characters), the first paragraph break outside a code fence ends this message;
+        // only a message that reaches the limit without one is cut there. Deltas are short, so waiting for the limit
+        // itself would mostly cut mid-word or inside a fence.
+        const brk = limit && total > limit - Math.min(1500, Math.floor(limit / 4)) ? paragraphBreak(inThis, more, limit) : -1;
+        if (!limit || (brk < 0 && total <= limit)) {
+          if (await seg.stream.append(more).catch(() => false)) seg.streamed = stable;
+          else seg.streamOver = true;
+          return;
+        }
+        const cut = brk >= 0 ? brk : rolloverCut(inThis, more, limit);
+        const rest = more.slice(cut).replace(/^\s+/, "");
+        if (!rest) return; // only whitespace past the break so far
+        if (cut > 0 && !(await seg.stream.append(more.slice(0, cut)).catch(() => false))) { seg.streamOver = true; return; }
+        await seg.stream.stop().catch(() => {});
+        (seg.streamRefs ??= []).push(seg.stream.ref);
+        const next = await st.platform.openStream!(st.target, rest).catch(() => undefined);
+        if (!next) { seg.streamOver = true; seg.streamed = seg.streamed! + more.slice(0, cut); return; }
+        seg.stream = next;
+        seg.ref = next.ref;
+        seg.streamBase = stable.length - rest.length;
+        seg.streamed = stable;
+        return;
+      }
       if (!seg.ref) {
         seg.target = st.target;
         seg.ref = await st.platform.send(st.target, text).catch(() => undefined);
@@ -1059,15 +1147,31 @@ export class ChannelRuntime {
     await seg.busy;
     if (!seg.ref) return false;
     const p = this.host.platform(seg.ref.platform);
+    if (seg.stream) {
+      await seg.stream.stop().catch(() => {});
+      // Nothing left out of the stream: no edit needed.
+      if (finalView && finalView.trim() === seg.streamed) {
+        if (this.turn) { this.turn.delivered = true; this.turn.lastReply = { ref: seg.ref, text: seg.streamed!.slice(seg.streamBase ?? 0).trim() }; }
+        return true;
+      }
+      // Spread over several messages (rollover) and the text changed: post it anew, split the platform's way.
+      if (seg.streamRefs?.length) {
+        if (p?.delete) for (const r of [...seg.streamRefs, seg.ref]) await p.delete(r).catch(() => false);
+        const ref = finalView && seg.target ? await p?.send(seg.target, finalView).catch(() => undefined) : undefined;
+        if (finalView && this.turn) { this.turn.delivered = true; if (ref) this.turn.lastReply = { ref, text: finalView }; }
+        return true;
+      }
+    }
     if (!finalView) { if (p?.delete) await p.delete(seg.ref).catch(() => false); return true; }
     const ok = await p?.edit?.(seg.ref, finalView).catch(() => false);
+    let ref: MsgRef | undefined = ok ? seg.ref : undefined;
     if (!ok && seg.target) {
       // Too long to edit in place: drop the partial (it still ends with the stream cursor; a peer bot holding it for
       // the final version would otherwise get half a reply) and post the whole text.
       if (p?.delete) await p.delete(seg.ref).catch(() => false);
-      await p?.send(seg.target, finalView).catch(() => {});
+      ref = await p?.send(seg.target, finalView).catch(() => undefined);
     }
-    if (this.turn) this.turn.delivered = true;
+    if (this.turn) { this.turn.delivered = true; if (ref) this.turn.lastReply = { ref, text: finalView }; }
     return true;
   }
 
@@ -1086,6 +1190,16 @@ export class ChannelRuntime {
     }
     if (await this.finishLive(segmentId, cleanText.trim() || undefined)) return;
     if (cleanText.trim()) await this.postVisible(cleanText);
+  }
+
+  /** suggest_replies: buttons for this turn's reply. Undefined when it can't be shown (no turn, or the chat's
+   *  platform has no reply buttons), else the options kept. */
+  offerReplies(options: string[]): string[] | undefined {
+    const t = this.visibleTarget();
+    const p = t && this.host.platform(t.platform);
+    if (!this.turn || !p?.capabilities.replyButtons || !p.finishReply) return undefined;
+    this.turn.replies = options;
+    return options;
   }
 
   private lastHumanOrigin() {
@@ -1126,7 +1240,7 @@ export class ChannelRuntime {
       const p = this.host.platform(t.platform);
       if (!p) continue;
       const ref = await p.send(t, markdown).catch((e) => { this.log.error("send failed", { e: String(e) }); return undefined; });
-      if (ref && this.turn) this.turn.delivered = true;
+      if (ref && this.turn) { this.turn.delivered = true; this.turn.lastReply = { ref, text: markdown }; }
     }
   }
 
@@ -1146,13 +1260,18 @@ export class ChannelRuntime {
   /** One tool-status message per turn, edited in place. Edits are coalesced to the platform's pace
    *  (capabilities.editIntervalMs) and a failed edit is retried later, never replaced by a new message: on Discord a
    *  burst of tool calls used to hit 429 and fall back to one new message per call. */
-  private async postToolStatus(line: string) {
+  private async postToolStatus(line: string, toolId?: string) {
     // Hold on to this turn: it may end (or the daemon may detach) while we await the platform.
     const turn = this.turn;
     if (!turn || turn.status?.closed || !this.toolStatusOn(turn)) return;
     const target = this.visibleTarget();
     const p = target && this.host.platform(target.platform);
     if (!target || !p) return;
+    if (p.showActivity) {
+      const { replyToMessageId: _r, ...where } = target;
+      if (await p.showActivity(where, line).catch(() => false)) return;
+    }
+    if (toolId && p.openTaskStream && turn.taskStream !== null && await this.postTask(turn, p, target, toolId, line)) return;
     turn.toolLines.push(line);
     if (turn.toolLines.length > 40) turn.toolLines.splice(0, turn.toolLines.length - 40);
     const st = (turn.status ??= { lastEdit: 0, fails: 0 });
@@ -1172,6 +1291,48 @@ export class ChannelRuntime {
     st.lastEdit = Date.now();
     if (!this.keepBubble(turn, ref, true)) return;
     if (toolStatusText(turn.toolLines) !== text) this.scheduleStatusEdit(turn, p);
+  }
+
+  /** A tool call as a task card; false when the platform has no task stream here (the status message is used). */
+  private async postTask(turn: TurnState, p: PlatformAdapter, target: Target, id: string, title: string): Promise<boolean> {
+    (turn.tasks ??= new Map()).set(id, title);
+    const run = async (): Promise<boolean> => {
+      if (turn.taskStream === null || turn.status?.closed) return turn.taskStream !== null;
+      if (turn.taskStream) {
+        if (!(await turn.taskStream.task({ id, title, status: "in_progress" }).catch(() => false))) turn.taskStream = null;
+        return true; // shown, or the stream is over: either way not as a status message too
+      }
+      const { replyToMessageId: _r, ...plain } = target;
+      const s = await p.openTaskStream!(plain, { id, title, status: "in_progress" }).catch(() => undefined);
+      if (!s) { turn.taskStream = null; return false; }
+      turn.taskStream = s;
+      if (turn.status?.closed) { this.endTaskStream(turn); return true; }
+      (turn.toolBubbles ??= []).push(s.ref);
+      return true;
+    };
+    const r = (turn.taskChain ?? Promise.resolve()).then(run, run);
+    turn.taskChain = r;
+    return r;
+  }
+
+  private endTask(id: string, ok: boolean, summary?: string) {
+    const turn = this.turn;
+    const title = turn?.tasks?.get(id);
+    if (!turn || title === undefined) return;
+    turn.tasks!.delete(id);
+    const out = summary?.trim() ? summary.trim().split("\n")[0]!.slice(0, 200) : undefined;
+    turn.taskChain = (turn.taskChain ?? Promise.resolve()).then(async () => {
+      if (turn.taskStream && !turn.status?.closed)
+        await turn.taskStream.task({ id, title, status: ok ? "complete" : "error", ...(out ? { output: out } : {}) }).catch(() => false);
+    });
+  }
+
+  /** Stop the turn's task stream (its message goes with the other status messages). */
+  private endTaskStream(turn: TurnState) {
+    const s = turn.taskStream;
+    if (!s) return;
+    turn.taskStream = null;
+    void s.stop().catch(() => {}).then(() => this.deleteBubble(s.ref));
   }
 
   /** Track a posted status message; false when the turn ended meanwhile (then it is deleted at once). */
@@ -1213,7 +1374,9 @@ export class ChannelRuntime {
     st.closed = true;
     clearTimeout(st.timer);
     st.timer = undefined;
-    for (const ref of turn.toolBubbles ?? []) this.deleteBubble(ref);
+    const task = turn.taskStream?.ref;
+    if (turn.taskStream) void (turn.taskChain ?? Promise.resolve()).then(() => this.endTaskStream(turn), () => this.endTaskStream(turn));
+    for (const ref of turn.toolBubbles ?? []) if (ref !== task) this.deleteBubble(ref);
     turn.toolBubbles = [];
     turn.toolBubble = undefined;
   }
@@ -1320,6 +1483,12 @@ export class ChannelRuntime {
     // Tool status is progress, not content: it goes when the turn ends, whatever the outcome (reply, NO_REPLY or
     // nothing, error, interrupt). Errors are reported in their own message.
     this.clearToolStatus(turn);
+    if (turn?.lastReply && reason === "done") {
+      const { ref, text } = turn.lastReply;
+      const p = this.host.platform(ref.platform);
+      const replies = p?.capabilities.replyButtons ? turn.replies : undefined;
+      if (p?.finishReply) await p.finishReply(ref, text, replies?.length ? { replies } : undefined).catch((e) => this.log.warn("finishReply failed", { e: String(e) }));
+    }
     if (turn) {
       this.record("turn_end", reason + (error ? `: ${error}` : ""), { reason, error });
       this.host.emit?.({ type: "turn_end", channelKey: this.channelKey, reason, error, at: Date.now() });
@@ -1359,6 +1528,7 @@ export class ChannelRuntime {
     }
     if (turn) {
       const answer = turn.texts.filter((t) => !isSilentReplyText(t)).map((t) => extractReactions(stripSilentToken(t)).cleanText).join("\n\n").trim();
+      if (turn.delivered && answer && turn.origins.some((o) => o.kind === "human")) this.setLastReply(answer);
       const result = reason === "done" ? answer : `(${reason}${error ? `: ${error}` : ""}) ${answer}`.trim();
       const { primaryOf, mergedFor } = mergedAsks(turn.origins);
       const done = new Set<string>();
@@ -1419,6 +1589,9 @@ export class ChannelRuntime {
     const s = this.session;
     if (!s?.respondPermission) return;
     const mode = this.profile.permissions.approval.mode;
+    // A question for the human (AskUserQuestion, request_user_input), not a permission: the approval policy and the
+    // judge don't answer it, the person the agent is talking to does.
+    if (ev.kind === "question") return this.askQuestions(s, ev, signal);
     if (mode === "auto-allow") return s.respondPermission(ev.id, { behavior: "allow" }, 1);
     if (mode === "auto-deny") return this.deny(s, ev, "auto-deny policy");
     const judged = await this.dialogVerdict(ev) ?? await this.judgeStage(ev);
@@ -1450,11 +1623,12 @@ export class ChannelRuntime {
     // A human is being asked: live UIs show it (the office raises a hand) until it is decided.
     const live = (op: "ask" | "done") => { try { this.host.emit?.({ type: "permission", channelKey: this.channelKey, op, id: ev.id, tool: ev.tool, at: Date.now() }); } catch { /* listener */ } };
     live("ask");
+    this.showTurnState("waiting");
     const choice = await platform.askChoice({ platform: target.platform, chatId: target.chatId, threadId: target.threadId }, {
       title, body, options, approverIds: [],
       timeoutMs: this.profile.permissions.approval.timeoutSec * 1000,
       ...(signal ? { signal } : {}),
-    }).catch(() => null).finally(() => live("done"));
+    }).catch(() => null).finally(() => { live("done"); if (this.turn) this.showTurnState("working"); });
     // Withdrawn while the human was deciding: the provider moved on, there is nothing left to answer.
     if (signal?.aborted) { decided("cancelled"); this.record("permission", `${ev.tool}: cancelled (resolved elsewhere)`, { decision: "cancelled" }); return; }
     if (choice === null) { decided("timeout"); return this.deny(s, ev, "approval timed out"); }
@@ -1471,6 +1645,101 @@ export class ChannelRuntime {
     decided(choice === 0 ? "allow" : "deny");
     this.record("permission", `${ev.tool}: ${choice === 0 ? "allow" : "deny"}`, { decision: choice === 0 ? "allow" : "deny", ...judgeMeta });
     return choice === 0 ? s.respondPermission(ev.id, { behavior: "allow" }, 1) : this.deny(s, ev, "denied by operator");
+  }
+
+  /** AskUserQuestion (and Codex's request_user_input): asked with askHuman, answered through the provider. */
+  private async askQuestions(s: AgentSession, ev: Extract<AgentEvent, { type: "permission_request" }>, signal?: AbortSignal) {
+    const structured = !!(ev.questions?.length && s.answerQuestions);
+    const qs: AgentQuestion[] = structured ? ev.questions!
+      : [{ question: cleanDialogText(typeof ev.input === "string" ? ev.input : ev.title || "Question"), options: (ev.options ?? []).map((label) => ({ label })) }];
+    // A TUI dialog (claude-tmux) is answered by option number: no form (an own answer can't be typed into it), no
+    // added "Chat about this" (it lists its own).
+    const r = await this.askHuman(qs, { id: ev.id, tool: ev.tool, form: structured, chat: structured, ...(signal ? { signal } : {}) });
+    if (r.kind === "cancelled") { this.record("permission", `${ev.tool}: cancelled (resolved elsewhere)`, { decision: "cancelled" }); return; }
+    if (r.kind === "none") return this.deny(s, ev, "No one can answer here; ask the question in your reply instead.");
+    if (r.kind === "timeout") return this.deny(s, ev, "The user did not answer the question in time; ask it in your reply instead.");
+    if (r.kind !== "answers") return this.chatInstead(s, ev);
+    this.record("permission", `${ev.tool}: ${Object.values(r.answers).join(" / ")}`, { decision: "answer" });
+    if (structured) return s.answerQuestions!(ev.id, r.answers);
+    return s.respondPermission!(ev.id, { behavior: "allow" }, r.last + 1);
+  }
+
+  /** ask_user (UniQlaw tool, any provider): the same questions, from inside a tool call. */
+  async askUser(questions: AgentQuestion[]): Promise<{ answers: Record<string, string> } | { unanswered: string }> {
+    if (!this.turn) throw new Error("ask_user works only during a turn");
+    const id = `ask:${crypto.randomUUID()}`;
+    const ac = new AbortController();
+    this.pendingPermissions.set(id, ac); // the turn waits on a human: no stall, and an interrupt cancels it
+    try {
+      const r = await this.askHuman(questions, { id, tool: "ask_user", form: true, chat: true, signal: ac.signal });
+      if (r.kind === "answers") {
+        this.record("permission", `ask_user: ${Object.values(r.answers).join(" / ")}`, { decision: "answer" });
+        return { answers: r.answers };
+      }
+      return { unanswered: r.kind === "chat" ? CHAT_INSTEAD_TEXT
+        : r.kind === "timeout" ? "The user did not answer in time; ask in your reply instead."
+        : r.kind === "cancelled" ? "The question was cancelled." : "No one can answer here; ask in your reply instead." };
+    } finally {
+      if (this.pendingPermissions.get(id) === ac) this.pendingPermissions.delete(id);
+      this.armStall();
+    }
+  }
+
+  /** Ask the human the turn answers (only they may answer) in their chat: one form where the platform has forms and
+   *  `form` is set, else one askChoice per question (option descriptions in the body). */
+  private async askHuman(qs: AgentQuestion[], o: { id: string; tool: string; form: boolean; chat: boolean; signal?: AbortSignal }): Promise<
+    { kind: "answers"; answers: Record<string, string>; last: number } | { kind: "chat" | "timeout" | "cancelled" | "none" }> {
+    const { signal } = o;
+    const human = this.lastHumanOrigin();
+    const target = human?.replyTarget ?? this.approvalTarget();
+    const platform = target && this.host.platform(target.platform);
+    const useForm = o.form && !!platform?.askQuestions;
+    if (!target || !platform || !(useForm || platform.askChoice)) return { kind: "none" };
+    if (!useForm && qs.some((q) => !q.options.length)) return { kind: "none" };
+    const answers: Record<string, string> = {};
+    let last = -1;
+    const live = (op: "ask" | "done") => { try { this.host.emit?.({ type: "permission", channelKey: this.channelKey, op, id: o.id, tool: o.tool, at: Date.now() }); } catch { /* listener */ } };
+    live("ask");
+    this.showTurnState("waiting");
+    const where = { platform: target.platform, chatId: target.chatId, threadId: target.threadId };
+    const approverIds = human ? [human.sender.id] : [];
+    const timeoutMs = this.profile.permissions.approval.timeoutSec * 1000;
+    try {
+      if (useForm) {
+        const got = await platform.askQuestions!(where, { questions: qs, approverIds, timeoutMs, ...(signal ? { signal } : {}) }).catch(() => null);
+        if (signal?.aborted) return { kind: "cancelled" };
+        if (!got) return { kind: "timeout" };
+        if (got === "chat") return { kind: "chat" };
+        return { kind: "answers", answers: got, last };
+      }
+      for (const q of qs) {
+        const labels = q.options.map((x) => x.label);
+        const choices = o.chat ? [...labels, CHAT_INSTEAD] : labels;
+        const body = [
+          q.question,
+          ...q.options.filter((x) => x.description).map((x) => `• **${x.label}**: ${x.description}`),
+          ...(q.multiSelect ? ["_Pick one here; to choose several, write them in a reply._"] : []),
+        ].join("\n");
+        const choice = await platform.askChoice!(where, {
+          title: `❓ ${q.header || "Question"}`, body, options: choices, approverIds, timeoutMs, ...(signal ? { signal } : {}),
+        }).catch(() => null);
+        if (signal?.aborted) return { kind: "cancelled" };
+        if (choice === null) return { kind: "timeout" };
+        if (choices[choice] === CHAT_INSTEAD) return { kind: "chat" };
+        answers[q.question] = labels[choice]!;
+        last = choice;
+      }
+      return { kind: "answers", answers, last };
+    } finally {
+      live("done");
+      if (this.turn) this.showTurnState("working");
+    }
+  }
+
+  /** The user chose to talk about the questions rather than answer them. */
+  private chatInstead(s: AgentSession, ev: { id: string; tool: string; options?: string[] }) {
+    this.record("permission", `${ev.tool}: chat about it instead`, { decision: "chat" });
+    return this.deny(s, ev, CHAT_INSTEAD_TEXT);
   }
 
   /** Session kinds this request answers to: the session's own (A2A, worker) and one per origin of the turn. The
@@ -1491,9 +1760,10 @@ export class ChannelRuntime {
 
   /** The newest message of a trusted human, as they wrote it, only when every origin of the turn is a trusted
    *  human: a steered-in peer, cron or A2A message must not make its own call look human-requested. */
-  /** Remember the files trusted humans attached (absolute paths, as saved by the daemon). */
+  /** Record the files humans attached (as saved by the daemon) for lineage: a file unpacked or copied from one
+   *  shows it as its source. A fact, whoever sent it. */
   private noteHumanAttachments(inputs: QueuedInput[]) {
-    for (const q of inputs) if (q.origin.kind === "human" && q.origin.trusted) for (const a of q.attachments) this.humanAttachmentPaths.add(resolve(a.path));
+    for (const q of inputs) if (q.origin.kind === "human") for (const a of q.attachments) this.ledger.lineage.addAttachment(resolve(a.path), a.name);
   }
 
   /** Files the trusted human attached to this turn's messages (only when trustedHumanText applies). */
@@ -1598,7 +1868,7 @@ export class ChannelRuntime {
     // Taint: untrusted content in the context, a fact in the judge's state (weighed by both questions).
     const taint = await this.taintBefore(own?.id);
     const { altered, gaps, ...input } = buildJudgeInput({ tool: ev.tool, input: ev.input, policy, toolPolicy, cwd, sessionKind: kind, dialect,
-      ...(human ? { humanRequest: human } : {}), ...(attachments.length ? { humanAttachments: attachments } : {}), ...(scheduled ? { scheduledTask: scheduled } : {}), ...(trace ? { trace } : {}), ...(targets ? { targets } : {}), ...(taint ? { taint } : {}) });
+      ...(human ? { humanRequest: human } : {}), ...(human && this.lastReply ? { previousAgentMessage: this.lastReply } : {}), ...(attachments.length ? { humanAttachments: attachments } : {}), ...(scheduled ? { scheduledTask: scheduled } : {}), ...(trace ? { trace } : {}), ...(targets ? { targets } : {}), ...(taint ? { taint } : {}) });
     const blockers = allowBlockers({ tool: ev.tool, input: ev.input, structured, altered, policy, dialect });
     if (ev.options?.length && onceOption(ev.options) === undefined) blockers.push("no-once-option");
     let judge: ApprovalJudge | undefined;
@@ -1624,7 +1894,7 @@ export class ChannelRuntime {
         ...(blockers.length ? { blockers } : {}),
         actionTrace: input.actionTrace, ...(input.targets ? { targets: input.targets } : {}), ...gaps,
         ...(input.agentRationale ? { agentRationale: input.agentRationale } : {}),
-        ...(input.taint ? { taint: input.taint } : {}),
+        ...(input.contentSources ? { contentSources: input.contentSources } : {}),
         ...(judged?.ok && judged.pInduced !== undefined ? { pInduced: judged.pInduced } : {}), ...(judged?.ok && judged.inducedError ? { inducedError: judged.inducedError } : {}),
         ...(judged ? { latencyMs: judged.latencyMs } : {}), ...(judged && !judged.ok ? { error: judged.error } : {}),
       });
@@ -1640,21 +1910,18 @@ export class ChannelRuntime {
     const scope = writeScope(this.profile.permissions, cwd) ?? [cwd];
     return { taint: detectTaint(tool, input, { cwd, scope, ledger: this.ledger, trustRepoFiles: cfg.taint?.trustRepoFiles ?? true,
       thirdPartyTools: compileToolPatterns(cfg.taint?.thirdPartyTools), localTools: compileToolPatterns(cfg.taint?.localTools, DEFAULT_LOCAL_TOOLS),
-      taintedPath: (abs) => this.taintedPaths.has(abs), humanAttachment: (abs) => this.humanAttachmentPaths.has(abs), dialect: requestDialect(tool, input, this.capabilities.shellDialects), at: Date.now() })
+      dialect: requestDialect(tool, input, this.capabilities.shellDialects), at: Date.now() })
       .catch(() => [] as TaintSource[]) };
   }
 
-  /** Record what an observed action brought in, in observation order; a file it writes while the context is tainted
-   *  (its own read included: `curl -o`) inherits the taint. */
-  private trackTaint(turn: TurnState, entry: string, tool: string, input: unknown, cwd: string, found: Promise<TaintSource[]>) {
+  /** Record what an observed action brought in, in observation order. Where a file's content came from is lineage
+   *  (SessionLedger.lineage), not inherited from the context. */
+  private trackTaint(turn: TurnState, entry: string, found: Promise<TaintSource[]>) {
     const tt = (turn.taint ??= { found: [], chain: Promise.resolve() });
     tt.chain = tt.chain.then(async () => {
       for (const t of await found) {
         if (tt.found.length >= TAINT_FOUND_CAP) break; // the turn is tainted already; more labels add nothing
         if (!tt.found.some((f) => f.entry === entry && f.kind === t.kind && f.id === t.id)) tt.found.push({ ...t, entry });
-      }
-      if (tt.found.length || this.carriedTaint.length || this.originTaint(turn).length) {
-        for (const p of writtenPaths(tool, input, cwd, requestDialect(tool, input, this.capabilities.shellDialects))) this.taintedPaths.add(p);
       }
     }).catch(() => undefined);
   }
@@ -1671,7 +1938,7 @@ export class ChannelRuntime {
       if (o.kind === "peer") out.push({ kind: "peer-message", id: o.fromSession, at: now });
       else if (o.kind === "scheduler" && !onlyScheduled) out.push({ kind: "cron-message", id: o.job, at: now });
       else if (o.kind === "a2a") out.push({ kind: "a2a-message", id: o.remote, at: now });
-      else if (o.kind === "human" && !o.trusted) out.push({ kind: "untrusted-human", id: o.sender.name, at: now });
+      else if (o.kind === "human" && !o.trusted) out.push({ kind: "unlisted-sender", id: o.sender.name, at: now });
     }
     return out;
   }
@@ -1715,13 +1982,22 @@ export class ChannelRuntime {
     this.saveCarriedTaint();
   }
 
-  private clearTaint() { this.carriedTaint = []; this.taintedPaths = new Set(); this.saveCarriedTaint(); }
+  private clearTaint() { this.carriedTaint = []; this.saveCarriedTaint(); }
   private saveCarriedTaint() {
     try {
       if (this.carriedTaint.length) this.host.store.set(`taint:${this.channelKey}`, JSON.stringify(this.carriedTaint.map((t) => ({ ...t, turnsLeft: Number.isFinite(t.turnsLeft) ? t.turnsLeft : null }))));
       else this.host.store.del(`taint:${this.channelKey}`);
     } catch (e) { this.log.warn("taint persist failed", { e: String(e) }); }
   }
+  /** Keep the end of the reply (where a question or proposal usually is), persisted for a resumed session. */
+  private setLastReply(text: string | undefined) {
+    this.lastReply = text === undefined ? undefined : text.length > 2000 ? `…${text.slice(-1999)}` : text;
+    try {
+      if (this.lastReply) this.host.store.set(`lastreply:${this.channelKey}`, this.lastReply);
+      else this.host.store.del(`lastreply:${this.channelKey}`);
+    } catch (e) { this.log.warn("last reply persist failed", { e: String(e) }); }
+  }
+
   private loadCarriedTaint(): (TaintSource & { turnsLeft: number })[] {
     try {
       const raw = this.host.store.get(`taint:${this.channelKey}`);
@@ -1877,8 +2153,20 @@ export class ChannelRuntime {
       providerSessionId: null, multiparty: this.multiparty, createdAt: now, lastActivityAt: now, lastTarget: null, adapterState: null });
   }
 
+  /** Where the turn's state was last shown (turnState), so "idle" reaches the same conversation. */
+  private stateTarget: Target | undefined;
+  private showTurnState(state: "working" | "waiting" | "idle") {
+    const t = state === "idle" ? this.stateTarget : this.visibleTarget() ?? this.stateTarget;
+    if (!t) return;
+    const p = this.host.platform(t.platform);
+    if (!p?.turnState) return;
+    this.stateTarget = state === "idle" ? undefined : t;
+    void p.turnState(t, state).catch((e) => this.log.warn("turnState failed", { state, e: String(e) }));
+  }
+
   private startTyping() {
-    this.stopTyping();
+    clearInterval(this.typingTimer);
+    this.showTurnState("working");
     const pulse = () => {
       const t = this.visibleTarget();
       const p = t && this.host.platform(t.platform);
@@ -1887,7 +2175,11 @@ export class ChannelRuntime {
     pulse();
     this.typingTimer = setInterval(pulse, TYPING_PULSE_MS);
   }
-  private stopTyping() { clearInterval(this.typingTimer); this.typingTimer = undefined; }
+  private stopTyping() {
+    clearInterval(this.typingTimer);
+    this.typingTimer = undefined;
+    this.showTurnState("idle");
+  }
 
   idleSince(): number {
     return this.host.store.getSession(this.channelKey)?.lastActivityAt ?? 0;

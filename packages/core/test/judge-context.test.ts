@@ -323,5 +323,5 @@ test("a cron run: the judge sees the job's prompt as its task, and the job promp
   expect(j.sessionKind).toBe("cron");
   expect(j.humanRequest).toBeUndefined();
   expect(j.scheduledTask).toMatchObject({ job: "weekly-cleanup", text: "Run ./scripts/weekly_cleanup.sh and report the result." });
-  expect(j.taint).toEqual({ tainted: false, sources: [] });
+  expect(j.contentSources).toEqual([]);
 });

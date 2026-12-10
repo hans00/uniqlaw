@@ -37,7 +37,7 @@ export const SSE_KEEPALIVE_MS = 25_000;
 /** How long a request that arrives before the daemon is ready waits for it (then 503). */
 const READY_WAIT_MS = 30_000;
 
-export const GATEWAY_TOOL_NAMES = ["agents_list", "agent_ask", "agent_trigger", "notify", "send_file", "task_status", "worker_start", "worker_stop"];
+export const GATEWAY_TOOL_NAMES = ["agents_list", "agent_ask", "agent_trigger", "notify", "send_file", "suggest_replies", "chat_title", "ask_user", "task_status", "worker_start", "worker_stop"];
 
 export class McpGateway {
   private extra: GatewayTool[] = [];
@@ -294,6 +294,34 @@ export class McpGateway {
         }
         return mgr.sendFile(caller, a);
       }));
+
+    s.registerTool("suggest_replies", {
+      description: "Offer the human up to 5 short next steps as buttons under your reply (shown when your turn ends). "
+        + "A click sends that text as their next message. Use it when there are clear follow-ups; keep each under ~60 characters.",
+      inputSchema: { options: z.array(z.string()).min(1).max(5) } },
+      wrap(async ({ options }) => mgr.suggestReplies(caller, options)));
+
+    s.registerTool("ask_user", {
+      description: "Ask the human multiple-choice questions before you go on and wait for the answers (a form in Slack, "
+        + "buttons elsewhere; they may type their own answer, or choose to talk about it instead). Use it when a decision is "
+        + "theirs to make. If you have a built-in tool for asking the user (e.g. AskUserQuestion), use that instead.",
+      inputSchema: { questions: z.array(z.object({
+        question: z.string().describe("the full question, ending with ?"),
+        header: z.string().optional().describe("a very short label, e.g. \"Language\""),
+        options: z.array(z.object({ label: z.string().describe("1-5 words"), description: z.string().optional() })).min(2).max(6),
+        multiSelect: z.boolean().optional().describe("allow several choices"),
+      })).min(1).max(4) } },
+      wrap(async ({ questions }) => mgr.askUser(caller, questions.map((q) => ({
+        question: q.question, ...(q.header ? { header: q.header } : {}),
+        options: q.options.map((o) => ({ label: o.label, ...(o.description ? { description: o.description } : {}) })),
+        ...(q.multiSelect ? { multiSelect: true } : {}),
+      })))));
+
+    s.registerTool("chat_title", {
+      description: "Name this chat (shown where the platform has session titles, e.g. Slack's agent sessions). Call it once a "
+        + "conversation's topic is clear, with a few words; again only if the topic changes. A title the human set is kept.",
+      inputSchema: { title: z.string() } },
+      wrap(async ({ title }) => mgr.chatTitle(caller, title)));
 
     s.registerTool("task_status", { description: "Status/result of an agent_ask or agent_trigger task, with elapsed time. While it is "
       + "still working: whether it runs or waits in the session's queue, the latest assistant text and its recent activity.", inputSchema: { taskId: z.string() } },

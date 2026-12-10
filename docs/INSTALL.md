@@ -70,9 +70,32 @@ Every platform needs `allowedUserIds` (empty = nobody). `operatorUserIds` (defau
 3. `"discord": { "token": {"env": "DISCORD_BOT_TOKEN"}, "allowedUserIds": ["<your user id>"], "channels": { "<channelId>": { "enabled": true } } }`. Whether the bot answers every message or only when mentioned is set in the top-level `groups` settings (default: only when mentioned).
 
 ### Slack
-1. Create an app, enable **Socket Mode**, create an app-level token with `connections:write` (`xapp-…`).
-2. Bot scopes (typical): `chat:write`, `reactions:write`, `app_mentions:read`, `im:history`, `channels:history`, `groups:history`, `files:read`, `files:write` (for `send_file`), `users:read`; subscribe to `message.im`, `message.channels`, `app_mention` events. Install to the workspace (`xoxb-…`).
-3. `"slack": { "botToken": {"env": "SLACK_BOT_TOKEN"}, "appToken": {"env": "SLACK_APP_TOKEN"}, "allowedUserIds": ["U…"] }`.
+`uniqlaw init` asks about Slack agent mode, writes the app's manifest to `.uniqlaw/slack-manifest.json` and prints a link that opens Slack's "create an app" with it filled in; `uniqlaw slack-manifest` does the same for an existing project (paste it under App Manifest for an app that already exists, then reinstall). Name and describe the app with `--name`, `--description`, `--long-description`, `--color`, `--bot-name` and `--agent-description` (`init`: `--slack-app-name`, `--slack-app-description`, or its questions); values given once, or edited in the file, are kept the next time it is written. `uniqlaw doctor` checks both tokens against Slack and names any scope the app lacks.
+
+1. Create the app from this manifest (what `uniqlaw slack-manifest` writes). In App Settings (api.slack.com/apps): **Create New App → From a manifest**. If your account has no such button (Developer Program sandboxes may not), let the Slack CLI create it: in an empty folder put this `manifest.json`, a `.slack/hooks.json` of `{ "hooks": { "get-hooks": "npx -q --no-install -p @slack/cli-hooks slack-cli-get-hooks" } }`, and a `package.json` with `"main": "app.js"` and the dev dependency `@slack/cli-hooks` (`npm install`); then `slack login` and `slack run` in a terminal, pick **Create a new app**, and stop it once it has started (it passes the tokens to `app.js` as `SLACK_BOT_TOKEN` / `SLACK_APP_TOKEN`; `slack app settings` opens App Settings, where they are too). (On Linux, the CLI installer takes another name if the desktop app owns `slack`: `curl -fsSL https://downloads.slack-edge.com/slack-cli/install.sh | bash -s slack-cli`.)
+   ```json
+   {
+     "_metadata": { "major_version": 1, "minor_version": 1 },
+     "display_information": { "name": "UniQlaw" },
+     "features": {
+       "app_home": { "home_tab_enabled": false, "messages_tab_enabled": true, "messages_tab_read_only_enabled": false },
+       "bot_user": { "display_name": "uniqlaw", "always_online": true },
+       "agent_view": { "agent_description": "Your UniQlaw agent" }
+     },
+     "oauth_config": { "scopes": { "bot": ["assistant:write", "chat:write", "reactions:write", "app_mentions:read", "im:history", "im:read", "im:write",
+       "channels:history", "channels:read", "groups:history", "groups:read", "files:read", "files:write", "users:read"] } },
+     "settings": {
+       "event_subscriptions": { "bot_events": ["message.im", "message.channels", "message.groups", "app_mention", "app_home_opened",
+         "app_context_changed", "agent_session_stopped", "agent_session_title_changed"] },
+       "interactivity": { "is_enabled": true },
+       "org_deploy_enabled": true,
+       "socket_mode_enabled": true
+     }
+   }
+   ```
+   Without agent mode, drop `agent_view`, `assistant:write` and the last four events. `org_deploy_enabled` is needed to install on an Enterprise org, which includes Developer Program sandboxes (otherwise `app_not_org_ready`); it does no harm elsewhere.
+2. Install the app. Copy the bot token (`xoxb-…`, OAuth & Permissions) and create an app-level token with `connections:write` (`xapp-…`, Basic Information → App-Level Tokens).
+3. `"slack": { "botToken": {"env": "SLACK_BOT_TOKEN"}, "appToken": {"env": "SLACK_APP_TOKEN"}, "allowedUserIds": ["U…"] }`. Add `"agent": { "enabled": true }` for agent mode: each thread in the app's Messages tab is its own session, with a status, a title (from the first message unless the user renames it), suggested prompts (`agent.suggestedPrompts`, up to 4 `{ "title", "message" }`) and a stop button; replies stream natively. Options: `agent.feedback: true` puts 👍 / 👎 under each turn's reply (recorded in the transcript); `agent.tasks` shows tool calls as `"timeline"` (default), `"plan"`, `"status"` (only the session's loading text, no message) or `"off"` (the plain status message); `agent.streaming: "edit"` turns native streaming off; `agent.channels: true` makes threads of `thread-per-message` channels agent sessions too (leave it off when another bot, such as a second UniQlaw, reads the channel). At start the adapter warns about scopes the token lacks.
 
 ### LINE
 1. Create a Messaging API channel; issue a channel access token; note the channel secret.

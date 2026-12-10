@@ -21,6 +21,8 @@ export const telegramConfigSchema = z.object({
   /** Who may answer approvals / receives operator notifications. Default = allowedUserIds. */
   operatorUserIds: z.array(id).optional(),
   pollSeconds: z.number().int().min(0).max(50).default(25),
+  /** Send replies as rich messages (Bot API 10.1+: tables, headings, lists render natively). Off: HTML as before. */
+  richMessages: z.boolean().default(true),
   /** Bot API base URL (override for tests / self-hosted Bot API server). */
   apiBase: z.string().url().default("https://api.telegram.org"),
 });
@@ -40,6 +42,7 @@ export default definePlugin({
       allowedGroupIds: cfg.allowedGroupIds,
       operatorUserIds: cfg.operatorUserIds ?? cfg.allowedUserIds,
       pollSeconds: cfg.pollSeconds,
+      richMessages: cfg.richMessages,
       attachmentsDir: join(ctx.stateDir, "attachments"),
       log: ctx.log.child("telegram"),
     });

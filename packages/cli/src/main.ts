@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// uniqlaw CLI: init | provider | doctor | service | start | stop | reload | restart | status | logs | ls | send | trigger | workers | worker | attach | run | mcp-shim
+// uniqlaw CLI: init | provider | doctor | slack-manifest | service | start | stop | reload | restart | status | logs | ls | send | trigger | workers | worker | attach | run | mcp-shim
 import { existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { findProjectDir } from "./project.ts";
@@ -17,7 +17,13 @@ const USAGE = `uniqlaw <command> [options]
                                                PROFILE defaults to bindings.default. KIND and its fields as for init
                                                (pi + Codex's ChatGPT login: --credential codex-login [--codex-home DIR]);
                                                --credential-name N stores it under N (default: the profile name)
-  doctor   [--project DIR]                     check tools, settings, credentials, ports, bot tokens
+  doctor   [--project DIR]                     check tools, settings, credentials, ports, bot tokens (Slack: scopes)
+  slack-manifest [--project DIR] [--agent|--no-agent] [--name N] [--description D] [--long-description D]
+                 [--color #RRGGBB] [--bot-name N] [--agent-description D]
+                                               write .uniqlaw/slack-manifest.json for this config (agent mode from
+                                               plugins.slack.agent.enabled unless given; name etc. from the options,
+                                               else the file's earlier values) and print the link that creates the
+                                               Slack app from it; for an existing app, paste it under App Manifest
   logs     [--project DIR] [--lines N]         tail the daemon log
   service  install|uninstall|status [--project DIR] [--dry-run]
                                                run the daemon as your own user's service, started at login (and after a
@@ -58,7 +64,7 @@ const USAGE = `uniqlaw <command> [options]
   mcp-shim                                     stdio⇄HTTP MCP bridge to the gateway (env UNIQLAW_MCP_URL, UNIQLAW_TOKEN)
 `;
 
-const BOOL_FLAGS = new Set(["help", "allow-insecure", "no-credential", "now", "cancel", "graceful", "dry-run", "forget", "force", "json", "yes", "no-web", "heartbeat", "allow-empty", "telegram", "discord", "slack", "line"]);
+const BOOL_FLAGS = new Set(["help", "agent", "no-agent", "slack-no-agent", "allow-insecure", "no-credential", "now", "cancel", "graceful", "dry-run", "forget", "force", "json", "yes", "no-web", "heartbeat", "allow-empty", "telegram", "discord", "slack", "line"]);
 
 const INIT_HELP = `uniqlaw init [--project DIR] [--force]                       interactive setup wizard
 uniqlaw init --yes [options]                                   non-interactive (for scripts)
@@ -70,6 +76,8 @@ uniqlaw init --yes [options]                                   non-interactive (
   --<platform>        enable telegram|discord|slack|line with default env var names
   --<platform>-users ID,ID            allowlist (required unless --allow-empty)
   --telegram-token REF  --discord-token REF  --slack-bot-token REF  --slack-app-token REF
+  --slack-no-agent    Slack without agent mode (default: agent mode on; init writes .uniqlaw/slack-manifest.json)
+  --slack-app-name N  --slack-app-description D   the Slack app's name (default UniQlaw) and short description
   --line-channel-access-token REF  --line-channel-secret REF
   --no-web  --heartbeat  --force
 
@@ -80,11 +88,11 @@ An empty platform allowlist is refused unless --allow-empty is given.`;
  *  a typo must not be silently ignored by a command that changes things. */
 const COMMAND_FLAGS: Record<string, string[]> = {
   init: ["yes", "force", "provider", "model", "credential", "key", "base-url", "region", "aws-profile", "gcp-project",
-    "location", "service-account", "endpoint", "deployment", "codex-home", "allow-empty", "no-web", "heartbeat",
+    "location", "service-account", "endpoint", "deployment", "codex-home", "allow-empty", "no-web", "heartbeat", "slack-no-agent", "slack-app-name", "slack-app-description",
     ...PLATFORMS.flatMap((p) => [p, `${p}-users`, ...Object.keys(PLATFORM_SECRETS[p]).map((k) => `${p}-${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`)])],
   provider: ["provider", "model", "credential", "credential-name", "use-credential", "no-credential", "key", "base-url", "region",
     "aws-profile", "gcp-project", "location", "service-account", "endpoint", "deployment", "codex-home"],
-  doctor: [], logs: ["lines"], service: ["dry-run"], run: [], start: [], stop: [],
+  doctor: [], "slack-manifest": ["agent", "no-agent", "name", "description", "long-description", "color", "bot-name", "agent-description"], logs: ["lines"], service: ["dry-run"], run: [], start: [], stop: [],
   reload: ["reason", "now", "cancel", "from", "json", "in", "at", "graceful"],
   restart: ["reason", "now", "cancel", "from", "json", "in", "at", "graceful"],
   status: [], ls: [], send: [], trigger: [], pairing: [], console: [], workers: [],
@@ -196,6 +204,7 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
       console.log(`wrote ${res.settingsPath}`);
       for (const c of res.created) console.log(`created ${c}`);
       for (const w of res.warnings) console.log(`warning: ${w}`);
+      if (res.notes.length) console.log(`\n${res.notes.join("\n")}\n`);
       console.log("next: uniqlaw doctor && uniqlaw start");
       process.exit(0);
     }
@@ -223,6 +232,25 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
       const rt = readRuntime(projectDir);
       if (rt && isAlive(rt.pid)) console.log("\nthe daemon is running: `uniqlaw reload` applies this (open sessions keep their provider until they restart)");
       process.exit(0);
+    }
+    case "slack-manifest": {
+      const init = await import("./init.ts");
+      let agent = true;
+      try {
+        const raw = JSON.parse(readFileSync(join(projectDir, ".uniqlaw", "settings.json"), "utf8")) as { plugins?: { slack?: { agent?: { enabled?: boolean } } } };
+        if (raw.plugins?.slack) agent = !!raw.plugins.slack.agent?.enabled;
+      } catch { /* no project settings: agent mode */ }
+      if (flags.agent) agent = true;
+      if (flags["no-agent"]) agent = false;
+      const opt = (k: string) => (typeof flags[k] === "string" ? String(flags[k]) : undefined);
+      let m;
+      try {
+        m = init.writeSlackManifest(projectDir, agent, { name: opt("name"), description: opt("description"), longDescription: opt("long-description"),
+          color: opt("color"), botName: opt("bot-name"), agentDescription: opt("agent-description") });
+      } catch (e) { console.error(e instanceof Error ? e.message : String(e)); process.exit(2); }
+      console.log(`wrote ${m.path} (agent mode ${agent ? "on" : "off"})\n`);
+      console.log(init.slackSetupNotes(m.url).join("\n"));
+      return;
     }
     case "doctor": {
       const { runDoctor, formatChecks } = await import("./doctor.ts");

@@ -189,8 +189,8 @@ describe("2. taint is not lost", () => {
     r.platform.choiceAnswer = 1;
     await r.mgr.handleInbound(inbound("go"));
     await until(() => r.audit().length >= 1);
-    expect(r.judge.calls[0]!.taint!.tainted).toBe(true);
-    expect(r.audit()[0]).toMatchObject({ threshold: 0.8, taint: { tainted: true } });
+    expect(r.judge.calls[0]!.contentSources!.length).toBeGreaterThan(0);
+    expect(r.audit()[0]).toMatchObject({ threshold: 0.8, contentSources: [expect.anything()] });
   });
 
   test("carried at turn end even when the tainted turn asked nothing; carryTurns counts down", async () => {
@@ -208,7 +208,7 @@ describe("2. taint is not lost", () => {
       for (const text of ["read it", "next", "again"]) { await r.mgr.handleInbound(inbound(text)); await Bun.sleep(40); }
       await r.mgr.handleInbound(inbound("ask"));
       await until(() => r.judge.calls.length === 1);
-      expect(r.judge.calls[0]!.taint!.tainted, `carryTurns ${carryTurns}`).toBe(expected);
+      expect(r.judge.calls[0]!.contentSources!.length > 0, `carryTurns ${carryTurns}`).toBe(expected);
     }
   });
 
@@ -221,7 +221,7 @@ describe("2. taint is not lost", () => {
     await until(() => !r.store.get("taint:global"));
   });
 
-  test("a file the session wrote while tainted is taint when read later (curl -o, Write after a WebFetch); an untainted own write is not", async () => {
+  test("a downloaded file read later shows where it came from (lineage); the agent's own writes are not a source", async () => {
     let turn = 0;
     const r = setup((_i, s) => {
       const n = turn++;
@@ -245,13 +245,14 @@ describe("2. taint is not lost", () => {
     await Bun.sleep(50);
     await r.mgr.handleInbound(inbound("clean"));
     await until(() => r.judge.calls.length === 1);
-    expect(r.judge.calls[0]!.taint!.tainted).toBe(false);
+    expect(r.judge.calls[0]!.contentSources!.length).toBe(0);
     await Bun.sleep(50); // the ls is judge-allowed; the turn is still open
     { const fs = [...r.provider.sessions.values()].at(-1)!; fs.emit({ type: "turn_end", turnId: fs.turnId(), reason: "done" }); }
     await Bun.sleep(30);
     await r.mgr.handleInbound(inbound("use them"));
     await until(() => r.judge.calls.length === 2);
-    expect(r.judge.calls[1]!.taint!.sources.map((t) => [t.kind, t.id.untrusted])).toEqual([["tainted-file-read", "notes.md"], ["tainted-file-read", "page.html"]]);
+    expect(r.judge.calls[1]!.contentSources!.map((t) => [t.kind, t.id.untrusted])).toEqual([["derived-file", "page.html"]]);
+    expect(r.judge.calls[1]!.contentSources![0]!.from).toEqual({ kind: "url", id: { untrusted: "https://x.example/p" } });
   });
 
   const ctx = (cwd: string, o: Partial<Parameters<typeof detectTaint>[2]> = {}) => ({ cwd, scope: [cwd], ledger: new SessionLedger(Date.now() - 1000),

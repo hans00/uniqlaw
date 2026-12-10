@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { query, type CanUseTool, type PermissionMode, type PermissionResult, type PermissionUpdate, type Query } from "@anthropic-ai/claude-agent-sdk";
 import type {
-  AgentEvent, AgentSession, Logger, PermissionDecision, ProviderCapabilities, SessionSpec, TurnInput,
+  AgentEvent, AgentQuestion, AgentSession, Logger, PermissionDecision, ProviderCapabilities, SessionSpec, TurnInput,
 } from "@uniqlaw/core";
 import {
   claudeShellDialects,
@@ -145,11 +145,24 @@ export class ClaudeSdkSession implements AgentSession {
       o.signal?.addEventListener("abort", () => {
         if (this.pending.delete(id)) { resolve({ behavior: "deny", message: "aborted" }); this.events.push({ type: "permission_withdrawn", id }); }
       });
+      const questions = toolName === "AskUserQuestion" ? agentQuestions(input) : undefined;
+      if (questions) {
+        this.events.push({ type: "permission_request", id, tool: toolName, input, title: questions[0]!.question, kind: "question", questions });
+        return;
+      }
       this.events.push({
         type: "permission_request", id, tool: toolName, input,
         title: o.title ?? o.displayName ?? `Claude wants to use ${toolName}`, kind: "permission",
       });
     });
+  }
+
+  /** AskUserQuestion answered: the tool runs with `answers` (question text → label; several labels joined by ", "). */
+  async answerQuestions(id: string, answers: Record<string, string>): Promise<void> {
+    const p = this.pending.get(id);
+    if (!p) throw new Error(`no pending question ${id}`);
+    this.pending.delete(id);
+    p.resolve({ behavior: "allow", updatedInput: { ...p.input, answers } });
   }
 
   async respondPermission(id: string, d: PermissionDecision): Promise<void> {
@@ -202,4 +215,21 @@ export class ClaudeSdkSession implements AgentSession {
     this.pending.clear();
     this.events.end();
   }
+}
+
+/** AskUserQuestion's input as core questions; undefined when it isn't that shape. */
+export function agentQuestions(input: Record<string, unknown>): AgentQuestion[] | undefined {
+  const qs = Array.isArray(input.questions) ? input.questions : [];
+  const out: AgentQuestion[] = [];
+  for (const q of qs as any[]) {
+    if (typeof q?.question !== "string" || !Array.isArray(q.options)) return undefined;
+    out.push({
+      question: q.question,
+      ...(typeof q.header === "string" && q.header ? { header: q.header } : {}),
+      options: q.options.filter((o: any) => typeof o?.label === "string")
+        .map((o: any) => ({ label: o.label, ...(typeof o.description === "string" && o.description ? { description: o.description } : {}) })),
+      ...(q.multiSelect ? { multiSelect: true } : {}),
+    });
+  }
+  return out.length ? out : undefined;
 }

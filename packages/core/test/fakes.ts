@@ -25,6 +25,12 @@ export class FakeSession implements AgentSession {
   models: string[] = [];
   async setModel(m: string) { this.models.push(m); }
   async respondPermission(id: string, d: PermissionDecision, idx?: number) { this.permissions.push({ id, d, idx }); }
+  answers: { id: string; answers: Record<string, string> }[] = [];
+  /** Off: the session takes no structured answers (like claude-tmux). */
+  structuredAnswers = true;
+  get answerQuestions() {
+    return this.structuredAnswers ? async (id: string, answers: Record<string, string>) => { this.answers.push({ id, answers }); } : undefined;
+  }
   async close() { this.closed = true; this.wake?.(); }
   async alive() { return !this.closed; }
   events = { [Symbol.asyncIterator]: () => ({
@@ -59,7 +65,7 @@ export class FakeProvider implements AgentProvider {
 
 export class FakePlatform implements PlatformAdapter {
   name = "tg";
-  capabilities = { edit: true, delete: true, reactions: true, buttons: true, typing: true, maxMessageLength: 4096 };
+  capabilities: import("../src/platform.ts").PlatformCapabilities = { edit: true, delete: true, reactions: true, buttons: true, typing: true, maxMessageLength: 4096 };
   sent: { target: Target; text: string }[] = [];
   reactions: { ref: MsgRef; emojis: string[] }[] = [];
   choices: ChoiceRequest[] = [];
@@ -86,6 +92,45 @@ export class FakePlatform implements PlatformAdapter {
     if (!this.holdChoices) return this.choiceAnswer;
     return new Promise<number | null>((res) => { this.held.push(res); req.signal?.addEventListener("abort", () => res(null), { once: true }); });
   }
+  /** Native streams (openStream): off unless set; each records what was appended and whether it was stopped. */
+  nativeStream = false;
+  streamLimit = Infinity;
+  /** Characters a native stream holds (LiveStream.limit); undefined = no limit. */
+  streamChars?: number;
+  taskStream = false;
+  finished: { ref: MsgRef; text: string; replies?: string[] }[] = [];
+  async finishReply(ref: MsgRef, text: string, o?: { replies?: string[] }) { this.finished.push({ ref, text, ...(o?.replies ? { replies: o.replies } : {}) }); }
+  titles: { target: Target; title: string }[] = [];
+  async setTitle(target: Target, title: string) { this.titles.push({ target, title }); return undefined; }
+  taskStreams: { target: Target; tasks: import("../src/platform.ts").TaskUpdate[]; stopped: boolean }[] = [];
+  async openTaskStream(target: Target, first: import("../src/platform.ts").TaskUpdate) {
+    if (!this.taskStream) return undefined;
+    const st = { target, tasks: [first], stopped: false };
+    this.taskStreams.push(st);
+    this.sent.push({ target, text: `[tasks] ${first.title}` });
+    const ref = { platform: "tg", chatId: target.chatId, messageId: String(this.sent.length) };
+    return {
+      ref,
+      task: async (t: import("../src/platform.ts").TaskUpdate) => { if (st.stopped) return false; st.tasks.push(t); return true; },
+      stop: async () => { st.stopped = true; },
+    };
+  }
+  streams: { target: Target; parts: string[]; stopped: boolean }[] = [];
+  async openStream(target: Target, markdown: string) {
+    if (!this.nativeStream) return undefined;
+    const st = { target, parts: [markdown], stopped: false };
+    this.streams.push(st);
+    this.sent.push({ target, text: markdown });
+    const ref = { platform: "tg", chatId: target.chatId, messageId: String(this.sent.length) };
+    return {
+      ref,
+      limit: this.streamChars,
+      append: async (md: string) => { if (st.stopped || st.parts.length >= this.streamLimit) return false; st.parts.push(md); return true; },
+      stop: async () => { st.stopped = true; },
+    };
+  }
+  states: { chatId: string; state: string }[] = [];
+  async turnState(t: Target, state: "working" | "waiting" | "idle") { this.states.push({ chatId: t.chatId, state }); }
   operatorTargets() { return [{ platform: "tg", chatId: "1" }]; }
   parseTarget(s: string) { const [p, id] = s.split(":"); return p === "tg" && id ? { platform: "tg", chatId: id } : undefined; }
   channelKeyForTarget(t: Target) { return `tg:${t.chatId}`; }
