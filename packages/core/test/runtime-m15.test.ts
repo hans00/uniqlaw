@@ -572,3 +572,19 @@ test("AskUserQuestion: Chat about this denies the tool, telling the agent to wai
   expect((s.permissions[0]!.d as { message: string }).message).toMatch(/talk about these questions.*wait for their next message/);
   expect(s.answers).toHaveLength(0);
 });
+
+test("AskUserQuestion from a TUI dialog stays buttons even where the platform has forms", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => {
+    s = sess;
+    s.structuredAnswers = false;
+    s.emit({ type: "permission_request", id: "q1", tool: "AskUserQuestion", input: "Pick a color", title: "t", kind: "question", options: ["Red", "Blue"] });
+  });
+  let forms = 0;
+  (platform as unknown as { askQuestions: unknown }).askQuestions = async () => { forms++; return null; };
+  platform.choiceAnswer = 0;
+  await mgr.handleInbound(inbound("go"));
+  await until(() => s?.permissions.length === 1);
+  expect(forms).toBe(0);
+  expect(s.permissions[0]).toMatchObject({ d: { behavior: "allow" }, idx: 1 });
+});

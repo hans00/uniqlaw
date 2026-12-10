@@ -1642,8 +1642,8 @@ export class ChannelRuntime {
     const human = this.lastHumanOrigin();
     const target = human?.replyTarget ?? this.approvalTarget();
     const platform = target && this.host.platform(target.platform);
-    if (!target || !(platform?.askQuestions || platform?.askChoice)) return this.deny(s, ev, "No one can answer here; ask the question in your reply instead.");
     const structured = !!(ev.questions?.length && s.answerQuestions);
+    if (!target || !((structured && platform?.askQuestions) || platform?.askChoice)) return this.deny(s, ev, "No one can answer here; ask the question in your reply instead.");
     const qs: AgentQuestion[] = structured ? ev.questions!
       : [{ question: cleanDialogText(typeof ev.input === "string" ? ev.input : ev.title || "Question"), options: (ev.options ?? []).map((label) => ({ label })) }];
     const answers: Record<string, string> = {};
@@ -1655,13 +1655,14 @@ export class ChannelRuntime {
     const approverIds = human ? [human.sender.id] : [];
     const timeoutMs = this.profile.permissions.approval.timeoutSec * 1000;
     try {
-      if (platform.askQuestions) {
+      // The form only for structured questions: a TUI dialog (claude-tmux) is answered by option number, so its own
+      // options (with their "Type something" / "Chat about this") stay buttons.
+      if (structured && platform.askQuestions) {
         const got = await platform.askQuestions(where, { questions: qs, approverIds, timeoutMs, ...(signal ? { signal } : {}) }).catch(() => null);
         if (signal?.aborted) { this.record("permission", `${ev.tool}: cancelled (resolved elsewhere)`, { decision: "cancelled" }); return; }
         if (!got) return this.deny(s, ev, "The user did not answer the question in time; ask it in your reply instead.");
         if (got === "chat") return this.chatInstead(s, ev);
         Object.assign(answers, got);
-        last = qs[qs.length - 1]!.options.findIndex((o) => o.label === got[qs[qs.length - 1]!.question]);
       } else for (const q of qs) {
         const labels = q.options.map((o) => o.label);
         if (!labels.length) return this.deny(s, ev, "A question without options; ask it in your reply instead.");
