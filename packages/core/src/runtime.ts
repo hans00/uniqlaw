@@ -1640,7 +1640,7 @@ export class ChannelRuntime {
     const human = this.lastHumanOrigin();
     const target = human?.replyTarget ?? this.approvalTarget();
     const platform = target && this.host.platform(target.platform);
-    if (!target || !platform?.askChoice) return this.deny(s, ev, "No one can answer here; ask the question in your reply instead.");
+    if (!target || !(platform?.askQuestions || platform?.askChoice)) return this.deny(s, ev, "No one can answer here; ask the question in your reply instead.");
     const structured = !!(ev.questions?.length && s.answerQuestions);
     const qs: AgentQuestion[] = structured ? ev.questions!
       : [{ question: cleanDialogText(typeof ev.input === "string" ? ev.input : ev.title || "Question"), options: (ev.options ?? []).map((label) => ({ label })) }];
@@ -1649,8 +1649,17 @@ export class ChannelRuntime {
     const live = (op: "ask" | "done") => { try { this.host.emit?.({ type: "permission", channelKey: this.channelKey, op, id: ev.id, tool: ev.tool, at: Date.now() }); } catch { /* listener */ } };
     live("ask");
     this.showTurnState("waiting");
+    const where = { platform: target.platform, chatId: target.chatId, threadId: target.threadId };
+    const approverIds = human ? [human.sender.id] : [];
+    const timeoutMs = this.profile.permissions.approval.timeoutSec * 1000;
     try {
-      for (const q of qs) {
+      if (platform.askQuestions) {
+        const got = await platform.askQuestions(where, { questions: qs, approverIds, timeoutMs, ...(signal ? { signal } : {}) }).catch(() => null);
+        if (signal?.aborted) { this.record("permission", `${ev.tool}: cancelled (resolved elsewhere)`, { decision: "cancelled" }); return; }
+        if (!got) return this.deny(s, ev, "The user did not answer the question in time; ask it in your reply instead.");
+        Object.assign(answers, got);
+        last = qs[qs.length - 1]!.options.findIndex((o) => o.label === got[qs[qs.length - 1]!.question]);
+      } else for (const q of qs) {
         const labels = q.options.map((o) => o.label);
         if (!labels.length) return this.deny(s, ev, "A question without options; ask it in your reply instead.");
         const body = [
@@ -1658,9 +1667,8 @@ export class ChannelRuntime {
           ...q.options.filter((o) => o.description).map((o) => `• **${o.label}**: ${o.description}`),
           ...(q.multiSelect ? ["_Pick one here; to choose several, write them in a reply._"] : []),
         ].join("\n");
-        const choice = await platform.askChoice({ platform: target.platform, chatId: target.chatId, threadId: target.threadId }, {
-          title: `❓ ${q.header || "Question"}`, body, options: labels, approverIds: human ? [human.sender.id] : [],
-          timeoutMs: this.profile.permissions.approval.timeoutSec * 1000, ...(signal ? { signal } : {}),
+        const choice = await platform.askChoice!(where, {
+          title: `❓ ${q.header || "Question"}`, body, options: labels, approverIds, timeoutMs, ...(signal ? { signal } : {}),
         }).catch(() => null);
         if (signal?.aborted) { this.record("permission", `${ev.tool}: cancelled (resolved elsewhere)`, { decision: "cancelled" }); return; }
         if (choice === null) return this.deny(s, ev, "The user did not answer the question in time; ask it in your reply instead.");

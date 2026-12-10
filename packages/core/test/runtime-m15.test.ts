@@ -534,3 +534,26 @@ test("AskUserQuestion from a TUI dialog (no structured answers): the chosen opti
   expect(s.permissions[0]).toMatchObject({ id: "q1", d: { behavior: "allow" }, idx: 2 });
   expect(platform.choices[0]!.body).toBe("Pick a color");
 });
+
+test("AskUserQuestion on a platform with forms: all questions in one askQuestions call", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => {
+    s = sess;
+    s.emit({ type: "permission_request", id: "q1", tool: "AskUserQuestion", input: {}, title: "Which DB?", kind: "question", questions: [
+      { question: "Which DB?", options: [{ label: "Postgres" }, { label: "SQLite" }] },
+      { question: "Which extras?", options: [{ label: "Tests" }, { label: "CI" }], multiSelect: true },
+    ] });
+  });
+  const forms: import("../src/platform.ts").QuestionsRequest[] = [];
+  (platform as unknown as { askQuestions: unknown }).askQuestions = async (_t: unknown, req: import("../src/platform.ts").QuestionsRequest) => {
+    forms.push(req);
+    return { "Which DB?": "Postgres", "Which extras?": "Tests, CI" };
+  };
+  await mgr.handleInbound(inbound("go"));
+  await until(() => s?.answers.length === 1);
+  expect(s.answers[0]!.answers).toEqual({ "Which DB?": "Postgres", "Which extras?": "Tests, CI" });
+  expect(forms).toHaveLength(1);
+  expect(forms[0]).toMatchObject({ approverIds: ["7"] });
+  expect(forms[0]!.questions).toHaveLength(2);
+  expect(platform.choices).toHaveLength(0);
+});

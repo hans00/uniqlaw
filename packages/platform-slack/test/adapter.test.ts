@@ -628,3 +628,41 @@ test("sessionPrompt: agent sessions are told to title (DMs) and to offer next st
   expect(a.sessionPrompt("slack:C1", ["suggest_replies"])).toBeUndefined();
   expect(a.sessionPrompt("slack:C1:1.5", ["suggest_replies"])).toBeUndefined(); // channel mode, not thread-per-message
 });
+
+test("askQuestions: one form (radio / checkboxes + Submit); submit reads the state, asks for what is missing, then closes", async () => {
+  const p = adapter.askQuestions({ platform: "slack", chatId: "C1", threadId: "1.5" }, { approverIds: [OWNER], timeoutMs: 0, questions: [
+    { question: "Which DB?", header: "DB", options: [{ label: "Postgres", description: "server" }, { label: "SQLite" }] },
+    { question: "Which extras?", options: [{ label: "Tests" }, { label: "CI" }], multiSelect: true },
+  ] });
+  await waitFor(() => fake.callsOf("chat.postMessage").length === 1);
+  const post = fake.callsOf("chat.postMessage")[0]!.body;
+  expect(post.thread_ts).toBe("1.5");
+  expect(post.blocks.map((b: any) => b.accessory?.type ?? b.type)).toEqual(["section", "radio_buttons", "checkboxes", "actions"]);
+  expect(post.blocks[1].accessory.options[0]).toEqual({ text: { type: "plain_text", text: "Postgres" }, value: "0", description: { type: "plain_text", text: "server" } });
+  const a0 = post.blocks[1].accessory.action_id, a1 = post.blocks[2].accessory.action_id, submit = post.blocks[3].elements[0].action_id;
+  const ts = "1"; // the form is found by its token, not the message ts
+  const click = (user: string, values: Record<string, unknown>) => fake.interactive({ type: "block_actions", user: { id: user }, channel: { id: "C1" },
+    message: { ts, thread_ts: "1.5" }, state: { values }, actions: [{ type: "button", action_id: submit }] });
+  // Picking a radio option is only a state change.
+  fake.interactive({ type: "block_actions", user: { id: OWNER }, channel: { id: "C1" }, message: { ts }, actions: [{ type: "radio_buttons", action_id: a0 }] });
+  click(STRANGER, {});
+  click(OWNER, { "q:0": { [a0]: { type: "radio_buttons", selected_option: { value: "1" } } } });
+  await waitFor(() => fake.callsOf("chat.postEphemeral").length === 2);
+  expect(fake.callsOf("chat.postEphemeral").map((c) => c.body.text)).toEqual(["You are not allowed to answer this", "Please answer: Which extras?"]);
+  click(OWNER, { "q:0": { [a0]: { type: "radio_buttons", selected_option: { value: "1" } } },
+    "q:1": { [a1]: { type: "checkboxes", selected_options: [{ value: "0" }, { value: "1" }] } } });
+  expect(await p).toEqual({ "Which DB?": "SQLite", "Which extras?": "Tests, CI" });
+  const done = fake.callsOf("chat.update").at(-1)!.body;
+  expect(done.blocks[0].text.text).toContain("→ *SQLite*");
+  expect(done.blocks.at(-1).type).toBe("context");
+});
+
+test("askQuestions: aborted → null and the form says so", async () => {
+  const ac = new AbortController();
+  const p = adapter.askQuestions({ platform: "slack", chatId: "C1" }, { approverIds: [], timeoutMs: 0, signal: ac.signal,
+    questions: [{ question: "Q?", options: [{ label: "A" }, { label: "B" }] }] });
+  await waitFor(() => fake.callsOf("chat.postMessage").length === 1);
+  ac.abort();
+  expect(await p).toBeNull();
+  expect(fake.callsOf("chat.update").at(-1)!.body.text).toContain("Cancelled");
+});

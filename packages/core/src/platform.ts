@@ -1,6 +1,6 @@
 // Chat platform contract. Platforms translate native updates to InboundMessage
 // and render outbound text/buttons/reactions. All routing logic lives in core.
-import type { Attachment } from "./provider.ts";
+import type { AgentQuestion, Attachment } from "./provider.ts";
 
 /** Where to deliver output. `chatId` is the platform-native chat/channel id. */
 export interface Target {
@@ -92,6 +92,16 @@ export interface ChoiceRequest {
   /** Resolve null after this long without an answer; 0 = no deadline (wait until answered). */
   timeoutMs: number;
   /** Aborted: the question was settled elsewhere. The adapter resolves null, marks the message cancelled and drops it. */
+  signal?: AbortSignal;
+}
+
+/** An agent's questions (AskUserQuestion) as one form. */
+export interface QuestionsRequest {
+  questions: AgentQuestion[];
+  /** Platform user ids allowed to answer. */
+  approverIds: string[];
+  /** Resolve null after this long without an answer; 0 = no deadline. */
+  timeoutMs: number;
   signal?: AbortSignal;
 }
 
@@ -187,6 +197,10 @@ export interface PlatformAdapter {
   setTitle?(target: Target, title: string): Promise<string | undefined>;
   /** Show buttons; resolves with the chosen option index, or null on timeout. */
   askChoice?(target: Target, req: ChoiceRequest): Promise<number | null>;
+  /** Show all of an agent's questions as one form (single choice / several choices per question, one submit);
+   *  resolves question text → chosen label (several joined by ", "), or null on timeout / abort. Without it the
+   *  runtime asks each question with askChoice. */
+  askQuestions?(target: Target, req: QuestionsRequest): Promise<Record<string, string> | null>;
   setCommands?(cmds: PlatformCommand[]): Promise<void>;
   /** Users approved by pairing: accepted like allowedUserIds, but never operators. Replaces the previous set. */
   setPairedUsers?(userIds: string[]): void;

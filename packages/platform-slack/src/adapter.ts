@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
-  Attachment, ChoiceRequest, InboundMessage, InboundSink, LiveStream, Logger, TaskStream, TaskUpdate, MsgRef, OutboundFile, PlatformAdapter, PlatformCapabilities, Target,
+  AgentQuestion, Attachment, ChoiceRequest, InboundMessage, QuestionsRequest, InboundSink, LiveStream, Logger, TaskStream, TaskUpdate, MsgRef, OutboundFile, PlatformAdapter, PlatformCapabilities, Target,
 } from "@uniqlaw/core";
 import { BotMessageSettler, STREAM_CURSOR, endsWithStreamCursor, fetchImage, tableToCsv, type PlatformImage } from "@uniqlaw/core";
 import { markdownToSlackMessages, SLACK_LIMITS, splitSlackMessage, type SlackMessage } from "./blocks.ts";
@@ -82,6 +82,17 @@ export interface SlackAdapterOptions {
   log: Logger;
 }
 
+interface PendingForm {
+  channel: string;
+  ts: string;
+  req: QuestionsRequest;
+  resolve: (answers: Record<string, string> | null) => void;
+  timer: ReturnType<typeof setTimeout> | undefined;
+}
+
+const plain = (s: string, max = 75) => ({ type: "plain_text", text: [...s].length > max ? [...s].slice(0, max - 1).join("") + "…" : s || " " });
+const questionText = (q: AgentQuestion) => clip(`${q.header ? `*${mrkdwnEscape(q.header)}*\n` : ""}${mrkdwnEscape(q.question)}`, 3000);
+
 interface PendingChoice {
   channel: string;
   ts: string;
@@ -110,6 +121,8 @@ export class SlackAdapter implements PlatformAdapter {
   private grantedScopes: string | null = null;
   private botId: string | null = null;
   private readonly pending = new Map<string, PendingChoice>();
+  /** Open question forms (askQuestions), by token. */
+  private readonly forms = new Map<string, PendingForm>();
   private readonly names = new Map<string, { name: string; username?: string }>();
   private readonly dmByUser = new Map<string, string>();
   /** Threads ("<channel>:<ts>") the bot has posted in: replies there count as addressed (in memory only). */
@@ -430,7 +443,10 @@ export class SlackAdapter implements PlatformAdapter {
       this.log.debug(`slack: feedback ${JSON.stringify({ action, channel: p.channel, container: p.container, message: { ts: p.message?.ts, thread_ts: p.message?.thread_ts } })}`);
       return this.handleFeedback(p, action);
     }
-    const m = /^c:([a-f0-9]+):(\d+)$/.exec(String(action?.action_id ?? ""));
+    const aid = String(action?.action_id ?? "");
+    if (aid.startsWith("uq_q:")) return; // a choice in an open form: read on submit (from the payload's state)
+    if (aid.startsWith("uq_qs:")) return this.submitForm(p, aid.slice(6));
+    const m = /^c:([a-f0-9]+):(\d+)$/.exec(aid);
     const pend = m ? this.pending.get(m[1]!) : undefined;
     const userId = String(p.user?.id ?? "");
     const channel = String(p.channel?.id ?? pend?.channel ?? "");
@@ -583,6 +599,84 @@ export class SlackAdapter implements PlatformAdapter {
       };
       if (req.signal?.aborted) void cancel(); else req.signal?.addEventListener("abort", () => void cancel(), { once: true });
     });
+  }
+
+  /**
+   * AskUserQuestion as one message: each question a section with radio buttons (one choice) or checkboxes (several),
+   * option descriptions under their labels, and a Submit button. Choices are read from the submit payload's state.
+   */
+  async askQuestions(target: Target, req: QuestionsRequest): Promise<Record<string, string> | null> {
+    const channel = await this.resolveChannel(target.chatId);
+    if (!channel) return null;
+    const token = randomBytes(6).toString("hex");
+    const blocks: unknown[] = [{ type: "section", text: { type: "mrkdwn", text: req.questions.length > 1 ? "*❓ A few questions before I go on*" : "*❓ A question before I go on*" } }];
+    req.questions.forEach((q, i) => {
+      blocks.push({
+        type: "section", block_id: `q:${i}`, text: { type: "mrkdwn", text: questionText(q) },
+        accessory: {
+          type: q.multiSelect ? "checkboxes" : "radio_buttons", action_id: `uq_q:${token}:${i}`,
+          options: q.options.slice(0, 10).map((o, j) => ({ text: plain(o.label), value: String(j), ...(o.description ? { description: plain(o.description) } : {}) })),
+        },
+      });
+    });
+    blocks.push({ type: "actions", elements: [{ type: "button", action_id: `uq_qs:${token}`, style: "primary", text: plain("Submit"), value: "submit" }] });
+    const text = req.questions.map((q) => q.question).join(" / ");
+    const r = await this.web("chat.postMessage", { channel, text: clip(text, 3000), blocks, ...(target.threadId ? { thread_ts: target.threadId } : {}) });
+    if (!r?.ok || !r.ts) { this.log.error(`slack: askQuestions post failed: ${r?.error ?? "?"}`); return null; }
+    const approverIds = req.approverIds.length ? req.approverIds : this.opts.operatorUserIds;
+    const base = { channel: String(r.channel ?? channel), ts: String(r.ts), req: { ...req, approverIds } };
+    return new Promise((resolve) => {
+      const end = async (outcome: string) => {
+        const f = this.forms.get(token);
+        if (!f) return;
+        this.forms.delete(token);
+        clearTimeout(f.timer);
+        await this.closeForm(f, undefined, outcome).catch(() => {});
+        resolve(null);
+      };
+      const timer = req.timeoutMs > 0 ? setTimeout(() => void end("⏱ Timed out — no answer"), req.timeoutMs) : undefined;
+      this.forms.set(token, { ...base, resolve, timer });
+      if (req.signal?.aborted) void end("↩️ Cancelled — resolved elsewhere");
+      else req.signal?.addEventListener("abort", () => void end("↩️ Cancelled — resolved elsewhere"), { once: true });
+    });
+  }
+
+  private async submitForm(p: any, token: string): Promise<void> {
+    const f = this.forms.get(token);
+    const userId = String(p.user?.id ?? "");
+    const channel = String(p.channel?.id ?? f?.channel ?? "");
+    if (!f) { if (channel && userId) await this.web("chat.postEphemeral", { channel, user: userId, text: "Expired" }); return; }
+    if (!f.req.approverIds.includes(userId)) {
+      await this.web("chat.postEphemeral", { channel: f.channel, user: userId, text: "You are not allowed to answer this" });
+      return;
+    }
+    const values = p.state?.values ?? {};
+    const answers: Record<string, string> = {};
+    const missing: string[] = [];
+    f.req.questions.forEach((q, i) => {
+      const v = values[`q:${i}`]?.[`uq_q:${token}:${i}`];
+      const picked: any[] = q.multiSelect ? (v?.selected_options ?? []) : v?.selected_option ? [v.selected_option] : [];
+      const labels = picked.map((o) => q.options[Number(o?.value)]?.label).filter((l): l is string => !!l);
+      if (labels.length) answers[q.question] = labels.join(", "); else missing.push(q.header || q.question);
+    });
+    if (missing.length) {
+      await this.web("chat.postEphemeral", { channel: f.channel, user: userId, ...(p.message?.thread_ts ? { thread_ts: p.message.thread_ts } : {}),
+        text: `Please answer: ${missing.join(", ")}` });
+      return;
+    }
+    this.forms.delete(token);
+    clearTimeout(f.timer);
+    await this.closeForm(f, answers, `✅ Answered by ${(await this.userName(userId)).name}`);
+    f.resolve(answers);
+  }
+
+  /** The form gives way to its questions with the answers (or what ended it). */
+  private async closeForm(f: Omit<PendingForm, "resolve">, answers: Record<string, string> | undefined, outcome: string) {
+    const blocks: unknown[] = f.req.questions.map((q) => ({ type: "section", text: { type: "mrkdwn",
+      text: clip(`${questionText(q)}${answers?.[q.question] ? `\n→ *${mrkdwnEscape(answers[q.question]!)}*` : ""}`, 3000) } }));
+    blocks.push({ type: "context", elements: [{ type: "mrkdwn", text: mrkdwnEscape(outcome) }] });
+    const r = await this.web("chat.update", { channel: f.channel, ts: f.ts, text: outcome, blocks });
+    if (!r?.ok) this.log.warn(`slack: could not update the question form: ${r?.error ?? "?"}`);
   }
 
   // ── agent mode (docs §19.5) ──────────────────────────────────────────────
