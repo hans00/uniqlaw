@@ -62,6 +62,11 @@ export const profileOptionsSchema = z.object({
   bashMaxJobs: z.number().int().positive().default(4),
   /** Output bytes kept per job in its log file (the rest is read and dropped). */
   bashJobOutputMaxBytes: z.number().int().positive().default(16_000_000),
+  /** When a background job ends, tell the model at once, like the other providers' agents do with their own
+   *  background tasks: an idle session gets a turn of its own (unsolicited, origin system/background, its reply
+   *  routed by backgroundNotify); a running turn gets the note injected before its next model call. false = the
+   *  note waits for the next input. */
+  bashWakeOnJobEnd: z.boolean().default(true),
   /** Per-image size sent to the model, base64 bytes; larger images are downscaled / re-encoded by pi
    *  (pi's own default is 4.5 MB). 0 = pi's default. */
   imageMaxBytes: z.number().int().nonnegative().default(750_000),
@@ -229,6 +234,15 @@ class PiAgentSession implements AgentSession {
   private busToolNames = new Set<string>();
   private imageMaxBytes = 0;
   private jobs?: JobRegistry;
+  private wakeOnJobEnd = false;
+  private wakeTimer?: ReturnType<typeof setTimeout>;
+  /** A wake prompt was sent and its run has not started yet: input arriving now joins it as a steer. */
+  private wakeStarting?: Promise<void>;
+  private wakeStarted?: () => void;
+  /** Job notes steered into a running turn that the model has not been shown yet (agent_settled re-delivers them). */
+  private steeredNotes = new Set<string>();
+  /** Job notes held back (the turn they were steered into was interrupted): sent with the next input. */
+  private heldNotes: string[] = [];
 
   constructor(private spec: SessionSpec, private log: Logger) {}
 
@@ -273,6 +287,8 @@ class PiAgentSession implements AgentSession {
         backgroundAfterSec: a.opts.bashTimeoutSec, foregroundMaxSec: a.opts.bashForegroundMaxSec, hardMaxSec: a.opts.bashMaxTimeoutSec,
         maxJobs: a.opts.bashMaxJobs, maxOutputBytes: a.opts.bashJobOutputMaxBytes,
       });
+      this.wakeOnJobEnd = a.opts.bashWakeOnJobEnd;
+      this.jobs.onJobEnd = () => this.scheduleJobWake();
     }
     const sessionManager = await this.sessionManager(a.sessionDir);
     const { session } = await createAgentSession({
@@ -303,8 +319,59 @@ class PiAgentSession implements AgentSession {
   /** Background jobs that ended since the model last looked: told on its next input (after the text, so a
    *  slash command still leads). */
   private withJobNotes(text: string): string {
+    const held = this.heldNotes.splice(0);
     const notes = this.jobs?.takeNotes() ?? [];
-    return notes.length ? `${text}\n\n[Background jobs: ${notes.join("; ")}.]` : text;
+    const all = [...held, ...(notes.length ? [jobNoteText(notes)] : [])];
+    return all.length ? `${text}\n\n${all.join("\n")}` : text;
+  }
+
+  // ── waking on background job end ──
+  /** Batch endings that come close together into one note. */
+  private scheduleJobWake() {
+    if (!this.wakeOnJobEnd || this.disposed) return;
+    clearTimeout(this.wakeTimer);
+    this.wakeTimer = setTimeout(() => { this.wakeTimer = undefined; void this.deliverJobNotes(); }, JOB_WAKE_BATCH_MS);
+    this.wakeTimer.unref?.();
+  }
+
+  /** Mid-turn: inject the note into the running turn (pi delivers a steer before its next model call, and keeps
+   *  the run going for it). Idle: start a turn of our own, announced to core as unsolicited (origin background). */
+  private async deliverJobNotes(carried: string[] = []): Promise<void> {
+    if (this.disposed || !this.jobs) return;
+    if (this.wakeStarting) { await this.wakeStarting; return this.deliverJobNotes(carried); }
+    const notes = this.jobs.takeNotes();
+    const texts = [...carried, ...(notes.length ? [jobNoteText(notes)] : [])];
+    if (!texts.length) return;
+    const text = texts.join("\n");
+    if (this.pi.isStreaming || this.turnOpen) {
+      this.steeredNotes.add(text);
+      await this.pi.steer(text).catch((e: unknown) => { this.steeredNotes.delete(text); this.heldNotes.push(text); this.log.warn("steering a job note failed", { e: String(e) }); });
+      return;
+    }
+    this.wakeStarting = new Promise((r) => { this.wakeStarted = () => { this.wakeStarting = undefined; this.wakeStarted = undefined; r(); }; });
+    this.events.push({ type: "unsolicited_turn", source: "background" });
+    void this.pi.prompt(`${WAKE_PREFIX}\n${text}`).catch((e: unknown) => {
+      const msg = e instanceof Error ? e.message : String(e);
+      this.log.warn("job wake prompt rejected", { msg });
+      this.heldNotes.push(text);
+      this.wakeStarted?.();
+      if (!this.turnOpen) { this.turnN++; this.events.push({ type: "turn_start", turnId: this.turnId() }); }
+      this.turnOpen = false;
+      this.events.push({ type: "turn_end", turnId: this.turnId(), reason: "error", error: classifyError(msg) });
+    });
+  }
+
+  /** The run ended: job notes steered into it that the model never saw are sent again (or held, after an interrupt). */
+  private afterRun(aborted: boolean) {
+    if (!this.steeredNotes.size) return;
+    const lost = [...this.steeredNotes];
+    this.steeredNotes.clear();
+    // Still in pi's queue (steered just as the run ended): take them out, unless a human steer waits there too.
+    const queued = (this.pi.getSteeringMessages?.() ?? []) as string[];
+    if (queued.length && queued.every((t) => lost.includes(t))) this.pi.clearQueue();
+    else if (queued.some((t) => lost.includes(t))) return; // they go out with that steer at the next run
+    if (aborted || !this.wakeOnJobEnd) { this.heldNotes.push(...lost); return; }
+    setTimeout(() => void this.deliverJobNotes(lost), 0);
   }
 
   private async sessionManager(dir: string) {
@@ -352,6 +419,9 @@ class PiAgentSession implements AgentSession {
     if (this.disposed) throw new Error("session closed");
     const prompt = await toPrompt(input);
     const images = prompt.images;
+    if (this.wakeStarting) await this.wakeStarting;
+    // A turn started on its own (a job wake) or the caller raced it: join it as a steer.
+    if (this.pi.isStreaming) { await this.pi.steer(this.withJobNotes(prompt.text), images); return; }
     const text = this.withJobNotes(prompt.text);
     // prompt() resolves when the whole run (incl. retries) ends; events carry the progress.
     void this.pi.prompt(text, { images, expandPromptTemplates: !!input.slashCommand || text.startsWith("/") }).catch((e: unknown) => {
@@ -389,6 +459,8 @@ class PiAgentSession implements AgentSession {
   async close() {
     if (this.disposed) return;
     this.disposed = true;
+    clearTimeout(this.wakeTimer);
+    this.wakeStarted?.();
     this.denyAllPending("session closed");
     this.jobs?.closeAll({ removeLogs: true });
     try { this.pi?.dispose(); } catch (e) { this.log.warn("dispose failed", { e: String(e) }); }
@@ -403,6 +475,7 @@ class PiAgentSession implements AgentSession {
   private onPiEvent(e: PiEvent) {
     switch (e.type) {
       case "agent_start":
+        this.wakeStarted?.();
         if (this.turnOpen) return; // retries / queued follow-ups stay inside the same turn
         this.turnN++; this.turnOpen = true; this.aborted = false; this.lastError = undefined;
         this.usage = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
@@ -417,6 +490,10 @@ class PiAgentSession implements AgentSession {
       }
       case "message_end": {
         const m = e.message;
+        if (m?.role === "user" && this.steeredNotes.size) {
+          const seen = (m.content ?? []).map((c) => c.text ?? "").join("");
+          for (const t of this.steeredNotes) if (seen.includes(t)) this.steeredNotes.delete(t);
+        }
         if (m?.role !== "assistant") return;
         if (m.stopReason === "aborted") this.aborted = true;
         if (m.stopReason === "error" && m.errorMessage) this.lastError = m.errorMessage;
@@ -445,11 +522,19 @@ class PiAgentSession implements AgentSession {
         this.events.push({ type: "turn_end", turnId: this.turnId(), reason, usage: { ...this.usage },
           ...(reason === "error" ? { error: classifyError(this.lastError!) } : {}) });
         this.aborted = false;
+        this.afterRun(reason === "interrupted");
+        // A job ended while the run was winding down (its note was not taken): deliver it now.
+        if (this.jobs?.hasNotes()) this.scheduleJobWake();
         return;
       }
     }
   }
 }
+
+/** Endings of background jobs that come within this long of each other go out as one note. */
+const JOB_WAKE_BATCH_MS = 1000;
+const WAKE_PREFIX = "[UniQlaw: background job update. This is not a message from the user.]";
+const jobNoteText = (notes: string[]) => `[Background jobs: ${notes.join("; ")}.]`;
 
 interface PiEvent {
   type: string;

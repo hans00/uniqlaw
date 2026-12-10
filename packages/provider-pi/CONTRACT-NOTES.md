@@ -35,8 +35,19 @@ No core changes were required. Items for other packages:
    - `options.bashMaxJobs` (default 4) background jobs at once: `run_in_background` past it is refused, a call
      reaching its timeout is killed instead. `options.bashJobOutputMaxBytes` (default 16 MB) per log; the rest is
      read and dropped, never blocking the job.
-   - Background jobs that ended and the model has not seen end (via `bash_output` / `bash_kill`) are noted on the
-     session's next input or steer, after its text: `[Background jobs: job bg-1 (`cmd`) exited with code 0 after 312s; …]`.
+   - When a background job ends and the model has not seen it end (via `bash_output` / `bash_kill`), the model is
+     told at once, as the other providers' agents are about their own background tasks (`options.bashWakeOnJobEnd`,
+     default true). Endings within 1 s go out as one note:
+     `[Background jobs: job bg-1 (`cmd`) exited with code 0 after 312s; …]`.
+     - Mid-turn: the note is steered into the running turn (pi delivers it before the next model call and keeps the
+       run going for it). A note steered just as the run ended is sent again in a wake; after an interrupt it waits
+       for the next input instead.
+     - Idle: the provider emits `unsolicited_turn` (source `background`) and prompts pi with the note, prefixed
+       "[UniQlaw: background job update. This is not a message from the user.]". Core gives the turn the origin
+       system/background and routes its reply by `backgroundNotify` (`NO_REPLY` keeps it silent). Input arriving
+       while that turn runs joins it as a steer.
+     - No rate limit (none of the other providers has one); closing the session cancels a pending wake.
+     - `bashWakeOnJobEnd: false`: the note is added to the session's next input or steer, after its text.
    - A job counts as running while its shell runs or while processes it started still hold its output open (the
      group is still in use), so `bash_kill`, the hard max and close reach those too. A non-positive `timeout` is
      refused (as pi does). Ended background jobs the model has seen are pruned past 8, with their logs.

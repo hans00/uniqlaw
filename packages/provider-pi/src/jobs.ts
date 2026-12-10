@@ -112,7 +112,11 @@ export class Job {
     this.endedAt = Date.now();
     clearTimeout(this.hardTimer);
     if (this.markerPath) try { rmSync(this.markerPath, { force: true }); } catch {}
+    this.onSettled?.();
   }
+
+  /** Called once, when the job ended for good. */
+  onSettled?: () => void;
 
   /** Group marker for the orphan reaper (written while the job's group is in use). */
   markerPath?: string;
@@ -183,6 +187,9 @@ export class JobRegistry {
   private jobs = new Map<string, Job>();
   private n = 0;
   private dir: string;
+  private closed = false;
+  /** A background job the model has not been told about ended (the provider wakes the session or steers the turn). */
+  onJobEnd?: () => void;
 
   constructor(dir: string, readonly lim: JobLimits) {
     this.dir = dir;
@@ -210,6 +217,7 @@ export class JobRegistry {
     });
     if (transport === "stdin") { child.stdin?.on("error", () => {}); child.stdin?.end(command); }
     const job = new Job(id, command, join(this.dir, `${id}.log`), child, this.lim);
+    job.onSettled = () => { if (job.background && !job.reported && !this.closed) this.onJobEnd?.(); };
     if (child.pid) {
       // Lets a later daemon reap this group if this one dies without closing the session (see reapOrphanJobs).
       const marker: GroupMarker = { pgid: child.pid, start: procStart(child.pid), boot: bootId(), owner: process.pid, ownerStart: procStart(process.pid) };
@@ -289,7 +297,11 @@ export class JobRegistry {
     return out;
   }
 
+  /** Background jobs that ended and the model has not been told about yet. */
+  hasNotes() { return this.list().some((j) => j.background && !j.running && !j.reported); }
+
   closeAll(opts: { removeLogs?: boolean } = {}) {
+    this.closed = true;
     for (const j of this.jobs.values()) { j.kill("session-closed"); j.closeLog(); }
     LIVE.delete(this);
     if (opts.removeLogs) { try { rmSync(this.dir, { recursive: true, force: true }); } catch {} }

@@ -508,7 +508,8 @@ describe("background bash jobs in a session", () => {
       () => fauxAssistantMessage([fauxToolCall("bash", { command: `echo $$ > ${PID_FILE}; exec sleep 30`, run_in_background: true })], { stopReason: "toolUse" }),
       () => fauxAssistantMessage("started"),
     ]);
-    const { s, until, events } = await open({ permissions: { allowTools: ["bash"] }, options: { bashTimeoutSec: 1 } });
+    // bashWakeOnJobEnd off: the note waits for the next input (the wake is tested below).
+    const { s, until, events } = await open({ permissions: { allowTools: ["bash"] }, options: { bashTimeoutSec: 1, bashWakeOnJobEnd: false } });
     const t0 = Date.now();
     await s.send({ text: "run it", attachments: [] });
     await until((e) => e.type === "turn_end", 5000);
@@ -540,4 +541,89 @@ describe("background bash jobs in a session", () => {
     expect(still).toEqual([]);
     expect(existsSync(log) ? Bun.spawnSync(["ls", log]).stdout.toString().trim() : "").toBe("");
   }, 20_000);
+
+  const msgsOf = (ctx: Parameters<FauxResponseFactory>[0]) => ctx.messages as unknown as { role: string; content: unknown }[];
+  const turnEnds = (events: AgentEvent[]) => events.filter((e) => e.type === "turn_end").length;
+
+  test("a job ending while the session is idle wakes it: unsolicited background turn with the note", async () => {
+    let woke = "";
+    const { open } = harness([
+      () => fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 0.4; echo WAKE-DONE", run_in_background: true })], { stopReason: "toolUse" }),
+      () => fauxAssistantMessage("started"),
+      (ctx) => { woke = JSON.stringify(msgsOf(ctx).filter((m) => m.role === "user").at(-1)); return fauxAssistantMessage("NO_REPLY"); },
+    ]);
+    const { s, until, events } = await open({ permissions: { allowTools: ["bash"] } });
+    await s.send({ text: "start it", attachments: [] });
+    await until((e) => e.type === "turn_end");
+    expect(events.some((e) => e.type === "unsolicited_turn")).toBe(false);
+    await until(() => turnEnds(events) === 2, 5000);
+    const i = events.findIndex((e) => e.type === "unsolicited_turn");
+    expect(events[i]).toEqual({ type: "unsolicited_turn", source: "background" });
+    expect(events[i + 1]?.type).toBe("turn_start");
+    expect(woke).toContain("not a message from the user");
+    expect(woke).toContain("[Background jobs: job bg-1");
+    expect(woke).toContain("exited with code 0");
+    expect((events.filter((e) => e.type === "turn_end").at(-1) as { reason: string }).reason).toBe("done");
+    // Told once: no second wake.
+    await Bun.sleep(1500);
+    expect(events.filter((e) => e.type === "unsolicited_turn").length).toBe(1);
+  }, 15_000);
+
+  test("a job ending mid-turn is injected into the running turn, not a new one", async () => {
+    let sawNote = false;
+    const { open } = harness([
+      () => fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 0.2", run_in_background: true })], { stopReason: "toolUse" }),
+      () => fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 1.6" })], { stopReason: "toolUse" }),
+      (ctx) => { sawNote = JSON.stringify(msgsOf(ctx)).includes("[Background jobs: job bg-1"); return fauxAssistantMessage("FIN"); },
+    ]);
+    const { s, until, events } = await open({ permissions: { allowTools: ["bash"] } });
+    await s.send({ text: "go", attachments: [] });
+    await until((e) => e.type === "turn_end", 8000);
+    expect(sawNote).toBe(true);
+    await Bun.sleep(1300);
+    expect(turnEnds(events)).toBe(1);
+    expect(events.some((e) => e.type === "unsolicited_turn")).toBe(false);
+  }, 15_000);
+
+  test("input arriving while a wake runs joins it as a steer; a job read in-turn wakes nobody", async () => {
+    let sawSteer = false;
+    const { open } = harness([
+      () => fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 0.3", run_in_background: true })], { stopReason: "toolUse" }),
+      () => fauxAssistantMessage("started"),
+      () => fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 0.6" })], { stopReason: "toolUse" }), // the wake turn
+      (ctx) => { sawSteer = JSON.stringify(msgsOf(ctx)).includes("HUMAN-STEER-5"); return fauxAssistantMessage("both"); },
+      // a job the model waits for with bash_output in the same turn: reported, so no wake afterwards (bg-2 was the wake turn's foreground call)
+      () => fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 0.2", run_in_background: true })], { stopReason: "toolUse" }),
+      () => fauxAssistantMessage([fauxToolCall("bash_output", { job_id: "bg-3", wait_seconds: 5 })], { stopReason: "toolUse" }),
+      () => fauxAssistantMessage("read it"),
+    ]);
+    const { s, until, events } = await open({ permissions: { allowTools: ["bash"] } });
+    await s.send({ text: "start", attachments: [] });
+    await until((e) => e.type === "unsolicited_turn", 5000);
+    await s.send({ text: "HUMAN-STEER-5", attachments: [] });
+    await until(() => turnEnds(events) === 2, 5000);
+    expect(sawSteer).toBe(true);
+    expect(events.filter((e) => e.type === "turn_end").every((e) => (e as { reason: string }).reason === "done")).toBe(true);
+    await s.send({ text: "again", attachments: [] });
+    await until(() => turnEnds(events) === 3, 5000);
+    await Bun.sleep(1500);
+    expect(events.filter((e) => e.type === "unsolicited_turn").length).toBe(1);
+    expect(turnEnds(events)).toBe(3);
+  }, 20_000);
+
+  test("closing the session cancels a pending wake", async () => {
+    const { open } = harness([
+      () => fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 0.2", run_in_background: true })], { stopReason: "toolUse" }),
+      () => fauxAssistantMessage("started"),
+      () => fauxAssistantMessage("SHOULD-NOT-RUN"),
+    ]);
+    const { s, until, events } = await open({ permissions: { allowTools: ["bash"] } });
+    await s.send({ text: "start", attachments: [] });
+    await until((e) => e.type === "turn_end");
+    await Bun.sleep(500); // the job ended; the wake waits for its 1 s batch window
+    await s.close();
+    await Bun.sleep(1200);
+    expect(events.some((e) => e.type === "unsolicited_turn")).toBe(false);
+    expect(turnEnds(events)).toBe(1);
+  }, 10_000);
 });
