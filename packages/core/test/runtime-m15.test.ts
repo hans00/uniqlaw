@@ -604,3 +604,19 @@ test("ask_user: the same questions from a tool call (buttons here, a form where 
   expect(await mgr.askUser("global", [{ question: "Q?", options: [{ label: "A" }, { label: "B" }] }])).toEqual({ answers: { "Q?": "my own" } });
   s.emit({ type: "turn_end", turnId: s.turnId(), reason: "done" });
 });
+
+test("AskUserQuestion goes to the human even under auto-allow / auto-deny approval", async () => {
+  for (const mode of ["auto-allow", "auto-deny"]) {
+    let s!: import("./fakes.ts").FakeSession;
+    const { mgr, platform } = setup((_i, sess) => {
+      s = sess;
+      s.emit({ type: "permission_request", id: "q1", tool: "AskUserQuestion", input: {}, title: "Q", kind: "question",
+        questions: [{ question: "Q?", options: [{ label: "A" }, { label: "B" }] }] });
+    }, { profiles: { main: { provider: "fake", permissions: { approval: { mode } } } } });
+    platform.choiceAnswer = 1;
+    await mgr.handleInbound(inbound("go"));
+    await until(() => s?.answers.length === 1);
+    expect(s.answers[0]!.answers).toEqual({ "Q?": "B" });
+    expect(s.permissions).toHaveLength(0);
+  }
+});

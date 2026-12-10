@@ -1580,11 +1580,11 @@ export class ChannelRuntime {
     const s = this.session;
     if (!s?.respondPermission) return;
     const mode = this.profile.permissions.approval.mode;
+    // A question for the human (AskUserQuestion, request_user_input), not a permission: the approval policy and the
+    // judge don't answer it, the person the agent is talking to does.
+    if (ev.kind === "question") return this.askQuestions(s, ev, signal);
     if (mode === "auto-allow") return s.respondPermission(ev.id, { behavior: "allow" }, 1);
     if (mode === "auto-deny") return this.deny(s, ev, "auto-deny policy");
-    // A question for the human (AskUserQuestion), not a permission: nothing for the judge, and it goes to the person
-    // the agent is talking to.
-    if (ev.kind === "question") return this.askQuestions(s, ev, signal);
     const judged = await this.dialogVerdict(ev) ?? await this.judgeStage(ev);
     if (signal?.aborted) return;
     if (judged?.outcome.action === "allow") {
