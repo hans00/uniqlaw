@@ -193,7 +193,8 @@ registerCommandExtractor("tee", (a) => flagsOff(a).map((p) => P(p, "modify")));
 registerCommandExtractor(["ls", "du", "stat", "tree"], (a) => flagsOff(a).map((p) => P(p, "read", { metadataOnly: true })));
 registerCommandExtractor(["wc", "file"], (a) => flagsOff(a).map((p) => P(p, "read")));
 // `node x.cjs …` / `python3 x.py …`: the script file is executed, so its provenance (e.g. written earlier this
-// session) reaches the judge. Inline code (-c / -e / -p) and `-m module` have no file: left unrecognized.
+// session) reaches the judge. Inline code (-c / -e / -p) has no file: left unrecognized. `-m pkg.mod` is the
+// project's own file when cwd holds pkg/mod.py (or pkg/mod/__main__.py); an installed module stays unrecognized.
 registerCommandExtractor(["node", "nodejs", "python", "python3", "ruby", "perl", "tsx", "ts-node"], (a, c) => {
   const py = c.name.startsWith("python");
   for (let k = 0; k < a.length; k++) {
@@ -201,6 +202,7 @@ registerCommandExtractor(["node", "nodejs", "python", "python3", "ruby", "perl",
     if (v === "--") { const s = a[k + 1]; return s && s !== "-" ? [P(s, "execute")] : undefined; }
     // `python3 -m pip …` is pip.
     if (py && v === "-m" && /^pip3?$/.test(a[k + 1] ?? "")) return COMMAND_EXTRACTORS.get("pip")!(a.slice(k + 2), { ...c, name: "pip" });
+    if (py && v === "-m") { const f = localModuleFile(a[k + 1], c.cwd); return f ? [P(f, "execute", { module: a[k + 1] })] : undefined; }
     if (v === "-" || (py ? /^(-[A-Za-z]*c|-m)$/ : /^(-[A-Za-z]*[ceEp]|--eval|--print)$/).test(v)) return undefined;
     if ((py ? /^(-W|-X)$/ : /^(-r|--require|--import|--loader)$/).test(v)) { k++; continue; }
     if (v.startsWith("-")) continue;
@@ -208,6 +210,12 @@ registerCommandExtractor(["node", "nodejs", "python", "python3", "ruby", "perl",
   }
   return undefined;
 });
+/** `pkg.mod` → `pkg/mod.py` or `pkg/mod/__main__.py` under cwd, if that file exists (relative, as written). */
+function localModuleFile(mod: string | undefined, cwd: string): string | undefined {
+  if (!mod || !/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(mod)) return undefined;
+  const base = mod.replace(/\./g, "/");
+  return [`${base}.py`, `${base}/__main__.py`].find((f) => { try { return statSync(resolve(cwd, f)).isFile(); } catch { return false; } });
+}
 registerCommandExtractor("df", () => []);
 // `command -v x` / `-V` only looks a name up (anything else is unwrapped as a wrapper and never reaches here).
 registerCommandExtractor("command", (a) => (a.some((x) => x === "-v" || x === "-V") ? [] : undefined));

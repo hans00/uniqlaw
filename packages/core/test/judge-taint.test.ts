@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   ApprovalAudit, ChannelManager, DEFAULT_PERMISSIONS, SessionLedger, StateStore, compileToolPatterns, decideOutcome, detectTaint, judgeNote, parseSettings, silentLogger,
   type ApprovalJudge, type ApprovalJudgeConfig, type InboundMessage, type JudgeInput, type JudgeVerdict, type Profile,
@@ -58,6 +58,21 @@ describe("taint is a fact in the judge's state; the threshold stays the same", (
     expect(j.taint!.sources[0]).toMatchObject({ kind: "web", id: { untrusted: "https://blog.example.org/post" } });
     expect(r.audit()[0]).toMatchObject({ threshold: 0.8, taint: { tainted: true } });
     expect(r.audit()[0]).not.toHaveProperty("taintStrict");
+  });
+
+  test("a file the trusted human attached: listed for the judge, and reading or unpacking it is not taint", async () => {
+    const att = join(mkdtempSync(join(tmpdir(), "uq-att-")), "handoff.tar.gz");
+    writeFileSync(att, "x");
+    cleanups.push(() => rmSync(dirname(att), { recursive: true, force: true }));
+    const r = setup((_i, s) => s.emit(
+      { type: "tool_start", id: "x", name: "bash", input: { command: `mkdir -p .tmp/h && tar -xzf ${att} -C .tmp/h` } }, { type: "tool_end", id: "x", ok: true, summary: "" },
+      { type: "tool_start", id: "c", name: "Read", input: { file_path: att } }, { type: "tool_end", id: "c", ok: true, summary: "" },
+      { type: "permission_request", id: "p1", tool: "edit", input: { path: "models.yaml", edits: [{ oldText: "a", newText: "b" }] }, title: "t" }));
+    await r.mgr.handleInbound({ ...inbound("updated handover files"), attachments: [{ kind: "file", path: att, name: "handoff.tar.gz" }] });
+    await until(() => r.audit().length >= 1);
+    const j = r.judge.calls[0]!;
+    expect(j.humanAttachments).toEqual([{ kind: "file", name: { untrusted: "handoff.tar.gz" }, path: att }]);
+    expect(j.taint).toEqual({ tainted: false, sources: [] });
   });
 
   test("a local-only turn: untainted (0.85 ≥ 0.80 allows)", async () => {

@@ -1,7 +1,7 @@
 // Review round 4 of the approval judge: deny dodges in the shell reader (fail closed), taint that must not get lost,
 // the induced check failing closed, high impact under taint, remote refs, redaction and trust labels.
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -129,6 +129,11 @@ describe("1. deny dodges: normalized and denied, or failed closed", () => {
     writeFileSync(join(d, "s.cjs"), "console.log(1)");
     const t = await describeTargets("Bash", { command: "node s.cjs open https://example.com; python3 -I /x/y.py" }, { cwd: d, scope: [d], ledger });
     expect(t.targets.filter((x) => x.effect === "execute").map((x) => [x.kind, x.id, !!x.createdThisSession])).toEqual([["path", "s.cjs", true], ["path", "/x/y.py", false]]);
+    // `python3 -m pkg.mod`: the project's own pkg/mod.py (or pkg/mod/__main__.py) when cwd holds it.
+    mkdirSync(join(d, "pkg", "cli"), { recursive: true });
+    writeFileSync(join(d, "pkg", "doctor.py"), "x"); writeFileSync(join(d, "pkg", "cli", "__main__.py"), "x");
+    const m = await describeTargets("Bash", { command: "python3 -m pkg.doctor && python3 -m pkg.cli" }, { cwd: d, scope: [d], ledger });
+    expect(m.targets.filter((x) => x.effect === "execute").map((x) => [x.id, x.inScope])).toEqual([["pkg/doctor.py", true], ["pkg/cli/__main__.py", true]]);
     for (const c of ["python3 -c 'x'", "python3 -m http.server", "node -e 1", "node --version"]) {
       expect((await describeTargets("Bash", { command: c }, { cwd: d, scope: [d], ledger })).targets.filter((x) => x.effect === "execute"), c).toEqual([]);
     }
