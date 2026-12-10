@@ -105,7 +105,7 @@ function captionFrom(prev: string | undefined): string {
 }
 
 /**
- * How many blocks Slack stores for a markdown block (checked against real Slack, docs/spikes/S0-slack-agents.md): each
+ * How many blocks Slack stores for a markdown block (checked against real Slack, §19 S0): each
  * heading, thematic break and pipe table becomes a block of its own; everything between them (paragraphs, lists, code,
  * quotes) is one rich_text. A message holds 50 blocks after this expansion, so a reply with many short sections is
  * refused (invalid_blocks / msg_blocks_too_long) long before the 12,000-character limit.

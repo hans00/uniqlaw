@@ -1540,7 +1540,7 @@ A satellite must be easy to install and run on a user's computer, so `uniqlaw no
 - **Window**: the node serves the existing web console (§17) locally and the app shows it in a webview, so there is one UI to maintain. It reaches the main agent's console through the link, so the user chats with the main agent from it like from the web, connected or disconnected; the app pairs as a console device as well as a node. It adds node pages: settings, this computer's workers, audit log, approvals while detached.
 - Packaging: a single binary (`bun build --compile`) plus the webview shell (Tauri or the system WebKitGTK; ⚠️ pick in C1), as `.deb` / AppImage. CLI-only installs keep working (`uniqlaw node pair <url>`).
 
-### 18.6a C0 findings (2026-12-09, `docs/spikes/C0-computer.md`)
+### 18.6a C0 findings (2026-12-09)
 
 - Status: (1) container desktop: works as a desktop-only container (provider on the host, driver through `podman exec`); (2) user's desktop: an isolated headless GNOME 50 Wayland session only, the real session untested; (3) detachable pipe: stand-in child only; (4) image results: Claude Code and Codex only.
 - The keep-id container works as designed: work-dir files are the user's, `sudo` writes into a mount are subuid-owned, `apt` stays in the container; session D-Bus + AT-SPI launcher is enough for agent-desktop (semantic and `--headed` X11 input, screenshots, `STALE_REF` with `retry: safe` when the element is rebuilt or the app exits, while an old ref still acts if the UI is unchanged; a successful click is `retry: unsafe`; focus-taking actions need `--headed`). The entrypoint must remove a stale `/tmp/.X1-lock` and run under `--init`.
@@ -1698,13 +1698,13 @@ interface InboundSink {
 5. A top-level DM in agent view: `message.im` without `thread_ts`, and replying with `thread_ts = ts` makes it a session (the docs only show this in a sample).
 6. How a stream looks to another bot while paused (does `message_changed` carry anything that says "still streaming")? Decides whether native streaming could later be used in group channels.
 
-**Answered by S0 (2026-12-10, `docs/spikes/S0-slack-agents.md`)**: (1) yes, streamed `markdown_text` renders pipe tables; (2) several `table` blocks are fine, and a bot can post `data_table` with `raw_text` cells; (4) yes, `app_mention` arrives without `code_channels`; (5) yes, as described. Also: the stop button only sends `agent_session_stopped`, while `chat.appendStream` keeps succeeding, so the event is the only way to stop the turn. (3) and (6) were not tested.
+**Answered by S0 (2026-12-10, a sandbox workspace)**: (1) yes, streamed `markdown_text` renders pipe tables; (2) several `table` blocks are fine, and a bot can post `data_table` with `raw_text` cells; (4) yes, `app_mention` arrives without `code_channels`; (5) yes, as described. Also: the stop button only sends `agent_session_stopped`, while `chat.appendStream` keeps succeeding, so the event is the only way to stop the turn. (3) and (6) were not tested.
 
 Answered from the docs (2026-12-10): manifest key (`features.agent_view`), `chat.appendStream` rate tier (Tier 4; the adapter still coalesces appends to about one per second per stream, since `stopStream` is Tier 2).
 
 ### 19.8 Milestones
 
-- **S0 (spike, sandbox)**: answer §19.7 with a script against a Developer Program workspace; record in `docs/spikes/S0-slack-agents.md`.
+- **S0 (spike, sandbox)**: answer §19.7 with a script against a Developer Program workspace (done; findings above, in §19.7).
 - **S1 Tables and Markdown blocks** (built 2026-12-10): table parsing in core; Slack `send` / `edit` / `askChoice` with `markdown` + `table` blocks, splitting, plain-text fallback, CSV for oversize tables; Discord / LINE table rendering (§19.3). Useful without agent mode, so it ships first.
 - **S1b Telegram rich messages** (built 2026-12-10): `sendRichMessage` / `editMessageText(rich_message)` with Markdown instead of the HTML conversion, `telegram.richMessages` (default on).
 - **S2 Agent sessions** (built 2026-12-10, except `doctor`): config, per-thread sessions, new events, `turnState`, stop button → interrupt, suggested prompts, titles. Still to do: a `doctor` / startup check for `assistant:write` and the agent events.
