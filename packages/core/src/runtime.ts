@@ -1263,6 +1263,10 @@ export class ChannelRuntime {
     const target = this.visibleTarget();
     const p = target && this.host.platform(target.platform);
     if (!target || !p) return;
+    if (p.showActivity) {
+      const { replyToMessageId: _r, ...where } = target;
+      if (await p.showActivity(where, line).catch(() => false)) return;
+    }
     if (toolId && p.openTaskStream && turn.taskStream !== null && await this.postTask(turn, p, target, toolId, line)) return;
     turn.toolLines.push(line);
     if (turn.toolLines.length > 40) turn.toolLines.splice(0, turn.toolLines.length - 40);

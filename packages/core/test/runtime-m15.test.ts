@@ -620,3 +620,20 @@ test("AskUserQuestion goes to the human even under auto-allow / auto-deny approv
     expect(s.permissions).toHaveLength(0);
   }
 });
+
+test("showActivity: a platform that shows tool calls itself gets no status message or task card", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => { s = sess; }, { output: { toolStatus: "on" } });
+  const shown: string[] = [];
+  (platform as unknown as { showActivity: unknown }).showActivity = async (_t: unknown, line: string) => { shown.push(line); return true; };
+  platform.taskStream = true;
+  await mgr.handleInbound(inbound("go"));
+  await until(() => !!s);
+  s.emit({ type: "tool_start", id: "t1", name: "Bash", input: { command: "ls" } }, { type: "tool_end", id: "t1", ok: true },
+    { type: "text", segmentId: "x", final: "Done." }, { type: "turn_end", turnId: s.turnId(), reason: "done" });
+  await until(() => platform.sent.some((m) => m.text === "Done."));
+  expect(shown).toHaveLength(1);
+  expect(shown[0]).toContain("ls");
+  expect(platform.sent.map((m) => m.text)).toEqual(["Done."]);
+  expect(platform.taskStreams ?? []).toHaveLength(0);
+});

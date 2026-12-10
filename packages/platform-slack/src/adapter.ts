@@ -77,7 +77,7 @@ export interface SlackAdapterOptions {
   channelModes: Record<string, SlackChannelMode | undefined>;
   /** Slack agent mode (docs §19.5). */
   agent?: { enabled: boolean; suggestedPrompts: { title: string; message: string }[]; titles: "auto" | "off";
-    streaming?: "native" | "edit"; tasks?: "timeline" | "plan" | "off"; feedback?: boolean; channels?: boolean };
+    streaming?: "native" | "edit"; tasks?: "timeline" | "plan" | "status" | "off"; feedback?: boolean; channels?: boolean };
   attachmentsDir: string;
   log: Logger;
 }
@@ -391,6 +391,31 @@ export class SlackAdapter implements PlatformAdapter {
       ts: String(action.action_ts ?? p.action_ts ?? (Date.now() / 1000).toFixed(6)),
       ...(thread ? { thread_ts: String(thread) } : {}),
     });
+  }
+
+  /**
+   * agent.tasks "status": a tool call only as the session's loading text (setStatus loading_messages), no message.
+   * One call at a time per thread; a call that comes in meanwhile replaces the one waiting (the latest is shown).
+   */
+  async showActivity(target: Target, line: string): Promise<boolean> {
+    if (this.opts.agent?.tasks !== "status") return false;
+    const sess = await this.agentSession(target);
+    if (!sess) return false;
+    const key = `${sess.channel}:${sess.thread_ts}`;
+    const text = [...line.replace(/\s+/g, " ").trim()].slice(0, 100).join("");
+    const a = this.activity.get(key);
+    if (a) { a.next = text; return true; }
+    const run = async (t: string) => {
+      const status = this.sessionStatus.get(key)?.status ?? "processing";
+      const r = await this.web("agents.sessions.setStatus", { channel_id: sess.channel, thread_ts: sess.thread_ts, status, loading_messages: [t] });
+      if (!r?.ok) this.log.debug(`slack: loading_messages not set: ${r?.error ?? "?"}`);
+      const cur = this.activity.get(key);
+      if (cur?.next !== undefined) { const n = cur.next; cur.next = undefined; return run(n); }
+      this.activity.delete(key);
+    };
+    this.activity.set(key, {});
+    void run(text);
+    return true;
   }
 
   /** System prompt for an agent session: name it with chat_title (DMs, where Slack shows titles) and offer next
@@ -707,6 +732,8 @@ export class SlackAdapter implements PlatformAdapter {
   private teamId: string | null = null;
   /** Last accepted human sender per channel thread ("<channel>:<thread>"), the recipient of a channel stream. */
   private threadUser = new Map<string, string>();
+  /** showActivity: a setStatus in flight per thread, and the line waiting to follow it. */
+  private activity = new Map<string, { next?: string }>();
   /** Sessions ("<channel>:<thread>") the user renamed: no more automatic titles there. */
   private readonly userTitled = new Set<string>();
   private readonly promptsSet = new Set<string>();
@@ -871,7 +898,7 @@ export class SlackAdapter implements PlatformAdapter {
    */
   async openTaskStream(target: Target, first: TaskUpdate): Promise<TaskStream | undefined> {
     const mode = this.opts.agent?.tasks ?? "timeline";
-    if (mode === "off") return undefined;
+    if (mode !== "timeline" && mode !== "plan") return undefined;
     const sess = await this.agentSession(target);
     if (!sess) return undefined;
     const { channel, thread_ts, recipient } = sess;

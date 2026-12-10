@@ -35,9 +35,9 @@ export const slackConfigSchema = z.object({
     titles: z.enum(["auto", "off"]).default("auto"),
     /** "native": replies stream with chat.startStream; "edit": the message is edited as on other platforms. */
     streaming: z.enum(["native", "edit"]).default("native"),
-    /** Tool calls as task cards: "timeline" (one per call), "plan" (grouped in one plan block), "off" (the edited
-     *  tool-status message). */
-    tasks: z.enum(["timeline", "plan", "off"]).default("timeline"),
+    /** Tool calls as task cards: "timeline" (one per call), "plan" (grouped in one plan block); "status" (only the
+     *  session's loading text, no message); "off" (the edited tool-status message). */
+    tasks: z.enum(["timeline", "plan", "status", "off"]).default("timeline"),
     /** 👍 / 👎 buttons under the reply that ends each turn; a click goes into the chat's transcript. */
     feedback: z.boolean().default(false),
     /** Channel threads as agent sessions too (thread-per-message channels only): native streams with the asker as

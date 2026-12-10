@@ -685,3 +685,29 @@ test("askQuestions: typed text answers a one-choice question on its own; Chat ab
   expect(await p2).toBe("chat");
   expect(fake.callsOf("chat.update").at(-1)!.body.text).toContain("chose to talk about it");
 });
+
+test("tasks: status → tool calls go to the session's loading text (latest wins), not a message; other modes don't take them", async () => {
+  const make = async (tasks: string) => {
+    const a = (await plugin.create({ log: silentLogger, instanceId: "t", projectDir: dir, stateDir: dir, timezone: "UTC" },
+      plugin.configSchema.parse({ appToken: "xapp-test", botToken: "xoxb-test", webApiBase: fake.webApiBase, allowedUserIds: [OWNER], agent: { enabled: true, tasks } }))) as SlackAdapter;
+    await a.start({ message: () => {} });
+    return a;
+  };
+  const t = { platform: "slack", chatId: "DOWN", threadId: "1.5" };
+  const a = await make("status");
+  expect(await a.showActivity(t, "Bash: ls")).toBe(true);
+  expect(await a.showActivity(t, "Read: a.md")).toBe(true);
+  expect(await a.showActivity(t, "Read:   b.md")).toBe(true);
+  await waitFor(() => fake.callsOf("agents.sessions.setStatus").length === 2);
+  await Bun.sleep(30);
+  expect(fake.callsOf("agents.sessions.setStatus").map((c) => c.body)).toEqual([
+    { channel_id: "DOWN", thread_ts: "1.5", status: "processing", loading_messages: ["Bash: ls"] },
+    { channel_id: "DOWN", thread_ts: "1.5", status: "processing", loading_messages: ["Read: b.md"] },
+  ]);
+  expect(await a.openTaskStream(t, { id: "x", title: "x", status: "in_progress" })).toBeUndefined();
+  expect(await a.showActivity({ platform: "slack", chatId: "C1", threadId: "1.5" }, "x")).toBe(false); // not a session
+  await a.stop();
+  const b = await make("timeline");
+  expect(await b.showActivity(t, "Bash: ls")).toBe(false);
+  await b.stop();
+});

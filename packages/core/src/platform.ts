@@ -190,6 +190,9 @@ export interface PlatformAdapter {
    *  buttons (Slack agent mode) and the replies the agent suggested (suggest_replies; only on platforms with
    *  capabilities.replyButtons). Not called for a turn that failed or was interrupted. */
   finishReply?(ref: MsgRef, markdown: string, o?: { replies?: string[] }): Promise<void>;
+  /** A tool call of the current turn, shown in place of a message (Slack: the agent session's loading text). True:
+   *  shown, so no task card or status message is posted for it. */
+  showActivity?(target: Target, line: string): Promise<boolean>;
   /** Extra system prompt for a session of this platform (by channel key), e.g. what its chat can show and which
    *  tools to use for it; `toolNames` are the session's UniQlaw tools. Read when the session starts. */
   sessionPrompt?(channelKey: string, toolNames: string[]): string | undefined;
