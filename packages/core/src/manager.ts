@@ -244,6 +244,24 @@ export class ChannelManager {
   }
 
   addRemoteAgents(list: RemoteAgent[]) { for (const r of list) this.remotes.set(r.name, r); }
+  /** Replace every remote agent whose name starts with `prefix` (a node's view of the main daemon's agents). */
+  replaceRemoteAgents(prefix: string, list: RemoteAgent[]) {
+    for (const k of [...this.remotes.keys()]) if (k.startsWith(prefix)) this.remotes.delete(k);
+    this.addRemoteAgents(list);
+  }
+
+  /** On a node: tools that need the main daemon (notify to its chats) go over the link (docs §18.3). */
+  private relay?: { notify(from: string, target: string, text: string): Promise<void> };
+  setRelay(r: { notify(from: string, target: string, text: string): Promise<void> } | undefined) { this.relay = r; }
+
+  /** agent_ask from a session on a paired computer (relayed over its link): a blocking ask from `<session>@<computer>`
+   *  with no time limit here; the computer's side decides whether its caller waits. */
+  async askFromComputer(computer: string, from: string, to: string, message: string, hop: number): Promise<{ ok: boolean; text: string }> {
+    const caller = `${from}@${computer}`;
+    if (to === caller || to === caller.slice(WORKER_PREFIX.length)) throw new Error("cannot ask yourself");
+    const r = await this.ask(caller, to, message, true, "ask", { hop, untimed: true });
+    return r.result ?? { ok: false, text: "no result" };
+  }
 
   /** Chat platforms plus, on a node, the uplink (its operators are the main daemon's). */
   private operatorPlatforms(): PlatformAdapter[] {
@@ -907,7 +925,7 @@ export class ChannelManager {
 
   /** agent_ask: peer answers the caller. Returns the answer (wait) or the task id. */
   async ask(from: string, to: string, message: string, wait: boolean, busMode: "ask" | "worker" = "ask",
-    extra: { rootTarget?: Target; hop?: number } = {}): Promise<{ taskId: string; result?: { ok: boolean; text: string } }> {
+    extra: { rootTarget?: Target; hop?: number; untimed?: boolean } = {}): Promise<{ taskId: string; result?: { ok: boolean; text: string } }> {
     const remote = this.remotes.get(to);
     if (remote) return this.askRemote(from, remote, message, wait);
     const cw = splitComputerWorker(to);
@@ -938,6 +956,7 @@ export class ChannelManager {
     this.deps.store.updateTask(taskId, "working");
     this.bus(from, target, busMode, taskId);
     if (!done) return { taskId };
+    if (extra.untimed) return { taskId, result: await done };
     const timeout = this.deps.settings.bus.askTimeoutSec * 1000;
     const result = await Promise.race([done, new Promise<{ ok: boolean; text: string }>((r) => setTimeout(() => r({ ok: false, text: `timed out after ${timeout / 1000}s; the task keeps running — check task_status(${taskId})` }), timeout))]);
     return { taskId, result };
@@ -1019,6 +1038,8 @@ export class ChannelManager {
     const [platformName] = targetStr.split(":");
     const platform = platformName ? this.deps.platforms.get(platformName) : undefined;
     const target = platform?.parseTarget(targetStr);
+    // A node has no chat platforms of its own: the main daemon posts it.
+    if (!platform && this.relay) { await this.relay.notify(from, targetStr, text); this.bus(from, targetStr, "notify"); return { target: targetStr, owner: "main daemon" }; }
     if (!platform || !target) throw new Error(`cannot resolve target "${targetStr}" (expected e.g. telegram:<chatId>)`);
     await platform.send(target, text);
     const owner = platform.channelKeyForTarget(target);

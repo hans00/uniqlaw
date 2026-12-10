@@ -472,3 +472,36 @@ test("desktop notifications: approvals at a computer are pushed with buttons; a 
   click(posted[2]!.id, "0");
   await waitFor(() => tg.choices.at(-1)!.signal?.aborted === true, 10_000, "operator copy withdrawn");
 }, 60_000);
+
+test("relayed tools: a computer's sessions ask the main daemon's agents and post to its chats; disconnected / link_down are typed", async () => {
+  const p = await pair({ nodeWeb: true });
+  const tg = instances.at(-1)!;
+  await dm(tg, "5", "hi");
+  await waitFor(() => tg.sent.some((m) => m.text.includes("echo: hi")), 5000, "chat 5 up");
+  const nm = p.node.manager;
+  // The main daemon's agents show up on the node as main:<name> (refreshed on link-up and each minute).
+  await p.node.uplink!.refreshMainAgents();
+  const names = nm.listAgents().map((a) => a.name);
+  expect(names).toContain("main:tg:5");
+  expect(names.some((n) => n.endsWith(`@${p.computer}`))).toBe(false);
+  // agent_ask from a worker here: answered by the main daemon's session (there it is a task from <worker>@<computer>).
+  const r = await nm.ask("worker:w", "main:tg:5", "a question", true);
+  expect(r.result).toMatchObject({ ok: true });
+  expect(r.result!.text).toContain("a question");
+  // notify to a chat of the main daemon: posted there.
+  await nm.notify("worker:w", "tg:5", "build is green");
+  await waitFor(() => tg.sent.some((m) => m.text === "build is green"), 5000, "posted on the main daemon's chat");
+  // Disconnected: typed errors, nothing reaches the main daemon.
+  await nodeApi(p, { action: "disconnect" });
+  const d = await nm.ask("worker:w", "main:tg:5", "again", true);
+  expect(d.result!.ok).toBe(false);
+  expect(d.result!.text).toStartWith("disconnected:");
+  await expect(nm.notify("worker:w", "tg:5", "x")).rejects.toThrow(/^disconnected:/);
+  await nodeApi(p, { action: "connect" });
+  // The main daemon unreachable: link_down.
+  await p.stopMain();
+  await waitFor(() => !(p.node.uplink!.status().linked), 10_000, "link down");
+  const l = await nm.ask("worker:w", "main:tg:5", "again", true);
+  expect(l.result!.text).toStartWith("link_down:");
+  await expect(nm.notify("worker:w", "tg:5", "x")).rejects.toThrow(/^link_down:/);
+}, 40_000);

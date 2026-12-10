@@ -35,6 +35,8 @@ export type NodeOp =
   | "worker.start" | "worker.ask" | "worker.stop" | "workers.list" | "task.get"
   // node → main
   | "approval.ask"
+  // node → main: UniQlaw tools of the node's sessions that need the main daemon (docs §18.3); refused while disconnected
+  | "agents.list" | "agent.ask" | "notify"
   // node → main: the person at the computer chats with the main agent (allowed while disconnected)
   | "chat.send" | "chat.history" | "chat.choice";
 
@@ -43,6 +45,13 @@ export const CHAT_OPS: ReadonlySet<NodeOp> = new Set(["chat.send", "chat.history
 
 /** Runtime events of a computer's chat session that the link carries to the node (its desktop app's live view). */
 export const CHAT_EVENTS: ReadonlySet<string> = new Set(["console", "transcript", "turn_start", "turn_end", "tool", "state"]);
+
+/** On a node, the main daemon's agents as remote agents: `main:<name>` (e.g. `main:telegram:123`, `main:worker:fix`). */
+export const MAIN_AGENT_PREFIX = "main:";
+
+/** Why a relayed tool can't reach the main daemon (typed, so an agent can tell waiting from giving up). */
+export const LINK_DOWN = "link_down: the main daemon can't be reached right now (the link is down); try again later";
+export const DISCONNECTED = "disconnected: the person at this computer disconnected it from the main daemon; nothing reaches the main daemon until they connect it again";
 
 /** The main daemon's chat session for the person at a computer: `computer:<name>`. Its replies go back over the link. */
 export const COMPUTER_CHAT_PREFIX = "computer:";

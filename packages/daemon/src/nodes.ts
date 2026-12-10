@@ -4,7 +4,7 @@
 // it about each task still open here, so a dropped link or a restart of either side loses no result.
 import type { ServerWebSocket } from "bun";
 import {
-  CHAT_EVENTS, CHAT_OPS, COMPUTER_CHAT_PREFIX, COMPUTER_NAME, NODE_PROTOCOL, parseFrame, type RuntimeEvent, type ChannelManager, type ComputerLink, type ConsoleDevice, type Logger, type NodeFrame, type NodeOp, type RemoteWorkerInfo, type StateStore, type ComputerProfile, type NodeAccess,
+  CHAT_EVENTS, CHAT_OPS, COMPUTER_CHAT_PREFIX, COMPUTER_NAME, DISCONNECTED, NODE_PROTOCOL, parseFrame, type RuntimeEvent, type ChannelManager, type ComputerLink, type ConsoleDevice, type Logger, type NodeFrame, type NodeOp, type RemoteWorkerInfo, type StateStore, type ComputerProfile, type NodeAccess,
 } from "@uniqlaw/core";
 
 export interface NodeSocketData { kind: "node"; deviceId: string }
@@ -171,6 +171,22 @@ class NodeLink implements ComputerLink {
       const id = String(args.id ?? "");
       if (!this.hub.manager.console.openChoices(chatKey).some((c) => c.id === id)) throw new Error("that question is no longer open");
       return { ok: this.hub.manager.console.answer(id, Number(args.index)) };
+    }
+    if (op === "agents.list" || op === "agent.ask" || op === "notify") {
+      // Tools of the computer's sessions: refused here too while it is disconnected (the node refuses first).
+      if (this.accessState === "disconnected") throw new Error(DISCONNECTED);
+      const from = String(args.from ?? "");
+      if (op !== "agents.list" && !/^[\w:.-]{1,120}$/.test(from)) throw new Error("bad caller");
+      if (op === "agents.list") {
+        return { agents: this.hub.manager.listAgents()
+          .filter((a) => a.computer !== this.name && !a.name.startsWith(COMPUTER_CHAT_PREFIX))
+          .map((a) => ({ name: a.name, kind: a.kind, profile: a.profile, state: a.state })) };
+      }
+      if (op === "agent.ask") {
+        return this.hub.manager.askFromComputer(this.name, from, String(args.to ?? ""), String(args.message ?? ""), Math.max(1, Number(args.hop) || 1));
+      }
+      await this.hub.manager.notify(`${from}@${this.name}`, String(args.target ?? ""), String(args.text ?? ""));
+      return { ok: true };
     }
     if (op === "approval.ask") {
       const options = Array.isArray(args.options) ? args.options.map(String).slice(0, 10) : ["Allow", "Deny"];

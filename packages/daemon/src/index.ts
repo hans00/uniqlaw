@@ -266,7 +266,7 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
       ...(opts.node?.heartbeatMs ? { heartbeatMs: opts.node.heartbeatMs } : {}),
       profiles: Object.entries(settings.profiles).filter(([n]) => !settings.workers.profiles.length || settings.workers.profiles.includes(n))
         .map(([name, p]) => ({ name, provider: p.provider, ...(p.model ? { model: p.model } : {}) })) }) : undefined;
-    if (uplink) { manager.setUplink(uplink.platform); cleanups.push(() => uplink.stop()); }
+    if (uplink) { manager.setUplink(uplink.platform); manager.setRelay(uplink.relay); cleanups.push(() => uplink.stop()); }
     const nopt = opts.node?.notifications;
     if (uplink && nodeConfig?.notifications !== false && nopt !== false && (nopt || process.env.NODE_ENV !== "test")) {
       // In the background: a slow or missing bus never holds up the daemon.

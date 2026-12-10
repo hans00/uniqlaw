@@ -5,7 +5,7 @@
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  CHAT_EVENTS, CHAT_OPS, COMPUTER_CHAT_PREFIX, NODE_PROTOCOL, UPLINK_PLATFORM, WORKER_PREFIX, parseFrame,
+  CHAT_EVENTS, CHAT_OPS, COMPUTER_CHAT_PREFIX, DISCONNECTED, LINK_DOWN, MAIN_AGENT_PREFIX, NODE_PROTOCOL, UPLINK_PLATFORM, WORKER_PREFIX, parseFrame,
   type ChannelManager, type ChoiceRequest, type Logger, type MsgRef, type NodeFrame, type NodeOp, type PlatformAdapter, type PlatformCapabilities,
   type RemoteWorkerInfo, type RuntimeEvent, type ComputerProfile, type StateStore, type Target, type NodeAccess,
 } from "@uniqlaw/core";
@@ -50,6 +50,8 @@ export function linkUrl(main: string, allowInsecure = false): string {
 }
 
 const REQUEST_TIMEOUT_MS = 30_000;
+/** A relayed agent_ask waits as long as the answer takes (a long task), up to a day. */
+const RELAYED_ASK_MS = 24 * 3600_000;
 const FROM = "uplink";
 const ACCESS_KEY = "node-access";
 
@@ -76,6 +78,7 @@ export class NodeUplink {
   private readonly onEvent = (ev: RuntimeEvent) => this.watch(ev);
   private workersTimer?: ReturnType<typeof setTimeout>;
   private heartbeat?: ReturnType<typeof setInterval>;
+  private agentsTimer?: ReturnType<typeof setInterval>;
   private lastPong = 0;
   /** What the main daemon calls this computer (from its welcome). */
   computer?: string;
@@ -95,6 +98,38 @@ export class NodeUplink {
 
   online() { return this.ready; }
   /** Connect / Disconnect (docs §18.4), kept across restarts: a node restart never quietly reconnects. */
+  // ── Relayed tools (docs §18.3): this node's sessions reach the main daemon's agents and chats ──
+
+  /** A relayed call; a link that is down or a disconnected computer is a typed error the agent can act on. */
+  private async relayed<T>(op: NodeOp, args: Record<string, unknown>, timeoutMs?: number): Promise<T> {
+    if (this.access() === "disconnected") throw new Error(DISCONNECTED);
+    if (!this.ready) throw new Error(LINK_DOWN);
+    try { return await this.request<T>(op, args, timeoutMs); }
+    catch (e) {
+      const m = e instanceof Error ? e.message : String(e);
+      if (m === "disconnected") throw new Error(DISCONNECTED);
+      if (/link to the main daemon is down|did not answer/.test(m)) throw new Error(LINK_DOWN);
+      throw e;
+    }
+  }
+
+  /** The main daemon's agents, as remote agents `main:<name>` of this node (refreshed on every link-up and each minute). */
+  async refreshMainAgents() {
+    try {
+      const { agents } = await this.relayed<{ agents: { name: string; kind: string; profile: string; state: string }[] }>("agents.list", {});
+      this.o.manager.replaceRemoteAgents(MAIN_AGENT_PREFIX, agents.map((a) => ({
+        name: `${MAIN_AGENT_PREFIX}${a.name}`, description: `${a.kind} on the main daemon (${a.profile})`,
+        ask: async (q: { from: string; message: string; hop: number }) => {
+          try { return await this.relayed<{ ok: boolean; text: string }>("agent.ask", { from: q.from, to: a.name, message: q.message, hop: q.hop }, RELAYED_ASK_MS); }
+          catch (e) { return { ok: false, text: e instanceof Error ? e.message : String(e) }; }
+        },
+      })));
+    } catch { /* keep the last list: asks to it then say why they can't go */ }
+  }
+
+  /** For the manager: notify to a chat of the main daemon. */
+  readonly relay = { notify: async (from: string, target: string, text: string) => { await this.relayed("notify", { from, target, text }); } };
+
   access(): NodeAccess { return this.o.store.get(ACCESS_KEY) === "disconnected" ? "disconnected" : "connected"; }
   /** Linked and connected: the main daemon may act here. */
   private usable() { return this.ready && this.access() === "connected"; }
@@ -117,6 +152,7 @@ export class NodeUplink {
     this.o.log.info("node: connected again by the user");
     this.send({ t: "access", access: "connected" });
     this.catchUp();
+    void this.refreshMainAgents();
   }
 
   /** Kill switch: disconnect and stop every worker here (their running tasks fail; the main agent hears on connect). */
@@ -247,6 +283,7 @@ export class NodeUplink {
   private dropped() {
     this.ready = false;
     clearInterval(this.heartbeat);
+    clearInterval(this.agentsTimer);
     for (const [id, p] of this.pending) { clearTimeout(p.timer); p.reject(new Error("link to the main daemon is down")); this.pending.delete(id); }
   }
 
@@ -275,6 +312,9 @@ export class NodeUplink {
         this.send({ t: "ping" });
       }, beat);
       this.catchUp();
+      void this.refreshMainAgents();
+      clearInterval(this.agentsTimer);
+      this.agentsTimer = setInterval(() => { if (this.ws === ws) void this.refreshMainAgents(); }, 60_000);
       return;
     }
     if (f.t === "ack") { this.unacked.delete(f.seq); return; }
