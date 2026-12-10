@@ -19,7 +19,7 @@ import { decide, excludedTools, summarize } from "./policy.ts";
 import { EventQueue } from "./queue.ts";
 import { CodexAuthStore, codexAuthProblem } from "./codex-auth.ts";
 import { ImageBudgeter, withBashTimeout, withImageLimit } from "./limits.ts";
-import { JobRegistry, createJobTools } from "./jobs.ts";
+import { JobRegistry, createJobTools, reapOrphanJobs } from "./jobs.ts";
 
 export const configSchema = z.object({
   /** Fallback model when a profile has none, as "<pi provider>/<model id>". */
@@ -50,6 +50,9 @@ export const profileOptionsSchema = z.object({
   /** Seconds a bash call waits when the model gives no timeout. With bashBackground (default) a command still running
    *  then moves to the background as a job instead of being killed; without it, it is killed. 0 = no default. */
   bashTimeoutSec: z.number().int().nonnegative().default(120),
+  /** Longest one bash call blocks the turn, whatever `timeout` the model gives; then it moves to the background
+   *  (with bashBackground). 0 = no cap. */
+  bashForegroundMaxSec: z.number().int().nonnegative().default(600),
   /** Hard maximum run time of any bash command or job, in seconds: it is killed then (0 = none; pi itself waits forever). */
   bashMaxTimeoutSec: z.number().int().nonnegative().default(1800),
   /** Background bash jobs: timeout moves a command to the background, `run_in_background`, bash_output / bash_kill.
@@ -107,7 +110,13 @@ export class PiProvider implements AgentProvider {
   /** The user's own pi agent dir, captured before we ever set PI_CODING_AGENT_DIR ourselves. */
   private readonly userAgentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
   private claimedAgentDir?: string;
-  constructor(private cfg: PiConfig, private deps: PiDeps) {}
+  constructor(private cfg: PiConfig, private deps: PiDeps) {
+    // Background bash job groups a previous daemon left running (it died without closing its sessions).
+    try {
+      const r = reapOrphanJobs(join(deps.stateDir, "pi-jobs"));
+      if (r.killed.length || r.removed) deps.log.info("pi: reaped background jobs of a previous daemon", { killed: r.killed.length, stale: r.removed });
+    } catch (e) { deps.log.warn("pi: reaping old background jobs failed", { e: String(e) }); }
+  }
 
   capabilities(_p: Profile): ProviderCapabilities { return PI_CAPABILITIES; }
 
@@ -261,7 +270,7 @@ class PiAgentSession implements AgentSession {
     const excluded = excludedTools(spec.profile.permissions);
     if (a.opts.bashBackground && !excluded.includes("bash")) {
       this.jobs = new JobRegistry(a.jobsDir, {
-        backgroundAfterSec: a.opts.bashTimeoutSec, hardMaxSec: a.opts.bashMaxTimeoutSec,
+        backgroundAfterSec: a.opts.bashTimeoutSec, foregroundMaxSec: a.opts.bashForegroundMaxSec, hardMaxSec: a.opts.bashMaxTimeoutSec,
         maxJobs: a.opts.bashMaxJobs, maxOutputBytes: a.opts.bashJobOutputMaxBytes,
       });
     }

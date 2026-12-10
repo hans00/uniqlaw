@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { JobRegistry, createJobTools, type JobLimits } from "../src/jobs.ts";
+import { JobRegistry, createJobTools, procStart, reapOrphanJobs, type JobLimits } from "../src/jobs.ts";
+import { spawn } from "node:child_process";
 
 const ROOT = join(import.meta.dir, "..", ".work", "jobs");
 rmSync(ROOT, { recursive: true, force: true });
@@ -11,7 +12,7 @@ afterEach(() => { for (const r of regs.splice(0)) r.closeAll({ removeLogs: true 
 
 function setup(lim: Partial<JobLimits> = {}) {
   const reg = new JobRegistry(join(ROOT, `s${Math.random().toString(36).slice(2, 8)}`), {
-    backgroundAfterSec: 120, hardMaxSec: 1800, maxJobs: 4, maxOutputBytes: 1_000_000, ...lim,
+    backgroundAfterSec: 120, foregroundMaxSec: 600, hardMaxSec: 1800, maxJobs: 4, maxOutputBytes: 1_000_000, ...lim,
   });
   regs.push(reg);
   const t = createJobTools(ROOT, reg, (c) => c);
@@ -23,7 +24,7 @@ function setup(lim: Partial<JobLimits> = {}) {
     const r = await (tool as { execute: (...a: unknown[]) => Promise<{ content: { text: string }[] }> }).execute("c", p, undefined);
     return r.content.map((c) => c.text).join("");
   };
-  return { reg, run, output: (p: unknown) => call(t.bashOutput, p), kill: (p: unknown) => call(t.bashKill, p) };
+  return { reg, t, run, output: (p: unknown) => call(t.bashOutput, p), kill: (p: unknown) => call(t.bashKill, p) };
 }
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -198,5 +199,64 @@ describe("background bash jobs", () => {
     expect(ids).not.toContain("bg-1");
     expect(ids).toContain("bg-11");
     expect(ids.length).toBeLessThanOrEqual(9);
+  });
+
+  test("no call blocks the foreground past foregroundMaxSec, whatever timeout it asks for", async () => {
+    const { reg, t, run } = setup({ foregroundMaxSec: 1 });
+    const t0 = Date.now();
+    const text = await run({ command: "echo early; sleep 5", timeout: 100 });
+    expect(Date.now() - t0).toBeLessThan(3000);
+    expect(text).toContain("moved to the background as job bg-1");
+    expect(reg.get("bg-1")!.running).toBe(true);
+    expect(JSON.stringify(t.bash.parameters)).toContain("at most 1: a larger value still moves it to the background after 1s");
+  });
+
+  test("a running job has a group marker; it is removed when the job ends", async () => {
+    const { reg, run, kill } = setup();
+    await run({ command: "sleep 30", run_in_background: true });
+    const job = reg.get("bg-1")!;
+    const m = JSON.parse(readFileSync(job.markerPath!, "utf8"));
+    expect(m.pgid).toBe(job.pid);
+    expect(m.start).toBe(procStart(job.pid!));
+    expect(m.owner).toBe(process.pid);
+    await kill({ job_id: "bg-1" });
+    await job.drained;
+    expect(existsSync(job.markerPath!)).toBe(false);
+  });
+});
+
+describe("reaping a dead daemon's jobs", () => {
+  const group = () => { const c = spawn("sleep", ["30"], { detached: true, stdio: "ignore" }); c.unref(); return c.pid!; };
+  const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+  async function deadPid() {
+    const c = spawn("true");
+    await new Promise((r) => c.once("exit", r));
+    return c.pid!;
+  }
+
+  test("kills orphaned groups whose leader is still the recorded process; never a reused pid; leaves live owners alone", async () => {
+    const root = join(ROOT, `reap-${Math.random().toString(36).slice(2, 8)}`);
+    const sdir = join(root, "telegram_1");
+    mkdirSync(sdir, { recursive: true });
+    const dead = await deadPid();
+    const orphan = group(), reused = group(), owned = group();
+    const write = (id: string, m: object) => { writeFileSync(join(sdir, `${id}.group.json`), JSON.stringify(m)); writeFileSync(join(sdir, `${id}.log`), "x"); };
+    write("bg-1", { pgid: orphan, start: procStart(orphan), boot, owner: dead, ownerStart: "1" });
+    write("bg-2", { pgid: reused, start: "1", boot, owner: dead, ownerStart: "1" }); // pid now belongs to another process
+    write("bg-3", { pgid: owned, start: procStart(owned), boot, owner: process.pid, ownerStart: procStart(process.pid) });
+    try {
+      const r = reapOrphanJobs(root);
+      expect(r.killed).toEqual([orphan]);
+      expect(r.removed).toBe(2);
+      expect(await gone(orphan)).toBe(true);
+      expect(alive(reused)).toBe(true);
+      expect(alive(owned)).toBe(true);
+      expect(existsSync(join(sdir, "bg-1.group.json")) || existsSync(join(sdir, "bg-1.log"))).toBe(false);
+      expect(existsSync(join(sdir, "bg-2.group.json"))).toBe(false);
+      expect(existsSync(join(sdir, "bg-3.group.json"))).toBe(true);
+      expect(reapOrphanJobs(root)).toEqual({ killed: [], removed: 0 });
+    } finally {
+      for (const p of [orphan, reused, owned]) try { process.kill(-p, "SIGKILL"); } catch {}
+    }
   });
 });

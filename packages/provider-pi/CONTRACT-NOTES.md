@@ -28,6 +28,8 @@ No core changes were required. Items for other packages:
    - A call still running after `options.bashTimeoutSec` (default 120 s; the model's own `timeout` overrides it)
      moves to the background instead of being killed: the result has the output so far, the job id and how to use
      `bash_output` / `bash_kill`. `run_in_background: true` starts one there at once.
+   - No call blocks the turn longer than `options.bashForegroundMaxSec` (default 600 s), whatever `timeout` the model
+     gives: it moves to the background then (the `timeout` parameter says so).
    - `options.bashMaxTimeoutSec` (default 1800 s) is the hard maximum per job, foreground or background: the group
      is killed and the model is told (the call's error, or a note).
    - `options.bashMaxJobs` (default 4) background jobs at once: `run_in_background` past it is refused, a call
@@ -40,7 +42,11 @@ No core changes were required. Items for other packages:
      refused (as pi does). Ended background jobs the model has seen are pruned past 8, with their logs.
    - Interrupt kills the foreground command only; background jobs keep running. Closing the session kills every job
      (SIGTERM, SIGKILL after 2 s) and removes the logs; a process `exit` hook SIGKILLs what is left. Jobs do not
-     survive a daemon restart (pi runs in-process).
+     survive a daemon restart (pi runs in-process). Each running job writes `<id>.group.json` (pgid, the leader's
+     `/proc/<pid>/stat` start time, boot id, owner daemon pid + start time) next to its log; it is removed when the
+     job ends. A provider starting up reaps markers whose owner daemon is gone: it SIGKILLs the group only if the
+     leader is still the recorded process (same start time and boot; never a reused pid), then deletes the marker
+     and log. A group whose leader already exited (a lingering child) is not killed by the reaper.
    - Permissions: `bash_output` is read-only (always allowed); `bash_kill` can only reach jobs this session started,
      each from a bash call the gate already let through, so it needs no approval of its own. `denyTools` still
      applies to both, and neither exists when `bash` is excluded (strict / locked / denied). The approval summary

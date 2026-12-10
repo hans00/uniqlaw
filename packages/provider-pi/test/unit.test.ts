@@ -471,6 +471,24 @@ describe("limits helpers", () => {
 });
 
 describe("background bash jobs in a session", () => {
+  test("a new provider reaps job groups a dead daemon left in <stateDir>/pi-jobs", async () => {
+    const { spawn } = await import("node:child_process");
+    const { procStart } = await import("../src/jobs.ts");
+    const c = spawn("sleep", ["30"], { detached: true, stdio: "ignore" }); c.unref();
+    const pid = c.pid!;
+    const gone = spawn("true"); await new Promise((r) => gone.once("exit", r));
+    const dir = join(ROOT, "state", "pi-jobs", "old_session");
+    mkdirSync(dir, { recursive: true });
+    const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    writeFileSync(join(dir, "bg-1.group.json"), JSON.stringify({ pgid: pid, start: procStart(pid), boot, owner: gone.pid, ownerStart: "1" }));
+    try {
+      harness(() => fauxAssistantMessage("x"));
+      for (let i = 0; i < 40; i++) { try { process.kill(pid, 0); } catch { break; } await Bun.sleep(50); }
+      expect((() => { try { process.kill(pid, 0); return true; } catch { return false; } })()).toBe(false);
+      expect(existsSync(dir)).toBe(false);
+    } finally { try { process.kill(-pid, "SIGKILL"); } catch {} }
+  });
+
   const toolNamesIn = (ctx: Parameters<FauxResponseFactory>[0]) => JSON.stringify(ctx);
   const PID_FILE = join(CWD, "bg-job.pid");
   test("timeout moves the command to the background; it survives the turn; its end is noted on the next input; close kills", async () => {

@@ -5,7 +5,7 @@
 // `run_in_background` starts one there; `bash_output` / `bash_kill` poll and stop them; a hard maximum per job
 // kills it in the end. Each job runs in its own process group; the registry kills them when the session closes.
 import { spawn, type ChildProcess } from "node:child_process";
-import { closeSync, mkdirSync, openSync, readSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import {
   DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, createBashToolDefinition, defineTool, formatSize, getShellConfig, truncateTail,
@@ -14,8 +14,11 @@ import {
 import { Type } from "typebox";
 
 export interface JobLimits {
-  /** Seconds a call waits before it moves to the background (the model's own `timeout` overrides it). 0 = wait until the hard max. */
+  /** Seconds a call waits before it moves to the background (the model's own `timeout` overrides it). 0 = no default. */
   backgroundAfterSec: number;
+  /** Longest any one call blocks in the foreground, whatever `timeout` the model asks for; then it moves to the
+   *  background as usual. 0 = no cap. */
+  foregroundMaxSec: number;
   /** Seconds a job may run in total before it is killed. 0 = no limit. */
   hardMaxSec: number;
   /** Background jobs running at once. */
@@ -108,7 +111,11 @@ export class Job {
     if (this.state === "running" || this.pipesOpen || this.endedAt) return;
     this.endedAt = Date.now();
     clearTimeout(this.hardTimer);
+    if (this.markerPath) try { rmSync(this.markerPath, { force: true }); } catch {}
   }
+
+  /** Group marker for the orphan reaper (written while the job's group is in use). */
+  markerPath?: string;
 
   get pid() { return this.child.pid; }
   /** The shell runs, or something it started still holds its output: the job's process group is still in use. */
@@ -203,6 +210,12 @@ export class JobRegistry {
     });
     if (transport === "stdin") { child.stdin?.on("error", () => {}); child.stdin?.end(command); }
     const job = new Job(id, command, join(this.dir, `${id}.log`), child, this.lim);
+    if (child.pid) {
+      // Lets a later daemon reap this group if this one dies without closing the session (see reapOrphanJobs).
+      const marker: GroupMarker = { pgid: child.pid, start: procStart(child.pid), boot: bootId(), owner: process.pid, ownerStart: procStart(process.pid) };
+      job.markerPath = join(this.dir, `${id}${MARKER_EXT}`);
+      try { writeFileSync(job.markerPath, JSON.stringify(marker)); } catch { job.markerPath = undefined; }
+    }
     this.jobs.set(id, job);
     return job;
   }
@@ -217,7 +230,10 @@ export class JobRegistry {
         call.onJob?.(job);
         if (call.background) { job.background = true; throw new Backgrounded(job, true); }
         job.attach(onData);
-        const waitSec = timeout ?? this.lim.backgroundAfterSec;
+        const asked = timeout ?? this.lim.backgroundAfterSec;
+        const fgMax = this.lim.foregroundMaxSec;
+        // No call blocks the turn longer than foregroundMaxSec, whatever it asked for.
+        const waitSec = fgMax > 0 && (!asked || asked > fgMax) ? fgMax : asked;
         // At or past the hard max there is nothing to move to the background: the hard max kills it.
         const deadline = waitSec > 0 && !(this.lim.hardMaxSec > 0 && waitSec >= this.lim.hardMaxSec);
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -308,7 +324,8 @@ export function createJobTools(cwd: string, reg: JobRegistry, spawnHook: BashSpa
     ...params,
     properties: {
       ...params.properties,
-      timeout: Type.Optional(Type.Number({ description: `Seconds to wait before the command moves to the background (default ${lim.backgroundAfterSec || "none"}). It is not killed then.` })),
+      timeout: Type.Optional(Type.Number({ description: `Seconds to wait before the command moves to the background (default ${lim.backgroundAfterSec || "none"}`
+        + `${lim.foregroundMaxSec ? `; at most ${lim.foregroundMaxSec}: a larger value still moves it to the background after ${lim.foregroundMaxSec}s` : ""}). It is not killed then.` })),
       run_in_background: Type.Optional(Type.Boolean({ description: "Start the command in the background and return its job id at once." })),
     },
   };
@@ -405,4 +422,72 @@ function waitFor(p: Promise<void>, ms: number, signal?: AbortSignal): Promise<vo
     void p.then(done);
     signal?.addEventListener("abort", done, { once: true });
   });
+}
+
+// ── orphan reaping ──────────────────────────────────────────────────────────
+// pi runs inside the daemon, so its jobs die with the session only when the session is closed. A daemon that
+// crashes (or is killed) leaves their process groups running. Each job writes a marker while its group is in use;
+// a provider starting later kills the groups whose daemon is gone, after checking (via /proc start times) that the
+// pid is still the same process, so a reused pid is never signalled.
+
+const MARKER_EXT = ".group.json";
+
+interface GroupMarker {
+  /** Process group id = the job shell's pid. */
+  pgid: number;
+  /** Start time of that process (/proc/<pid>/stat field 22, clock ticks since boot); "" where /proc is unavailable. */
+  start: string;
+  /** Kernel boot id: start times only compare within one boot. */
+  boot: string;
+  /** The daemon process that owns the job, and its start time. */
+  owner: number;
+  ownerStart: string;
+}
+
+/** Start time of a live process (field 22 of /proc/<pid>/stat), or "" if it is gone or /proc is missing. */
+export function procStart(pid: number): string {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    // comm (field 2) may contain spaces and parentheses: the fields after it start past the last ")".
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? "";
+  } catch { return ""; }
+}
+
+let BOOT: string | undefined;
+function bootId(): string {
+  if (BOOT === undefined) { try { BOOT = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(); } catch { BOOT = ""; } }
+  return BOOT;
+}
+
+/** Same process as recorded: alive, same start time, same boot. Unknown (no /proc) counts as not the same. */
+function sameProcess(pid: number, start: string, boot: string): boolean {
+  return !!start && boot === bootId() && procStart(pid) === start;
+}
+
+/**
+ * Kill job groups a previous daemon left behind under `root` (<stateDir>/pi-jobs) and remove their markers and logs.
+ * A marker is stale when its owner daemon is gone; its group is killed only if the group leader still is the
+ * recorded process (start time and boot match), so a reused pid is never signalled. Markers of a live owner (this
+ * process, or another daemon still running) are left alone.
+ */
+export function reapOrphanJobs(root: string): { killed: number[]; removed: number } {
+  const out = { killed: [] as number[], removed: 0 };
+  if (!existsSync(root)) return out;
+  for (const dir of readdirSync(root)) {
+    const sdir = join(root, dir);
+    let files: string[];
+    try { files = readdirSync(sdir); } catch { continue; }
+    for (const f of files.filter((n) => n.endsWith(MARKER_EXT))) {
+      const path = join(sdir, f);
+      let m: GroupMarker;
+      try { m = JSON.parse(readFileSync(path, "utf8")) as GroupMarker; } catch { try { rmSync(path, { force: true }); out.removed++; } catch {} continue; }
+      if (sameProcess(m.owner, m.ownerStart, m.boot)) continue; // its daemon still runs
+      if (Number.isInteger(m.pgid) && m.pgid > 1 && sameProcess(m.pgid, m.start, m.boot)) {
+        try { process.kill(-m.pgid, "SIGKILL"); out.killed.push(m.pgid); } catch {}
+      }
+      try { rmSync(path, { force: true }); rmSync(join(sdir, f.slice(0, -MARKER_EXT.length) + ".log"), { force: true }); out.removed++; } catch {}
+    }
+    try { if (!readdirSync(sdir).length) rmSync(sdir, { recursive: true, force: true }); } catch {}
+  }
+  return out;
 }
