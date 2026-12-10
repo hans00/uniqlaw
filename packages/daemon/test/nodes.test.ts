@@ -559,6 +559,37 @@ test("relayed tools: a computer's sessions ask the main daemon's agents and post
   expect((await nm.notify("worker:w", "tg:5", "x")).owner).toContain("queued");
 }, 40_000);
 
+test("relayed tools: agent_trigger makes a main daemon session answer its own chat; send_file uploads in pieces and posts there", async () => {
+  const p = await pair({ mainExtra: { files: { maxMB: 10 } } });
+  const tg = instances.at(-1)!;
+  await dm(tg, "5", "hi");
+  await waitFor(() => tg.sent.some((m) => m.text.includes("echo: hi")), 5000, "chat 5 up");
+  const nm = p.node.manager;
+  await p.node.uplink!.refreshMainAgents();
+  // agent_trigger: the session on the main daemon runs a turn and answers in its chat.
+  const t = await nm.trigger("worker:w", "main:tg:5", "tell them the deploy is done");
+  expect(t.taskId).toMatch(/^[\w-]{8,}$/);
+  await waitFor(() => tg.sent.some((m) => m.target.chatId === "5" && m.text.includes("tell them the deploy is done")), 10_000, "answered in chat 5");
+  // send_file: 9 MB in three pieces (a link frame is at most 8 MB), posted by the main daemon.
+  const dir = mkdtempSync(join(tmpdir(), "uq-node-file-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const big = join(dir, "report.bin");
+  writeFileSync(big, Buffer.alloc(9 * 1024 * 1024, 7));
+  const r = await nm.sendFile("worker:w", { path: big, target: "tg:5", caption: "the report" });
+  expect(r).toEqual({ target: "tg:5", file: "report.bin" });
+  const posted = tg.files.at(-1)!;
+  expect(posted.target.chatId).toBe("5");
+  expect(posted.file).toMatchObject({ name: "report.bin", kind: "file", caption: "the report" });
+  expect(mainLink(p).uploadsOpen()).toBe(0); // the temp copy is gone
+  // Over the main daemon's limit: refused there, nothing left behind.
+  const huge = join(dir, "huge.bin");
+  writeFileSync(huge, Buffer.alloc(11 * 1024 * 1024, 1));
+  await expect(nm.sendFile("worker:w", { path: huge, target: "tg:5" })).rejects.toThrow(/over this daemon's limit/);
+  expect(mainLink(p).uploadsOpen()).toBe(0);
+  // Without a target there is no chat here to post to.
+  await expect(nm.sendFile("worker:w", { path: big })).rejects.toThrow(/pass target/);
+}, 40_000);
+
 test("outbox: a notify made while the link is down survives a restart of the computer and is posted once when the link is back", async () => {
   const p = await pair({ nodeWeb: true });
   await dm(instances.at(-1)!, "5", "hi");

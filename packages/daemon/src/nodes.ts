@@ -3,6 +3,9 @@
 // link carries requests both ways. The node's task table is the source of truth: on every (re)connect the hub asks
 // it about each task still open here, so a dropped link or a restart of either side loses no result.
 import type { ServerWebSocket } from "bun";
+import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   CHAT_EVENTS, CHAT_OPS, COMPUTER_CHAT_PREFIX, COMPUTER_NAME, DISCONNECTED, NODE_PROTOCOL, parseFrame, type RuntimeEvent, type ChannelManager, type ComputerLink, type ConsoleDevice, type Logger, type NodeFrame, type NodeOp, type RemoteWorkerInfo, type StateStore, type ComputerProfile, type NodeAccess,
 } from "@uniqlaw/core";
@@ -11,6 +14,9 @@ export interface NodeSocketData { kind: "node"; deviceId: string }
 
 const REQUEST_TIMEOUT_MS = 30_000;
 const HELLO_TIMEOUT_MS = 10_000;
+/** send_file uploads from a computer: unfinished ones are dropped after this. */
+const UPLOAD_TTL_MS = 10 * 60_000;
+const FILE_KINDS = new Set(["image", "audio", "voice", "video", "file"]);
 
 /** A device name as a computer name: lowercase, [a-z0-9._-], at most 32 characters. */
 export function computerNameOf(deviceName: string): string {
@@ -157,6 +163,35 @@ class NodeLink implements ComputerLink {
 
   /** A notify the node queued while the link was down: posted once (a replay after a lost ack is skipped). */
   private readonly notified: string[] = [];
+
+  /** send_file from the computer: pieces in order into a temp file, at most files.maxMB in all. */
+  private readonly uploads = new Map<string, { dir: string; path: string; size: number; next: number; timer: ReturnType<typeof setTimeout> }>();
+  private uploadChunk(id: string, index: number, data: string) {
+    if (!/^[\w-]{8,64}$/.test(id)) throw new Error("bad upload id");
+    let u = this.uploads.get(id);
+    if (!u) {
+      if (index !== 0) throw new Error("unknown upload");
+      if (this.uploads.size >= 4) throw new Error("too many uploads from this computer at once");
+      const dir = mkdtempSync(join(tmpdir(), "uniqlaw-node-file-"));
+      u = { dir, path: join(dir, "upload"), size: 0, next: 0, timer: setTimeout(() => this.dropUpload(id), UPLOAD_TTL_MS) };
+      this.uploads.set(id, u);
+    }
+    if (index !== u.next) { this.dropUpload(id); throw new Error(`upload piece ${index} out of order (expected ${u.next})`); }
+    const bytes = Buffer.from(data, "base64");
+    u.size += bytes.length;
+    if (u.size > this.hub.manager.maxFileBytes()) { this.dropUpload(id); throw new Error(`the file is over this daemon's limit (${this.hub.manager.maxFileBytes() / 1048576} MB, settings files.maxMB)`); }
+    appendFileSync(u.path, bytes);
+    u.next++;
+  }
+  private dropUpload(id: string) {
+    const u = this.uploads.get(id);
+    if (!u) return;
+    clearTimeout(u.timer);
+    this.uploads.delete(id);
+    rmSync(u.dir, { recursive: true, force: true });
+  }
+  /** Uploads waiting (tests). */
+  uploadsOpen() { return this.uploads.size; }
   private async queuedNotify(d: { id: string; from: string; target: string; text: string; at: number }) {
     const id = String(d.id ?? "");
     if (!id || this.notified.includes(id) || !/^[\w:.-]{1,120}$/.test(String(d.from ?? ""))) return;
@@ -188,11 +223,11 @@ class NodeLink implements ComputerLink {
       if (!this.hub.manager.console.openChoices(chatKey).some((c) => c.id === id)) throw new Error("that question is no longer open");
       return { ok: this.hub.manager.console.answer(id, Number(args.index)) };
     }
-    if (op === "agents.list" || op === "agent.ask" || op === "notify") {
+    if (op === "agents.list" || op === "agent.ask" || op === "agent.trigger" || op === "notify" || op === "file.chunk" || op === "file.send") {
       // Tools of the computer's sessions: refused here too while it is disconnected (the node refuses first).
       if (this.accessState === "disconnected") throw new Error(DISCONNECTED);
       const from = String(args.from ?? "");
-      if (op !== "agents.list" && !/^[\w:.-]{1,120}$/.test(from)) throw new Error("bad caller");
+      if (op !== "agents.list" && op !== "file.chunk" && !/^[\w:.-]{1,120}$/.test(from)) throw new Error("bad caller");
       if (op === "agents.list") {
         return { agents: this.hub.manager.listAgents()
           .filter((a) => a.computer !== this.name && !a.name.startsWith(COMPUTER_CHAT_PREFIX))
@@ -200,6 +235,23 @@ class NodeLink implements ComputerLink {
       }
       if (op === "agent.ask") {
         return this.hub.manager.askFromComputer(this.name, from, String(args.to ?? ""), String(args.message ?? ""), Math.max(1, Number(args.hop) || 1));
+      }
+      if (op === "agent.trigger") {
+        const rt = args.replyTo as { platform?: unknown; chatId?: unknown; threadId?: unknown } | undefined;
+        const replyTo = rt && typeof rt.platform === "string" && typeof rt.chatId === "string"
+          ? { platform: rt.platform, chatId: rt.chatId, ...(typeof rt.threadId === "string" ? { threadId: rt.threadId } : {}) } : undefined;
+        return this.hub.manager.triggerFromComputer(this.name, from, String(args.to ?? ""), String(args.prompt ?? ""), Math.max(1, Number(args.hop) || 1), replyTo);
+      }
+      if (op === "file.chunk") { this.uploadChunk(String(args.upload ?? ""), Number(args.index), String(args.data ?? "")); return { ok: true }; }
+      if (op === "file.send") {
+        const u = this.uploads.get(String(args.upload ?? ""));
+        if (!u) throw new Error("unknown upload (it expired, or the link dropped meanwhile; send the file again)");
+        const name = String(args.name ?? "").replace(/[/\\\0]/g, "_").slice(0, 200) || "file";
+        const kind = FILE_KINDS.has(String(args.kind)) ? String(args.kind) as "file" : undefined;
+        try {
+          return await this.hub.manager.sendFileFromComputer(this.name, from, { path: u.path, target: String(args.target ?? ""), name,
+            ...(kind ? { kind } : {}), ...(typeof args.caption === "string" ? { caption: args.caption.slice(0, 4000) } : {}) });
+        } finally { this.dropUpload(String(args.upload)); }
       }
       await this.hub.manager.notify(`${from}@${this.name}`, String(args.target ?? ""), String(args.text ?? ""));
       return { ok: true };
@@ -268,7 +320,7 @@ class NodeLink implements ComputerLink {
   }
   /** Revoked: close and forget. */
   /** The daemon is stopping: no more timers. */
-  shutdown() { clearTimeout(this.downTimer); clearTimeout(this.helloTimer); }
+  shutdown() { clearTimeout(this.downTimer); clearTimeout(this.helloTimer); for (const id of [...this.uploads.keys()]) this.dropUpload(id); }
   kick(reason: string) { try { (this.ws ?? this.pendingSocket)?.close(4003, reason); } catch { /* gone */ } }
 }
 

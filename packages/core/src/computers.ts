@@ -38,7 +38,7 @@ export type NodeOp =
   // node → main
   | "approval.ask"
   // node → main: UniQlaw tools of the node's sessions that need the main daemon (docs §18.3); refused while disconnected
-  | "agents.list" | "agent.ask" | "notify"
+  | "agents.list" | "agent.ask" | "agent.trigger" | "notify" | "file.chunk" | "file.send"
   // node → main: the person at the computer chats with the main agent (allowed while disconnected)
   | "chat.send" | "chat.history" | "chat.choice";
 

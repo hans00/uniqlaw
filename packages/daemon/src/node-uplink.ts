@@ -3,6 +3,7 @@
 // approvals go back over the link through a virtual "uplink" platform, so the human at the top of the main agent's
 // chain answers them. The node opens no port for this.
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { join } from "node:path";
 import {
   ATTACH_CHAT_PREFIX, CHAT_EVENTS, CHAT_OPS, COMPUTER_CHAT_PREFIX, DISCONNECTED, LINK_DOWN, MAIN_AGENT_PREFIX, NODE_PROTOCOL, UPLINK_PLATFORM, WORKER_PREFIX, parseFrame,
@@ -11,6 +12,10 @@ import {
 } from "@uniqlaw/core";
 
 /** `.uniqlaw/node.json` (0600), written by `uniqlaw node pair`: where the main daemon is and this node's token. */
+/** send_file over the link: raw bytes per frame (base64 keeps a frame under the 8 MB link limit). */
+const FILE_CHUNK = 4 * 1024 * 1024;
+const FILE_TIMEOUT_MS = 120_000;
+
 export interface NodeConfig { main: string; token: string; computer?: string; allowInsecure?: boolean;
   /** Desktop notifications for approvals waiting here (default true; needs a notification service on the session bus). */
   notifications?: boolean }
@@ -145,6 +150,24 @@ export class NodeUplink {
       if (e instanceof Error && e.message === LINK_DOWN) { this.queueNotify(from, target, text); return { queued: true }; }
       throw e;
     }
+  },
+  trigger: (from: string, to: string, prompt: string, hop: number, replyTo?: Target) =>
+    this.relayed<{ taskId: string }>("agent.trigger", { from, to, prompt, hop, ...(replyTo ? { replyTo } : {}) }),
+  /** The file in pieces (a link frame is at most 8 MB), then posted by the main daemon. */
+  sendFile: async (from: string, o: { path: string; target: string; name: string; kind?: string; caption?: string }) => {
+    const upload = crypto.randomUUID();
+    const fh = await open(o.path, "r");
+    try {
+      const buf = Buffer.alloc(FILE_CHUNK);
+      for (let index = 0, pos = 0; ; index++) {
+        const { bytesRead } = await fh.read(buf, 0, FILE_CHUNK, pos);
+        pos += bytesRead;
+        await this.relayed("file.chunk", { upload, index, data: buf.subarray(0, bytesRead).toString("base64") }, FILE_TIMEOUT_MS);
+        if (bytesRead < FILE_CHUNK) break;
+      }
+    } finally { await fh.close(); }
+    return this.relayed<{ target: string; file: string }>("file.send", { from, upload, target: o.target, name: o.name,
+      ...(o.kind ? { kind: o.kind } : {}), ...(o.caption ? { caption: o.caption } : {}) }, FILE_TIMEOUT_MS);
   } };
 
   access(): NodeAccess { return this.o.store.get(ACCESS_KEY) === "disconnected" ? "disconnected" : "connected"; }

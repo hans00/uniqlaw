@@ -11,7 +11,7 @@ import { ChannelRuntime, type QueuedInput, type RuntimeHost } from "./runtime.ts
 import { PairingService } from "./pairing.ts";
 import { ConsoleDevices, prettyConsoleCode } from "./console-devices.ts";
 import { CONSOLE_PLATFORM, ConsolePlatform } from "./console-platform.ts";
-import { ATTACH_CHAT_PREFIX, COMPUTER_CHAT_PREFIX, COMPUTER_NAME, UPLINK_PLATFORM, splitComputerWorker, type ComputerLink } from "./computers.ts";
+import { ATTACH_CHAT_PREFIX, COMPUTER_CHAT_PREFIX, MAIN_AGENT_PREFIX, COMPUTER_NAME, UPLINK_PLATFORM, splitComputerWorker, type ComputerLink } from "./computers.ts";
 import { resolveToolPolicy, type ToolPolicy } from "./channel-policy.ts";
 import { A2A_TOOL_POLICY, a2aPermissions, a2aSessionDir, a2aSessionKey, isA2ASession } from "./a2a-policy.ts";
 import { formatTimestamp, isPassthroughSlashCommand, renderReplyLine, renderSourceLine } from "./format.ts";
@@ -98,6 +98,13 @@ export interface FailedTask { taskId: string; from: string; to: string; mode: "a
 /** Without a restart record (crash), open tasks not updated for this long are failed quietly: they predate it. */
 const STALE_TASK_MS = 3600_000;
 export const RESTART_TASK_FAILURE = "interrupted: the UniQlaw daemon restarted before it finished";
+
+/** On a node: the UniQlaw tools that need the main daemon, carried over the link (docs §18.3). */
+export interface ToolRelay {
+  notify(from: string, target: string, text: string): Promise<{ queued?: boolean }>;
+  trigger(from: string, to: string, prompt: string, hop: number, replyTo?: Target): Promise<{ taskId: string }>;
+  sendFile(from: string, o: { path: string; target: string; name: string; kind?: OutboundFile["kind"]; caption?: string }): Promise<{ target: string; file: string }>;
+}
 
 export class ChannelManager {
   readonly runtimes = new Map<string, ChannelRuntime>();
@@ -251,8 +258,8 @@ export class ChannelManager {
   }
 
   /** On a node: tools that need the main daemon (notify to its chats) go over the link (docs §18.3). */
-  private relay?: { notify(from: string, target: string, text: string): Promise<{ queued?: boolean }> };
-  setRelay(r: { notify(from: string, target: string, text: string): Promise<{ queued?: boolean }> } | undefined) { this.relay = r; }
+  private relay?: ToolRelay;
+  setRelay(r: ToolRelay | undefined) { this.relay = r; }
 
   /** agent_ask from a session on a paired computer (relayed over its link): a blocking ask from `<session>@<computer>`
    *  with no time limit here; the computer's side decides whether its caller waits. */
@@ -262,6 +269,22 @@ export class ChannelManager {
     const r = await this.ask(caller, to, message, true, "ask", { hop, untimed: true });
     return r.result ?? { ok: false, text: "no result" };
   }
+
+  /** agent_trigger from a session on a paired computer: like a local trigger from `<session>@<computer>` (no echo of
+   *  the response: that caller has no session here). */
+  async triggerFromComputer(computer: string, from: string, to: string, prompt: string, hop: number, replyTo?: Target): Promise<{ taskId: string }> {
+    return this.trigger(`${from}@${computer}`, to, prompt, replyTo, { hop });
+  }
+
+  /** send_file from a session on a paired computer: the file was checked there and uploaded to `path` here. */
+  async sendFileFromComputer(computer: string, from: string, o: { path: string; target: string; caption?: string; kind?: OutboundFile["kind"]; name: string }) {
+    const target = this.parseTargetString(o.target);
+    if (!target) throw new Error(`cannot resolve target "${o.target}" (expected e.g. telegram:<chatId>)`);
+    return this.postFile(`${from}@${computer}`, target, o.path, o.name, o.kind ?? kindFromName(o.name), o.caption);
+  }
+
+  /** send_file's size limit (settings files.maxMB). */
+  maxFileBytes() { return this.deps.settings.files.maxMB * 1024 * 1024; }
 
   /** Chat platforms plus, on a node, the uplink (its operators are the main daemon's). */
   private operatorPlatforms(): PlatformAdapter[] {
@@ -1026,11 +1049,19 @@ export class ChannelManager {
   }
 
   /** agent_trigger: peer answers its own human. */
-  async trigger(from: string, to: string, prompt: string, replyTo?: Target): Promise<{ taskId: string }> {
-    if (this.remotes.has(to)) throw new Error(`"${to}" is a remote agent; use agent_ask (remote agents have no chat here to answer on)`);
+  async trigger(from: string, to: string, prompt: string, replyTo?: Target, extra: { hop?: number } = {}): Promise<{ taskId: string }> {
+    if (this.remotes.has(to)) {
+      // On a node: the main daemon's sessions answer their own humans there.
+      if (to.startsWith(MAIN_AGENT_PREFIX) && this.relay) {
+        const r = await this.relay.trigger(from, to.slice(MAIN_AGENT_PREFIX.length), prompt, this.checkHop(from), replyTo);
+        this.bus(from, to, "trigger", r.taskId);
+        return r;
+      }
+      throw new Error(`"${to}" is a remote agent; use agent_ask (remote agents have no chat here to answer on)`);
+    }
     const target = this.resolveAgent(to);
     this.checkNotHeld(target);
-    const hop = this.checkHop(from);
+    const hop = this.checkHop(from, extra.hop);
     const fan = this.admitFanOut(from, true);
     const { chain } = fan;
     const rt = this.runtime(target);
@@ -1075,17 +1106,29 @@ export class ChannelManager {
     let target: Target | undefined;
     if (o.target) target = this.parseTargetString(o.target);
     else target = this.runtimes.get(from)?.lastTarget() ?? this.targetForChannel(from);
+    // A node has no chat platforms of its own: the file goes to the main daemon, which posts it.
+    if (this.relay && (!target || !this.deps.platforms.has(target.platform))) {
+      if (!o.target) throw new Error("this session has no chat here; pass target (a chat of the main daemon, e.g. telegram:<chatId>)");
+      const real = this.resolveSendablePath(from, o.path);
+      const name = o.name?.trim() || basename(real);
+      const r = await this.relay.sendFile(from, { path: real, target: o.target, name, ...(o.kind ? { kind: o.kind } : {}), ...(o.caption ? { caption: o.caption } : {}) });
+      this.bus(from, o.target, "notify");
+      return r;
+    }
     if (!target) throw new Error(o.target ? `cannot resolve target "${o.target}" (expected e.g. telegram:<chatId>)` : "this session has no chat; pass target");
-    const platform = this.deps.platforms.get(target.platform);
-    if (!platform?.sendFile) throw new Error(`${target.platform} can't upload files`);
     const real = this.resolveSendablePath(from, o.path);
     const name = o.name?.trim() || basename(real);
-    const kind = o.kind ?? kindFromName(name);
-    const ref = await platform.sendFile(target, { path: real, name, kind, ...(o.caption ? { caption: o.caption } : {}) });
+    return this.postFile(from, target, real, name, o.kind ?? kindFromName(name), o.caption);
+  }
+
+  private async postFile(from: string, target: Target, real: string, name: string, kind: OutboundFile["kind"], caption?: string): Promise<{ target: string; file: string }> {
+    const platform = this.deps.platforms.get(target.platform);
+    if (!platform?.sendFile) throw new Error(`${target.platform} can't upload files`);
+    const ref = await platform.sendFile(target, { path: real, name, kind, ...(caption ? { caption } : {}) });
     if (!ref) throw new Error(`${target.platform} rejected the upload (see daemon log)`);
     const label = `${target.platform}:${target.chatId}${target.threadId ? `:${target.threadId}` : ""}`;
     const owner = platform.channelKeyForTarget(target);
-    if (owner !== from) this.deps.store.pushPending(owner, "notify-echo", { label: `sent on your behalf by ${from}`, text: `[${kind}: ${name}]${o.caption ? ` ${o.caption}` : ""}` });
+    if (owner !== from) this.deps.store.pushPending(owner, "notify-echo", { label: `sent on your behalf by ${from}`, text: `[${kind}: ${name}]${caption ? ` ${caption}` : ""}` });
     this.bus(from, owner, "notify");
     return { target: label, file: name };
   }
