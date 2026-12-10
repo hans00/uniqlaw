@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { JobRegistry, createJobTools, type JobLimits } from "../src/jobs.ts";
 
@@ -15,8 +15,8 @@ function setup(lim: Partial<JobLimits> = {}) {
   });
   regs.push(reg);
   const t = createJobTools(ROOT, reg, (c) => c);
-  const run = async (input: { command: string; timeout?: number; run_in_background?: boolean }) => {
-    const r = await (t.bash.execute as (...a: unknown[]) => Promise<{ content: { text: string }[] }>)("c", input, undefined, undefined, undefined);
+  const run = async (input: { command: string; timeout?: number; run_in_background?: boolean }, signal?: AbortSignal) => {
+    const r = await (t.bash.execute as (...a: unknown[]) => Promise<{ content: { text: string }[] }>)("c", input, signal, undefined, undefined);
     return r.content.map((c) => c.text).join("");
   };
   const call = async (tool: unknown, p: unknown) => {
@@ -126,5 +126,77 @@ describe("background bash jobs", () => {
     const out = await output({ job_id: "bg-1" });
     expect(out).toMatch(/exited with code 0/);
     expect(out).toMatch(/more output was dropped/);
+  });
+
+  const childPid = async (reg: JobRegistry, id: string) => {
+    for (let i = 0; i < 80; i++) {
+      const m = /child=(\d+)/.exec(existsSync(reg.get(id)!.logPath) ? readFileSync(reg.get(id)!.logPath, "utf8") : "");
+      if (m) return Number(m[1]);
+      await Bun.sleep(25);
+    }
+    return 0;
+  };
+  const HOLDER = "sh -c 'while :; do echo t; sleep 0.05; done' & echo child=$!";
+
+  test("the shell exited but a process it started still holds the output: still a job, and bash_kill reaches it", async () => {
+    const { reg, run, kill } = setup();
+    const text = await run({ command: HOLDER, timeout: 0.5 });
+    expect(text).toContain("moved to the background as job bg-1");
+    const child = await childPid(reg, "bg-1");
+    expect(child).toBeGreaterThan(0);
+    const job = reg.get("bg-1")!;
+    expect(job.running).toBe(true);
+    expect(job.status()).toContain("the shell exited with code 0, but processes it started still hold its output open");
+    expect(reg.takeNotes()).toEqual([]);
+    expect(await kill({ job_id: "bg-1" })).toMatch(/was killed \(bash_kill\)/);
+    expect(await gone(child)).toBe(true);
+  });
+
+  test("closing the session also kills a job whose shell already exited", async () => {
+    const { reg, run } = setup();
+    await run({ command: HOLDER, run_in_background: true });
+    const child = await childPid(reg, "bg-1");
+    expect(child).toBeGreaterThan(0);
+    await Bun.sleep(200);
+    reg.closeAll({ removeLogs: true });
+    expect(await gone(child)).toBe(true);
+  });
+
+  test("a non-positive timeout is refused, not taken as 'wait until the hard max'", async () => {
+    const { run } = setup();
+    await expect(run({ command: "echo hi", timeout: 0 })).rejects.toThrow(/Invalid timeout/);
+    await expect(run({ command: "echo hi", timeout: -5 })).rejects.toThrow(/Invalid timeout/);
+  });
+
+  test("interrupt kills the foreground command only; background jobs keep running", async () => {
+    const { reg, run } = setup();
+    await run({ command: "sleep 30", run_in_background: true });
+    const bgPid = reg.get("bg-1")!.pid!;
+    const pidFile = join(ROOT, `fg-${Math.random().toString(36).slice(2, 8)}.pid`);
+    const ac = new AbortController();
+    const p = run({ command: `echo $$ > ${pidFile}; exec sleep 30` }, ac.signal);
+    let fgPid = 0;
+    for (let i = 0; i < 80 && !fgPid; i++) { await Bun.sleep(25); if (existsSync(pidFile)) fgPid = Number(readFileSync(pidFile, "utf8").trim()); }
+    expect(fgPid).toBeGreaterThan(0);
+    ac.abort();
+    await expect(p).rejects.toThrow(/Command aborted/);
+    expect(await gone(fgPid)).toBe(true);
+    expect(alive(bgPid)).toBe(true);
+    expect(reg.get("bg-1")!.running).toBe(true);
+  });
+
+  test("ended, already-seen background jobs are pruned past a few", async () => {
+    const { reg, run, output } = setup({ maxJobs: 20 });
+    for (let i = 0; i < 10; i++) {
+      await run({ command: "true", run_in_background: true });
+      const id = `bg-${i + 1}`;
+      await reg.get(id)!.drained;
+      await output({ job_id: id });
+    }
+    await run({ command: "true", run_in_background: true });
+    const ids = reg.list().map((j) => j.id);
+    expect(ids).not.toContain("bg-1");
+    expect(ids).toContain("bg-11");
+    expect(ids.length).toBeLessThanOrEqual(9);
   });
 });

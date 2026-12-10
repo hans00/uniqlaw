@@ -35,6 +35,9 @@ No core changes were required. Items for other packages:
      read and dropped, never blocking the job.
    - Background jobs that ended and the model has not seen end (via `bash_output` / `bash_kill`) are noted on the
      session's next input or steer, after its text: `[Background jobs: job bg-1 (`cmd`) exited with code 0 after 312s; …]`.
+   - A job counts as running while its shell runs or while processes it started still hold its output open (the
+     group is still in use), so `bash_kill`, the hard max and close reach those too. A non-positive `timeout` is
+     refused (as pi does). Ended background jobs the model has seen are pruned past 8, with their logs.
    - Interrupt kills the foreground command only; background jobs keep running. Closing the session kills every job
      (SIGTERM, SIGKILL after 2 s) and removes the logs; a process `exit` hook SIGKILLs what is left. Jobs do not
      survive a daemon restart (pi runs in-process).

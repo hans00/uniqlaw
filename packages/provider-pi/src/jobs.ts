@@ -28,6 +28,8 @@ export type JobState = "running" | "exited" | "killed";
 export type KillReason = "bash_kill" | "hard-max" | "job-limit" | "interrupt" | "session-closed";
 
 const KILL_GRACE_MS = 2000;
+/** Ended background jobs (already reported) kept for bash_output before the oldest are dropped. */
+const KEEP_FINISHED = 8;
 /** After the shell exits, keep reading until its pipes go quiet for this long (a detached grandchild may hold them). */
 const DRAIN_IDLE_MS = 150;
 
@@ -51,6 +53,8 @@ export class Job {
   private fd: number;
   private listener?: (b: Buffer) => void;
   private hardTimer?: ReturnType<typeof setTimeout>;
+  /** stdout/stderr still open: after the shell exits, something it started may still hold them (and run). */
+  private pipesOpen = true;
 
   constructor(readonly id: string, readonly command: string, readonly logPath: string, private child: ChildProcess, readonly lim: JobLimits) {
     this.fd = openSync(logPath, "w");
@@ -65,39 +69,57 @@ export class Job {
     const onData = (b: Buffer) => {
       // Never pause the stream (that would block the job): past the cap, read and drop.
       const room = this.lim.maxOutputBytes - this.written;
-      if (room > 0) { const part = b.length > room ? b.subarray(0, room) : b; try { writeSync(this.fd, part); } catch {} this.written += part.length; }
-      if (b.length > Math.max(room, 0)) this.dropped += b.length - Math.max(room, 0);
+      let kept = 0;
+      if (room > 0 && this.fd >= 0) {
+        const part = b.length > room ? b.subarray(0, room) : b;
+        try { kept = writeSync(this.fd, part); } catch {}
+        this.written += kept;
+      }
+      this.dropped += b.length - kept;
       this.listener?.(b);
       armIdle();
     };
     // Drained = the shell exited AND its pipes ended (or went quiet: a grandchild may hold them open).
-    const onEnd = () => { if (++ended === 2 && exitSeen) { clearTimeout(idle); markDrained(); } };
+    const onEnd = () => {
+      if (++ended < 2) return;
+      this.pipesOpen = false;
+      this.settle();
+      if (exitSeen) { clearTimeout(idle); markDrained(); }
+    };
     child.stdout!.on("data", onData); child.stderr!.on("data", onData);
     child.stdout!.on("end", onEnd); child.stderr!.on("end", onEnd);
     const finish = (code: number | null, signal: NodeJS.Signals | null) => {
       if (this.state !== "running") return;
       this.exitCode = code ?? (signal ? 128 + (signalNumber(signal) ?? 0) : 1);
       this.state = this.killReason ? "killed" : "exited";
-      this.endedAt = Date.now();
-      clearTimeout(this.hardTimer);
       exitSeen = true;
+      this.settle();
       if (ended === 2) markDrained(); else armIdle();
       markExit();
     };
     child.once("exit", finish);
-    child.once("error", (e) => { onData(Buffer.from(`${e.message}\n`)); finish(127, null); clearTimeout(idle); markDrained(); });
+    child.once("error", (e) => { onData(Buffer.from(`${e.message}\n`)); this.pipesOpen = false; finish(127, null); clearTimeout(idle); markDrained(); });
     if (lim.hardMaxSec > 0) { this.hardTimer = setTimeout(() => this.kill("hard-max"), lim.hardMaxSec * 1000); this.hardTimer.unref?.(); }
     void this.drained.then(() => { try { closeSync(this.fd); } catch {} this.fd = -1; });
   }
 
+  /** Ended for good: the shell exited and nothing it started holds its output any more. */
+  private settle() {
+    if (this.state === "running" || this.pipesOpen || this.endedAt) return;
+    this.endedAt = Date.now();
+    clearTimeout(this.hardTimer);
+  }
+
   get pid() { return this.child.pid; }
-  get running() { return this.state === "running"; }
+  /** The shell runs, or something it started still holds its output: the job's process group is still in use. */
+  get running() { return this.state === "running" || this.pipesOpen; }
   get elapsedSec() { return Math.round(((this.endedAt ?? Date.now()) - this.startedAt) / 100) / 10; }
 
   attach(fn: (b: Buffer) => void) { this.listener = fn; }
   detach() { this.listener = undefined; }
 
-  /** Signal the job's process group, only while its exit has not been seen (after that the id may be reused). */
+  /** Signal the job's process group while it is in use (the shell runs or its output is still held open by a
+   *  process it started, which keeps the group id from being reused); never after the job ended for good. */
   kill(reason: KillReason) {
     if (!this.running || !this.child.pid) return;
     this.killReason ??= reason;
@@ -123,8 +145,9 @@ export class Job {
   status(): string {
     const cmd = this.command.length > 80 ? `${this.command.slice(0, 77)}…` : this.command;
     const head = `job ${this.id} (\`${cmd}\`)`;
-    if (this.running) return `${head} is running (${this.elapsedSec}s so far)`;
-    if (this.state === "killed") return `${head} was killed (${KILL_TEXT[this.killReason!]}) after ${this.elapsedSec}s`;
+    if (this.state === "running") return `${head} is running (${this.elapsedSec}s so far)`;
+    if (this.running) return `${head}: the shell exited with code ${this.exitCode}, but processes it started still hold its output open (${this.elapsedSec}s so far)`;
+    if (this.killReason) return `${head} was killed (${KILL_TEXT[this.killReason!]}) after ${this.elapsedSec}s`;
     return `${head} exited with code ${this.exitCode} after ${this.elapsedSec}s`;
   }
 
@@ -169,6 +192,7 @@ export class JobRegistry {
 
   spawn(command: string, cwd: string, env: NodeJS.ProcessEnv | undefined): Job {
     mkdirSync(this.dir, { recursive: true });
+    this.prune();
     const id = `bg-${++this.n}`;
     const sh = getShellConfig();
     const transport = sh.commandTransport ?? "argv";
@@ -188,6 +212,7 @@ export class JobRegistry {
     return {
       exec: async (command, cwd, { onData, signal, timeout, env }) => {
         if (signal?.aborted) throw new Error("aborted");
+        if (timeout !== undefined && !(Number.isFinite(timeout) && timeout > 0)) throw new Error("Invalid timeout: must be a positive number of seconds");
         const job = this.spawn(command, cwd, env);
         call.onJob?.(job);
         if (call.background) { job.background = true; throw new Backgrounded(job, true); }
@@ -223,6 +248,12 @@ export class JobRegistry {
         return { exitCode: job.exitCode };
       },
     };
+  }
+
+  /** Keep at most KEEP_FINISHED ended background jobs the model has already seen (and their logs). */
+  private prune() {
+    const done = this.list().filter((j) => j.background && !j.running && j.reported);
+    for (const j of done.slice(0, Math.max(0, done.length - KEEP_FINISHED))) this.forget(j);
   }
 
   /** Drop a job that never became the model's to track, and its log (once the job has let go of it). */
