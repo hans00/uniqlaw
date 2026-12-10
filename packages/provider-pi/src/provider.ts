@@ -19,6 +19,7 @@ import { decide, excludedTools, summarize } from "./policy.ts";
 import { EventQueue } from "./queue.ts";
 import { CodexAuthStore, codexAuthProblem } from "./codex-auth.ts";
 import { ImageBudgeter, withBashTimeout, withImageLimit } from "./limits.ts";
+import { JobRegistry, createJobTools } from "./jobs.ts";
 
 export const configSchema = z.object({
   /** Fallback model when a profile has none, as "<pi provider>/<model id>". */
@@ -46,10 +47,18 @@ export const profileOptionsSchema = z.object({
   /** Model metadata for openai-compatible endpoints. */
   contextWindow: z.number().int().positive().default(128_000),
   maxTokens: z.number().int().positive().default(8192),
-  /** bash timeout when the model gives none, in seconds (0 = fall back to bashMaxTimeoutSec; pi itself waits forever). */
-  bashTimeoutSec: z.number().int().nonnegative().default(300),
-  /** Cap on any bash timeout, the model's own included (0 = no cap; both 0 = no timeout at all). */
+  /** Seconds a bash call waits when the model gives no timeout. With bashBackground (default) a command still running
+   *  then moves to the background as a job instead of being killed; without it, it is killed. 0 = no default. */
+  bashTimeoutSec: z.number().int().nonnegative().default(120),
+  /** Hard maximum run time of any bash command or job, in seconds: it is killed then (0 = none; pi itself waits forever). */
   bashMaxTimeoutSec: z.number().int().nonnegative().default(1800),
+  /** Background bash jobs: timeout moves a command to the background, `run_in_background`, bash_output / bash_kill.
+   *  false = pi's plain bash tool with the timeouts above (killed at the timeout). */
+  bashBackground: z.boolean().default(true),
+  /** Background jobs running at once per session; a command reaching its timeout past this is killed instead. */
+  bashMaxJobs: z.number().int().positive().default(4),
+  /** Output bytes kept per job in its log file (the rest is read and dropped). */
+  bashJobOutputMaxBytes: z.number().int().positive().default(16_000_000),
   /** Per-image size sent to the model, base64 bytes; larger images are downscaled / re-encoded by pi
    *  (pi's own default is 4.5 MB). 0 = pi's default. */
   imageMaxBytes: z.number().int().nonnegative().default(750_000),
@@ -124,7 +133,8 @@ export class PiProvider implements AgentProvider {
     const { runtime, model } = await this.buildRuntime(spec.profile, cred, opts, agentDir);
 
     const session = new PiAgentSession(spec, log);
-    await session.start({ runtime, model, agentDir, sessionDir: join(this.deps.stateDir, "pi-sessions"), opts });
+    const jobsDir = join(this.deps.stateDir, "pi-jobs", spec.sessionId.replace(/[^\w.-]+/g, "_"));
+    await session.start({ runtime, model, agentDir, sessionDir: join(this.deps.stateDir, "pi-sessions"), jobsDir, opts });
     return session;
   }
 
@@ -188,6 +198,8 @@ interface StartArgs {
   model: Model<Api>;
   agentDir: string;
   sessionDir: string;
+  /** Where background bash job logs go (per session). */
+  jobsDir: string;
   opts: z.infer<typeof profileOptionsSchema>;
 }
 
@@ -207,6 +219,7 @@ class PiAgentSession implements AgentSession {
   private pending = new Map<string, Pending>();
   private busToolNames = new Set<string>();
   private imageMaxBytes = 0;
+  private jobs?: JobRegistry;
 
   constructor(private spec: SessionSpec, private log: Logger) {}
 
@@ -245,22 +258,44 @@ class PiAgentSession implements AgentSession {
     await resourceLoader.reload({ resolveProjectTrust: async () => a.opts.trustProject });
 
     mkdirSync(a.sessionDir, { recursive: true });
+    const excluded = excludedTools(spec.profile.permissions);
+    if (a.opts.bashBackground && !excluded.includes("bash")) {
+      this.jobs = new JobRegistry(a.jobsDir, {
+        backgroundAfterSec: a.opts.bashTimeoutSec, hardMaxSec: a.opts.bashMaxTimeoutSec,
+        maxJobs: a.opts.bashMaxJobs, maxOutputBytes: a.opts.bashJobOutputMaxBytes,
+      });
+    }
     const sessionManager = await this.sessionManager(a.sessionDir);
     const { session } = await createAgentSession({
       cwd: spec.cwd, model: withImageLimit(a.model, a.opts.imageMaxBytes), modelRuntime: a.runtime, resourceLoader, settingsManager, sessionManager,
       ...(a.opts.thinkingLevel ? { thinkingLevel: a.opts.thinkingLevel } : {}),
       // pi runs in-process, so its bash tool would see the daemon's env: replace it with one that adds the session's
       // env (settings `env` / `profiles.<name>.env`). Same name = it takes the built-in's place.
-      // It also gets a default / maximum timeout (pi has none: a hung command would block the turn forever).
-      customTools: [withBashTimeout(createBashToolDefinition(spec.cwd, { spawnHook: (c) => ({ ...c, env: { ...c.env, ...spec.env } }) }),
-        { defaultSec: a.opts.bashTimeoutSec, maxSec: a.opts.bashMaxTimeoutSec }),
-        ...(spec.nativeTools ?? []).map(toPiTool)],
-      excludeTools: excludedTools(spec.profile.permissions),
+      // It also gets timeouts (pi has none: a hung command would block the turn forever) and, by default, background
+      // jobs: a command still running at its timeout moves to the background instead of being killed (jobs.ts).
+      customTools: [...this.bashTools(a), ...(spec.nativeTools ?? []).map(toPiTool)],
+      excludeTools: excluded,
     } as never);
     this.pi = session;
     await session.bindExtensions({});
     session.subscribe((e: unknown) => this.onPiEvent(e as PiEvent));
     this.events.push({ type: "session", providerSessionId: session.sessionId });
+  }
+
+  private bashTools(a: StartArgs): unknown[] {
+    const spawnHook = (c: { command: string; cwd: string; env: NodeJS.ProcessEnv }) => ({ ...c, env: { ...c.env, ...this.spec.env } });
+    if (!this.jobs) {
+      return [withBashTimeout(createBashToolDefinition(this.spec.cwd, { spawnHook }), { defaultSec: a.opts.bashTimeoutSec, maxSec: a.opts.bashMaxTimeoutSec })];
+    }
+    const t = createJobTools(this.spec.cwd, this.jobs, spawnHook);
+    return [t.bash, t.bashOutput, t.bashKill];
+  }
+
+  /** Background jobs that ended since the model last looked: told on its next input (after the text, so a
+   *  slash command still leads). */
+  private withJobNotes(text: string): string {
+    const notes = this.jobs?.takeNotes() ?? [];
+    return notes.length ? `${text}\n\n[Background jobs: ${notes.join("; ")}.]` : text;
   }
 
   private async sessionManager(dir: string) {
@@ -306,7 +341,9 @@ class PiAgentSession implements AgentSession {
   // ── input ──
   async send(input: TurnInput) {
     if (this.disposed) throw new Error("session closed");
-    const { text, images } = await toPrompt(input);
+    const prompt = await toPrompt(input);
+    const images = prompt.images;
+    const text = this.withJobNotes(prompt.text);
     // prompt() resolves when the whole run (incl. retries) ends; events carry the progress.
     void this.pi.prompt(text, { images, expandPromptTemplates: !!input.slashCommand || text.startsWith("/") }).catch((e: unknown) => {
       const msg = e instanceof Error ? e.message : String(e);
@@ -320,7 +357,7 @@ class PiAgentSession implements AgentSession {
   async steer(input: TurnInput) {
     if (!this.pi.isStreaming) return this.send(input);
     const { text, images } = await toPrompt(input);
-    await this.pi.steer(text, images);
+    await this.pi.steer(this.withJobNotes(text), images);
   }
 
   async interrupt() {
@@ -344,6 +381,7 @@ class PiAgentSession implements AgentSession {
     if (this.disposed) return;
     this.disposed = true;
     this.denyAllPending("session closed");
+    this.jobs?.closeAll({ removeLogs: true });
     try { this.pi?.dispose(); } catch (e) { this.log.warn("dispose failed", { e: String(e) }); }
     this.events.close();
   }

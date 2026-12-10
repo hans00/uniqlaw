@@ -20,10 +20,30 @@ No core changes were required. Items for other packages:
    bypass the permission gate.
 6. **`detach()`** is not implemented: pi runs in-process, so a daemon restart always re-opens from the persisted
    session file (`<stateDir>/pi-sessions/`).
-7. **System limits pi leaves open** (arXiv 2612.05657, `src/limits.ts`). pi 1.8's bash tool has no default timeout,
-   so a hung command blocks the turn forever. provider-pi wraps it: `options.bashTimeoutSec` (default 300) applies
-   when the model gives no `timeout`, and `options.bashMaxTimeoutSec` (default 1800) caps any timeout. pi kills the
-   process tree and returns the partial output; the result says which limit was hit and how to ask for more.
+7. **System limits pi leaves open** (arXiv 2612.05657, `src/limits.ts`, `src/jobs.ts`). pi 1.8's bash tool has no
+   default timeout (a hung command blocks the turn forever) and on a timeout it can only kill the process tree.
+   provider-pi runs every bash call as a job of a per-session registry, through pi's own `operations` hook (pi still
+   builds env, cwd and output): each job is its own process group with a log file under
+   `<stateDir>/pi-jobs/<session>/`.
+   - A call still running after `options.bashTimeoutSec` (default 120 s; the model's own `timeout` overrides it)
+     moves to the background instead of being killed: the result has the output so far, the job id and how to use
+     `bash_output` / `bash_kill`. `run_in_background: true` starts one there at once.
+   - `options.bashMaxTimeoutSec` (default 1800 s) is the hard maximum per job, foreground or background: the group
+     is killed and the model is told (the call's error, or a note).
+   - `options.bashMaxJobs` (default 4) background jobs at once: `run_in_background` past it is refused, a call
+     reaching its timeout is killed instead. `options.bashJobOutputMaxBytes` (default 16 MB) per log; the rest is
+     read and dropped, never blocking the job.
+   - Background jobs that ended and the model has not seen end (via `bash_output` / `bash_kill`) are noted on the
+     session's next input or steer, after its text: `[Background jobs: job bg-1 (`cmd`) exited with code 0 after 312s; …]`.
+   - Interrupt kills the foreground command only; background jobs keep running. Closing the session kills every job
+     (SIGTERM, SIGKILL after 2 s) and removes the logs; a process `exit` hook SIGKILLs what is left. Jobs do not
+     survive a daemon restart (pi runs in-process).
+   - Permissions: `bash_output` is read-only (always allowed); `bash_kill` can only reach jobs this session started,
+     each from a bash call the gate already let through, so it needs no approval of its own. `denyTools` still
+     applies to both, and neither exists when `bash` is excluded (strict / locked / denied). The approval summary
+     shows `bash (background): …` for `run_in_background`. Core needs no change: the judge only sees calls the
+     gate asks about, and pi does not claim `capabilities.toolPolicy`, so core already refuses channel tool policies.
+   - `options.bashBackground: false` keeps pi's plain bash tool with the two timeouts (killed at the timeout).
    For images, pi already resizes each image to 4.5 MB base64, but it never enforces a request-wide budget
    (`inputLimits.maxRequestBytes` / `images.maxPerRequest` are declared and never read), so screenshots pile up past
    providers' ~30 MB request cap. provider-pi lowers the per-image target through `model.inputLimits`

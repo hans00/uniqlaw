@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { deflateSync } from "node:zlib";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type Api, type FauxResponseFactory, type Model } from "@earendil-works/pi-ai";
@@ -65,6 +65,11 @@ describe("policy", () => {
     expect(decide(policy({ approval: { mode: "auto-allow", timeoutSec: 1 } }), "bash", false)).toEqual({ action: "allow" });
     expect(decide(policy({ approval: { mode: "auto-deny", timeoutSec: 1 } }), "bash", false).action).toBe("deny");
     expect(decide(policy({ approval: { mode: "auto-deny", timeoutSec: 1 } }), "mcp__uniqlaw__notify", true)).toEqual({ action: "allow" });
+    // Background jobs: reading a job's output is read-only; killing can only reach this session's own jobs.
+    expect(decide(policy(), "bash_output", false)).toEqual({ action: "allow" });
+    expect(decide(policy({ approval: { mode: "auto-deny", timeoutSec: 1 } }), "bash_kill", false)).toEqual({ action: "allow" });
+    expect(decide(policy({ denyTools: ["bash_*"] }), "bash_kill", false).action).toBe("deny");
+    expect(decide(policy({ level: "locked" }), "bash_kill", false).action).toBe("deny");
   });
   test("excludedTools", () => {
     expect(excludedTools(policy({ level: "locked" })).sort()).toEqual(["bash", "edit", "write"]);
@@ -360,13 +365,13 @@ const textsIn = (ctx: Parameters<FauxResponseFactory>[0]) =>
   (ctx.messages as unknown as { content?: unknown }[]).flatMap((m) => Array.isArray(m.content) ? (m.content as Block[]) : []).filter((b) => b.type === "text").map((b) => b.text ?? "");
 
 describe("system limits (HarnessTax gaps)", () => {
-  test("bash: a command with no timeout stops at the default and the model is told why", async () => {
+  test("bashBackground:false: a command with no timeout is killed at the default and the model is told why", async () => {
     let result: { isError?: boolean; content: { text?: string }[] } | undefined;
     const { open } = harness([
       () => fauxAssistantMessage([fauxToolCall("bash", { command: "echo started; sleep 8" })], { stopReason: "toolUse" }),
       (ctx) => { result = lastToolResult(ctx); return fauxAssistantMessage("done"); },
     ]);
-    const { s, until } = await open({ permissions: { allowTools: ["bash"] }, options: { bashTimeoutSec: 1, bashMaxTimeoutSec: 2 } });
+    const { s, until } = await open({ permissions: { allowTools: ["bash"] }, options: { bashBackground: false, bashTimeoutSec: 1, bashMaxTimeoutSec: 2 } });
     const t0 = Date.now();
     await s.send({ text: "run", attachments: [] });
     await until((e) => e.type === "turn_end", 6000);
@@ -378,14 +383,14 @@ describe("system limits (HarnessTax gaps)", () => {
     expect(text).toMatch(/default bash timeout of 1s/);
   }, 15_000);
 
-  test("bash: an explicit timeout above the max is capped, and the tool says so", async () => {
+  test("bashBackground:false: an explicit timeout above the max is capped, and the tool says so", async () => {
     let result: { content: { text?: string }[] } | undefined;
     let desc = "";
     const { open } = harness([
       (ctx) => { desc = JSON.stringify(ctx); return fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 8", timeout: 600 })], { stopReason: "toolUse" }); },
       (ctx) => { result = lastToolResult(ctx); return fauxAssistantMessage("done"); },
     ]);
-    const { s, until } = await open({ permissions: { allowTools: ["bash"] }, options: { bashTimeoutSec: 1, bashMaxTimeoutSec: 1 } });
+    const { s, until } = await open({ permissions: { allowTools: ["bash"] }, options: { bashBackground: false, bashTimeoutSec: 1, bashMaxTimeoutSec: 1 } });
     await s.send({ text: "run", attachments: [] });
     await until((e) => e.type === "turn_end", 6000);
     const text = result!.content.map((c) => c.text).join("");
@@ -463,4 +468,58 @@ describe("limits helpers", () => {
     expect(withImageLimit(tight, 1000).inputLimits?.images?.resize).toEqual({ maxBytes: 10, maxWidth: 5 });
     expect(withImageLimit(m, 0)).toBe(m);
   });
+});
+
+describe("background bash jobs in a session", () => {
+  const toolNamesIn = (ctx: Parameters<FauxResponseFactory>[0]) => JSON.stringify(ctx);
+  const PID_FILE = join(CWD, "bg-job.pid");
+  test("timeout moves the command to the background; it survives the turn; its end is noted on the next input; close kills", async () => {
+    let bgResult = "";
+    let tools = "";
+    let nextUser = "";
+    let polled = "";
+    const { open } = harness([
+      (ctx) => { tools = toolNamesIn(ctx); return fauxAssistantMessage([fauxToolCall("bash", { command: "echo started; sleep 1.6; echo FINISHED-7" })], { stopReason: "toolUse" }); },
+      (ctx) => { bgResult = lastToolResult(ctx)!.content.map((c) => c.text).join(""); return fauxAssistantMessage("backgrounded"); },
+      (ctx) => {
+        const users = (ctx.messages as unknown as { role: string; content: unknown }[]).filter((m) => m.role === "user");
+        nextUser = JSON.stringify(users.at(-1));
+        return fauxAssistantMessage([fauxToolCall("bash_output", { job_id: "bg-1" })], { stopReason: "toolUse" });
+      },
+      (ctx) => { polled = lastToolResult(ctx)!.content.map((c) => c.text).join(""); return fauxAssistantMessage("ok"); },
+      () => fauxAssistantMessage([fauxToolCall("bash", { command: `echo $$ > ${PID_FILE}; exec sleep 30`, run_in_background: true })], { stopReason: "toolUse" }),
+      () => fauxAssistantMessage("started"),
+    ]);
+    const { s, until, events } = await open({ permissions: { allowTools: ["bash"] }, options: { bashTimeoutSec: 1 } });
+    const t0 = Date.now();
+    await s.send({ text: "run it", attachments: [] });
+    await until((e) => e.type === "turn_end", 5000);
+    expect(Date.now() - t0).toBeLessThan(3500);
+    expect(bgResult).toContain("started");
+    expect(bgResult).toContain("moved to the background as job bg-1");
+    expect(tools).toContain("bash_output");
+    expect(tools).toContain("bash_kill");
+
+    await Bun.sleep(1200); // the job ends between turns
+    await s.send({ text: "next", attachments: [] });
+    await until((e) => e.type === "turn_end" && events.filter((x) => x.type === "turn_end").length === 2, 5000);
+    expect(nextUser).toContain("[Background jobs: job bg-1");
+    expect(nextUser).toContain("exited with code 0");
+    expect(polled).toContain("FINISHED-7");
+
+    // A job still running when the session closes is killed.
+    await s.send({ text: "start a long one", attachments: [] });
+    await until((e) => e.type === "turn_end" && events.filter((x) => x.type === "turn_end").length === 3, 5000);
+    const log = join(ROOT, "state", "pi-jobs");
+    let pid = 0;
+    for (let i = 0; i < 40 && !pid; i++) { await Bun.sleep(25); if (existsSync(PID_FILE)) pid = Number(readFileSync(PID_FILE, "utf8").trim()); }
+    expect(pid).toBeGreaterThan(0);
+    expect((() => { try { process.kill(pid, 0); return true; } catch { return false; } })()).toBe(true);
+    const pids = [pid];
+    await s.close();
+    await Bun.sleep(300);
+    const still = pids.filter((p) => { try { process.kill(p, 0); return true; } catch { return false; } });
+    expect(still).toEqual([]);
+    expect(existsSync(log) ? Bun.spawnSync(["ls", log]).stdout.toString().trim() : "").toBe("");
+  }, 20_000);
 });

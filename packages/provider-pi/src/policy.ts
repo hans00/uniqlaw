@@ -1,8 +1,11 @@
 // PermissionPolicy → pi tool exclusion + per-call gate decisions (docs §10).
 import type { PermissionPolicy } from "@uniqlaw/core";
 
-/** pi built-in tools that never modify anything. */
-export const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
+/** pi built-in tools that never modify anything (bash_output only reads a background job's log and status). */
+export const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls", "bash_output"]);
+/** Tools that act only on what this session itself started: bash_kill can only signal the session's own background
+ *  jobs (each started by a bash call the gate already let through), so it needs no approval of its own. */
+export const OWN_JOB_TOOLS = new Set(["bash_kill"]);
 
 /** Built-in tools removed from the session entirely, per security level. */
 export function excludedTools(p: PermissionPolicy): string[] {
@@ -30,6 +33,7 @@ export function decide(p: PermissionPolicy, tool: string, isBusTool: boolean): G
   if (p.level === "locked" && !READ_ONLY_TOOLS.has(tool.toLowerCase())) return { action: "deny", reason: `${tool} is not allowed at security level "locked"` };
   if (p.allowTools.some((a) => matches(a, tool))) return { action: "allow" };
   if (READ_ONLY_TOOLS.has(tool.toLowerCase())) return { action: "allow" };
+  if (OWN_JOB_TOOLS.has(tool.toLowerCase())) return { action: "allow" };
   if (p.approval.mode === "auto-allow") return { action: "allow" };
   if (p.approval.mode === "auto-deny") return { action: "deny", reason: `${tool} needs approval and the policy auto-denies` };
   return { action: "ask" };
@@ -39,7 +43,8 @@ export function decide(p: PermissionPolicy, tool: string, isBusTool: boolean): G
 export function summarize(tool: string, input: unknown): string {
   if (input && typeof input === "object") {
     const o = input as Record<string, unknown>;
-    for (const k of ["command", "path", "file_path", "url", "pattern", "query"]) {
+    if (tool === "bash" && o.run_in_background === true && typeof o.command === "string") return `bash (background): ${o.command.slice(0, 300)}`;
+    for (const k of ["command", "job_id", "path", "file_path", "url", "pattern", "query"]) {
       if (typeof o[k] === "string" && o[k]) return `${tool}: ${String(o[k]).slice(0, 300)}`;
     }
   }
