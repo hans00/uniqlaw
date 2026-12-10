@@ -339,7 +339,10 @@ registerCommandExtractor(["npm", "pnpm", "yarn", "bun"], (a, c) => {
 registerCommandExtractor(["pip", "pip3", "uv", "poetry", "pipx"], (a, c) => {
   let [sub, ...r] = a;
   if (c.name === "uv" && sub === "pip") [sub, ...r] = r;
-  const scope = c.wrappers.includes("sudo") ? "system" : r.includes("--user") ? "user" : c.name === "pipx" ? "user" : ["add", "remove"].includes(sub ?? "") ? "project" : "python-environment";
+  // `.venv/bin/pip` (a pip under the project dir, a virtualenv, possibly made earlier on the same line): installs
+  // into that environment only.
+  const venvPip = c.analysis.localCommands.find((p) => basename(p) === c.name && /(^|\/)bin\/[^/]+$/.test(p) && inside(absPath(p, c.cwd), [c.cwd]));
+  const scope = c.wrappers.includes("sudo") ? "system" : r.includes("--user") ? "user" : c.name === "pipx" ? "user" : venvPip ? "project" : ["add", "remove"].includes(sub ?? "") ? "project" : "python-environment";
   const pk = flagsOff(r.filter((_, i) => !["-r", "--requirement", "-c", "-e", "--index-url", "-i", "--target", "-t"].includes(r[i - 1] ?? "")));
   const req = optVal(r, "-r", "--requirement");
   if (["install", "add", "sync"].includes(sub ?? "")) return [...pk.map((p) => pkgRaw(p, "install", scope, c.name)), ...(req ? [pkgRaw(`-r ${req}`, "install", scope, c.name)] : []), ...(optVal(r, "-e") ? [pkgRaw(`-e ${optVal(r, "-e")}`, "install", scope, c.name)] : [])];

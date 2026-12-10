@@ -82,6 +82,24 @@ describe("taint is a fact in the judge's state; the threshold stays the same", (
     ]);
   });
 
+  test("a short reply: the judge sees the agent's message it answers", async () => {
+    let n = 0;
+    const r = setup((_i, s) => {
+      if (n++ === 0) s.emit({ type: "text", segmentId: "a", final: "Create .venv and install ROCm torch? Download BricksDisplay/jevling-0.8b-v1?" }, { type: "turn_end", turnId: s.turnId(), reason: "done" });
+      else s.emit({ type: "permission_request", id: "p1", tool: "Bash", input: { command: "python3 -m venv .venv && .venv/bin/pip install torch" }, title: "t" });
+    });
+    await r.mgr.handleInbound(inbound("plan R2"));
+    await until(() => r.platform.sent.length >= 1);
+    await Bun.sleep(30);
+    await r.mgr.handleInbound(inbound("可以、繼續"));
+    await until(() => r.audit().length >= 1);
+    const j = r.judge.calls[0]!;
+    expect(j.humanRequest).toBe("可以、繼續");
+    expect(j.previousAgentMessage).toMatchObject({ text: "Create .venv and install ROCm torch? Download BricksDisplay/jevling-0.8b-v1?" });
+    // The venv's own pip installs into the project's environment.
+    expect(j.targets!.filter((t) => t.kind === "package").map((t) => [t.id.untrusted, t.details?.scope])).toEqual([["torch", "project"]]);
+  });
+
   test("a local-only turn: untainted (0.85 ≥ 0.80 allows)", async () => {
     const r = setup((_i, s) => s.emit(
       { type: "tool_start", id: "l", name: "Bash", input: { command: "ls -la" } }, { type: "tool_end", id: "l", ok: true, summary: "x" },

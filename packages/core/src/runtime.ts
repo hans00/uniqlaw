@@ -333,6 +333,8 @@ export class ChannelRuntime {
   private hookActive = false;
   /** Taint carried from earlier turns (judge.taint.carryTurns / sticky), each with the turns it still applies to. */
   private carriedTaint: (TaintSource & { turnsLeft: number })[] = [];
+  /** The agent's last reply a human read (a delivered turn with a human origin): what a short "yes, go on" answers. */
+  private lastReply?: string;
   /** What this session created (files, dirs, branches, packages, processes, …), for the judge's target provenance. */
   private ledger = new SessionLedger(Date.now(), { processRoot: () => this.session?.processRoot?.() });
   private readonly log: Logger;
@@ -707,6 +709,7 @@ export class ChannelRuntime {
     const cur = this.host.store.getSession(this.channelKey)!;
     // A resumed provider session still holds what earlier turns read: keep their carried taint; a new one starts clean.
     this.carriedTaint = cur.providerSessionId ? this.loadCarriedTaint() : [];
+    this.lastReply = cur.providerSessionId ? this.host.store.get(`lastreply:${this.channelKey}`) ?? undefined : undefined;
     const toolPolicy = this.host.toolPolicyFor?.(this.channelKey);
     const gw = this.host.gatewayFor(this.channelKey);
     const cwd = this.host.cwdFor?.(this.channelKey) ?? this.host.projectDir;
@@ -812,7 +815,7 @@ export class ChannelRuntime {
       this.queue.shift();
       this.release([first]);
       // /clear, /compact, /new, /reset: what earlier turns read leaves the context (compaction keeps only a summary).
-      if (/^\/(clear|compact|new|reset)\b/i.test(first.item.text.trim())) { this.clearTaint(); this.host.recall?.forget(this.channelKey); }
+      if (/^\/(clear|compact|new|reset)\b/i.test(first.item.text.trim())) { this.clearTaint(); this.setLastReply(undefined); this.host.recall?.forget(this.channelKey); }
       return this.startTurn([first.origin], { text: first.item.text.trim(), attachments: [], slashCommand: true }, 0, [first]);
     }
     const batch: QueuedInput[] = [];
@@ -1525,6 +1528,7 @@ export class ChannelRuntime {
     }
     if (turn) {
       const answer = turn.texts.filter((t) => !isSilentReplyText(t)).map((t) => extractReactions(stripSilentToken(t)).cleanText).join("\n\n").trim();
+      if (turn.delivered && answer && turn.origins.some((o) => o.kind === "human")) this.setLastReply(answer);
       const result = reason === "done" ? answer : `(${reason}${error ? `: ${error}` : ""}) ${answer}`.trim();
       const { primaryOf, mergedFor } = mergedAsks(turn.origins);
       const done = new Set<string>();
@@ -1864,7 +1868,7 @@ export class ChannelRuntime {
     // Taint: untrusted content in the context, a fact in the judge's state (weighed by both questions).
     const taint = await this.taintBefore(own?.id);
     const { altered, gaps, ...input } = buildJudgeInput({ tool: ev.tool, input: ev.input, policy, toolPolicy, cwd, sessionKind: kind, dialect,
-      ...(human ? { humanRequest: human } : {}), ...(attachments.length ? { humanAttachments: attachments } : {}), ...(scheduled ? { scheduledTask: scheduled } : {}), ...(trace ? { trace } : {}), ...(targets ? { targets } : {}), ...(taint ? { taint } : {}) });
+      ...(human ? { humanRequest: human } : {}), ...(human && this.lastReply ? { previousAgentMessage: this.lastReply } : {}), ...(attachments.length ? { humanAttachments: attachments } : {}), ...(scheduled ? { scheduledTask: scheduled } : {}), ...(trace ? { trace } : {}), ...(targets ? { targets } : {}), ...(taint ? { taint } : {}) });
     const blockers = allowBlockers({ tool: ev.tool, input: ev.input, structured, altered, policy, dialect });
     if (ev.options?.length && onceOption(ev.options) === undefined) blockers.push("no-once-option");
     let judge: ApprovalJudge | undefined;
@@ -1985,6 +1989,15 @@ export class ChannelRuntime {
       else this.host.store.del(`taint:${this.channelKey}`);
     } catch (e) { this.log.warn("taint persist failed", { e: String(e) }); }
   }
+  /** Keep the end of the reply (where a question or proposal usually is), persisted for a resumed session. */
+  private setLastReply(text: string | undefined) {
+    this.lastReply = text === undefined ? undefined : text.length > 2000 ? `…${text.slice(-1999)}` : text;
+    try {
+      if (this.lastReply) this.host.store.set(`lastreply:${this.channelKey}`, this.lastReply);
+      else this.host.store.del(`lastreply:${this.channelKey}`);
+    } catch (e) { this.log.warn("last reply persist failed", { e: String(e) }); }
+  }
+
   private loadCarriedTaint(): (TaintSource & { turnsLeft: number })[] {
     try {
       const raw = this.host.store.get(`taint:${this.channelKey}`);

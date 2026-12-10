@@ -71,6 +71,8 @@ export interface ShellAnalysis extends ShellShape {
   redirects: { op: ">" | ">>" | "<"; target: string }[];
   /** Code handed to an interpreter (`python3 -c '…'`, `node -e '…'`, `python3 - <<EOF`): read for the paths it names. */
   inlineCode: { lang: string; code: string }[];
+  /** Command words written as a path outside the system binary directories (`.venv/bin/pip`, `./run.sh`), as written. */
+  localCommands: string[];
   /** `commands` run one after another in one shell, joined only by `&&`, `;` or newlines (no pipes, subshells,
    *  substitutions, background jobs, `||` or control flow): a `cd` among them sets the directory of the ones after it. */
   sequential: boolean;
@@ -385,7 +387,7 @@ const DOCKER_ARGS = new Set(["-e", "--env", "-v", "--volume", "-w", "--workdir",
 const SSH_OPT_ARGS = new Set(["-p", "-i", "-l", "-o", "-F", "-J", "-L", "-R", "-D", "-W", "-b", "-c", "-E", "-e", "-I", "-m", "-O", "-Q", "-S", "-w", "-B"]);
 
 const emptyAnalysis = (dialect: ShellDialect): ShellAnalysis => ({
-  commands: [], remote: [], comments: [], redirects: [], inlineCode: [], sequential: true, segments: 0, hasSubstitution: false, hasPipeToShell: false, wrappers: [],
+  commands: [], remote: [], comments: [], redirects: [], inlineCode: [], localCommands: [], sequential: true, segments: 0, hasSubstitution: false, hasPipeToShell: false, wrappers: [],
   unresolvable: false, unresolvableReasons: [], dialect, parsed: isParsedDialect(dialect), dialectSwitches: [],
 });
 
@@ -409,7 +411,7 @@ export function analyzeShell(src: string, dialect: ShellDialect = "bash", depth 
   if (subs.length || !sequentialCd(toks)) out.sequential = false;
   const merge = (a: ShellAnalysis) => {
     out.sequential &&= a.sequential;
-    out.commands.push(...a.commands); out.comments.push(...a.comments); out.redirects.push(...a.redirects); out.remote.push(...a.remote); out.inlineCode.push(...a.inlineCode);
+    out.commands.push(...a.commands); out.comments.push(...a.comments); out.redirects.push(...a.redirects); out.remote.push(...a.remote); out.inlineCode.push(...a.inlineCode); out.localCommands.push(...a.localCommands);
     out.hasSubstitution ||= a.hasSubstitution; out.hasPipeToShell ||= a.hasPipeToShell;
     for (const r of a.unresolvableReasons) unres(r);
     out.wrappers.push(...a.wrappers); out.dialectSwitches.push(...a.dialectSwitches);
@@ -498,7 +500,7 @@ function runSimple(seg: Seg, dialect: ShellDialect, depth: number, out: ShellAna
     // A quoted command word with spaces (`sudo -s 'rm -rf x'`, a string meant for a shell): read it as code too.
     if (/\s/.test(first.value)) { unres("command word contains spaces"); merge(analyzeShell(first.value, dialect, depth + 1)); out.commands.push(words.map((w) => w.value)); return; }
     // A path outside the system binary directories runs a file (`./x.sh`, `bin/run`), like `bash x.sh`.
-    if (first.value.includes("/") && !SYSTEM_BIN.test(first.value)) unres(`${first.value} runs a script file`);
+    if (first.value.includes("/") && !SYSTEM_BIN.test(first.value)) { unres(`${first.value} runs a script file`); out.localCommands.push(first.value); }
     const name = base(first.value);
     const args = words.slice(1);
     const cmd = [name, ...args.map((w) => w.value)];
