@@ -2,7 +2,7 @@
 export type SecretRef = { env: string } | { file: string } | { command: string };
 
 export type Credential =
-  | { kind: "anthropic-api-key"; key: SecretRef }
+  | { kind: "anthropic-api-key"; key: SecretRef; baseUrl?: string }
   | { kind: "openai-api-key"; key: SecretRef; baseUrl?: string; org?: string }
   | { kind: "gemini-api-key"; key: SecretRef }
   | { kind: "openai-compatible"; baseUrl: string; key?: SecretRef }

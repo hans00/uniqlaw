@@ -33,7 +33,7 @@ const waitFor = async (cond: () => boolean | Promise<boolean>, ms = 10_000, what
 /** A main daemon with a fake chat platform, and a node paired with it through the HTTP pairing flow. */
 const freePort = () => { const s = Bun.serve({ port: 0, fetch: () => new Response() }); const p = s.port!; s.stop(true); return p; };
 
-async function pair(opts: { nodeName?: string; mainExtra?: Record<string, unknown>; via?: (mainPort: number) => number; heartbeatMs?: number; nodeWeb?: boolean; linkDownNoticeMs?: number; notifyBus?: string } = {}) {
+async function pair(opts: { nodeName?: string; mainExtra?: Record<string, unknown>; via?: (mainPort: number) => number; heartbeatMs?: number; nodeWeb?: boolean; linkDownNoticeMs?: number; notifyBus?: string; nodeExtra?: Record<string, unknown> } = {}) {
   // A fixed port, so the main daemon can be restarted where the node expects it.
   const port = freePort();
   const nodePort = opts.nodeWeb ? freePort() : 0;
@@ -47,7 +47,7 @@ async function pair(opts: { nodeName?: string; mainExtra?: Record<string, unknow
   const polled = await (await fetch(`${base}/api/nodes/pair/poll`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ requestId: req.requestId, pollToken: req.pollToken }) })).json() as { status: string; token: string; computer: string };
   expect(polled.status).toBe("approved");
   expect(polled.token.startsWith("uqn_")).toBe(true);
-  const nodeDir = project({ web: opts.nodeWeb ? { port: nodePort } : { enabled: false }, workers: { roots: [] } }, false);
+  const nodeDir = project({ web: opts.nodeWeb ? { port: nodePort } : { enabled: false }, workers: { roots: [] }, ...opts.nodeExtra }, false);
   // The node may reach the main daemon through a proxy (silent-drop test).
   const nodeMain = opts.via ? `http://127.0.0.1:${opts.via(port)}` : base;
   writeNodeConfig(join(nodeDir, ".uniqlaw"), { main: nodeMain, token: polled.token, computer: polled.computer });
@@ -528,3 +528,66 @@ test("outbox: a notify made while the link is down survives a restart of the com
   await Bun.sleep(500);
   expect(tg.sent.filter((m) => m.text === "finished while you were away").length).toBe(1);
 }, 60_000);
+
+test("model proxy: a computer's worker uses the main daemon's API key without ever holding it (API keys only)", async () => {
+  // A stand-in for the provider's API.
+  const seen: { path: string; search: string; headers: Record<string, string>; body: string }[] = [];
+  const upstream = Bun.serve({ port: 0, fetch: async (req) => {
+    const u = new URL(req.url);
+    seen.push({ path: u.pathname, search: u.search, headers: Object.fromEntries(req.headers), body: await req.text() });
+    const enc = new TextEncoder();
+    return new Response(new ReadableStream({ async start(c) {
+      c.enqueue(enc.encode("event: message_start\ndata: {}\n\n")); await Bun.sleep(20);
+      c.enqueue(enc.encode("event: message_stop\ndata: {}\n\n")); c.close();
+    } }), { headers: { "content-type": "text/event-stream" } });
+  } });
+  cleanups.push(() => upstream.stop(true));
+  process.env.UQ_TEST_ANTHROPIC_KEY = "sk-ant-real-secret";
+  process.env.UQ_TEST_OPENAI_KEY = "sk-openai-real-secret";
+  cleanups.push(() => { delete process.env.UQ_TEST_ANTHROPIC_KEY; delete process.env.UQ_TEST_OPENAI_KEY; });
+  const up = `http://127.0.0.1:${upstream.port}`;
+  const p = await pair({
+    mainExtra: { credentials: { ak: { kind: "anthropic-api-key", key: { env: "UQ_TEST_ANTHROPIC_KEY" }, baseUrl: up },
+      ok: { kind: "openai-api-key", key: { env: "UQ_TEST_OPENAI_KEY" }, baseUrl: `${up}/v1` } }, computers: { modelProxy: { anthropic: "ak", openai: "ok" } } },
+    nodeExtra: { profiles: { main: { provider: "node-fake" }, claude: { provider: "node-fake", credential: "main:anthropic" }, codex: { provider: "node-fake", credential: "main:openai" } } },
+  });
+  const profiles = (p.node.manager as unknown as { deps: { profiles: Map<string, { credentialResolved?: { kind: string; baseUrl?: string; key?: { file: string } } }> } }).deps.profiles;
+  const ac = profiles.get("claude")!.credentialResolved!;
+  expect(ac.kind).toBe("anthropic-api-key");
+  expect(ac.baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/model\/anthropic$/);
+  const local = (await Bun.file(ac.key!.file).text()).trim();
+  expect(local).not.toContain("real-secret");
+  // Anthropic: the worker's request reaches the provider with the main daemon's key; the stream comes back whole.
+  const r = await fetch(`${ac.baseUrl}/v1/messages?beta=true`, { method: "POST", headers: { "x-api-key": local, "anthropic-version": "2023-06-01", "content-type": "application/json" }, body: JSON.stringify({ model: "m", messages: [] }) });
+  expect(r.status).toBe(200);
+  expect(await r.text()).toBe("event: message_start\ndata: {}\n\nevent: message_stop\ndata: {}\n\n");
+  expect(seen[0]).toMatchObject({ path: "/v1/messages", search: "?beta=true", body: JSON.stringify({ model: "m", messages: [] }) });
+  expect(seen[0]!.headers["x-api-key"]).toBe("sk-ant-real-secret");
+  expect(seen[0]!.headers["anthropic-version"]).toBe("2023-06-01");
+  expect(seen[0]!.headers.authorization).toBeUndefined(); // the node token stops at the main daemon
+  // OpenAI (codex): bearer key added there.
+  const oc = profiles.get("codex")!.credentialResolved!;
+  expect(oc.kind).toBe("openai-compatible");
+  const o = await fetch(`${oc.baseUrl}/responses`, { method: "POST", headers: { authorization: `Bearer ${local}`, "content-type": "application/json" }, body: "{}" });
+  expect(o.status).toBe(200);
+  await o.text();
+  expect(seen[1]).toMatchObject({ path: "/v1/responses" });
+  expect(seen[1]!.headers.authorization).toBe("Bearer sk-openai-real-secret");
+  // A wrong local token, and paths outside what an agent needs, are refused.
+  expect((await fetch(`${ac.baseUrl}/v1/messages`, { method: "POST", headers: { "x-api-key": "nope" }, body: "{}" })).status).toBe(401);
+  expect((await fetch(`${ac.baseUrl}/v1/files`, { headers: { "x-api-key": local } })).status).toBe(404);
+  expect(seen.length).toBe(2);
+}, 40_000);
+
+test("model proxy: a login is never shared, and main:<api> needs a paired computer", async () => {
+  const p = await pair({ mainExtra: { credentials: { login: { kind: "provider-login", provider: "claude" } }, computers: { modelProxy: { anthropic: "login" } } },
+    nodeExtra: { profiles: { main: { provider: "node-fake" }, claude: { provider: "node-fake", credential: "main:anthropic" } } } });
+  const profiles = (p.node.manager as unknown as { deps: { profiles: Map<string, { credentialResolved?: { baseUrl?: string; key?: { file: string } } }> } }).deps.profiles;
+  const c = profiles.get("claude")!.credentialResolved!;
+  const local = (await Bun.file(c.key!.file).text()).trim();
+  const r = await fetch(`${c.baseUrl}/v1/messages`, { method: "POST", headers: { "x-api-key": local }, body: "{}" });
+  expect(r.status).toBe(403);
+  expect(((await r.json()) as { error: { message: string } }).error.message).toContain("logins are never shared");
+  // Not a computer: the profile is refused at start.
+  await expect(startDaemon(project({ profiles: { main: { provider: "node-fake" }, x: { provider: "node-fake", credential: "main:anthropic" } } }, false))).rejects.toThrow(/only on a paired computer/);
+}, 40_000);

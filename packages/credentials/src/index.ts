@@ -10,7 +10,7 @@ type Env = Record<string, string | undefined>;
 
 /** Credential with every SecretRef replaced by its resolved value. */
 export type ResolvedCredential =
-  | { kind: "anthropic-api-key"; key: string }
+  | { kind: "anthropic-api-key"; key: string; baseUrl?: string }
   | { kind: "openai-api-key"; key: string; baseUrl?: string; org?: string }
   | { kind: "gemini-api-key"; key: string }
   | { kind: "openai-compatible"; baseUrl: string; key?: string }
@@ -30,7 +30,7 @@ export async function resolveCredential(c: Credential, opts: ResolveOptions = {}
   const r = (ref: SecretRef) => (opts.resolve ?? resolveSecret)(ref, env);
   const opt = async (ref?: SecretRef) => (ref ? r(ref) : undefined);
   switch (c.kind) {
-    case "anthropic-api-key": return { kind: c.kind, key: await r(c.key) };
+    case "anthropic-api-key": return { kind: c.kind, key: await r(c.key), ...(c.baseUrl ? { baseUrl: c.baseUrl } : {}) };
     case "openai-api-key": return { kind: c.kind, key: await r(c.key), baseUrl: c.baseUrl, org: c.org };
     case "gemini-api-key": return { kind: c.kind, key: await r(c.key) };
     case "openai-compatible": return { kind: c.kind, baseUrl: c.baseUrl, key: await opt(c.key) };
@@ -187,7 +187,7 @@ export function envFor(c: ResolvedCredential): Record<string, string> {
   const e: Record<string, string> = {};
   const set = (k: string, v?: string) => { if (v) e[k] = v; };
   switch (c.kind) {
-    case "anthropic-api-key": set("ANTHROPIC_API_KEY", c.key); break;
+    case "anthropic-api-key": set("ANTHROPIC_API_KEY", c.key); set("ANTHROPIC_BASE_URL", c.baseUrl); break;
     case "openai-api-key": set("OPENAI_API_KEY", c.key); set("OPENAI_BASE_URL", c.baseUrl); set("OPENAI_ORG_ID", c.org); break;
     case "gemini-api-key": set("GEMINI_API_KEY", c.key); set("GOOGLE_API_KEY", c.key); break;
     case "openai-compatible": set("OPENAI_BASE_URL", c.baseUrl); set("OPENAI_API_KEY", c.key ?? "unused"); break;

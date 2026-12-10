@@ -26,6 +26,8 @@ export interface ApiOptions {
   /** This instance as a computer node: its Connect / Disconnect switch, kill switch and local approvals
    *  (`/api/node`, operators only: the CLI on this machine, a paired console, later the tray). */
   uplink?: NodeUplink;
+  /** A paired computer's model calls (docs §18.5): `/api/nodes/model/<api>/…`, node token required. */
+  modelProxy?: (req: Request, rest: string, deviceId: string) => Promise<Response>;
   /** Graceful restart / reload (POST /api/restart, /api/reload). */
   restart?: RestartCoordinator;
   /** Gateway token → session (lets a caller prove it speaks for a session without web.token). */
@@ -285,6 +287,14 @@ export function startApi(o: ApiOptions) {
           if (refused) return json({ ok: false, error: refused }, 403);
           // ── computer nodes (docs §18): pairing is open like the console's; the link needs a node token, checked
           // before the upgrade. No browser ever gets here (Origin refused): tokenless local trust does not apply. ──
+          if (path.startsWith("/api/nodes/model/")) {
+            if (!o.nodes || !o.modelProxy) return json({ ok: false, error: "computer nodes are not available in this daemon" }, 404);
+            if (fromBrowser(req)) return json({ ok: false, error: "not from a browser" }, 403);
+            const h = req.headers.get("authorization");
+            const dev = h?.startsWith("Bearer ") ? o.nodes.verify(h.slice(7).trim(), peerOf(req)) : undefined;
+            if (!dev) return json({ type: "error", error: { type: "authentication_error", message: "unknown computer: pair it again (`uniqlaw node pair <url>`)" } }, 401);
+            return o.modelProxy(req, path.slice("/api/nodes/model/".length), dev.id);
+          }
           if (path.startsWith("/api/nodes/") && (path === "/api/nodes/link" || path.startsWith("/api/nodes/pair"))) {
             if (!o.nodes) return json({ ok: false, error: "computer nodes are not available in this daemon" }, 404);
             if (fromBrowser(req)) return json({ ok: false, error: "computers pair with `uniqlaw node pair`, not from a browser" }, 403);

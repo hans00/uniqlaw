@@ -290,6 +290,9 @@ export class NodeHub {
     return l;
   }
 
+  /** A paired computer's name, by device id (while it has a link object here). */
+  nameOf(deviceId: string): string | undefined { return this.links.get(deviceId)?.name; }
+
   /** The device behind a `uqn_` token, or undefined (checked before the WebSocket upgrade). */
   verify(token: string, ip?: string): ConsoleDevice | undefined {
     return token.startsWith("uqn_") ? this.manager.nodeDevices.verify(token, ip ? { ip } : undefined) : undefined;

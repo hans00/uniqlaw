@@ -17,6 +17,7 @@ import { startApi } from "./api.ts";
 import { NodeHub } from "./nodes.ts";
 import { NodeUplink, readNodeConfig } from "./node-uplink.ts";
 import { NodeNotifications } from "./node-notify.ts";
+import { MAIN_CREDENTIAL_PREFIX, MODEL_APIS, localProxyToken, mainModelProxy, nodeModelRoute, proxyCredential, type ModelApi } from "./model-proxy.ts";
 import { hostname } from "node:os";
 
 export * from "./instance.ts";
@@ -25,6 +26,7 @@ export * from "./identity.ts";
 export * from "./nodes.ts";
 export * from "./node-uplink.ts";
 export * from "./node-notify.ts";
+export * from "./model-proxy.ts";
 export * from "./dbus.ts";
 export { writeSettingsFile } from "./settings-file.ts";
 
@@ -176,11 +178,23 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     }
 
     // ── profiles ──
+    // A computer (paired as a node) may run profiles on the main daemon's API keys: credential "main:<api>" (§18.5).
+    const nodeConfig = readNodeConfig(stateDir);
+    const proxyToken = nodeConfig ? localProxyToken(stateDir) : undefined;
+    if (nodeConfig && proxyToken) {
+      gateway.addRoute("/model/", nodeModelRoute({ main: nodeConfig.main, nodeToken: nodeConfig.token, localToken: proxyToken.token, log: log.child("model-proxy") }));
+    }
+    const gwHost = ["0.0.0.0", "::", ""].includes(settings.mcpGateway.host) ? "127.0.0.1" : settings.mcpGateway.host;
     const profiles = new Map<string, Profile>();
     for (const [name, p] of Object.entries(settings.profiles)) {
       if (!providers.has(p.provider)) throw new Error(`profile "${name}": provider "${p.provider}" is not loaded`);
       let credentialResolved: Credential | undefined;
-      if (p.credential) {
+      if (p.credential?.startsWith(MAIN_CREDENTIAL_PREFIX)) {
+        const api = p.credential.slice(MAIN_CREDENTIAL_PREFIX.length) as ModelApi;
+        if (!MODEL_APIS.includes(api)) throw new Error(`profile "${name}": credential "${p.credential}": expected main:anthropic or main:openai`);
+        if (!proxyToken) throw new Error(`profile "${name}": credential "${p.credential}" works only on a paired computer (\`uniqlaw node pair\`)`);
+        credentialResolved = proxyCredential(api, `http://${gwHost.includes(":") ? `[${gwHost}]` : gwHost}:${gatewayPort}`, proxyToken.file);
+      } else if (p.credential) {
         credentialResolved = settings.credentials[p.credential] as Credential | undefined;
         if (!credentialResolved) throw new Error(`profile "${name}": unknown credential "${p.credential}"`);
       }
@@ -261,7 +275,6 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     // (`.uniqlaw/node.json`, written by `uniqlaw node pair`), this instance dials out to its main daemon.
     const nodes = new NodeHub(manager, log.child("nodes"), store, opts.node?.linkDownNoticeMs !== undefined ? { linkDownNoticeMs: opts.node.linkDownNoticeMs } : {});
     cleanups.push(() => nodes.close());
-    const nodeConfig = readNodeConfig(stateDir);
     const uplink = nodeConfig ? new NodeUplink({ manager, store, log: log.child("uplink"), config: nodeConfig, version: VERSION, name: nodeConfig.computer ?? hostname(),
       ...(opts.node?.heartbeatMs ? { heartbeatMs: opts.node.heartbeatMs } : {}),
       profiles: Object.entries(settings.profiles).filter(([n]) => !settings.workers.profiles.length || settings.workers.profiles.includes(n))
@@ -334,7 +347,8 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     if (settings.web.enabled) {
       const token = settings.web.token ? await resolveSecret(settings.web.token as SecretRef) : undefined;
       const cronDir = (settings.plugins.cron as { dir?: string } | undefined)?.dir ?? ".uniqlaw/jobs";
-      const api = startApi({ manager, store, instanceId, nodes, ...(uplink ? { uplink } : {}), hub: new Hub({ stateDir, selfId: instanceId, selfName: basename(resolve(projectDir)), version: VERSION, log: log.child("hub") }),
+      const api = startApi({ manager, store, instanceId, nodes, ...(uplink ? { uplink } : {}),
+        modelProxy: (req, rest, deviceId) => mainModelProxy(req, rest, { settings, computer: nodes.nameOf(deviceId) ?? deviceId, log: log.child("model-proxy") }), hub: new Hub({ stateDir, selfId: instanceId, selfName: basename(resolve(projectDir)), version: VERSION, log: log.child("hub") }),
         host: settings.web.host, port: settings.web.port, log: log.child("api"), version: VERSION, token, localTrust: settings.web.localTrust, restart,
         sessionForToken: (t) => gateway.sessionForToken(t),
         logFile: join(stateDir, "logs", "daemon.log"), jobsDir: resolve(projectDir, cronDir), timezone: settings.timezone,

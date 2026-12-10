@@ -7,6 +7,7 @@ export async function claudeEnvForCredential(c: Credential | undefined): Promise
   switch (c.kind) {
     case "anthropic-api-key":
       env.ANTHROPIC_API_KEY = await resolveSecret(c.key);
+      if (c.baseUrl) env.ANTHROPIC_BASE_URL = c.baseUrl;
       break;
     case "aws":
       env.CLAUDE_CODE_USE_BEDROCK = "1";
