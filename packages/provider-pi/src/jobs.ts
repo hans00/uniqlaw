@@ -51,8 +51,12 @@ export class Job {
   written = 0;
   dropped = 0;
   readonly exited: Promise<void>;
-  /** Resolves once the shell exited and its pipes went quiet. */
+  /** Resolves once the shell exited and its output ended or went quiet: where a foreground call returns (as pi's
+   *  own bash does). Processes the shell started may still hold the output open and write to it later. */
   readonly drained: Promise<void>;
+  /** Resolves once the job ended for good: the shell exited and its output pipes really closed (nothing holds them
+   *  any more). The log stays open until then, so late output is still captured. */
+  readonly closed: Promise<void>;
   private fd: number;
   private listener?: (b: Buffer) => void;
   private hardTimer?: ReturnType<typeof setTimeout>;
@@ -66,6 +70,7 @@ export class Job {
     let ended = 0;
     let markDrained!: () => void;
     this.drained = new Promise((r) => { markDrained = r; });
+    this.closed = new Promise((r) => { this.markClosed = r; });
     let idle: ReturnType<typeof setTimeout> | undefined;
     let exitSeen = false;
     const armIdle = () => { if (!exitSeen) return; clearTimeout(idle); idle = setTimeout(markDrained, DRAIN_IDLE_MS); };
@@ -103,7 +108,7 @@ export class Job {
     child.once("exit", finish);
     child.once("error", (e) => { onData(Buffer.from(`${e.message}\n`)); this.pipesOpen = false; finish(127, null); clearTimeout(idle); markDrained(); });
     if (lim.hardMaxSec > 0) { this.hardTimer = setTimeout(() => this.kill("hard-max"), lim.hardMaxSec * 1000); this.hardTimer.unref?.(); }
-    void this.drained.then(() => { try { closeSync(this.fd); } catch {} this.fd = -1; });
+    void this.closed.then(() => { try { closeSync(this.fd); } catch {} this.fd = -1; });
   }
 
   /** Ended for good: the shell exited and nothing it started holds its output any more. */
@@ -112,8 +117,10 @@ export class Job {
     this.endedAt = Date.now();
     clearTimeout(this.hardTimer);
     if (this.markerPath) try { rmSync(this.markerPath, { force: true }); } catch {}
+    this.markClosed?.();
     this.onSettled?.();
   }
+  private markClosed?: () => void;
 
   /** Called once, when the job ended for good. */
   onSettled?: () => void;
@@ -229,7 +236,7 @@ export class JobRegistry {
   }
 
   /** pi BashOperations for one call: run it as a job; at the call's deadline move it to the background. */
-  operations(call: { background: boolean; onJob?: (j: Job) => void }): BashOperations {
+  operations(call: { background: boolean; onJob?: (j: Job) => void; leftover?: { job: Job; kept: boolean } }): BashOperations {
     return {
       exec: async (command, cwd, { onData, signal, timeout, env }) => {
         if (signal?.aborted) throw new Error("aborted");
@@ -260,15 +267,23 @@ export class JobRegistry {
         if (outcome === "deadline") {
           // Still running, or the shell exited but something it started still holds the pipes: background it.
           if (job.running && this.runningBackground() >= this.lim.maxJobs) {
-            job.kill("job-limit"); await job.drained; job.detach(); this.forget(job);
+            job.kill("job-limit"); await job.closed; job.detach(); this.forget(job);
             throw new Error(`timeout:${waitSec}`);
           }
           job.detach(); job.background = true;
           throw new Backgrounded(job, false);
         }
         job.detach();
+        if (job.killReason === "hard-max") { this.forget(job); throw new Error(`timeout:${this.lim.hardMaxSec}`); }
+        if (job.running) {
+          // The shell exited, but processes it started still hold its output (`cmd &`, a daemon). The call returns
+          // now, like pi's own bash; what is left keeps running as a background job: its later output is captured,
+          // and bash_output / bash_kill / close / the hard max reach it.
+          if (this.runningBackground() >= this.lim.maxJobs) { job.kill("job-limit"); this.forget(job); call.leftover = { job, kept: false }; }
+          else { job.background = true; job.readOffset = job.written; call.leftover = { job, kept: true }; }
+          return { exitCode: job.exitCode };
+        }
         this.forget(job); // a foreground call that finished is not a job the model has to track; pi has its output
-        if (job.killReason === "hard-max") throw new Error(`timeout:${this.lim.hardMaxSec}`);
         return { exitCode: job.exitCode };
       },
     };
@@ -283,7 +298,7 @@ export class JobRegistry {
   /** Drop a job that never became the model's to track, and its log (once the job has let go of it). */
   private forget(job: Job) {
     this.jobs.delete(job.id);
-    void job.drained.then(() => { job.closeLog(); try { rmSync(job.logPath, { force: true }); } catch {} });
+    void job.closed.then(() => { job.closeLog(); try { rmSync(job.logPath, { force: true }); } catch {} });
   }
 
   /** Notes for background jobs that ended and the model has not been told about yet. */
@@ -312,6 +327,19 @@ type BashInput = { command: string; timeout?: number; run_in_background?: boolea
 type ToolResult = { content: { type: "text"; text: string }[]; details: unknown; isError?: boolean };
 
 const fmtBytes = (n: number) => formatSize(n);
+
+/** A foreground call whose shell exited while processes it started still hold its output. */
+function withLeftoverNote(r: ToolResult, job: Job, kept: boolean, lim: JobLimits): ToolResult {
+  const note = kept
+    ? `[The shell exited, but processes it started still hold its output: they keep running as background job ${job.id}, and their later output goes to its log. `
+      + `Poll it with bash_output {"job_id":"${job.id}"}; stop it with bash_kill {"job_id":"${job.id}"}.${lim.hardMaxSec ? ` It is killed after ${lim.hardMaxSec}s in total.` : ""}]`
+    : `[The shell exited, but processes it started still held its output; ${lim.maxJobs} background jobs were already running, so they were killed.]`;
+  const content = [...(r.content ?? [])];
+  const last = content.findLastIndex((c) => c.type === "text");
+  if (last >= 0) content[last] = { ...content[last]!, text: `${content[last]!.text.trimEnd()}\n\n${note}` };
+  else content.push({ type: "text", text: note });
+  return { ...r, content };
+}
 
 function outputBlock(job: Job, out: { text: string; truncated: boolean; bytes: number }) {
   const note = out.truncated ? `[showing the end of ${fmtBytes(out.bytes)} of new output; full log: ${job.logPath}]\n` : "";
@@ -350,10 +378,11 @@ export function createJobTools(cwd: string, reg: JobRegistry, spawnHook: BashSpa
       if (input.run_in_background && reg.runningBackground() >= lim.maxJobs) {
         throw new Error(`${reg.runningBackground()} background jobs are already running (limit ${lim.maxJobs}); wait for one or stop it with bash_kill`);
       }
-      const call = { background: !!input.run_in_background };
+      const call: Parameters<JobRegistry["operations"]>[0] = { background: !!input.run_in_background };
       const def = createBashToolDefinition(cwd, { spawnHook, operations: reg.operations(call) });
       try {
-        return await (def.execute as (...a: unknown[]) => Promise<unknown>)(id, { command: input.command, timeout: input.timeout }, signal, onUpdate, ctx);
+        const r = await (def.execute as (...a: unknown[]) => Promise<ToolResult>)(id, { command: input.command, timeout: input.timeout }, signal, onUpdate, ctx);
+        return call.leftover ? withLeftoverNote(r, call.leftover.job, call.leftover.kept, lim) : r;
       } catch (e) {
         if (e instanceof Backgrounded) return backgroundResult(e.job, e.started, lim);
         if (e instanceof Error && /Command timed out after/.test(e.message)) {
@@ -383,8 +412,8 @@ export function createJobTools(cwd: string, reg: JobRegistry, spawnHook: BashSpa
       const job = reg.get(p.job_id);
       if (!job || !job.background) throw new Error(`no background job "${p.job_id}" in this session${jobsHint(reg)}`);
       const wait = Math.min(Math.max(p.wait_seconds ?? 0, 0), 300);
-      if (wait > 0 && job.running) await waitFor(job.drained, wait * 1000, signal);
-      else if (!job.running) await waitFor(job.drained, 1000, signal);
+      if (wait > 0 && job.running) await waitFor(job.closed, wait * 1000, signal);
+      else if (!job.running) await waitFor(job.closed, 1000, signal);
       const out = job.takeOutput();
       if (!job.running) job.reported = true;
       return text(`${outputBlock(job, out)}[${job.status()}${job.running ? `; log: ${job.logPath}` : ""}]`);
@@ -400,7 +429,7 @@ export function createJobTools(cwd: string, reg: JobRegistry, spawnHook: BashSpa
       if (!job || !job.background) throw new Error(`no background job "${p.job_id}" in this session${jobsHint(reg)}`);
       const was = job.running;
       job.kill("bash_kill");
-      await waitFor(job.drained, KILL_GRACE_MS + 2000, signal);
+      await waitFor(job.closed, KILL_GRACE_MS + 2000, signal);
       const out = job.takeOutput();
       job.reported = true;
       return text(`${outputBlock(job, out)}[${was ? "" : "already ended: "}${job.status()}]`);

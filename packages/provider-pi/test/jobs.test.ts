@@ -153,6 +153,58 @@ describe("background bash jobs", () => {
     expect(await gone(child)).toBe(true);
   });
 
+  // PR #3 review: the shell exits and goes quiet while a process it started still holds the output and writes later.
+  const LATE = "(sleep 1; echo LATE) & echo EARLY";
+  test("foreground: returns when the shell exits; the leftover stays a background job whose late output is kept", async () => {
+    const { reg, run, output } = setup();
+    const t0 = Date.now();
+    const text = await run({ command: LATE });
+    expect(Date.now() - t0).toBeLessThan(900);
+    expect(text).toContain("EARLY");
+    expect(text).toContain("still hold its output: they keep running as background job bg-1");
+    const job = reg.get("bg-1")!;
+    expect(job.running).toBe(true);
+    expect(job.background).toBe(true);
+    const out = await output({ job_id: "bg-1", wait_seconds: 5 });
+    expect(out).toContain("LATE");
+    expect(out.split("[job")[0]).not.toContain("EARLY"); // already shown in the call's own result (the status line quotes the command)
+    expect(out).not.toContain("dropped");
+    expect(out).toContain("exited with code 0");
+  });
+
+  test("run_in_background: output written after a quiet spell is not lost", async () => {
+    const { run, output } = setup();
+    await run({ command: LATE, run_in_background: true });
+    const out = await output({ job_id: "bg-1", wait_seconds: 5 });
+    expect(out).toContain("EARLY\nLATE");
+    expect(out).not.toContain("dropped");
+  });
+
+  test("foreground leftover is reachable by bash_kill and by session close", async () => {
+    const { reg, run, kill } = setup();
+    const text = await run({ command: "sleep 30 & echo child=$!" });
+    expect(text).toContain("background job bg-1");
+    const a = Number(/child=(\d+)/.exec(text)![1]);
+    expect(alive(a)).toBe(true);
+    expect(await kill({ job_id: "bg-1" })).toMatch(/was killed \(bash_kill\)/);
+    expect(await gone(a)).toBe(true);
+    const text2 = await run({ command: "sleep 30 & echo child=$!" });
+    const b = Number(/child=(\d+)/.exec(text2)![1]);
+    expect(reg.get("bg-2")?.running).toBe(true);
+    reg.closeAll({ removeLogs: true });
+    expect(await gone(b)).toBe(true);
+  });
+
+  test("foreground leftover past the job limit is killed, and the result says so", async () => {
+    const { reg, run } = setup({ maxJobs: 1 });
+    await run({ command: "sleep 30", run_in_background: true });
+    const text = await run({ command: "sleep 30 & echo child=$!" });
+    expect(text).toContain("1 background jobs were already running, so they were killed");
+    const c = Number(/child=(\d+)/.exec(text)![1]);
+    expect(await gone(c)).toBe(true);
+    expect(reg.list().map((j) => j.id)).toEqual(["bg-1"]);
+  });
+
   test("closing the session also kills a job whose shell already exited", async () => {
     const { reg, run } = setup();
     await run({ command: HOLDER, run_in_background: true });

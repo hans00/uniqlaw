@@ -48,6 +48,12 @@ No core changes were required. Items for other packages:
        while that turn runs joins it as a steer.
      - No rate limit (none of the other providers has one); closing the session cancels a pending wake.
      - `bashWakeOnJobEnd: false`: the note is added to the session's next input or steer, after its text.
+   - A foreground call returns once its shell exited and the output went quiet (150 ms), as pi's own bash does. If
+     processes the shell started still hold the output open (`cmd &`, a daemon), they are not dropped: they stay
+     tracked as a background job (the result names it), their later output goes to its log, and bash_output,
+     bash_kill, the hard max and close reach them. Past `bashMaxJobs` they are killed instead, and the result says so.
+     A job's log stays open until its pipes really close (pi's bash, by contrast, drops output written after that
+     quiet spell).
    - A job counts as running while its shell runs or while processes it started still hold its output open (the
      group is still in use), so `bash_kill`, the hard max and close reach those too. A non-positive `timeout` is
      refused (as pi does). Ended background jobs the model has seen are pruned past 8, with their logs.
