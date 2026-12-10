@@ -113,8 +113,7 @@ function PairView({ client, pairing, onChange }: { client: NodeClient; pairing: 
     setBusy(true); setErr(undefined);
     try { await f(); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); onChange(); }
   };
-  const field = { padding: 8, borderRadius: 8, backgroundColor: C.panel, color: C.text, fontSize: 14 };
-  const btn = (bg: string) => (s: { disabled?: boolean }) => ({ paddingLeft: 14, paddingRight: 14, paddingTop: 8, paddingBottom: 8, borderRadius: 8, backgroundColor: bg, opacity: s.disabled ? 0.4 : 1, cursor: "pointer" as const });
+  const field = fieldStyle, btn = buttonStyle;
   return (
     <div testId="pair" style={{ display: "flex", flexDirection: "column", width: "100%", height: "100%", backgroundColor: C.bg, padding: 24, gap: 14 }}>
       <text style={{ color: C.text, fontSize: 20, fontWeight: 600 }}>Pair this computer</text>
@@ -144,13 +143,54 @@ function PairView({ client, pairing, onChange }: { client: NodeClient; pairing: 
   );
 }
 
-/** No daemon to talk to (not started, or its HTTP API is off). */
-export function Unavailable({ message }: { message: string }) {
+const fieldStyle = { padding: 8, borderRadius: 8, backgroundColor: C.panel, color: C.text, fontSize: 14 };
+const buttonStyle = (bg: string) => (s: { disabled?: boolean }) => ({ paddingLeft: 14, paddingRight: 14, paddingTop: 8, paddingBottom: 8, borderRadius: 8, backgroundColor: bg, opacity: s.disabled ? 0.4 : 1, cursor: "pointer" as const });
+
+/** No daemon to talk to (not started, or its HTTP API is off). With `onStart`, a button starts it. */
+export function Unavailable({ message, onStart }: { message: string; onStart?(): Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string>();
   return (
     <div testId="unavailable" style={{ display: "flex", flexDirection: "column", width: "100%", height: "100%", backgroundColor: C.bg, padding: 24, gap: 12 }}>
       <text style={{ color: C.text, fontSize: 18, fontWeight: 600 }}>UniQlaw isn't running on this computer</text>
       <text style={{ color: C.muted, fontSize: 13 }}>{message}</text>
-      <text style={{ color: C.muted, fontSize: 13 }}>Start it ("uniqlaw start", or "uniqlaw service install" to start it at login), then open this app again.</text>
+      {onStart ? (
+        <Button testId="start" disabled={busy} style={buttonStyle(C.accent)} onClick={() => {
+          setBusy(true); setErr(undefined);
+          void onStart().catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
+        }}>
+          <text style={{ color: "#ffffff", fontSize: 14 }}>{busy ? "Starting…" : "Start UniQlaw"}</text>
+        </Button>
+      ) : <text style={{ color: C.muted, fontSize: 13 }}>Start it ("uniqlaw start", or "uniqlaw service install" to start it at login), then open this app again.</text>}
+      {err && <text testId="start-error" style={{ color: C.bad, fontSize: 13 }}>{err}</text>}
+    </div>
+  );
+}
+
+/** First run of an install: where workers may run, which coding agents were found, then start the node daemon. */
+export function SetupView({ projectDir, agents, defaultRoots, onSetup }: {
+  projectDir: string; agents: string[]; defaultRoots: string; onSetup(roots: string): Promise<void>;
+}) {
+  const [roots, setRoots] = useState(defaultRoots);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string>();
+  return (
+    <div testId="setup" style={{ display: "flex", flexDirection: "column", width: "100%", height: "100%", backgroundColor: C.bg, padding: 24, gap: 14 }}>
+      <text style={{ color: C.text, fontSize: 20, fontWeight: 600 }}>Set up UniQlaw on this computer</text>
+      <text style={{ color: C.muted, fontSize: 13 }}>Your main UniQlaw agent will be able to run coding agents (workers) on this computer, in the folders below. You approve what they do here, and you can disconnect at any time.</text>
+      <text style={{ color: C.text, fontSize: 13 }}>Folders workers may use (comma separated; ~ is your home folder)</text>
+      <input testId="setup-roots" value={roots} placeholder="~" onChange={(e) => setRoots(e.value ?? "")} style={fieldStyle} />
+      <text testId="setup-agents" style={{ color: C.muted, fontSize: 13 }}>{agents.length
+        ? `Coding agents found: ${agents.join(", ")} (they use their own login on this computer)`
+        : "No claude or codex command found. Install one later; UniQlaw picks it up after a restart."}</text>
+      <text style={{ color: C.muted, fontSize: 12 }}>{`Settings go to ${projectDir}/.uniqlaw/settings.json; change them there later.`}</text>
+      <Button testId="setup-start" disabled={busy || !roots.trim()} style={buttonStyle(C.accent)} onClick={() => {
+        setBusy(true); setErr(undefined);
+        void onSetup(roots).catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
+      }}>
+        <text style={{ color: "#ffffff", fontSize: 14 }}>{busy ? "Starting…" : "Start UniQlaw"}</text>
+      </Button>
+      {err && <text testId="setup-error" style={{ color: C.bad, fontSize: 13 }}>{err}</text>}
     </div>
   );
 }

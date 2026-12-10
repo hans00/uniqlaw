@@ -29,6 +29,7 @@ export * from "./node-uplink.ts";
 export * from "./node-notify.ts";
 export * from "./model-proxy.ts";
 export * from "./node-pair.ts";
+export * from "./node-setup.ts";
 export * from "./dbus.ts";
 export { writeSettingsFile } from "./settings-file.ts";
 

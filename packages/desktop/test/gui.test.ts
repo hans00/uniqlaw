@@ -2,11 +2,11 @@
 // scripts/gui-test.sh (private Xvfb, software Vulkan, private D-Bus); skipped everywhere else, so a test run never
 // opens a window on the user's desktop.
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { locateNode } from "../src/client.ts";
-import { DBus, Variant } from "@uniqlaw/daemon";
+import { DBus, Variant, isAlive, readRuntime } from "@uniqlaw/daemon";
 import { cleanup, cleanups, pairedNode, unpairedNode, waitFor } from "./pair.ts";
 
 const isolated = process.env.UNIQLAW_GUI_TEST === "1" && !!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
@@ -124,13 +124,38 @@ test.skipIf(!isolated)("first run: the app pairs this computer (address → code
   expect(p.main.manager.computerNames()).toContain("studio");
 }, 90_000);
 
-test.skipIf(!isolated)("no daemon running: the app says so instead of failing", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "uq-desktop-none-"));
+test.skipIf(!isolated)("first run of an install: set up, start, then Start again after it stopped", async () => {
+  const dir = join(mkdtempSync(join(tmpdir(), "uq-desktop-setup-")), "node");
+  cleanups.push(() => rmSync(dirname(dir), { recursive: true, force: true }));
+  // Whatever the test leaves running is stopped by its pid (read from the project, checked alive).
+  cleanups.push(() => { const rt = readRuntime(dir); if (rt && isAlive(rt.pid)) process.kill(rt.pid, "SIGTERM"); });
   const { launch } = await import("@gpuix/react/automation");
-  const app = await launch({ command: APP[0]!, args: [...APP.slice(1), "--project", dir],
-    env: { GPUIX_BACKGROUND: "1", UNIQLAW_DESKTOP_TRAY: "0" } });
+  const env = { GPUIX_BACKGROUND: "1", UNIQLAW_DESKTOP_TRAY: "0", UNIQLAW_DESKTOP_POLL_MS: "300", XDG_STATE_HOME: process.env.XDG_STATE_HOME! };
+  const app = await launch({ command: APP[0]!, args: [...APP.slice(1), "--project", dir], env });
   cleanups.push(() => app.close().catch(() => {}));
-  await app.getByTestId("unavailable").waitFor({ timeoutMs: 20_000 });
-  await app.getByText("UniQlaw isn't running on this computer").waitFor();
-  await shot("9-unavailable");
-}, 60_000);
+  await app.getByTestId("setup").waitFor({ timeoutMs: 20_000 });
+  await app.getByText("Set up UniQlaw on this computer").waitFor();
+  await app.getByTestId("setup-roots").fill("~/nope");
+  await app.getByTestId("setup-start").click();
+  await app.getByTestId("setup-error").waitFor();
+  await shot("10-setup");
+  await app.getByTestId("setup-roots").fill("~");
+  await app.getByTestId("setup-start").click();
+  // The daemon is up and not paired yet: the pairing page.
+  await app.getByTestId("pair").waitFor({ timeoutMs: 30_000 });
+  await shot("11-started");
+  expect(JSON.parse(readFileSync(join(dir, ".uniqlaw", "settings.json"), "utf8")).workers.roots).toEqual(["~"]);
+  await app.close();
+
+  // Stopped (as after a reboot without a service): the app offers to start it.
+  const rt = readRuntime(dir)!;
+  process.kill(rt.pid, "SIGTERM");
+  await waitFor(() => !isAlive(rt.pid), 15_000, "daemon stopped");
+  const again = await launch({ command: APP[0]!, args: [...APP.slice(1), "--project", dir], env });
+  cleanups.push(() => again.close().catch(() => {}));
+  await again.getByTestId("unavailable").waitFor({ timeoutMs: 20_000 });
+  await again.getByText("UniQlaw isn't running on this computer").waitFor();
+  await shot("12-stopped");
+  await again.getByTestId("start").click();
+  await again.getByTestId("pair").waitFor({ timeoutMs: 30_000 });
+}, 120_000);
