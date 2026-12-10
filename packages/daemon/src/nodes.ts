@@ -131,7 +131,9 @@ class NodeLink implements ComputerLink {
     }
     if (f.t === "evt") {
       if (f.type === "task.done" && this.accessState === "disconnected") return; // not acked: the node sends it again on connect
+      if (f.type === "notify" && this.accessState === "disconnected") return; // held there until connect
       if (f.type === "task.done") this.hub.manager.computerTaskResult(this.name, f.data.mainTaskId, f.data.ok, String(f.data.text ?? ""));
+      else if (f.type === "notify") await this.queuedNotify(f.data);
       else if (f.type === "workers") { this.list = Array.isArray(f.data.workers) ? f.data.workers : this.list; this.hub.emitState(); }
       this.send({ t: "ack", seq: f.seq });
       return;
@@ -149,6 +151,18 @@ class NodeLink implements ComputerLink {
         this.send({ t: "res", id: f.id, ok: false, error: e instanceof Error ? e.message : String(e) });
       } finally { if (this.inbound.get(id) === ac) this.inbound.delete(id); }
     }
+  }
+
+  /** A notify the node queued while the link was down: posted once (a replay after a lost ack is skipped). */
+  private readonly notified: string[] = [];
+  private async queuedNotify(d: { id: string; from: string; target: string; text: string; at: number }) {
+    const id = String(d.id ?? "");
+    if (!id || this.notified.includes(id) || !/^[\w:.-]{1,120}$/.test(String(d.from ?? ""))) return;
+    this.notified.push(id);
+    if (this.notified.length > 1000) this.notified.shift();
+    const late = Date.now() - Number(d.at || 0) > 60_000 ? `\n\n(written ${new Date(Number(d.at)).toISOString()} on ${this.name}; delayed while its link was down)` : "";
+    try { await this.hub.manager.notify(`${d.from}@${this.name}`, String(d.target ?? ""), `${String(d.text ?? "")}${late}`); }
+    catch (e) { this.hub.log.warn("node: a queued notify could not be posted", { computer: this.name, e: String(e) }); }
   }
 
   /** Live output of this computer's chat session: forwarded while linked (missed output is in chat.history). */

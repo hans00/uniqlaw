@@ -73,6 +73,8 @@ export type NodeFrame =
   | { t: "res"; id: string; ok: boolean; result?: unknown; error?: string }
   | { t: "evt"; seq: number; type: "task.done"; data: { mainTaskId: string; ok: boolean; text: string } }
   | { t: "evt"; seq: number; type: "workers"; data: { workers: RemoteWorkerInfo[] } }
+  /** A `notify` a session here made while the link was down (from the persisted outbox; `id` makes a replay post once). */
+  | { t: "evt"; seq: number; type: "notify"; data: { id: string; from: string; target: string; text: string; at: number } }
   | { t: "ack"; seq: number }
   /** Node → main heartbeat: a link that dies without a close (sleep, Wi-Fi change) is noticed by the missing pong. */
   | { t: "ping" } | { t: "pong" };

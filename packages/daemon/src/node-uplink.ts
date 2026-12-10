@@ -50,6 +50,11 @@ export function linkUrl(main: string, allowInsecure = false): string {
 }
 
 const REQUEST_TIMEOUT_MS = 30_000;
+/** The persisted outbox (docs §18.4): unacknowledged frames, by sequence number; the last number used. */
+const OUTBOX_PREFIX = "uplink-outbox:";
+const SEQ_KEY = "uplink-seq";
+/** Notifies held while the link is down, at most (results are never dropped). */
+const MAX_QUEUED_NOTIFY = 200;
 /** A relayed agent_ask waits as long as the answer takes (a long task), up to a day. */
 const RELAYED_ASK_MS = 24 * 3600_000;
 const FROM = "uplink";
@@ -94,6 +99,11 @@ export class NodeUplink {
     /** Worker profiles this computer offers (settings.workers.profiles, else all). */ profiles?: ComputerProfile[];
     /** Heartbeat interval; the link counts as dead after 2.5 intervals without a pong (default 20 s). */ heartbeatMs?: number }) {
     this.platform = new UplinkPlatform(this);
+    // The outbox survives a restart of this computer: what the main daemon hadn't acknowledged goes out again.
+    for (const [, v] of o.store.entries(OUTBOX_PREFIX)) {
+      try { const f = JSON.parse(v) as NodeFrame & { seq: number }; this.unacked.set(f.seq, f); } catch { /* skip */ }
+    }
+    this.seq = Math.max(Number(o.store.get(SEQ_KEY) ?? 0) || 0, ...this.unacked.keys());
   }
 
   online() { return this.ready; }
@@ -128,7 +138,14 @@ export class NodeUplink {
   }
 
   /** For the manager: notify to a chat of the main daemon. */
-  readonly relay = { notify: async (from: string, target: string, text: string) => { await this.relayed("notify", { from, target, text }); } };
+  readonly relay = { notify: async (from: string, target: string, text: string): Promise<{ queued?: boolean }> => {
+    try { await this.relayed("notify", { from, target, text }); return {}; }
+    catch (e) {
+      // Link down (not disconnected): kept in the outbox and posted when the link is back.
+      if (e instanceof Error && e.message === LINK_DOWN) { this.queueNotify(from, target, text); return { queued: true }; }
+      throw e;
+    }
+  } };
 
   access(): NodeAccess { return this.o.store.get(ACCESS_KEY) === "disconnected" ? "disconnected" : "connected"; }
   /** Linked and connected: the main daemon may act here. */
@@ -317,7 +334,7 @@ export class NodeUplink {
       this.agentsTimer = setInterval(() => { if (this.ws === ws) void this.refreshMainAgents(); }, 60_000);
       return;
     }
-    if (f.t === "ack") { this.unacked.delete(f.seq); return; }
+    if (f.t === "ack") { this.unacked.delete(f.seq); this.o.store.del(`${OUTBOX_PREFIX}${String(f.seq).padStart(12, "0")}`); return; }
     if (f.t === "pong") { this.lastPong = Date.now(); return; }
     // The main agent's chat output: re-emitted here as a console event, so this node's own /api/events (the desktop
     // app) streams it.
@@ -391,10 +408,25 @@ export class NodeUplink {
     }
   }
 
-  private event(e: { type: "task.done"; data: { mainTaskId: string; ok: boolean; text: string } } | { type: "workers"; data: { workers: RemoteWorkerInfo[] } }) {
-    const f = { t: "evt", seq: ++this.seq, ...e } as NodeFrame;
-    if (e.type === "task.done") this.unacked.set((f as { seq: number }).seq, f);
-    if (e.type === "task.done" ? this.usable() : this.ready) this.send(f);
+  private event(e: { type: "task.done"; data: { mainTaskId: string; ok: boolean; text: string } } | { type: "workers"; data: { workers: RemoteWorkerInfo[] } }
+    | { type: "notify"; data: { id: string; from: string; target: string; text: string; at: number } }) {
+    const seq = ++this.seq;
+    const f = { t: "evt", seq, ...e } as NodeFrame;
+    if (e.type !== "workers") {
+      // Kept until acknowledged, on disk too.
+      this.unacked.set(seq, f);
+      this.o.store.set(SEQ_KEY, String(seq));
+      this.o.store.set(`${OUTBOX_PREFIX}${String(seq).padStart(12, "0")}`, JSON.stringify(f));
+    }
+    if (e.type === "workers" ? this.ready : this.usable()) this.send(f);
+  }
+
+  /** A notify made while the link is down: posted by the main daemon once it is back (unless this computer is
+   *  disconnected by then: it waits for connect, like results). */
+  private queueNotify(from: string, target: string, text: string) {
+    const queued = [...this.unacked.values()].filter((f) => f.t === "evt" && f.type === "notify").length;
+    if (queued >= MAX_QUEUED_NOTIFY) throw new Error(`${LINK_DOWN} (and ${queued} messages are already waiting to be sent)`);
+    this.event({ type: "notify", data: { id: crypto.randomUUID(), from, target, text, at: Date.now() } });
   }
 
   private workersChanged() {

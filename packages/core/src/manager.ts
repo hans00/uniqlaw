@@ -251,8 +251,8 @@ export class ChannelManager {
   }
 
   /** On a node: tools that need the main daemon (notify to its chats) go over the link (docs §18.3). */
-  private relay?: { notify(from: string, target: string, text: string): Promise<void> };
-  setRelay(r: { notify(from: string, target: string, text: string): Promise<void> } | undefined) { this.relay = r; }
+  private relay?: { notify(from: string, target: string, text: string): Promise<{ queued?: boolean }> };
+  setRelay(r: { notify(from: string, target: string, text: string): Promise<{ queued?: boolean }> } | undefined) { this.relay = r; }
 
   /** agent_ask from a session on a paired computer (relayed over its link): a blocking ask from `<session>@<computer>`
    *  with no time limit here; the computer's side decides whether its caller waits. */
@@ -1039,7 +1039,11 @@ export class ChannelManager {
     const platform = platformName ? this.deps.platforms.get(platformName) : undefined;
     const target = platform?.parseTarget(targetStr);
     // A node has no chat platforms of its own: the main daemon posts it.
-    if (!platform && this.relay) { await this.relay.notify(from, targetStr, text); this.bus(from, targetStr, "notify"); return { target: targetStr, owner: "main daemon" }; }
+    if (!platform && this.relay) {
+      const r = await this.relay.notify(from, targetStr, text);
+      this.bus(from, targetStr, "notify");
+      return { target: targetStr, owner: r.queued ? "main daemon (link down: queued, posted when it is back)" : "main daemon" };
+    }
     if (!platform || !target) throw new Error(`cannot resolve target "${targetStr}" (expected e.g. telegram:<chatId>)`);
     await platform.send(target, text);
     const owner = platform.channelKeyForTarget(target);

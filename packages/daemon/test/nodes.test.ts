@@ -473,7 +473,7 @@ test("desktop notifications: approvals at a computer are pushed with buttons; a 
   await waitFor(() => tg.choices.at(-1)!.signal?.aborted === true, 10_000, "operator copy withdrawn");
 }, 60_000);
 
-test("relayed tools: a computer's sessions ask the main daemon's agents and post to its chats; disconnected / link_down are typed", async () => {
+test("relayed tools: a computer's sessions ask the main daemon's agents and post to its chats; disconnected / link_down are typed (notify queues on link_down)", async () => {
   const p = await pair({ nodeWeb: true });
   const tg = instances.at(-1)!;
   await dm(tg, "5", "hi");
@@ -503,5 +503,28 @@ test("relayed tools: a computer's sessions ask the main daemon's agents and post
   await waitFor(() => !(p.node.uplink!.status().linked), 10_000, "link down");
   const l = await nm.ask("worker:w", "main:tg:5", "again", true);
   expect(l.result!.text).toStartWith("link_down:");
-  await expect(nm.notify("worker:w", "tg:5", "x")).rejects.toThrow(/^link_down:/);
+  // notify is queued instead (the outbox test follows it through).
+  expect((await nm.notify("worker:w", "tg:5", "x")).owner).toContain("queued");
 }, 40_000);
+
+test("outbox: a notify made while the link is down survives a restart of the computer and is posted once when the link is back", async () => {
+  const p = await pair({ nodeWeb: true });
+  await dm(instances.at(-1)!, "5", "hi");
+  await p.stopMain();
+  await waitFor(() => !p.node.uplink!.status().linked, 10_000, "link down");
+  const r = await p.node.manager.notify("worker:w", "tg:5", "finished while you were away");
+  expect(r.owner).toContain("queued");
+  // The computer restarts before the link comes back: the queued message is on disk.
+  await p.stopNode();
+  await p.startNode();
+  await p.startMain();
+  const tg = instances.at(-1)!;
+  await waitFor(() => tg.sent.some((m) => m.text === "finished while you were away"), 15_000, "posted after the link is back");
+  // Acknowledged: gone from the outbox, so a further restart doesn't post it again.
+  await Bun.sleep(300);
+  await p.stopNode();
+  await p.startNode();
+  await waitFor(async () => !!(await nodeOnline(p.main, p.computer)), 10_000, "online again");
+  await Bun.sleep(500);
+  expect(tg.sent.filter((m) => m.text === "finished while you were away").length).toBe(1);
+}, 60_000);
