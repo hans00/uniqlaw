@@ -12,6 +12,7 @@ First public version.
 - Computer nodes: a persisted outbox: results and messages a computer has not delivered yet survive its restart; a `notify` made while the link is down is posted when it is back.
 - Computer nodes: model proxy, API keys only: a computer's profile with `credential: "main:anthropic"` / `"main:openai"` runs on the main daemon's key (`computers.modelProxy`), which never leaves the main daemon. `anthropic-api-key` credentials take an optional `baseUrl`.
 - Desktop app: first run pairs the computer from the window (the main agent's address, then the code to approve there); the node links up without a restart. Without a running daemon the app says how to start it.
+- Packaging: single-binary builds of `uniqlaw` and the desktop app, and a `.deb` (`scripts/package-deb.sh`, Linux x64). A compiled `uniqlaw` restarts and installs its service correctly.
 - Stopping a worker (`worker_stop`, the node kill switch) now fails its unfinished tasks, so whoever asked hears back instead of waiting forever.
 - Node desktop app (`packages/desktop`, Linux): a GPUIX window (no web view) with the connection state, Connect / Disconnect, Stop all (with a confirm), approvals waiting at this computer, the chat with the main agent and this computer's workers; a tray icon (StatusNotifierItem + dbusmenu over a small built-in D-Bus client) with the same switch. `@gpuix/react` / `@gpuix/native` are pinned to 0.11.0.
 - Daemon with per-chat sessions for Telegram, Discord, Slack and LINE, plus a web dashboard and HTTP API.

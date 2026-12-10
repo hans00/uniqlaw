@@ -481,7 +481,7 @@ export async function buildSystemPrompt(projectDir: string, settings: Settings, 
   return { fragments };
 }
 
-export { runForever } from "./run.ts";
+export { runForever, selfCommand } from "./run.ts";
 
 /** Foreground entry: `bun packages/daemon/src/index.ts <projectDir>`. */
 // No top-level await here: run.ts imports this module, and awaiting it during this module's own

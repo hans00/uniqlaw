@@ -3,7 +3,7 @@
 import { existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { findProjectDir } from "./project.ts";
-import { deriveInstanceId, isAlive, listInstances, loadSettings, readRuntime, runForever, stateDirOf } from "@uniqlaw/daemon";
+import { deriveInstanceId, isAlive, listInstances, loadSettings, readRuntime, runForever, selfCommand, stateDirOf } from "@uniqlaw/daemon";
 import { resolveSecret, type SecretRef } from "@uniqlaw/core";
 import { PLATFORM_SECRETS, PLATFORMS } from "./init.ts";
 
@@ -143,7 +143,7 @@ async function api(projectDir: string, path: string, body?: unknown) {
 
 function serviceSpecFor(projectDir: string, svc: typeof import("./service.ts")) {
   return svc.buildService({ projectDir, instanceId: deriveInstanceId(projectDir, loadSettings(projectDir).instance.id),
-    cli: [process.execPath, import.meta.path], path: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin" });
+    cli: selfCommand(import.meta.path), path: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin" });
 }
 
 /** The service for this project, when one is installed (start/stop go through it). */
@@ -314,7 +314,7 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
       const logDir = join(stateDirOf(projectDir), "logs");
       mkdirSync(logDir, { recursive: true });
       const out = openSync(join(logDir, "stdout.log"), "a");
-      const child = Bun.spawn([process.execPath, import.meta.path, "run", "--project", projectDir], {
+      const child = Bun.spawn([...selfCommand(import.meta.path), "run", "--project", projectDir], {
         stdio: ["ignore", out, out], env: process.env,
       });
       child.unref();

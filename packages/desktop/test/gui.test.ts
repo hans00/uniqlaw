@@ -12,6 +12,8 @@ import { cleanup, cleanups, pairedNode, unpairedNode, waitFor } from "./pair.ts"
 const isolated = process.env.UNIQLAW_GUI_TEST === "1" && !!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
 process.env.XDG_STATE_HOME = mkdtempSync(join(tmpdir(), "uq-desktop-gui-xdg-"));
 afterEach(cleanup);
+/** The app under test: the sources, or a built binary (UNIQLAW_DESKTOP_BIN, e.g. from scripts/build.sh). */
+const APP = process.env.UNIQLAW_DESKTOP_BIN ? [process.env.UNIQLAW_DESKTOP_BIN] : [process.execPath, join(import.meta.dir, "..", "src", "main.tsx")];
 
 /** The X screen as a PNG (GPUIX can't capture its surface on Linux yet), for a person to look at after the run. */
 async function shot(name: string) {
@@ -43,7 +45,7 @@ test.skipIf(!isolated)("the desktop app: state, Disconnect / Connect, chat, appr
   const layout = async () => JSON.stringify(await bus.call({ destination: items[0]!, path: "/MenuBar", interface: "com.canonical.dbusmenu", member: "GetLayout", signature: "iias", body: [0, -1, []] }));
   // Imported here: on a platform without the native binary the file still loads (and skips).
   const { launch } = await import("@gpuix/react/automation");
-  const app = await launch({ command: process.execPath, args: [join(import.meta.dir, "..", "src", "main.tsx"), "--project", p.nodeDir],
+  const app = await launch({ command: APP[0]!, args: [...APP.slice(1), "--project", p.nodeDir],
     env: { GPUIX_BACKGROUND: "1", UNIQLAW_DESKTOP_POLL_MS: "300" } });
   cleanups.push(() => app.close().catch(() => {}));
 
@@ -102,7 +104,7 @@ test.skipIf(!isolated)("the desktop app: state, Disconnect / Connect, chat, appr
 test.skipIf(!isolated)("first run: the app pairs this computer (address → code → approved on the main agent → connected)", async () => {
   const p = await unpairedNode();
   const { launch } = await import("@gpuix/react/automation");
-  const app = await launch({ command: process.execPath, args: [join(import.meta.dir, "..", "src", "main.tsx"), "--project", p.nodeDir],
+  const app = await launch({ command: APP[0]!, args: [...APP.slice(1), "--project", p.nodeDir],
     env: { GPUIX_BACKGROUND: "1", UNIQLAW_DESKTOP_POLL_MS: "300", UNIQLAW_DESKTOP_TRAY: "0" } });
   cleanups.push(() => app.close().catch(() => {}));
   await app.getByTestId("pair").waitFor({ timeoutMs: 20_000 });
@@ -125,7 +127,7 @@ test.skipIf(!isolated)("first run: the app pairs this computer (address → code
 test.skipIf(!isolated)("no daemon running: the app says so instead of failing", async () => {
   const dir = mkdtempSync(join(tmpdir(), "uq-desktop-none-"));
   const { launch } = await import("@gpuix/react/automation");
-  const app = await launch({ command: process.execPath, args: [join(import.meta.dir, "..", "src", "main.tsx"), "--project", dir],
+  const app = await launch({ command: APP[0]!, args: [...APP.slice(1), "--project", dir],
     env: { GPUIX_BACKGROUND: "1", UNIQLAW_DESKTOP_TRAY: "0" } });
   cleanups.push(() => app.close().catch(() => {}));
   await app.getByTestId("unavailable").waitFor({ timeoutMs: 20_000 });

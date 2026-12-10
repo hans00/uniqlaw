@@ -10,3 +10,4 @@ CLAUDE.local.md
 .env
 .env.*
 .DS_Store
+dist/
