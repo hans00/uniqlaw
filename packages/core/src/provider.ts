@@ -113,6 +113,15 @@ export interface SessionSpec {
   nativeMemory?: boolean;
 }
 
+/** One multiple-choice question an agent asks its human (Claude Code's AskUserQuestion). */
+export interface AgentQuestion {
+  question: string;
+  /** A short label (Claude: at most 12 characters). */
+  header?: string;
+  options: { label: string; description?: string }[];
+  multiSelect?: boolean;
+}
+
 export type PermissionDecision =
   | { behavior: "allow"; scope?: "once" | "session" }
   | { behavior: "deny"; message?: string };
@@ -142,7 +151,9 @@ export type AgentEvent =
    *  request was aborted): core cancels its chat prompt. */
   | { type: "permission_withdrawn"; id: string }
   | { type: "permission_request"; id: string; tool: string; input: unknown; title: string;
-      kind?: "permission" | "model-switch" | "question"; options?: string[] }
+      kind?: "permission" | "model-switch" | "question"; options?: string[];
+      /** kind "question" from a provider that takes structured answers (answerQuestions): the questions as asked. */
+      questions?: AgentQuestion[] }
   | { type: "input_request"; id: string; title: string; schema?: unknown; url?: string;
       kind?: "login" | "elicitation" }
   | { type: "turn_end"; turnId: string; reason: "done" | "interrupted" | "error"; usage?: Usage;
@@ -193,6 +204,8 @@ export interface AgentSession {
   setModel?(model: string): Promise<void>;
   respondPermission?(id: string, decision: PermissionDecision, optionIndex?: number): Promise<void>;
   respondInput?(id: string, value: string): Promise<void>;
+  /** Answer a permission_request of kind "question" that carried `questions`: question text → chosen label(s). */
+  answerQuestions?(id: string, answers: Record<string, string>): Promise<void>;
   /** Single consumer. Ends when the session is closed. */
   events: AsyncIterable<AgentEvent>;
   /** Release resources but keep the conversation resumable. */

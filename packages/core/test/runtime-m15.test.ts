@@ -500,3 +500,37 @@ test("chat_title: the platform's setTitle for the caller's chat", async () => {
   await expect(mgr.chatTitle("global", "   ")).rejects.toThrow(/empty/);
   s.emit({ type: "turn_end", turnId: s.turnId(), reason: "done" });
 });
+
+test("AskUserQuestion: each question goes to the asker's chat as buttons (only they may answer), not to the judge", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => {
+    s = sess;
+    s.emit({ type: "permission_request", id: "q1", tool: "AskUserQuestion", input: {}, title: "Which DB?", kind: "question", questions: [
+      { question: "Which DB?", header: "Database", options: [{ label: "Postgres", description: "the usual" }, { label: "SQLite" }] },
+      { question: "Which features?", options: [{ label: "Auth" }, { label: "Billing" }], multiSelect: true },
+    ] });
+  });
+  platform.choiceAnswer = 1;
+  await mgr.handleInbound(inbound("go"));
+  await until(() => s?.answers.length === 1);
+  expect(s.answers[0]).toEqual({ id: "q1", answers: { "Which DB?": "SQLite", "Which features?": "Billing" } });
+  expect(platform.choices).toHaveLength(2);
+  expect(platform.choices[0]).toMatchObject({ title: "❓ Database", options: ["Postgres", "SQLite"], approverIds: ["7"] });
+  expect(platform.choices[0]!.body).toContain("**Postgres**: the usual");
+  expect(platform.choices[1]!.body).toContain("choose several");
+  expect(s.permissions).toHaveLength(0);
+});
+
+test("AskUserQuestion from a TUI dialog (no structured answers): the chosen option's number", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => {
+    s = sess;
+    s.structuredAnswers = false;
+    s.emit({ type: "permission_request", id: "q1", tool: "AskUserQuestion", input: "Pick a color", title: "t", kind: "question", options: ["Red", "Blue", "Type something"] });
+  });
+  platform.choiceAnswer = 1;
+  await mgr.handleInbound(inbound("go"));
+  await until(() => s?.permissions.length === 1);
+  expect(s.permissions[0]).toMatchObject({ id: "q1", d: { behavior: "allow" }, idx: 2 });
+  expect(platform.choices[0]!.body).toBe("Pick a color");
+});

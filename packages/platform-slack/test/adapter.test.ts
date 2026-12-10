@@ -612,3 +612,19 @@ describe("suggested replies and agent titles", () => {
     await a.stop();
   });
 });
+
+test("sessionPrompt: agent sessions are told to title (DMs) and to offer next steps; other chats get nothing", async () => {
+  expect(adapter.sessionPrompt("slack:dm:U111:1.5", ["chat_title", "suggest_replies"])).toBeUndefined(); // agent mode off
+  const a = (await plugin.create({ log: silentLogger, instanceId: "t", projectDir: dir, stateDir: dir, timezone: "UTC" },
+    plugin.configSchema.parse({ appToken: "xapp-test", botToken: "xoxb-test", webApiBase: fake.webApiBase, allowedUserIds: [OWNER],
+      channels: { CT: { mode: "thread-per-message" } }, agent: { enabled: true, channels: true } }))) as SlackAdapter;
+  const dmp = a.sessionPrompt("slack:dm:U111:1.5", ["chat_title", "suggest_replies"])!;
+  expect(dmp).toContain("`chat_title`");
+  expect(dmp).toContain("`suggest_replies`");
+  const ch = a.sessionPrompt("slack:CT:1.5", ["chat_title", "suggest_replies"])!;
+  expect(ch).not.toContain("chat_title");
+  expect(ch).toContain("suggest_replies");
+  expect(a.sessionPrompt("slack:dm:U111:1.5", [])).not.toContain("suggest_replies");
+  expect(a.sessionPrompt("slack:C1", ["suggest_replies"])).toBeUndefined();
+  expect(a.sessionPrompt("slack:C1:1.5", ["suggest_replies"])).toBeUndefined(); // channel mode, not thread-per-message
+});

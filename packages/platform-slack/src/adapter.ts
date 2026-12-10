@@ -380,6 +380,26 @@ export class SlackAdapter implements PlatformAdapter {
     });
   }
 
+  /** System prompt for an agent session: name it with chat_title (DMs, where Slack shows titles) and offer next
+   *  steps with suggest_replies. Tool descriptions alone were not enough: in e2e a small model never called either. */
+  sessionPrompt(channelKey: string, toolNames: string[]): string | undefined {
+    if (!this.agentMode) return undefined;
+    const p = channelKey.split(":");
+    const dm = p[1] === "dm" && p.length === 4;
+    const channel = !dm && p.length === 3 && !!this.opts.agent?.channels && this.modeFor(p[1]!) === "thread-per-message";
+    if (!dm && !channel) return undefined;
+    const lines = ["## This chat: a Slack agent session",
+      "This conversation is one Slack thread the user opened with you as an AI assistant. Slack shows your replies as they stream and your tool calls as task cards."];
+    if (dm && toolNames.includes("chat_title")) {
+      lines.push("- Name the session: in your first reply, call `chat_title` with a short title (2–6 words) for what the user wants. Call it again only if the topic clearly changes.");
+    }
+    if (toolNames.includes("suggest_replies")) {
+      lines.push("- When your reply leaves clear next steps or choices, call `suggest_replies` with 2–4 short ones before you finish (Slack shows them as buttons; a click is the user's next message), rather than only listing them in text.");
+    }
+    lines.push("- To ask the user to choose between options before you go on, use AskUserQuestion: Slack shows its options as buttons.");
+    return lines.join("\n");
+  }
+
   /** chat_title: name an agent session (unless the user did). */
   async setTitle(target: Target, title: string): Promise<string | undefined> {
     const sess = await this.agentSession(target);

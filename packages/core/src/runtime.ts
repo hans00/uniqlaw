@@ -1,6 +1,6 @@
 // Per-channel runtime: owns one AgentSession, the input queue, the turn state
 // machine, output routing (by Origin) and approvals. Provider-agnostic.
-import type { AgentEvent, AgentProvider, AgentSession, Attachment, Liveness, PaneInspection, PermissionDecision, SessionRepair, Profile, SystemPromptParts, TurnInput, UsageLimit } from "./provider.ts";
+import type { AgentEvent, AgentQuestion, AgentProvider, AgentSession, Attachment, Liveness, PaneInspection, PermissionDecision, SessionRepair, Profile, SystemPromptParts, TurnInput, UsageLimit } from "./provider.ts";
 import type { LiveStream, MsgRef, PlatformAdapter, Target, TaskStream } from "./platform.ts";
 import type { Origin } from "./origin.ts";
 import type { Logger } from "./plugin.ts";
@@ -1578,6 +1578,9 @@ export class ChannelRuntime {
     const mode = this.profile.permissions.approval.mode;
     if (mode === "auto-allow") return s.respondPermission(ev.id, { behavior: "allow" }, 1);
     if (mode === "auto-deny") return this.deny(s, ev, "auto-deny policy");
+    // A question for the human (AskUserQuestion), not a permission: nothing for the judge, and it goes to the person
+    // the agent is talking to.
+    if (ev.kind === "question") return this.askQuestions(s, ev, signal);
     const judged = await this.dialogVerdict(ev) ?? await this.judgeStage(ev);
     if (signal?.aborted) return;
     if (judged?.outcome.action === "allow") {
@@ -1629,6 +1632,48 @@ export class ChannelRuntime {
     decided(choice === 0 ? "allow" : "deny");
     this.record("permission", `${ev.tool}: ${choice === 0 ? "allow" : "deny"}`, { decision: choice === 0 ? "allow" : "deny", ...judgeMeta });
     return choice === 0 ? s.respondPermission(ev.id, { behavior: "allow" }, 1) : this.deny(s, ev, "denied by operator");
+  }
+
+  /** AskUserQuestion: each question as buttons in the chat of the human the turn answers (only they may click),
+   *  one after another. Unanswered in time → denied, telling the agent to ask in its reply instead. */
+  private async askQuestions(s: AgentSession, ev: Extract<AgentEvent, { type: "permission_request" }>, signal?: AbortSignal) {
+    const human = this.lastHumanOrigin();
+    const target = human?.replyTarget ?? this.approvalTarget();
+    const platform = target && this.host.platform(target.platform);
+    if (!target || !platform?.askChoice) return this.deny(s, ev, "No one can answer here; ask the question in your reply instead.");
+    const structured = !!(ev.questions?.length && s.answerQuestions);
+    const qs: AgentQuestion[] = structured ? ev.questions!
+      : [{ question: cleanDialogText(typeof ev.input === "string" ? ev.input : ev.title || "Question"), options: (ev.options ?? []).map((label) => ({ label })) }];
+    const answers: Record<string, string> = {};
+    let last = -1;
+    const live = (op: "ask" | "done") => { try { this.host.emit?.({ type: "permission", channelKey: this.channelKey, op, id: ev.id, tool: ev.tool, at: Date.now() }); } catch { /* listener */ } };
+    live("ask");
+    this.showTurnState("waiting");
+    try {
+      for (const q of qs) {
+        const labels = q.options.map((o) => o.label);
+        if (!labels.length) return this.deny(s, ev, "A question without options; ask it in your reply instead.");
+        const body = [
+          q.question,
+          ...q.options.filter((o) => o.description).map((o) => `• **${o.label}**: ${o.description}`),
+          ...(q.multiSelect ? ["_Pick one here; to choose several, write them in a reply._"] : []),
+        ].join("\n");
+        const choice = await platform.askChoice({ platform: target.platform, chatId: target.chatId, threadId: target.threadId }, {
+          title: `❓ ${q.header || "Question"}`, body, options: labels, approverIds: human ? [human.sender.id] : [],
+          timeoutMs: this.profile.permissions.approval.timeoutSec * 1000, ...(signal ? { signal } : {}),
+        }).catch(() => null);
+        if (signal?.aborted) { this.record("permission", `${ev.tool}: cancelled (resolved elsewhere)`, { decision: "cancelled" }); return; }
+        if (choice === null) return this.deny(s, ev, "The user did not answer the question in time; ask it in your reply instead.");
+        answers[q.question] = labels[choice]!;
+        last = choice;
+      }
+    } finally {
+      live("done");
+      if (this.turn) this.showTurnState("working");
+    }
+    this.record("permission", `${ev.tool}: ${Object.values(answers).join(" / ")}`, { decision: "answer" });
+    if (structured) return s.answerQuestions!(ev.id, answers);
+    return s.respondPermission!(ev.id, { behavior: "allow" }, last + 1);
   }
 
   /** Session kinds this request answers to: the session's own (A2A, worker) and one per origin of the turn. The

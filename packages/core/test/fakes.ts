@@ -25,6 +25,12 @@ export class FakeSession implements AgentSession {
   models: string[] = [];
   async setModel(m: string) { this.models.push(m); }
   async respondPermission(id: string, d: PermissionDecision, idx?: number) { this.permissions.push({ id, d, idx }); }
+  answers: { id: string; answers: Record<string, string> }[] = [];
+  /** Off: the session takes no structured answers (like claude-tmux). */
+  structuredAnswers = true;
+  get answerQuestions() {
+    return this.structuredAnswers ? async (id: string, answers: Record<string, string>) => { this.answers.push({ id, answers }); } : undefined;
+  }
   async close() { this.closed = true; this.wake?.(); }
   async alive() { return !this.closed; }
   events = { [Symbol.asyncIterator]: () => ({

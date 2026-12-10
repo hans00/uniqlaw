@@ -180,6 +180,9 @@ export interface PlatformAdapter {
    *  buttons (Slack agent mode) and the replies the agent suggested (suggest_replies; only on platforms with
    *  capabilities.replyButtons). Not called for a turn that failed or was interrupted. */
   finishReply?(ref: MsgRef, markdown: string, o?: { replies?: string[] }): Promise<void>;
+  /** Extra system prompt for a session of this platform (by channel key), e.g. what its chat can show and which
+   *  tools to use for it; `toolNames` are the session's UniQlaw tools. Read when the session starts. */
+  sessionPrompt?(channelKey: string, toolNames: string[]): string | undefined;
   /** Name the chat (chat_title), where the platform shows one (Slack agent sessions). Returns why it was not set. */
   setTitle?(target: Target, title: string): Promise<string | undefined>;
   /** Show buttons; resolves with the chosen option index, or null on timeout. */
