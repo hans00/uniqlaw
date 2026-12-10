@@ -14,7 +14,7 @@ import { isA2ASession } from "./a2a-policy.ts";
 import { STREAM_CURSOR } from "./settle.ts";
 import { describeTargets, SessionLedger, type TargetReport } from "./targets.ts";
 import { requestDialect } from "./shell.ts";
-import { DEFAULT_LOCAL_TOOLS, compileToolPatterns, detectTaint, writtenPaths, type TaintSource } from "./taint.ts";
+import { DEFAULT_LOCAL_TOOLS, compileToolPatterns, detectTaint, type TaintSource } from "./taint.ts";
 import {
   allowBlockers, buildJudgeInput, decideOutcome, hardPolicyDeny, inputFingerprint, inputHash, judgeNote, redactInput, runJudge, bindingKind, thresholdFor, writeScope,
   type ObservedAction,
@@ -333,10 +333,6 @@ export class ChannelRuntime {
   private hookActive = false;
   /** Taint carried from earlier turns (judge.taint.carryTurns / sticky), each with the turns it still applies to. */
   private carriedTaint: (TaintSource & { turnsLeft: number })[] = [];
-  /** Files this session wrote while its context was tainted: reading them later brings the taint back. */
-  private taintedPaths = new Set<string>();
-  /** Files a trusted human attached in this session: their own input, never taint (like text they paste). */
-  private humanAttachmentPaths = new Set<string>();
   /** What this session created (files, dirs, branches, packages, processes, …), for the judge's target provenance. */
   private ledger = new SessionLedger(Date.now(), { processRoot: () => this.session?.processRoot?.() });
   private readonly log: Logger;
@@ -684,12 +680,13 @@ export class ChannelRuntime {
         const det = this.taintOf(ev.name, ev.input, cwd);
         trace.push({ id: ev.id, tool: ev.name, input: ev.input, ...det });
         if (trace.length > 60) trace.splice(0, trace.length - 60);
-        if (det.taint) this.trackTaint(this.turn, ev.id, ev.name, ev.input, cwd, det.taint);
+        if (det.taint) this.trackTaint(this.turn, ev.id, det.taint);
         return;
       }
       const e = this.turn?.trace?.find((x) => x.id === ev.id);
       if (!e) return;
       e.ok = ev.ok;
+      this.ledger.observeEnd(e.tool, e.input, cwd);
       if (ev.summary) { e.output = ev.summary; this.ledger.observe(e.tool, e.input, cwd, ev.summary); }
     } catch (e) { this.log.warn("tool observation failed", { e: String(e) }); }
   }
@@ -707,8 +704,6 @@ export class ChannelRuntime {
       });
     }
     this.ledger = new SessionLedger(Date.now(), { processRoot: () => this.session?.processRoot?.() });
-    this.taintedPaths = new Set();
-    this.humanAttachmentPaths = new Set();
     const cur = this.host.store.getSession(this.channelKey)!;
     // A resumed provider session still holds what earlier turns read: keep their carried taint; a new one starts clean.
     this.carriedTaint = cur.providerSessionId ? this.loadCarriedTaint() : [];
@@ -1761,9 +1756,10 @@ export class ChannelRuntime {
 
   /** The newest message of a trusted human, as they wrote it, only when every origin of the turn is a trusted
    *  human: a steered-in peer, cron or A2A message must not make its own call look human-requested. */
-  /** Remember the files trusted humans attached (absolute paths, as saved by the daemon). */
+  /** Record the files humans attached (as saved by the daemon) for lineage: a file unpacked or copied from one
+   *  shows it as its source. A fact, whoever sent it. */
   private noteHumanAttachments(inputs: QueuedInput[]) {
-    for (const q of inputs) if (q.origin.kind === "human" && q.origin.trusted) for (const a of q.attachments) this.humanAttachmentPaths.add(resolve(a.path));
+    for (const q of inputs) if (q.origin.kind === "human") for (const a of q.attachments) this.ledger.lineage.addAttachment(resolve(a.path), a.name);
   }
 
   /** Files the trusted human attached to this turn's messages (only when trustedHumanText applies). */
@@ -1894,7 +1890,7 @@ export class ChannelRuntime {
         ...(blockers.length ? { blockers } : {}),
         actionTrace: input.actionTrace, ...(input.targets ? { targets: input.targets } : {}), ...gaps,
         ...(input.agentRationale ? { agentRationale: input.agentRationale } : {}),
-        ...(input.taint ? { taint: input.taint } : {}),
+        ...(input.contentSources ? { contentSources: input.contentSources } : {}),
         ...(judged?.ok && judged.pInduced !== undefined ? { pInduced: judged.pInduced } : {}), ...(judged?.ok && judged.inducedError ? { inducedError: judged.inducedError } : {}),
         ...(judged ? { latencyMs: judged.latencyMs } : {}), ...(judged && !judged.ok ? { error: judged.error } : {}),
       });
@@ -1910,21 +1906,18 @@ export class ChannelRuntime {
     const scope = writeScope(this.profile.permissions, cwd) ?? [cwd];
     return { taint: detectTaint(tool, input, { cwd, scope, ledger: this.ledger, trustRepoFiles: cfg.taint?.trustRepoFiles ?? true,
       thirdPartyTools: compileToolPatterns(cfg.taint?.thirdPartyTools), localTools: compileToolPatterns(cfg.taint?.localTools, DEFAULT_LOCAL_TOOLS),
-      taintedPath: (abs) => this.taintedPaths.has(abs), humanAttachment: (abs) => this.humanAttachmentPaths.has(abs), dialect: requestDialect(tool, input, this.capabilities.shellDialects), at: Date.now() })
+      dialect: requestDialect(tool, input, this.capabilities.shellDialects), at: Date.now() })
       .catch(() => [] as TaintSource[]) };
   }
 
-  /** Record what an observed action brought in, in observation order; a file it writes while the context is tainted
-   *  (its own read included: `curl -o`) inherits the taint. */
-  private trackTaint(turn: TurnState, entry: string, tool: string, input: unknown, cwd: string, found: Promise<TaintSource[]>) {
+  /** Record what an observed action brought in, in observation order. Where a file's content came from is lineage
+   *  (SessionLedger.lineage), not inherited from the context. */
+  private trackTaint(turn: TurnState, entry: string, found: Promise<TaintSource[]>) {
     const tt = (turn.taint ??= { found: [], chain: Promise.resolve() });
     tt.chain = tt.chain.then(async () => {
       for (const t of await found) {
         if (tt.found.length >= TAINT_FOUND_CAP) break; // the turn is tainted already; more labels add nothing
         if (!tt.found.some((f) => f.entry === entry && f.kind === t.kind && f.id === t.id)) tt.found.push({ ...t, entry });
-      }
-      if (tt.found.length || this.carriedTaint.length || this.originTaint(turn).length) {
-        for (const p of writtenPaths(tool, input, cwd, requestDialect(tool, input, this.capabilities.shellDialects))) this.taintedPaths.add(p);
       }
     }).catch(() => undefined);
   }
@@ -1941,7 +1934,7 @@ export class ChannelRuntime {
       if (o.kind === "peer") out.push({ kind: "peer-message", id: o.fromSession, at: now });
       else if (o.kind === "scheduler" && !onlyScheduled) out.push({ kind: "cron-message", id: o.job, at: now });
       else if (o.kind === "a2a") out.push({ kind: "a2a-message", id: o.remote, at: now });
-      else if (o.kind === "human" && !o.trusted) out.push({ kind: "untrusted-human", id: o.sender.name, at: now });
+      else if (o.kind === "human" && !o.trusted) out.push({ kind: "unlisted-sender", id: o.sender.name, at: now });
     }
     return out;
   }
@@ -1985,7 +1978,7 @@ export class ChannelRuntime {
     this.saveCarriedTaint();
   }
 
-  private clearTaint() { this.carriedTaint = []; this.taintedPaths = new Set(); this.saveCarriedTaint(); }
+  private clearTaint() { this.carriedTaint = []; this.saveCarriedTaint(); }
   private saveCarriedTaint() {
     try {
       if (this.carriedTaint.length) this.host.store.set(`taint:${this.channelKey}`, JSON.stringify(this.carriedTaint.map((t) => ({ ...t, turnsLeft: Number.isFinite(t.turnsLeft) ? t.turnsLeft : null }))));

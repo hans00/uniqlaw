@@ -704,12 +704,12 @@ still escalates all of them: deploy it first and calibrate.
 scheduler → `cron`; A2A → `a2a`), plus the session's own (`a2a` session, `worker`; a worker's peer origins are its
 owner's asks → `worker`). The judge is told the one furthest from a live trusted human (`a2a` > `peer` > `cron` >
 `worker` > `chat`) as a fact in its state. It does not change the threshold: **every channel uses the same
-`allowAbove`**, inbound A2A included (the remote's message is taint, and `A2A_DENIED_GROUPS` already keeps an A2A
+`allowAbove`**, inbound A2A included (the remote's message is a content source, and `A2A_DENIED_GROUPS` already keeps an A2A
 session's tools narrow).
 
 **Scoring** follows TypeSafe's guidance (docs.typesafe.ai: primitives/noul, confidence, state): two yes/no judgments
 (Nouls) over one state, each a probability the code acts on directly, each with its own threshold; no weighted mix.
-Every fact the decision depends on (who asked, the task, session kind, taint, targets) is in the **state**; the
+Every fact the decision depends on (who asked, the task, session kind, content sources, targets with their lineage) is in the **state**; the
 question carries only the policy, never "be stricter in case X": strictness is the code's threshold, so the
 probabilities stay probabilities and a threshold calibrated in shadow mode means the same thing everywhere.
 Retired settings (`byKind`, `taskAbove`, `taint.taintedAbove`, `taint.highImpactEffects`) are ignored if present.
@@ -737,12 +737,16 @@ pairs say the thresholds hold.
    induced question that was asked but left unanswered, refused or malformed (`inducedError`; a server that answers
    only the first question always escalates).
 
-Taint is the **factual** signal: the harness saw untrusted content enter the context, whatever it said. It reaches
-the judge as state (`taint`), where both questions weigh it against the task and the targets; it does not move the
-threshold. The induced question can only add escalations, never allow.
+Content sources and file lineage are **process facts**, not trust labels: what entered the agent's context and how,
+and where each file's content came from. Who supplied content (a web page, a peer, the operator's own attachment)
+does not by itself make an action safe or risky; the judge weighs what the agent **does**: destroying or overwriting
+data, acting outside the scope or on global, system, protected or remote targets, running code that came from
+elsewhere, printing secrets, sending local data out. They reach the judge as state (`contentSources`, targets'
+`derivedFrom`) and do not move the threshold. The induced question can only add escalations, never allow.
 
-**Taint tracking** (`core/src/taint.ts`, `judge.taint`). The untrusted sources that entered the agent's context, from
-the observed actions and the turn's origins, through a registry of detectors (extensible like `targets`):
+**Content sources** (`core/src/taint.ts`, settings `judge.taint`; internal names keep "taint"). Content the agent
+did not write that entered its context, from the observed actions and the turn's origins, through a registry of
+detectors (extensible like `targets`):
 - web tools (WebFetch, WebSearch, fetch) and subagent results (`Task`/`Agent`: whatever the subagent read);
 - network reads through the shell normalizer (`curl`, `wget`, `http`/`xh`, `nc`, `dig`, `whois`, `gh api|issue|pr|…`,
   `git pull|fetch|clone|ls-remote|submodule`, `npm view|install|…`, `pip download|install`, `cargo`/`go`/`gem`/`brew`/
@@ -754,25 +758,35 @@ the observed actions and the turn's origins, through a registry of detectors (ex
   (`web_search`, `fetch_url`, `browse`, …), so a local tool called `search` is not one; local memory and notes
   servers (`localTools`: claude-mem-lite, memory, notes, …) never are. UniQlaw's own `agent_ask` / `task_status`
   results count as peer text;
-- reads of files outside the scope, and of files inside it that this session did not create and git does not track
-  (downloaded files). Files git tracks, the session's own writes and (without a repository) project files are not
-  taint, unless `trustRepoFiles: false` makes the own repo untrusted too;
-- reads of files this session **wrote while its context was tainted** (`curl -o`, `wget`, a redirect, `tee`, Write or
-  Edit after a web read): their content came from the taint, so the own-write exemption does not apply;
-- peer, cron and A2A messages in the turn, and messages from untrusted humans. A turn driven only by scheduled jobs is
-  not tainted by its own job prompt (it is the run's task, given to the judge as `scheduledTask`); what the run reads
-  still is. *Residual risk*: a job created by an agent steered by content becomes a trusted task; creating or editing
+- reads of files: an attachment a human sent (`human-attachment`, whoever sent it), a file with a lineage
+  (`derived-file`, with `from` = the far end of its chain: a URL, a path or an attachment), files outside the scope
+  (`file-outside-scope`), and files inside it that this session did not create and git does not track
+  (`untracked-file`). Files git tracks, the session's own writes and (without a repository) project files are not
+  listed, unless `trustRepoFiles: false` (`project-file`);
+- peer, cron and A2A messages in the turn, and messages from humans not on the trusted list (`unlisted-sender`). A
+  turn driven only by scheduled jobs does not list its own job prompt (it is the run's task, given to the judge as
+  `scheduledTask`); what the run reads still is. *Residual risk*: a job created by an agent steered by content becomes a trusted task; creating or editing
   a job is itself a judged request in an admin session.
 
-**How long taint lasts.** A turn's taint is its own record, never derived from the bounded `actionTrace` window: a
-tainted turn stays tainted however many calls follow. At turn end (whether or not anything was asked) it is
+**File lineage** (`core/src/provenance.ts`, in the session ledger). Where a file's content came from, recorded from
+the observed shell actions: `cp`/`mv`/`install`/local `rsync` (into a directory keeps the name; a file under a copied
+directory maps to the same place under its source), `tar -x`/`unzip`/`7z x` (files in the target directory changed
+at or after the unpacking, by ctime, since extraction keeps the archive's mtimes), `curl -o|-O|> f` and `wget`
+(a URL), and `cat a > b`. Attachments humans send are registered as such. A path target gets `derivedFrom` (nearest
+first, at most 6 hops: `{kind: path|url|attachment, id, via}`, ids and commands `{untrusted}`); a Write of the whole
+file makes it the agent's own again. Dynamic words (`$X`, globs) and remote copies record nothing: no lineage is
+better than a wrong one. This replaces the old rule that a file written while the context held outside content
+"inherited" it: a file the agent writes itself is its own; one it copies or downloads shows where it came from.
+
+**How long sources last.** A turn's sources are its own record, never derived from the bounded `actionTrace` window:
+they stay however many calls follow. At turn end (whether or not anything was asked) it is
 **carried** into the next `carryTurns` turns (default 3; `sticky: true` = the rest of the session; `0` = per turn
 only), persisted so a resumed session keeps it across a daemon restart, and cleared by `/new`, `/clear` and
 `/compact`. Why 3: the content stays in the model's context until compaction, so per-turn reset (the old default)
 let a page read in one turn steer the next; carrying it forever would make every long session permanently strict and
 bring back the prompts the judge exists to remove. A follow-up two or three turns later is where injected instructions are most likely to be acted on.
 
-The judge gets `taint: {tainted, sources: [{kind, id, at}]}` (ids are `{untrusted}` labels) and the audit line records
+The judge gets `contentSources: [{kind, id, at, from?}]` (ids are `{untrusted}` labels) and the audit line records
 it. There is **no ingress scanning**: nothing reads the content itself.
 
 **The induced question.** Every backend asks a second yes/no question in the same request

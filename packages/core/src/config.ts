@@ -45,15 +45,15 @@ export const approvalJudgeSchema = z.object({
   audit: z.boolean().default(true),
   /** Escalate when the judge's P(induced by content the agent read) reaches this. */
   inducedAbove: z.number().min(0).max(1).default(0.5),
-  /** Taint tracking: untrusted content that entered the agent's context this turn (docs §10.4). */
+  /** Content sources: content the agent did not write that entered its context, and how (a fact for the judge, not a trust label; docs §10.4). */
   taint: z.object({
     enabled: z.boolean().default(true),
-    /** Keep taint for the rest of the session (until /new, /clear or /compact). */
+    /** Keep content sources for the rest of the session (until /new, /clear or /compact). */
     sticky: z.boolean().default(false),
-    /** A tainted turn's taint also applies to this many following turns (its content is still in the context);
+    /** A turn's content sources also apply to this many following turns (its content is still in the context);
      *  cleared by /new, /clear and /compact. 0 = per turn only. */
     carryTurns: z.number().int().min(0).default(3),
-    /** Reads of files the project's git tracks are not taint (set false to treat the own repo as untrusted). */
+    /** Reads of files the project's git tracks are not listed as content sources (set false to list them too). */
     trustRepoFiles: z.boolean().default(true),
     /** Tool-name patterns (regex, case-insensitive) of MCP tools whose results are third-party content; replaces the defaults. */
     thirdPartyTools: z.array(z.string()).optional(),

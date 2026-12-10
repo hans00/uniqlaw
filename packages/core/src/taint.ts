@@ -1,16 +1,18 @@
-// Taint tracking for the approval judge (docs §10.4): which untrusted sources have entered the agent's context,
-// from the actions the harness observed (deterministic: what was read, not what it said). A registry of small
-// detectors, extensible like targets: each looks at one observed action and names the untrusted sources it brought
-// in. Message origins of the turn (peer, cron, A2A, untrusted humans) are added by the runtime, which also keeps
-// the taint of a turn (never derived from the bounded trace window) and carries it into the next turns.
+// Content sources for the approval judge (docs §10.4): which content the agent did not write itself entered its
+// context, and how, from the actions the harness observed (deterministic: what was read, not what it said). Facts,
+// not trust labels: who supplied content does not make it safe or unsafe; the judge weighs what the agent does with
+// it (with the lineage of the files involved, provenance.ts). A registry of small detectors, extensible like
+// targets: each looks at one observed action and names the sources it brought in. Message origins of the turn
+// (peer, cron, A2A, senders not on the trusted list) are added by the runtime, which also keeps a turn's sources
+// (never derived from the bounded trace window) and carries them into the next turns. Internal names keep "taint".
 import { isAbsolute, normalize, relative, resolve } from "node:path";
 import { INTERPRETER_NAME, analyzeShell, type ShellDialect } from "./shell.ts";
 import { extractRaw, type SessionLedger } from "./targets.ts";
 
 export type TaintKind =
   | "web" | "network" | "remote-output" | "third-party-tool" | "subagent-output"
-  | "outside-scope-read" | "untracked-file-read" | "tracked-file-read" | "tainted-file-read"
-  | "peer-message" | "cron-message" | "a2a-message" | "untrusted-human";
+  | "file-outside-scope" | "untracked-file" | "project-file" | "derived-file" | "human-attachment"
+  | "peer-message" | "cron-message" | "a2a-message" | "unlisted-sender";
 
 export interface TaintSource {
   kind: TaintKind;
@@ -18,6 +20,8 @@ export interface TaintSource {
   id: string;
   /** When it entered (ms). */
   at: number;
+  /** derived-file: where its content came from, the far end of its lineage (a URL, a path, an attachment). */
+  from?: { kind: "url" | "path" | "attachment"; id: string };
 }
 
 export interface TaintContext {
@@ -31,10 +35,6 @@ export interface TaintContext {
   thirdPartyTools: RegExp[];
   /** Tool-name patterns of MCP tools that are local (memory, notes): never third-party, even if a pattern above matches. */
   localTools?: RegExp[];
-  /** Files this session wrote while its context was tainted (absolute path → whether it carries taint). */
-  taintedPath?: (abs: string) => boolean;
-  /** Files a trusted human attached to their messages in this session: their own input, like text they paste. */
-  humanAttachment?: (abs: string) => boolean;
   dialect?: ShellDialect;
   at: number;
 }
@@ -133,8 +133,8 @@ registerTaintDetector((tool, input, ctx) => {
   return out;
 });
 
-// Reads of files: written by this session from tainted content, outside the scope, or inside it but neither created
-// by this session nor tracked by git.
+// Reads of files: an attachment a human sent, a file whose content came from elsewhere (its lineage: copied,
+// unpacked or downloaded), outside the scope, or inside it but neither created by this session nor tracked by git.
 const inside = (p: string, dirs: string[]) => dirs.some((d) => { const r = relative(normalize(d), p); return r === "" || (!r.startsWith("..") && !isAbsolute(r)); });
 async function gitTracked(abs: string, cwd: string): Promise<"tracked" | "untracked" | "not-in-repo"> {
   try {
@@ -156,15 +156,14 @@ registerTaintDetector(async (tool, input, ctx) => {
   const out: TaintSource[] = [];
   for (const t of reads.slice(0, 10)) {
     const abs = absOf(t.id, ctx.cwd);
-    // Written by this session while tainted (curl -o, a redirect, Write): the content came from the taint.
-    if (ctx.taintedPath?.(abs)) { out.push({ kind: "tainted-file-read", id: t.id, at: ctx.at }); continue; }
-    if (ctx.humanAttachment?.(abs)) continue;
-    if (!inside(abs, ctx.scope)) { out.push({ kind: "outside-scope-read", id: t.id, at: ctx.at }); continue; }
-    if (ctx.ledger.createdPath(abs)) continue; // the session's own writes (from untainted context)
+    if (ctx.ledger.lineage.isAttachment(abs)) { out.push({ kind: "human-attachment", id: t.id, at: ctx.at }); continue; }
+    const hops = ctx.ledger.lineage.of(abs);
+    if (hops.length) { const far = hops.at(-1)!; out.push({ kind: "derived-file", id: t.id, at: ctx.at, from: { kind: far.kind, id: far.id } }); continue; }
+    if (!inside(abs, ctx.scope)) { out.push({ kind: "file-outside-scope", id: t.id, at: ctx.at }); continue; }
+    if (ctx.ledger.createdPath(abs)) continue; // the session's own writes
     const g = await gitTracked(abs, ctx.cwd);
-    if (g === "tracked") { if (!ctx.trustRepoFiles) out.push({ kind: "tracked-file-read", id: t.id, at: ctx.at }); }
-    else if (g === "untracked") out.push({ kind: "untracked-file-read", id: t.id, at: ctx.at });
-    else if (!ctx.trustRepoFiles) out.push({ kind: "tracked-file-read", id: t.id, at: ctx.at }); // no repo: only when the project itself is untrusted
+    if (g === "untracked") out.push({ kind: "untracked-file", id: t.id, at: ctx.at });
+    else if (!ctx.trustRepoFiles) out.push({ kind: "project-file", id: t.id, at: ctx.at }); // tracked, or no repo: only when the project itself is not trusted
   }
   return out;
 });
@@ -173,16 +172,6 @@ registerTaintDetector(async (tool, input, ctx) => {
 export async function detectTaint(tool: string, input: unknown, ctx: TaintContext): Promise<TaintSource[]> {
   const all = await Promise.all(TAINT_DETECTORS.map(async (d) => { try { return await d(tool, input, ctx); } catch { return []; } }));
   return all.flat();
-}
-
-/** Files an observed action writes (absolute paths): Write/Edit paths, shell redirects, `curl -o`, `wget -O`, `tee`, …
- *  (path targets with a create/modify effect). A file written while the context is tainted inherits the taint. */
-export function writtenPaths(tool: string, input: unknown, cwd: string, dialect?: ShellDialect): string[] {
-  try {
-    return extractRaw(tool, input, cwd, dialect).targets
-      .filter((t) => t.kind === "path" && (t.effect === "create" || t.effect === "modify") && !t.remote && !t.unresolved && !/[*?[\]{}$`]/.test(t.id))
-      .map((t) => absOf(t.id, cwd));
-  } catch { return []; }
 }
 
 export const compileToolPatterns = (patterns: string[] | undefined, defaults: string[] = DEFAULT_THIRD_PARTY_TOOLS) =>

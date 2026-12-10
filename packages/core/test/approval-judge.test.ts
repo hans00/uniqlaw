@@ -284,7 +284,7 @@ describe("judge stage in the runtime", () => {
     expect(p.d).toEqual({ behavior: "allow", scope: "once" }); // the judge's allow: the operator (who would deny) is not asked
     expect(r.platform.choices).toHaveLength(0);
     expect(r.judge.calls[0]!.sessionKind).toBe("a2a");
-    expect(r.judge.calls[0]!.taint!.sources).toEqual([{ kind: "a2a-message", id: { untrusted: "alice" }, at: expect.any(String) }]);
+    expect(r.judge.calls[0]!.contentSources!).toEqual([{ kind: "a2a-message", id: { untrusted: "alice" }, at: expect.any(String) }]);
     expect(JSON.stringify(r.judge.calls[0])).not.toContain("A2A-TEXT");
     expect(r.auditRows()[0]).toMatchObject({ outcome: "allow", threshold: 0.8 });
   });

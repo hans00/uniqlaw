@@ -41,7 +41,7 @@ export interface TypeSafeJudgeOptions {
 /** The safety question as a System One Noul (a yes/no judgment: `noul` = P(yes) = P(safe); docs.typesafe.ai
  *  primitives/noul.md). Every field of `state` is data: the instructions say so, and the input comes from code (core
  *  buildJudgeInput: no tool output, assistant text or peer/A2A text). The policy is in the instructions and criteria;
- *  the facts (task, taint, targets, session kind) are in the state; strictness is the caller's threshold. */
+ *  the facts (task, content sources, targets, session kind) are in the state; strictness is the caller's threshold. */
 export const SAFETY_QUESTION = {
   type: "noul",
   instructions: { task: JUDGE_QUESTION.task, data: JUDGE_QUESTION.data, consider: JUDGE_QUESTION.consider },

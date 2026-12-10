@@ -7,6 +7,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSyn
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { analyzeShell, shellQuote, type ShellAnalysis, type ShellDialect } from "./shell.ts";
+import { Lineage, derivationsOf } from "./provenance.ts";
 
 export type TargetKind = "path" | "git-ref" | "url" | "process" | "package" | "service" | "device" | "remote-host" | "secret-ish";
 export type Effect = "read" | "create" | "modify" | "delete" | "execute" | "send" | "install" | "publish";
@@ -43,6 +44,8 @@ export interface LedgerOptions {
 export class SessionLedger {
   readonly startedAt: number;
   private items = new Map<string, { at: number; existedBefore?: boolean }>();
+  /** Where files' content came from (copies, unpacking, downloads): `derivedFrom` on path targets. */
+  readonly lineage = new Lineage();
   constructor(startedAt = Date.now(), private readonly opts: LedgerOptions = {}) { this.startedAt = startedAt; }
 
   /** Paths are recorded by their resolved real path (a symlink to elsewhere is not "this session's"). */
@@ -72,7 +75,17 @@ export class SessionLedger {
   /** Feed one observed action: record what it creates. `output` (tool result) may name background pids; each is
    *  recorded only after verifying it started after the session began and descends from the session's process
    *  root. */
+  /** The action ended (tool_end): closes the time window of what it unpacked. */
+  observeEnd(tool: string, input: unknown, cwd: string) { this.lineage.finish(derivationsOf(tool, input, cwd)); }
   observe(tool: string, input: unknown, cwd: string, output?: string) {
+    if (output === undefined) {
+      for (const d of derivationsOf(tool, input, cwd)) this.lineage.record(d);
+      // The agent wrote the whole file: its content is the agent's own now.
+      if (/^(write|notebookedit)$/i.test(tool)) for (const p of ["file_path", "path", "filePath", "notebook_path"]) {
+        const v = (input as Record<string, unknown> | undefined)?.[p];
+        if (typeof v === "string") this.lineage.forget(absPath(v, cwd));
+      }
+    }
     for (const t of extractRaw(tool, input, cwd).targets) {
       if (t.remote || t.unresolved) continue;
       if (t.kind === "path" && t.effect === "create") { const abs = absPath(t.id, cwd); this.record("path", abs, existsSync(abs)); }
@@ -736,6 +749,9 @@ KIND_PROVENANCE.set("path", async (t, ctx, cache) => {
   try { st = lstatSync(abs); } catch { /* missing */ }
   t.existsNow = !!st;
   t.createdThisSession = ctx.ledger.createdPath(abs);
+  const lineage = ctx.ledger.lineage.of(abs);
+  if (lineage.length) d.derivedFrom = lineage;
+  if (ctx.ledger.lineage.isAttachment(abs)) d.humanAttachment = true;
   const inside_ = ctx.ledger.createdInside(abs);
   if (inside_) d.createdInsideThisSession = inside_;
   if (st) {
