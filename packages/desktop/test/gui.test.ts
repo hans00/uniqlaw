@@ -36,6 +36,8 @@ test.skipIf(!isolated)("the desktop app: state, Disconnect / Connect, chat, appr
     CloseNotification: { in: "u", fn: (id) => { notes.push(`close:${String(id)}`); } },
   } });
   const p = await pairedNode({ notifyBus: process.env.DBUS_SESSION_BUS_ADDRESS! });
+  // The resident app by its lock too (an AppImage runtime does not pass the close on to it).
+  cleanups.push(() => { const pid = runningResident(p.nodeDir); if (pid) process.kill(pid, "SIGTERM"); });
   const client = await locateNode(p.nodeDir);
   // A stand-in tray host on the private session bus (gui-test.sh starts one per run).
   const bus = await DBus.session();
@@ -105,6 +107,8 @@ test.skipIf(!isolated)("the desktop app: state, Disconnect / Connect, chat, appr
 
 test.skipIf(!isolated)("first run: the app pairs this computer (address → code → approved on the main agent → connected)", async () => {
   const p = await unpairedNode();
+  // The resident app by its lock too (an AppImage runtime does not pass the close on to it).
+  cleanups.push(() => { const pid = runningResident(p.nodeDir); if (pid) process.kill(pid, "SIGTERM"); });
   const { launch } = await import("@gpuix/react/automation");
   const app = await launch({ command: APP[0]!, args: [...APP.slice(1), "--project", p.nodeDir],
     env: { GPUIX_BACKGROUND: "1", UNIQLAW_DESKTOP_POLL_MS: "300", UNIQLAW_DESKTOP_TRAY: "0" } });

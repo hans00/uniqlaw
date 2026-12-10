@@ -18,8 +18,9 @@ const requests = new EventTarget();
 const ask = (detail: AppRequest) => requests.dispatchEvent(new CustomEvent("request", { detail }));
 const locate = () => locateNode(projectDir).then((client) => ({ client }), (e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
 const residentPid = Number(process.env.UNIQLAW_DESKTOP_RESIDENT) || undefined;
-/** The app's own command, for the autostart entry (the resident app, not this window). */
-const self = selfCommand(process.argv[1]);
+/** The app's own command, for the autostart entry (the resident app, not this window). In an AppImage, the image
+ *  file itself: the binary runs from a mount point that changes with every start. */
+const self = process.env.APPIMAGE ? [process.env.APPIMAGE] : selfCommand(process.argv[1]);
 
 /** The resident app starts the daemon (it supervises it); without one (a window started by hand), `uniqlaw start`. */
 async function startDaemon() {

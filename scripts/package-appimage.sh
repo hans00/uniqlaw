@@ -1,0 +1,41 @@
+#!/bin/sh
+# An AppImage for Linux x64: the desktop app (uniqlaw-desktop) with the `uniqlaw` CLI next to it, both single
+# binaries. Needs appimagetool (APPIMAGETOOL=/path/to/appimagetool, or on PATH).
+# Usage: scripts/package-appimage.sh [out-dir]   (default: dist/)
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+out=${1:-$root/dist}
+tool=${APPIMAGETOOL:-$(command -v appimagetool || true)}
+[ -n "$tool" ] || { echo "appimagetool not found (set APPIMAGETOOL)" >&2; exit 1; }
+version=$(bun -e "console.log(require('$root/packages/cli/package.json').version)")
+work=$(mktemp -d)
+trap 'rm -rf "${work:?}"' EXIT
+app=$work/UniQlaw.AppDir
+mkdir -p "$app/usr/bin"
+bun build --compile --minify "$root/packages/cli/src/main.ts" --outfile "$app/usr/bin/uniqlaw" --external @fugood/whisper.node
+sh "$root/packages/desktop/scripts/build.sh" "$app/usr/bin/uniqlaw-desktop"
+cp "$root/packages/desktop/assets/uniqlaw.svg" "$app/uniqlaw.svg"
+cat > "$app/uniqlaw-desktop.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=UniQlaw
+Comment=This computer as a UniQlaw node: chat with your main agent, approvals, Connect / Disconnect
+Exec=uniqlaw-desktop
+Icon=uniqlaw
+Categories=Development;Utility;
+Terminal=false
+StartupWMClass=UniQlaw
+DESKTOP
+# The app; `AppRun uniqlaw …` runs the CLI instead.
+cat > "$app/AppRun" <<'APPRUN'
+#!/bin/sh
+here=$(dirname "$(readlink -f "$0")")
+if [ "${1:-}" = "uniqlaw" ]; then shift; exec "$here/usr/bin/uniqlaw" "$@"; fi
+exec "$here/usr/bin/uniqlaw-desktop" "$@"
+APPRUN
+find "$app" -type d -exec chmod 0755 {} +
+find "$app" -type f -exec chmod 0644 {} +
+chmod 0755 "$app/AppRun" "$app/usr/bin/uniqlaw" "$app/usr/bin/uniqlaw-desktop"
+mkdir -p "$out"
+# No FUSE needed to build; the runtime is fetched by appimagetool.
+ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$tool" --no-appstream "$app" "$out/UniQlaw-${version}-x86_64.AppImage"
