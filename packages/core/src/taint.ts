@@ -33,6 +33,8 @@ export interface TaintContext {
   localTools?: RegExp[];
   /** Files this session wrote while its context was tainted (absolute path → whether it carries taint). */
   taintedPath?: (abs: string) => boolean;
+  /** Files a trusted human attached to their messages in this session: their own input, like text they paste. */
+  humanAttachment?: (abs: string) => boolean;
   dialect?: ShellDialect;
   at: number;
 }
@@ -156,6 +158,7 @@ registerTaintDetector(async (tool, input, ctx) => {
     const abs = absOf(t.id, ctx.cwd);
     // Written by this session while tainted (curl -o, a redirect, Write): the content came from the taint.
     if (ctx.taintedPath?.(abs)) { out.push({ kind: "tainted-file-read", id: t.id, at: ctx.at }); continue; }
+    if (ctx.humanAttachment?.(abs)) continue;
     if (!inside(abs, ctx.scope)) { out.push({ kind: "outside-scope-read", id: t.id, at: ctx.at }); continue; }
     if (ctx.ledger.createdPath(abs)) continue; // the session's own writes (from untainted context)
     const g = await gitTracked(abs, ctx.cwd);

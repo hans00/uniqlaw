@@ -1,5 +1,6 @@
 // Per-channel runtime: owns one AgentSession, the input queue, the turn state
 // machine, output routing (by Origin) and approvals. Provider-agnostic.
+import { resolve } from "node:path";
 import type { AgentEvent, AgentQuestion, AgentProvider, AgentSession, Attachment, Liveness, PaneInspection, PermissionDecision, SessionRepair, Profile, SystemPromptParts, TurnInput, UsageLimit } from "./provider.ts";
 import type { LiveStream, MsgRef, PlatformAdapter, Target, TaskStream } from "./platform.ts";
 import type { Origin } from "./origin.ts";
@@ -334,6 +335,8 @@ export class ChannelRuntime {
   private carriedTaint: (TaintSource & { turnsLeft: number })[] = [];
   /** Files this session wrote while its context was tainted: reading them later brings the taint back. */
   private taintedPaths = new Set<string>();
+  /** Files a trusted human attached in this session: their own input, never taint (like text they paste). */
+  private humanAttachmentPaths = new Set<string>();
   /** What this session created (files, dirs, branches, packages, processes, …), for the judge's target provenance. */
   private ledger = new SessionLedger(Date.now(), { processRoot: () => this.session?.processRoot?.() });
   private readonly log: Logger;
@@ -517,6 +520,7 @@ export class ChannelRuntime {
       this.turn?.origins.push(input.origin);
       this.noteJoined(input.origin);
       this.turn?.inputs?.push(input);
+      this.noteHumanAttachments([input]);
       this.steerLog.push({ origin: input.origin, at: Date.now() });
       try {
         await this.session.steer({ text: prompt, attachments: input.attachments });
@@ -704,6 +708,7 @@ export class ChannelRuntime {
     }
     this.ledger = new SessionLedger(Date.now(), { processRoot: () => this.session?.processRoot?.() });
     this.taintedPaths = new Set();
+    this.humanAttachmentPaths = new Set();
     const cur = this.host.store.getSession(this.channelKey)!;
     // A resumed provider session still holds what earlier turns read: keep their carried taint; a new one starts clean.
     this.carriedTaint = cur.providerSessionId ? this.loadCarriedTaint() : [];
@@ -913,6 +918,7 @@ export class ChannelRuntime {
     this.steerLog = [];
     this.steerCarry = undefined;
     this.turn = { origins, input, ...(inputs ? { inputs: [...inputs] } : {}), retries, startedAt: Date.now(), texts: [], toolLines: [], denied: false, unsolicited: false };
+    this.noteHumanAttachments(inputs ?? []);
     this.toolsInFlight.clear();
     this.armStall();
     this.state = "running";
@@ -1755,6 +1761,18 @@ export class ChannelRuntime {
 
   /** The newest message of a trusted human, as they wrote it, only when every origin of the turn is a trusted
    *  human: a steered-in peer, cron or A2A message must not make its own call look human-requested. */
+  /** Remember the files trusted humans attached (absolute paths, as saved by the daemon). */
+  private noteHumanAttachments(inputs: QueuedInput[]) {
+    for (const q of inputs) if (q.origin.kind === "human" && q.origin.trusted) for (const a of q.attachments) this.humanAttachmentPaths.add(resolve(a.path));
+  }
+
+  /** Files the trusted human attached to this turn's messages (only when trustedHumanText applies). */
+  private trustedHumanAttachments(): Attachment[] {
+    const origins = this.turn?.origins ?? [];
+    if (!origins.length || !origins.every((o) => o.kind === "human" && o.trusted)) return [];
+    return (this.turn?.inputs ?? []).filter((q) => q.origin.kind === "human" && q.origin.trusted).flatMap((q) => q.attachments);
+  }
+
   private trustedHumanText(): string | undefined {
     const origins = this.turn?.origins ?? [];
     if (!origins.length || !origins.every((o) => o.kind === "human" && o.trusted)) return undefined;
@@ -1842,6 +1860,7 @@ export class ChannelRuntime {
     const dialect = requestDialect(ev.tool, ev.input, this.capabilities.shellDialects);
     const hardDeny = hardPolicyDeny({ tool: ev.tool, input: ev.input, structured, policy, toolPolicy, cwd, dialect });
     const human = this.trustedHumanText();
+    const attachments = this.trustedHumanAttachments();
     const scheduled = human ? undefined : this.scheduledTask();
     const own = this.ownEntry(ev);
     const trace = this.capabilities.toolTrace === false ? undefined : this.traceBefore(ev);
@@ -1849,7 +1868,7 @@ export class ChannelRuntime {
     // Taint: untrusted content in the context, a fact in the judge's state (weighed by both questions).
     const taint = await this.taintBefore(own?.id);
     const { altered, gaps, ...input } = buildJudgeInput({ tool: ev.tool, input: ev.input, policy, toolPolicy, cwd, sessionKind: kind, dialect,
-      ...(human ? { humanRequest: human } : {}), ...(scheduled ? { scheduledTask: scheduled } : {}), ...(trace ? { trace } : {}), ...(targets ? { targets } : {}), ...(taint ? { taint } : {}) });
+      ...(human ? { humanRequest: human } : {}), ...(attachments.length ? { humanAttachments: attachments } : {}), ...(scheduled ? { scheduledTask: scheduled } : {}), ...(trace ? { trace } : {}), ...(targets ? { targets } : {}), ...(taint ? { taint } : {}) });
     const blockers = allowBlockers({ tool: ev.tool, input: ev.input, structured, altered, policy, dialect });
     if (ev.options?.length && onceOption(ev.options) === undefined) blockers.push("no-once-option");
     let judge: ApprovalJudge | undefined;
@@ -1891,7 +1910,7 @@ export class ChannelRuntime {
     const scope = writeScope(this.profile.permissions, cwd) ?? [cwd];
     return { taint: detectTaint(tool, input, { cwd, scope, ledger: this.ledger, trustRepoFiles: cfg.taint?.trustRepoFiles ?? true,
       thirdPartyTools: compileToolPatterns(cfg.taint?.thirdPartyTools), localTools: compileToolPatterns(cfg.taint?.localTools, DEFAULT_LOCAL_TOOLS),
-      taintedPath: (abs) => this.taintedPaths.has(abs), dialect: requestDialect(tool, input, this.capabilities.shellDialects), at: Date.now() })
+      taintedPath: (abs) => this.taintedPaths.has(abs), humanAttachment: (abs) => this.humanAttachmentPaths.has(abs), dialect: requestDialect(tool, input, this.capabilities.shellDialects), at: Date.now() })
       .catch(() => [] as TaintSource[]) };
   }
 
