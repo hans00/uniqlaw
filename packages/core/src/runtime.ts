@@ -289,6 +289,8 @@ function toolMeta(ev: { id: string; name: string; input: unknown }): Record<stri
 }
 
 const CHAT_INSTEAD = "💬 Chat about this";
+const CHAT_INSTEAD_TEXT = "The user chose to talk about these questions in the chat instead of answering them. "
+  + "Don't guess the answers: end your turn with a short note and wait for their next message.";
 
 export class ChannelRuntime {
   private _state: RuntimeState = "closed";
@@ -1636,66 +1638,99 @@ export class ChannelRuntime {
     return choice === 0 ? s.respondPermission(ev.id, { behavior: "allow" }, 1) : this.deny(s, ev, "denied by operator");
   }
 
-  /** AskUserQuestion: each question as buttons in the chat of the human the turn answers (only they may click),
-   *  one after another. Unanswered in time → denied, telling the agent to ask in its reply instead. */
+  /** AskUserQuestion (and Codex's request_user_input): asked with askHuman, answered through the provider. */
   private async askQuestions(s: AgentSession, ev: Extract<AgentEvent, { type: "permission_request" }>, signal?: AbortSignal) {
+    const structured = !!(ev.questions?.length && s.answerQuestions);
+    const qs: AgentQuestion[] = structured ? ev.questions!
+      : [{ question: cleanDialogText(typeof ev.input === "string" ? ev.input : ev.title || "Question"), options: (ev.options ?? []).map((label) => ({ label })) }];
+    // A TUI dialog (claude-tmux) is answered by option number: no form (an own answer can't be typed into it), no
+    // added "Chat about this" (it lists its own).
+    const r = await this.askHuman(qs, { id: ev.id, tool: ev.tool, form: structured, chat: structured, ...(signal ? { signal } : {}) });
+    if (r.kind === "cancelled") { this.record("permission", `${ev.tool}: cancelled (resolved elsewhere)`, { decision: "cancelled" }); return; }
+    if (r.kind === "none") return this.deny(s, ev, "No one can answer here; ask the question in your reply instead.");
+    if (r.kind === "timeout") return this.deny(s, ev, "The user did not answer the question in time; ask it in your reply instead.");
+    if (r.kind !== "answers") return this.chatInstead(s, ev);
+    this.record("permission", `${ev.tool}: ${Object.values(r.answers).join(" / ")}`, { decision: "answer" });
+    if (structured) return s.answerQuestions!(ev.id, r.answers);
+    return s.respondPermission!(ev.id, { behavior: "allow" }, r.last + 1);
+  }
+
+  /** ask_user (UniQlaw tool, any provider): the same questions, from inside a tool call. */
+  async askUser(questions: AgentQuestion[]): Promise<{ answers: Record<string, string> } | { unanswered: string }> {
+    if (!this.turn) throw new Error("ask_user works only during a turn");
+    const id = `ask:${crypto.randomUUID()}`;
+    const ac = new AbortController();
+    this.pendingPermissions.set(id, ac); // the turn waits on a human: no stall, and an interrupt cancels it
+    try {
+      const r = await this.askHuman(questions, { id, tool: "ask_user", form: true, chat: true, signal: ac.signal });
+      if (r.kind === "answers") {
+        this.record("permission", `ask_user: ${Object.values(r.answers).join(" / ")}`, { decision: "answer" });
+        return { answers: r.answers };
+      }
+      return { unanswered: r.kind === "chat" ? CHAT_INSTEAD_TEXT
+        : r.kind === "timeout" ? "The user did not answer in time; ask in your reply instead."
+        : r.kind === "cancelled" ? "The question was cancelled." : "No one can answer here; ask in your reply instead." };
+    } finally {
+      if (this.pendingPermissions.get(id) === ac) this.pendingPermissions.delete(id);
+      this.armStall();
+    }
+  }
+
+  /** Ask the human the turn answers (only they may answer) in their chat: one form where the platform has forms and
+   *  `form` is set, else one askChoice per question (option descriptions in the body). */
+  private async askHuman(qs: AgentQuestion[], o: { id: string; tool: string; form: boolean; chat: boolean; signal?: AbortSignal }): Promise<
+    { kind: "answers"; answers: Record<string, string>; last: number } | { kind: "chat" | "timeout" | "cancelled" | "none" }> {
+    const { signal } = o;
     const human = this.lastHumanOrigin();
     const target = human?.replyTarget ?? this.approvalTarget();
     const platform = target && this.host.platform(target.platform);
-    const structured = !!(ev.questions?.length && s.answerQuestions);
-    if (!target || !((structured && platform?.askQuestions) || platform?.askChoice)) return this.deny(s, ev, "No one can answer here; ask the question in your reply instead.");
-    const qs: AgentQuestion[] = structured ? ev.questions!
-      : [{ question: cleanDialogText(typeof ev.input === "string" ? ev.input : ev.title || "Question"), options: (ev.options ?? []).map((label) => ({ label })) }];
+    const useForm = o.form && !!platform?.askQuestions;
+    if (!target || !platform || !(useForm || platform.askChoice)) return { kind: "none" };
+    if (!useForm && qs.some((q) => !q.options.length)) return { kind: "none" };
     const answers: Record<string, string> = {};
     let last = -1;
-    const live = (op: "ask" | "done") => { try { this.host.emit?.({ type: "permission", channelKey: this.channelKey, op, id: ev.id, tool: ev.tool, at: Date.now() }); } catch { /* listener */ } };
+    const live = (op: "ask" | "done") => { try { this.host.emit?.({ type: "permission", channelKey: this.channelKey, op, id: o.id, tool: o.tool, at: Date.now() }); } catch { /* listener */ } };
     live("ask");
     this.showTurnState("waiting");
     const where = { platform: target.platform, chatId: target.chatId, threadId: target.threadId };
     const approverIds = human ? [human.sender.id] : [];
     const timeoutMs = this.profile.permissions.approval.timeoutSec * 1000;
     try {
-      // The form only for structured questions: a TUI dialog (claude-tmux) is answered by option number, so its own
-      // options (with their "Type something" / "Chat about this") stay buttons.
-      if (structured && platform.askQuestions) {
-        const got = await platform.askQuestions(where, { questions: qs, approverIds, timeoutMs, ...(signal ? { signal } : {}) }).catch(() => null);
-        if (signal?.aborted) { this.record("permission", `${ev.tool}: cancelled (resolved elsewhere)`, { decision: "cancelled" }); return; }
-        if (!got) return this.deny(s, ev, "The user did not answer the question in time; ask it in your reply instead.");
-        if (got === "chat") return this.chatInstead(s, ev);
-        Object.assign(answers, got);
-      } else for (const q of qs) {
-        const labels = q.options.map((o) => o.label);
-        if (!labels.length) return this.deny(s, ev, "A question without options; ask it in your reply instead.");
-        // Structured questions get Claude Code's "Chat about this" too (a TUI dialog lists its own).
-        const choices = structured ? [...labels, CHAT_INSTEAD] : labels;
+      if (useForm) {
+        const got = await platform.askQuestions!(where, { questions: qs, approverIds, timeoutMs, ...(signal ? { signal } : {}) }).catch(() => null);
+        if (signal?.aborted) return { kind: "cancelled" };
+        if (!got) return { kind: "timeout" };
+        if (got === "chat") return { kind: "chat" };
+        return { kind: "answers", answers: got, last };
+      }
+      for (const q of qs) {
+        const labels = q.options.map((x) => x.label);
+        const choices = o.chat ? [...labels, CHAT_INSTEAD] : labels;
         const body = [
           q.question,
-          ...q.options.filter((o) => o.description).map((o) => `• **${o.label}**: ${o.description}`),
+          ...q.options.filter((x) => x.description).map((x) => `• **${x.label}**: ${x.description}`),
           ...(q.multiSelect ? ["_Pick one here; to choose several, write them in a reply._"] : []),
         ].join("\n");
         const choice = await platform.askChoice!(where, {
           title: `❓ ${q.header || "Question"}`, body, options: choices, approverIds, timeoutMs, ...(signal ? { signal } : {}),
         }).catch(() => null);
-        if (choice !== null && choices[choice] === CHAT_INSTEAD) return this.chatInstead(s, ev);
-        if (signal?.aborted) { this.record("permission", `${ev.tool}: cancelled (resolved elsewhere)`, { decision: "cancelled" }); return; }
-        if (choice === null) return this.deny(s, ev, "The user did not answer the question in time; ask it in your reply instead.");
+        if (signal?.aborted) return { kind: "cancelled" };
+        if (choice === null) return { kind: "timeout" };
+        if (choices[choice] === CHAT_INSTEAD) return { kind: "chat" };
         answers[q.question] = labels[choice]!;
         last = choice;
       }
+      return { kind: "answers", answers, last };
     } finally {
       live("done");
       if (this.turn) this.showTurnState("working");
     }
-    this.record("permission", `${ev.tool}: ${Object.values(answers).join(" / ")}`, { decision: "answer" });
-    if (structured) return s.answerQuestions!(ev.id, answers);
-    return s.respondPermission!(ev.id, { behavior: "allow" }, last + 1);
   }
 
   /** The user chose to talk about the questions rather than answer them. */
   private chatInstead(s: AgentSession, ev: { id: string; tool: string; options?: string[] }) {
     this.record("permission", `${ev.tool}: chat about it instead`, { decision: "chat" });
-    return this.deny(s, ev, "The user chose to talk about these questions in the chat instead of answering them. "
-      + "Don't guess the answers: end your turn with a short note and wait for their next message.");
+    return this.deny(s, ev, CHAT_INSTEAD_TEXT);
   }
 
   /** Session kinds this request answers to: the session's own (A2A, worker) and one per origin of the turn. The

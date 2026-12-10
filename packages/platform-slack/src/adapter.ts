@@ -409,7 +409,7 @@ export class SlackAdapter implements PlatformAdapter {
     if (toolNames.includes("suggest_replies")) {
       lines.push("- When your reply leaves clear next steps or choices, call `suggest_replies` with 2–4 short ones before you finish (Slack shows them as buttons; a click is the user's next message), rather than only listing them in text.");
     }
-    lines.push("- To ask the user to choose between options before you go on, use AskUserQuestion: Slack shows its options as buttons.");
+    lines.push(`- To have the user choose before you go on, use your built-in question tool (e.g. AskUserQuestion)${toolNames.includes("ask_user") ? " or, without one, `ask_user`" : ""}: Slack shows the questions as a form.`);
     return lines.join("\n");
   }
 

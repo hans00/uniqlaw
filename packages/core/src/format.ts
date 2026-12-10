@@ -303,6 +303,7 @@ export function busToolsPrompt(toolNames: string[]): string {
     ...(toolNames.includes("notify") ? ["- `notify`: send text you wrote to a chat target (a human sees it verbatim)."] : []),
     ...(toolNames.includes("send_file") ? ["- `send_file`: post a local file (image, audio, voice note, video, document) to your chat or another chat target. Use it instead of calling a chat platform's API."] : []),
     ...(toolNames.includes("suggest_replies") ? ["- `suggest_replies`: offer the human a few next steps as buttons under your reply (where the chat supports it)."] : []),
+    ...(toolNames.includes("ask_user") ? ["- `ask_user`: ask the human multiple-choice questions and wait for the answers (only if you have no built-in tool for that)."] : []),
     ...(toolNames.includes("chat_title") ? ["- `chat_title`: give this chat a short title once its topic is clear (where the chat shows one)."] : []),
     ...(toolNames.includes("worker_start") ? ["- `worker_start` / `worker_stop`: run another coding agent (a profile) in a directory on this machine and hand it work; follow up with `agent_ask` to `worker:<name>`."] : []),
     ...(toolNames.includes("cron_save") ? ["- `cron_list` / `cron_save` / `cron_delete`: manage your scheduled jobs (validated cron; prefer these over editing job files)."] : []),

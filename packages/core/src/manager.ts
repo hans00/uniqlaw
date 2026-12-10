@@ -1,6 +1,6 @@
 // Owns all ChannelRuntimes: inbound routing, core slash commands, the message
 // bus (agents_list / agent_ask / agent_trigger / notify) and idle cleanup.
-import type { AgentProvider, PaneInspection, Profile, TurnInput, UsageLimit } from "./provider.ts";
+import type { AgentProvider, AgentQuestion, PaneInspection, Profile, TurnInput, UsageLimit } from "./provider.ts";
 import type { ChannelHealth } from "./channel-supervisor.ts";
 import { insideRoots, type HealthMonitor, type SessionHealth } from "./health.ts";
 import type { InboundRequest, RemoteAgent, ScheduledFire, Transcriber } from "./plugin.ts";
@@ -207,6 +207,14 @@ export class ChannelManager {
     const kept = rt?.offerReplies(opts);
     if (!kept) throw new Error("this chat can't show reply buttons (only Slack can, for now); list the options in your reply instead");
     return { shown: kept };
+  }
+
+  /** ask_user: multiple-choice questions to the caller's human, answered in their chat (a form where the platform
+   *  has one). Waits for the answer. */
+  async askUser(from: string, questions: AgentQuestion[]) {
+    const rt = this.runtimes.get(from);
+    if (!rt) throw new Error("ask_user works only in a chat session");
+    return rt.askUser(questions);
   }
 
   /** chat_title: name the caller's chat where its platform shows a title. */

@@ -588,3 +588,19 @@ test("AskUserQuestion from a TUI dialog stays buttons even where the platform ha
   expect(forms).toBe(0);
   expect(s.permissions[0]).toMatchObject({ d: { behavior: "allow" }, idx: 1 });
 });
+
+test("ask_user: the same questions from a tool call (buttons here, a form where the platform has one); chat → unanswered", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => { s = sess; });
+  await expect(mgr.askUser("global", [{ question: "Q?", options: [{ label: "A" }, { label: "B" }] }])).rejects.toThrow();
+  await mgr.handleInbound(inbound("go"));
+  await until(() => !!s);
+  platform.choiceAnswer = 1;
+  expect(await mgr.askUser("global", [{ question: "Q?", options: [{ label: "A" }, { label: "B" }] }])).toEqual({ answers: { "Q?": "B" } });
+  expect(platform.choices.at(-1)!.options).toEqual(["A", "B", "💬 Chat about this"]);
+  platform.choiceAnswer = 2;
+  expect(await mgr.askUser("global", [{ question: "Q?", options: [{ label: "A" }, { label: "B" }] }])).toMatchObject({ unanswered: expect.stringContaining("talk about") });
+  (platform as unknown as { askQuestions: unknown }).askQuestions = async () => ({ "Q?": "my own" });
+  expect(await mgr.askUser("global", [{ question: "Q?", options: [{ label: "A" }, { label: "B" }] }])).toEqual({ answers: { "Q?": "my own" } });
+  s.emit({ type: "turn_end", turnId: s.turnId(), reason: "done" });
+});
