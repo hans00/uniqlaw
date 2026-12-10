@@ -6,7 +6,7 @@ const st = (o: Partial<NodeStatus>): NodeStatus => ({ main: "http://m", linked: 
 
 test("connection state: one word for header and tray", () => {
   expect(connection(undefined)).toBe("starting");
-  expect(connection(undefined, "no daemon")).toBe("unpaired");
+  expect(connection(undefined, "no daemon")).toBe("unreachable");
   expect(connection(st({}))).toBe("connected");
   expect(connection(st({ linked: false }))).toBe("link-down");
   // Disconnected wins over the link state: it is the user's choice, shown as such.

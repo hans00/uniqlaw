@@ -591,3 +591,27 @@ test("model proxy: a login is never shared, and main:<api> needs a paired comput
   // Not a computer: the profile is refused at start.
   await expect(startDaemon(project({ profiles: { main: { provider: "node-fake" }, x: { provider: "node-fake", credential: "main:anthropic" } } }, false))).rejects.toThrow(/only on a paired computer/);
 }, 40_000);
+
+test("first run: a computer pairs through its own API (the desktop app) and links up without a restart", async () => {
+  const port = freePort();
+  const main = await startDaemon(project({ web: { port } }, true));
+  cleanups.push(() => main.stop());
+  const nodePort = freePort();
+  const node = await startDaemon(project({ web: { port: nodePort } }, false), { node: { pairPollMs: 100 } });
+  cleanups.push(() => node.stop());
+  const api = (body?: unknown) => fetch(`http://127.0.0.1:${nodePort}/api/node`, body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+    .then((r) => r.json() as Promise<{ ok: boolean; paired?: boolean; linked?: boolean; computer?: string; pairing?: { state: string; code?: string; error?: string } }>);
+  expect(await api()).toMatchObject({ ok: true, paired: false, pairing: { state: "idle" } });
+  // A bad address fails visibly.
+  expect((await api({ action: "pair", main: `http://127.0.0.1:${freePort()}`, name: "Desk" })).pairing).toMatchObject({ state: "failed" });
+  const w = await api({ action: "pair", main: `http://127.0.0.1:${port}`, name: "Desk" });
+  expect(w.pairing).toMatchObject({ state: "waiting" });
+  const code = w.pairing!.code!;
+  expect(code).toMatch(/^\w{4}-\w{4}$/);
+  main.manager.nodeDevices.approve(code, "test");
+  await waitFor(async () => (await api()).paired === true, 10_000, "paired");
+  await waitFor(async () => (await api()).linked === true, 10_000, "linked without a restart");
+  expect((await api()).computer).toBe("desk");
+  expect(main.manager.computerNames()).toContain("desk");
+  expect(node.uplink).toBeDefined();
+}, 40_000);

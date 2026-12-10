@@ -14,7 +14,7 @@ export interface TrayActions { toggle(): void; stopAll(): void; open(): void; qu
 
 /** Themed icon names (freedesktop icon naming spec). */
 const ICON: Record<Connection, string> = {
-  connected: "network-transmit-receive", "link-down": "network-offline", disconnected: "network-idle", starting: "network-idle", unpaired: "network-error",
+  connected: "network-transmit-receive", "link-down": "network-offline", disconnected: "network-idle", starting: "network-idle", unreachable: "network-error", "not-paired": "network-error",
 };
 
 interface MenuItem { id: number; label?: string; enabled?: boolean; separator?: boolean; action?: keyof TrayActions }
@@ -25,7 +25,7 @@ export function menuItems(s: TrayState): MenuItem[] {
   ];
   if (s.approvals) items.push({ id: 2, label: `${s.approvals} approval${s.approvals === 1 ? "" : "s"} waiting`, action: "open" });
   items.push({ id: 3, separator: true });
-  const known = s.connection !== "unpaired" && s.connection !== "starting";
+  const known = s.connection !== "unreachable" && s.connection !== "starting" && s.connection !== "not-paired";
   items.push({ id: 4, label: s.connection === "disconnected" ? "Connect" : "Disconnect", enabled: known, action: "toggle" });
   items.push({ id: 5, label: s.workers ? `Stop all (${s.workers} worker${s.workers === 1 ? "" : "s"})` : "Stop all", enabled: known, action: "stopAll" });
   items.push({ id: 6, separator: true }, { id: 7, label: "Open window", action: "open" }, { id: 8, label: "Quit", action: "quit" });

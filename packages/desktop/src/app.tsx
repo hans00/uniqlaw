@@ -5,14 +5,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useGpuix } from "@gpuix/react";
 import { Button } from "@gpuix/react/button";
 import * as Dialog from "@gpuix/react/dialog";
-import type { ChatChoice, LiveEvent, NodeApproval, NodeClient, NodeStatus } from "./client.ts";
+import type { ChatChoice, LiveEvent, NodeApproval, NodeClient, NodeStatus, PairingState } from "./client.ts";
 import { CONNECTION_TEXT, addEntries, applyEvent, chatBlocked, connection, emptyChat, rows, type ChatState, type Connection, type Row } from "./model.ts";
 
 const C = {
   bg: "#16171a", panel: "#1f2125", raised: "#272a30", line: "#33363d", text: "#e6e6e6", muted: "#9aa0a8",
   accent: "#6d8cff", me: "#2e3b63", ok: "#3fb37f", warn: "#e0a43a", bad: "#e5534b",
 };
-const DOT: Record<Connection, string> = { unpaired: C.bad, starting: C.muted, "link-down": C.warn, connected: C.ok, disconnected: C.warn };
+const DOT: Record<Connection, string> = { unreachable: C.bad, "not-paired": C.muted, starting: C.muted, "link-down": C.warn, connected: C.ok, disconnected: C.warn };
 
 
 /** Node status, polled; actions refresh it at once. */
@@ -84,6 +84,8 @@ export function App({ client, pollMs = 1500, requests }: { client: NodeClient; p
     finally { setBusy(false); }
   };
 
+  if (status?.paired === false) return <PairView client={client} pairing={status.pairing ?? { state: "idle" }} onChange={() => void refresh()} />;
+
   return (
     <div testId="app" style={{ display: "flex", flexDirection: "column", width: "100%", height: "100%", backgroundColor: C.bg }}>
       <Header status={status} conn={conn} busy={busy}
@@ -97,6 +99,58 @@ export function App({ client, pollMs = 1500, requests }: { client: NodeClient; p
             onSend={async (text) => { await client.chatSend(text); }}
             onChoice={(c, i) => act(async () => { await client.chatChoice(c.id, i); setChat((s) => ({ ...s, choices: s.choices.filter((x) => x.id !== c.id) })); })} />
         : <WorkersView status={status} />}
+    </div>
+  );
+}
+
+/** First run: pair this computer with a main agent (its address; the operator approves the code there). */
+function PairView({ client, pairing, onChange }: { client: NodeClient; pairing: PairingState; onChange(): void }) {
+  const [main, setMain] = useState(pairing.state === "waiting" ? pairing.main : "");
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string>();
+  const run = async (f: () => Promise<unknown>) => {
+    setBusy(true); setErr(undefined);
+    try { await f(); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); onChange(); }
+  };
+  const field = { padding: 8, borderRadius: 8, backgroundColor: C.panel, color: C.text, fontSize: 14 };
+  const btn = (bg: string) => (s: { disabled?: boolean }) => ({ paddingLeft: 14, paddingRight: 14, paddingTop: 8, paddingBottom: 8, borderRadius: 8, backgroundColor: bg, opacity: s.disabled ? 0.4 : 1, cursor: "pointer" as const });
+  return (
+    <div testId="pair" style={{ display: "flex", flexDirection: "column", width: "100%", height: "100%", backgroundColor: C.bg, padding: 24, gap: 14 }}>
+      <text style={{ color: C.text, fontSize: 20, fontWeight: 600 }}>Pair this computer</text>
+      <text style={{ color: C.muted, fontSize: 13 }}>Link it to your main UniQlaw agent, so the agent can run workers here and you can chat with it from this computer. You can disconnect it at any time.</text>
+      {pairing.state === "waiting" ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: 12, padding: 16, borderRadius: 10, backgroundColor: C.panel }}>
+          <text style={{ color: C.muted, fontSize: 13 }}>{`Pairing code for ${pairing.main}`}</text>
+          <text testId="pair-code" style={{ color: C.text, fontSize: 34, fontWeight: 700 }}>{pairing.code}</text>
+          <text style={{ color: C.muted, fontSize: 13 }}>{`Approve it on the main agent: send "/pair approve ${pairing.code}" from an operator chat, or run "uniqlaw computers approve ${pairing.code}" there. This window moves on by itself.`}</text>
+          <Button testId="pair-cancel" disabled={busy} onClick={() => void run(() => client.cancelPair())} style={btn(C.raised)}>
+            <text style={{ color: C.text, fontSize: 13 }}>Cancel</text>
+          </Button>
+        </div>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <text style={{ color: C.text, fontSize: 13 }}>Address of the main agent</text>
+          <input testId="pair-main" value={main} placeholder="https://uniqlaw.example.com" onChange={(e) => setMain(e.value ?? "")} style={field} />
+          <text style={{ color: C.text, fontSize: 13 }}>Name of this computer (optional)</text>
+          <input testId="pair-name" value={name} placeholder="this computer's host name" onChange={(e) => setName(e.value ?? "")} style={field} />
+          <Button testId="pair-start" disabled={busy || !main.trim()} onClick={() => void run(() => client.pair(main.trim(), name.trim() || undefined))} style={btn(C.accent)}>
+            <text style={{ color: "#ffffff", fontSize: 14 }}>{busy ? "Asking…" : "Pair"}</text>
+          </Button>
+        </div>
+      )}
+      {(err || pairing.state === "failed") && <text testId="pair-error" style={{ color: C.bad, fontSize: 13 }}>{err ?? (pairing.state === "failed" ? pairing.error : "")}</text>}
+    </div>
+  );
+}
+
+/** No daemon to talk to (not started, or its HTTP API is off). */
+export function Unavailable({ message }: { message: string }) {
+  return (
+    <div testId="unavailable" style={{ display: "flex", flexDirection: "column", width: "100%", height: "100%", backgroundColor: C.bg, padding: 24, gap: 12 }}>
+      <text style={{ color: C.text, fontSize: 18, fontWeight: 600 }}>UniQlaw isn't running on this computer</text>
+      <text style={{ color: C.muted, fontSize: 13 }}>{message}</text>
+      <text style={{ color: C.muted, fontSize: 13 }}>Start it ("uniqlaw start", or "uniqlaw service install" to start it at login), then open this app again.</text>
     </div>
   );
 }

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { locateNode } from "../src/client.ts";
 import { DBus, Variant } from "@uniqlaw/daemon";
-import { cleanup, cleanups, pairedNode, waitFor } from "./pair.ts";
+import { cleanup, cleanups, pairedNode, unpairedNode, waitFor } from "./pair.ts";
 
 const isolated = process.env.UNIQLAW_GUI_TEST === "1" && !!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
 process.env.XDG_STATE_HOME = mkdtempSync(join(tmpdir(), "uq-desktop-gui-xdg-"));
@@ -98,3 +98,37 @@ test.skipIf(!isolated)("the desktop app: state, Disconnect / Connect, chat, appr
   await app.getByTestId("kill-confirm").click();
   await waitFor(async () => (await client.status()).workers.every((w) => w.state !== "working"), 10_000, "stopped");
 }, 120_000);
+
+test.skipIf(!isolated)("first run: the app pairs this computer (address → code → approved on the main agent → connected)", async () => {
+  const p = await unpairedNode();
+  const { launch } = await import("@gpuix/react/automation");
+  const app = await launch({ command: process.execPath, args: [join(import.meta.dir, "..", "src", "main.tsx"), "--project", p.nodeDir],
+    env: { GPUIX_BACKGROUND: "1", UNIQLAW_DESKTOP_POLL_MS: "300", UNIQLAW_DESKTOP_TRAY: "0" } });
+  cleanups.push(() => app.close().catch(() => {}));
+  await app.getByTestId("pair").waitFor({ timeoutMs: 20_000 });
+  await app.getByTestId("pair-main").fill(p.mainUrl);
+  await app.getByTestId("pair-name").fill("Studio");
+  await shot("6-pair-form");
+  await app.getByTestId("pair-start").click();
+  await app.getByTestId("pair-code").waitFor();
+  const code = (await app.getByTestId("pair-code").textContent()).trim();
+  expect(code).toMatch(/^\w{4}-\w{4}$/);
+  await shot("7-pair-code");
+  // The operator approves it on the main agent; the window moves on by itself.
+  p.main.manager.nodeDevices.approve(code, "test");
+  await app.getByText("Connected").waitFor({ timeoutMs: 20_000 });
+  await app.getByText("This computer: studio").waitFor();
+  await shot("8-paired");
+  expect(p.main.manager.computerNames()).toContain("studio");
+}, 90_000);
+
+test.skipIf(!isolated)("no daemon running: the app says so instead of failing", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "uq-desktop-none-"));
+  const { launch } = await import("@gpuix/react/automation");
+  const app = await launch({ command: process.execPath, args: [join(import.meta.dir, "..", "src", "main.tsx"), "--project", dir],
+    env: { GPUIX_BACKGROUND: "1", UNIQLAW_DESKTOP_TRAY: "0" } });
+  cleanups.push(() => app.close().catch(() => {}));
+  await app.getByTestId("unavailable").waitFor({ timeoutMs: 20_000 });
+  await app.getByText("UniQlaw isn't running on this computer").waitFor();
+  await shot("9-unavailable");
+}, 60_000);

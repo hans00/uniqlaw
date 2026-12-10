@@ -27,6 +27,7 @@ test("status, Disconnect / Connect, chat with live events, and an approval at th
   await waitFor(() => events.some((e) => e.type === "console" && String(e.text).includes("echo: hello desk")), 10_000, "live reply");
   await waitFor(async () => (await client.chatHistory()).entries.some((e) => e.kind === "assistant"), 10_000, "history");
   expect((await client.setAccess("connect")).access).toBe("connected");
+  await waitFor(() => p.main.nodes.linkOf(p.computer)!.access() === "connected", 5000, "the main daemon sees it connected");
 
   // A worker's approval, answered at the computer.
   const r = await p.main.manager.startWorker("global", { name: "w1", profile: "main", computer: p.computer, task: "perm install", wait: false });

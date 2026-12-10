@@ -71,23 +71,25 @@ export function rows(s: ChatState): Row[] {
   return out;
 }
 
-export type Connection = "unpaired" | "starting" | "link-down" | "connected" | "disconnected";
+export type Connection = "unreachable" | "not-paired" | "starting" | "link-down" | "connected" | "disconnected";
 
 /** One word for the header and the tray. */
 export function connection(st: NodeStatus | undefined, error?: string): Connection {
-  if (!st) return error ? "unpaired" : "starting";
+  if (!st) return error ? "unreachable" : "starting";
+  if (st.paired === false) return "not-paired";
   if (st.access === "disconnected") return "disconnected";
   return st.linked ? "connected" : "link-down";
 }
 
 export const CONNECTION_TEXT: Record<Connection, string> = {
-  unpaired: "Not running", starting: "Starting…", "link-down": "Link down — reconnecting",
+  unreachable: "Not running", "not-paired": "Not paired yet", starting: "Starting…", "link-down": "Link down — reconnecting",
   connected: "Connected", disconnected: "Disconnected — the agent can't act here",
 };
 
 /** Why the chat box is off, if it is. Chat works while disconnected; it needs the link. */
 export function chatBlocked(st: NodeStatus | undefined): string | undefined {
   if (!st) return "The UniQlaw daemon on this computer is not reachable.";
+  if (st.paired === false) return "Pair this computer with a main agent first.";
   if (!st.linked) return "No link to the main agent right now; chat comes back when it reconnects.";
   return undefined;
 }

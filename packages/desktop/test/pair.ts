@@ -49,3 +49,14 @@ export async function pairedNode(opts: { notifyBus?: string } = {}) {
   await waitFor(() => !!main.nodes.linkOf(polled.computer)?.online(), 10_000, "node online");
   return { main, node, nodeDir, computer: polled.computer, nodeBase: `http://127.0.0.1:${nodePort}` };
 }
+
+/** A main daemon and a node daemon that is not paired yet (the desktop app's first run). */
+export async function unpairedNode() {
+  const [port, nodePort] = freePorts(2) as [number, number];
+  const main: Daemon = await startDaemon(project({ web: { port } }, true));
+  cleanups.push(() => main.stop());
+  const nodeDir = project({ web: { port: nodePort }, workers: { roots: [] } }, false);
+  const node: Daemon = await startDaemon(nodeDir, { node: { pairPollMs: 200 } });
+  cleanups.push(() => node.stop());
+  return { main, node, nodeDir, mainUrl: `http://127.0.0.1:${port}` };
+}

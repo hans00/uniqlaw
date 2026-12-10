@@ -51,7 +51,7 @@ test("the menu follows the state", () => {
   expect(labels({ connection: "connected", computer: "desk", approvals: 0, workers: 2 })).toEqual(["desk: Connected (off)", "Disconnect", "Stop all (2 workers)", "Open window", "Quit"]);
   expect(labels({ connection: "disconnected", approvals: 1, workers: 0 })[1]).toBe("1 approval waiting");
   expect(labels({ connection: "disconnected", approvals: 0, workers: 0 })[1]).toBe("Connect");
-  expect(labels({ connection: "unpaired", approvals: 0, workers: 0 })).toContain("Disconnect (off)");
+  expect(labels({ connection: "unreachable", approvals: 0, workers: 0 })).toContain("Disconnect (off)");
 });
 
 test.skipIf(!haveDbus)("the tray registers with the watcher, and the desktop reads it and clicks its menu", async () => {

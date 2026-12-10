@@ -4,14 +4,20 @@
 // loopback API. Closing the window quits the app; the node daemon (and its workers) keep running.
 import { resolve } from "node:path";
 import { render } from "@gpuix/react";
-import { App, type AppRequest } from "./app.tsx";
+import { App, Unavailable, type AppRequest } from "./app.tsx";
 import { locateNode } from "./client.ts";
 import { connection } from "./model.ts";
 import { Tray } from "./tray.ts";
 
 const i = process.argv.indexOf("--project");
 const projectDir = resolve(i >= 0 && process.argv[i + 1] ? process.argv[i + 1]! : process.cwd());
-const client = await locateNode(projectDir);
+const located = await locateNode(projectDir).then((c) => ({ client: c }), (e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
+if ("error" in located) {
+  // Nothing to talk to: say so and how to start it, instead of failing silently.
+  render(<Unavailable message={located.error} />, { title: "UniQlaw", width: 460, height: 320, focus: process.env.GPUIX_BACKGROUND !== "1" });
+  await new Promise(() => {}); // stays until closed
+}
+const client = (located as { client: Awaited<ReturnType<typeof locateNode>> }).client;
 const pollMs = Number(process.env.UNIQLAW_DESKTOP_POLL_MS) || 1500;
 
 const requests = new EventTarget();

@@ -6,9 +6,15 @@ import { isAlive, loadSettings, readRuntime } from "@uniqlaw/daemon";
 
 export interface NodeWorker { name: string; profile: string; cwd: string; state: string; heldBy?: string }
 export interface NodeApproval { id: string; title: string; body?: string; options: string[]; createdAt: number }
+/** Pairing this computer from the app (first run). */
+export type PairingState =
+  | { state: "idle" } | { state: "waiting"; main: string; name: string; code: string; expiresAt?: number }
+  | { state: "failed"; error: string } | { state: "paired"; computer: string };
 export interface NodeStatus {
   main: string; computer?: string; linked: boolean; access: "connected" | "disconnected";
   workers: NodeWorker[]; approvals: NodeApproval[];
+  /** false: not paired yet (`pairing` says how far); the rest is empty then. */
+  paired?: boolean; pairing?: PairingState;
 }
 export interface ChatEntry { id: number; kind: string; text: string; at: number; meta?: Record<string, unknown> }
 export interface ChatChoice { id: string; title: string; body?: string; options: string[]; expiresAt?: number }
@@ -27,7 +33,12 @@ export class NodeClient {
     return j as T;
   }
 
-  status() { return this.call<NodeStatus>("/api/node"); }
+  async status(): Promise<NodeStatus> {
+    const s = await this.call<NodeStatus>("/api/node");
+    return s.paired === false ? { main: "", linked: false, access: "connected", workers: [], approvals: [], paired: false, pairing: s.pairing ?? { state: "idle" } } : s;
+  }
+  pair(main: string, name?: string) { return this.call<{ pairing: PairingState }>("/api/node", { action: "pair", main, ...(name ? { name } : {}) }); }
+  cancelPair() { return this.call<{ pairing: PairingState }>("/api/node", { action: "cancel-pair" }); }
   setAccess(action: "connect" | "disconnect") { return this.call<NodeStatus>("/api/node", { action }); }
   kill() { return this.call<NodeStatus>("/api/node", { action: "kill" }); }
   answer(id: string, choice: number) { return this.call<{ ok: true }>("/api/node", { action: "answer", id, choice }); }
