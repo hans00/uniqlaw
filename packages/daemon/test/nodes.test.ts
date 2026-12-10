@@ -209,6 +209,58 @@ test("a chat that hands a computer worker a task gets exactly one result turn, a
   expect(tg.sent.filter((m) => m.text.includes("done second")).length).toBe(1);
 }, 40_000);
 
+test("/attach from a chat here drives a worker on a computer: replies and its approvals come to that chat; agents wait until /detach", async () => {
+  const p = await pair();
+  const tg = instances.at(-1)!;
+  await p.main.manager.startWorker("global", { name: "aw", profile: "main", computer: p.computer });
+  await waitFor(() => mainLink(p).workers().some((w) => w.name === "aw"), 5000, "worker listed");
+  const said = (re: RegExp) => tg.sent.some((m) => m.target.chatId === "5" && re.test(m.text));
+  await dm(tg, "5", "/attach");
+  await waitFor(() => said(/worker:aw@laptop — main in/), 5000, "listed in /attach");
+  await dm(tg, "5", "/attach aw@laptop");
+  await waitFor(() => said(/Attached to worker:aw@laptop .*on computer laptop/), 5000, "attached");
+  // Held on both sides: no agent can hand it work meanwhile.
+  expect(p.node.manager.heldBy("worker:aw")).toBe("uplink:attach:tg:5");
+  await expect(p.main.manager.ask("global", "worker:aw@laptop", "sneak", true)).rejects.toThrow(/driven by a human \(tg:5\)/);
+  // The human's words reach the worker as a human turn; the reply comes back to this chat.
+  await dm(tg, "5", "hello worker");
+  await waitFor(() => said(/echo: hello worker/), 10_000, "reply in the chat");
+  // Its permission prompt is asked in this chat, not of the operators.
+  tg.choiceAnswer = 0;
+  await dm(tg, "5", "perm deploy");
+  await waitFor(() => said(/allowed deploy/), 10_000, "allowed");
+  expect(tg.choiceTargets.at(-1)).toMatchObject({ platform: "tg", chatId: "5" });
+  // This daemon's own commands stay here; others don't reach the computer.
+  await dm(tg, "5", "/pair");
+  await waitFor(() => said(/pairing|Pairing|pending/i), 5000, "/pair answered here");
+  await dm(tg, "5", "/profile x");
+  await waitFor(() => said(/\/profile doesn't reach a worker on a computer/), 5000, "refused");
+  // Detach: the hold is gone there too, and agents can ask it again.
+  await dm(tg, "5", "/detach");
+  await waitFor(() => said(/Detached from worker:aw@laptop/), 5000, "detached");
+  await waitFor(() => !p.node.manager.heldBy("worker:aw"), 5000, "released on the computer");
+  expect((await p.main.manager.ask("global", "worker:aw@laptop", "after", true)).result).toEqual({ ok: true, text: "echo: after" });
+  await dm(tg, "5", "back home");
+  await waitFor(() => said(/echo: back home/), 5000, "own session again");
+}, 40_000);
+
+test("a chat that detached while the computer was offline releases the worker there once it is back", async () => {
+  const p = await pair();
+  const tg = instances.at(-1)!;
+  await p.main.manager.startWorker("global", { name: "ow", profile: "main", computer: p.computer });
+  await waitFor(() => mainLink(p).workers().some((w) => w.name === "ow"), 5000, "worker listed");
+  await dm(tg, "6", "/attach ow@laptop");
+  await waitFor(() => tg.sent.some((m) => m.target.chatId === "6" && /Attached to/.test(m.text)), 5000, "attached");
+  await p.stopNode();
+  await waitFor(async () => !(await nodeOnline(p.main, p.computer)), 5000, "offline");
+  await dm(tg, "6", "anyone there?");
+  await waitFor(() => tg.sent.some((m) => m.target.chatId === "6" && /offline/.test(m.text)), 5000, "says it is offline");
+  await dm(tg, "6", "/detach");
+  await p.startNode();
+  await waitFor(() => nodeOnline(p.main, p.computer), 10_000, "back");
+  await waitFor(() => !p.node.manager.heldBy("worker:ow"), 5000, "hold dropped by attach.sync");
+}, 40_000);
+
 test("a computer worker's approval goes to whoever handed it the task, even after that chat moved on", async () => {
   const p = await pair();
   const tg = instances.at(-1)!;

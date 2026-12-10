@@ -5,7 +5,7 @@
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  CHAT_EVENTS, CHAT_OPS, COMPUTER_CHAT_PREFIX, DISCONNECTED, LINK_DOWN, MAIN_AGENT_PREFIX, NODE_PROTOCOL, UPLINK_PLATFORM, WORKER_PREFIX, parseFrame,
+  ATTACH_CHAT_PREFIX, CHAT_EVENTS, CHAT_OPS, COMPUTER_CHAT_PREFIX, DISCONNECTED, LINK_DOWN, MAIN_AGENT_PREFIX, NODE_PROTOCOL, UPLINK_PLATFORM, WORKER_PREFIX, parseFrame,
   type ChannelManager, type ChoiceRequest, type Logger, type MsgRef, type NodeFrame, type NodeOp, type PlatformAdapter, type PlatformCapabilities,
   type RemoteWorkerInfo, type RuntimeEvent, type ComputerProfile, type StateStore, type Target, type NodeAccess,
 } from "@uniqlaw/core";
@@ -386,6 +386,18 @@ export class NodeUplink {
         return { forgotten: r.forgotten };
       }
       case "workers.list": return { workers: this.workers() };
+      case "worker.attach": {
+        const r = m.attachFromMain(chatArg(a.chat), String(a.worker));
+        this.workersChanged();
+        return r;
+      }
+      case "worker.detach": { m.detachFromMain(chatArg(a.chat)); this.workersChanged(); return {}; }
+      case "worker.say": { await m.sayFromMain(chatArg(a.chat), String(a.text ?? ""), String(a.sender ?? "")); return {}; }
+      case "attach.sync": {
+        m.syncMainAttaches(Array.isArray(a.chats) ? a.chats.map(chatArg) : []);
+        this.workersChanged();
+        return {};
+      }
       case "task.get": {
         const nodeTask = this.o.store.get(`uplink-task:${String(a.mainTaskId)}`);
         const t = nodeTask ? this.o.store.getTask(nodeTask) : undefined;
@@ -408,7 +420,11 @@ export class NodeUplink {
     }
   }
 
+  /** A worker's reply to the main daemon's chat attached to it (kept until acknowledged, like results). */
+  attachReply(chat: string, text: string) { this.event({ type: "attach.reply", data: { chat, text } }); }
+
   private event(e: { type: "task.done"; data: { mainTaskId: string; ok: boolean; text: string } } | { type: "workers"; data: { workers: RemoteWorkerInfo[] } }
+    | { type: "attach.reply"; data: { chat: string; text: string } }
     | { type: "notify"; data: { id: string; from: string; target: string; text: string; at: number } }) {
     const seq = ++this.seq;
     const f = { t: "evt", seq, ...e } as NodeFrame;
@@ -455,6 +471,13 @@ export class NodeUplink {
   }
 }
 
+/** A main-daemon chat key as sent over the link. */
+function chatArg(v: unknown): string {
+  const s = String(v ?? "");
+  if (!/^[\w:.@-]{1,200}$/.test(s)) throw new Error("bad chat key");
+  return s;
+}
+
 /** The main daemon as this node's operator: approvals asked here are answered there. Not a chat platform. */
 export class UplinkPlatform implements PlatformAdapter {
   readonly name = UPLINK_PLATFORM;
@@ -462,8 +485,13 @@ export class UplinkPlatform implements PlatformAdapter {
   constructor(private readonly link: NodeUplink) {}
   async start() {}
   async stop() {}
-  /** Notices to "the operators" of a node (logged only; relaying them to the main daemon's chats comes later). */
-  async send(_t: Target, _markdown: string): Promise<MsgRef | undefined> { return undefined; }
+  /** Replies to a main-daemon chat attached to a worker here go back over the link; notices to "the operators" of a
+   *  node are logged only. */
+  async send(t: Target, markdown: string): Promise<MsgRef | undefined> {
+    if (!t.chatId.startsWith(ATTACH_CHAT_PREFIX)) return undefined;
+    this.link.attachReply(t.chatId.slice(ATTACH_CHAT_PREFIX.length), markdown);
+    return { platform: UPLINK_PLATFORM, chatId: t.chatId, messageId: `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}` };
+  }
   /** Asked at the main daemon while connected and at this computer always; the timeout (timeoutSec) runs here. */
   askChoice(target: Target, req: ChoiceRequest): Promise<number | null> { return this.link.askApproval(target.chatId, req); }
   operatorTargets(): Target[] { return [{ platform: UPLINK_PLATFORM, chatId: "operators" }]; }

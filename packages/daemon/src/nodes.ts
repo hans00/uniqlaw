@@ -132,6 +132,8 @@ class NodeLink implements ComputerLink {
     if (f.t === "evt") {
       if (f.type === "task.done" && this.accessState === "disconnected") return; // not acked: the node sends it again on connect
       if (f.type === "notify" && this.accessState === "disconnected") return; // held there until connect
+      if (f.type === "attach.reply" && this.accessState === "disconnected") return; // likewise
+      if (f.type === "attach.reply") await this.hub.manager.remoteAttachReply(this.name, String(f.data.chat ?? ""), String(f.data.text ?? "")).catch((e: unknown) => this.hub.log.warn("attach reply not delivered", { computer: this.name, e: String(e) }));
       if (f.type === "task.done") this.hub.manager.computerTaskResult(this.name, f.data.mainTaskId, f.data.ok, String(f.data.text ?? ""));
       else if (f.type === "notify") await this.queuedNotify(f.data);
       else if (f.type === "workers") { this.list = Array.isArray(f.data.workers) ? f.data.workers : this.list; this.hub.emitState(); }
@@ -230,6 +232,9 @@ class NodeLink implements ComputerLink {
   /** After a (re)connect, or the user connecting the computer again: ask about every task still open here. */
   private async sync() {
     if (this.accessState === "disconnected") return;
+    // Holds of chats that detached while the link was down are dropped there.
+    const chats = this.hub.manager.remoteAttaches().filter(([, a]) => a.computer === this.name).map(([c]) => c);
+    await this.request("attach.sync", { chats }).catch((e: unknown) => this.hub.log.warn("attach sync failed", { computer: this.name, e: String(e) }));
     for (const taskId of this.hub.manager.openComputerTasks(this.name)) {
       try {
         const s = await this.taskState(taskId);
@@ -250,6 +255,13 @@ class NodeLink implements ComputerLink {
     void this.refreshWorkers();
     return r;
   }
+  async attach(o: { worker: string; chat: string }) {
+    const r = await this.request<{ profile: string; cwd: string }>("worker.attach", o);
+    void this.refreshWorkers();
+    return r;
+  }
+  async detach(chat: string) { await this.request("worker.detach", { chat }); void this.refreshWorkers(); }
+  async say(o: { chat: string; text: string; sender: string }) { await this.request("worker.say", o); }
   taskState(mainTaskId: string) { return this.request<{ state: "unknown" | "working" | "completed" | "failed"; text?: string }>("task.get", { mainTaskId }); }
   private async refreshWorkers() {
     try { this.list = (await this.request<{ workers: RemoteWorkerInfo[] }>("workers.list", {})).workers; this.hub.emitState(); } catch { /* offline */ }

@@ -11,7 +11,7 @@ import { ChannelRuntime, type QueuedInput, type RuntimeHost } from "./runtime.ts
 import { PairingService } from "./pairing.ts";
 import { ConsoleDevices, prettyConsoleCode } from "./console-devices.ts";
 import { CONSOLE_PLATFORM, ConsolePlatform } from "./console-platform.ts";
-import { COMPUTER_CHAT_PREFIX, COMPUTER_NAME, UPLINK_PLATFORM, splitComputerWorker, type ComputerLink } from "./computers.ts";
+import { ATTACH_CHAT_PREFIX, COMPUTER_CHAT_PREFIX, COMPUTER_NAME, UPLINK_PLATFORM, splitComputerWorker, type ComputerLink } from "./computers.ts";
 import { resolveToolPolicy, type ToolPolicy } from "./channel-policy.ts";
 import { A2A_TOOL_POLICY, a2aPermissions, a2aSessionDir, a2aSessionKey, isA2ASession } from "./a2a-policy.ts";
 import { formatTimestamp, isPassthroughSlashCommand, renderReplyLine, renderSourceLine } from "./format.ts";
@@ -280,6 +280,7 @@ export class ChannelManager {
   /** Unpaired: its open tasks fail now (nobody will ever report them). */
   removeComputer(name: string) {
     this.computers.delete(name);
+    for (const [chat, a] of this.remoteAttaches()) if (a.computer === name) this.dropRemoteAttach(chat);
     for (const taskId of this.openComputerTasks(name)) this.computerTaskResult(name, taskId, false, `the computer "${name}" was unpaired before this task finished`);
   }
   computerNames(): string[] { return [...this.computers.keys()]; }
@@ -332,6 +333,8 @@ export class ChannelManager {
   private async askComputer(from: string, c: ComputerLink, worker: string, message: string, wait: boolean) {
     this.usableComputer(c.name, "take new work");
     const to = `${WORKER_PREFIX}${worker}@${c.name}`;
+    const by = this.attachedChat(to);
+    if (by) throw new Error(`${to} is being driven by a human (${by}); try again after they detach`);
     const hop = this.checkHop(from);
     const rounds = wait ? 0 : this.checkRounds(from);
     const fan = this.admitFanOut(from, !wait);
@@ -387,7 +390,10 @@ export class ChannelManager {
     const raw = this.deps.store.get(`computer-task:${taskId}`);
     const meta = raw ? JSON.parse(raw) as { computer: string; from: string; route?: Target } : undefined;
     if (meta && meta.computer !== computer) return null;
-    const target = meta?.route ?? this.host.operatorTargets()[0];
+    // A worker a chat here is attached to: asked in that chat.
+    const att = taskId.startsWith(ATTACH_CHAT_PREFIX) ? this.remoteAttach(taskId.slice(ATTACH_CHAT_PREFIX.length)) : undefined;
+    if (att && att.computer !== computer) return null;
+    const target = att?.target ?? meta?.route ?? this.host.operatorTargets()[0];
     const platform = target && this.platformOf(target.platform);
     if (!target || !platform?.askChoice) return null;
     const where = `on computer **${computer}**${req.worker ? ` (worker ${req.worker})` : ""}`;
@@ -547,9 +553,21 @@ export class ChannelManager {
     const fromComputer = msg.channelKey.startsWith(COMPUTER_CHAT_PREFIX);
     const att = msg.text.trim().match(/^\/(attach|detach)(?:@\S+)?(?:\s+(\S+))?\s*$/i);
     if (att && msg.trusted && fromComputer) { await reply("Not from a computer's chat: attach from a chat or a terminal on the main daemon."); return; }
-    if (att && msg.trusted) { await reply(this.chatAttachCommand(msg.channelKey, att[1]!.toLowerCase(), att[2])); return; }
+    if (att && msg.trusted) { await reply(await this.chatAttachCommand(msg.channelKey, att[1]!.toLowerCase(), att[2], msg.replyTarget)); return; }
     // A chat attached to a worker talks to the worker instead of its own session.
     const attached = this.deps.store.get(`chat-attach:${msg.channelKey}`);
+    const remote = attached ? this.remoteAttach(msg.channelKey) : undefined;
+    if (remote) {
+      // A worker on a computer: the message goes over the link; its replies come back as attach.reply.
+      if (!msg.trusted) return;
+      // This daemon's own commands stay here.
+      const own = msg.text.trim().match(/^\/(pair|activation)(?:@\S+)?(?:\s+(.+))?$/i);
+      if (own?.[1]!.toLowerCase() === "pair") { await reply(await this.pairCommand(own[2], `chat:${msg.platform}:${msg.sender.id}`)); return; }
+      if (own && msg.multiparty) { await reply(this.activationCommand(msg.channelKey, own[2]?.trim().toLowerCase())); return; }
+      try { await this.usableComputer(remote.computer, "take messages").say({ chat: msg.channelKey, text: msg.text, sender: msg.sender.name }); }
+      catch (e) { await reply(`⚠️ ${e instanceof Error ? e.message : String(e)} (/detach to return to this chat's own session)`); }
+      return;
+    }
     const sessionKey = attached && this.workerMeta(attached) ? attached : msg.channelKey;
     const rt = this.runtime(sessionKey, sessionKey === msg.channelKey ? msg.multiparty : false);
     if (msg.trusted && rt.tryConsumeAwaitedInput(msg.text)) { await reply("✅ Sent to the agent."); return; }
@@ -1332,27 +1350,100 @@ export class ChannelManager {
     if (by) throw new Error(`${key} is being driven by a human (${by}); try again after they detach`);
   }
 
-  private chatAttachCommand(chatKey: string, cmd: string, arg?: string): string {
+  private async chatAttachCommand(chatKey: string, cmd: string, arg: string | undefined, target: Target): Promise<string> {
     const cur = this.deps.store.get(`chat-attach:${chatKey}`);
     if (cmd === "detach") {
       if (!cur) return "This chat is not attached to a worker.";
-      this.deps.store.del(`chat-attach:${chatKey}`);
-      this.noteHumanDone(cur);
+      await this.detachChat(chatKey);
       return `Detached from ${cur}. Messages here go to this chat's own session again.`;
     }
     if (!arg) {
-      const ws = this.listWorkers();
+      const ws = [...this.listWorkers().map((w) => ({ key: w.key, profile: w.profile, cwd: w.cwd })),
+        ...[...this.computers.values()].flatMap((c) => c.workers().map((w) => ({ key: `${WORKER_PREFIX}${w.name}@${c.name}`, profile: w.profile, cwd: w.cwd })))];
       const lines = ws.map((w) => `• ${w.key} — ${w.profile} in ${w.cwd}${this.heldBy(w.key) ? ` (held by ${this.heldBy(w.key)})` : ""}`);
       return [cur ? `Attached to ${cur}. /detach to return.` : "Not attached.", ws.length ? "Workers:" : "No workers.", ...lines, "Usage: /attach <worker>"].join("\n");
     }
-    const key = this.workerKey(arg);
-    if (!this.workerMeta(key)) return `Unknown worker "${arg}". /attach lists them.`;
+    const at = splitComputerWorker(arg);
+    const key = at ? `${WORKER_PREFIX}${at.name}@${at.computer}` : this.workerKey(arg);
+    if (!at && !this.workerMeta(key)) return `Unknown worker "${arg}". /attach lists them.`;
     const by = this.heldBy(key);
     if (by && by !== chatKey) return `${key} is already held by ${by}.`;
-    if (cur && cur !== key) { this.deps.store.del(`chat-attach:${chatKey}`); this.noteHumanDone(cur); }
+    if (cur === key) return `Already attached to ${key}. /detach to return.`;
+    let m: { profile: string; cwd: string };
+    if (at) {
+      try {
+        m = await this.usableComputer(at.computer, "be driven from here").attach({ worker: at.name, chat: chatKey });
+      } catch (e) { return `⚠️ ${e instanceof Error ? e.message : String(e)}`; }
+    } else m = this.workerMeta(key)!;
+    if (cur) await this.detachChat(chatKey);
     this.deps.store.set(`chat-attach:${chatKey}`, key);
-    const m = this.workerMeta(key)!;
-    return `Attached to ${key} (${m.profile} in ${m.cwd}). Your messages now go to it and its replies come here; /stop, /new, /model, /status apply to it. /detach to return.`;
+    if (at) this.deps.store.set(`remote-attach:${chatKey}`, JSON.stringify({ computer: at.computer, worker: at.name, target }));
+    return `Attached to ${key} (${m.profile} in ${m.cwd}${at ? ` on computer ${at.computer}` : ""}). Your messages now go to it and its replies come here; /stop, /new, /model, /status apply to it. /detach to return.`;
+  }
+
+  private async detachChat(chatKey: string) {
+    const cur = this.deps.store.get(`chat-attach:${chatKey}`);
+    const remote = this.remoteAttach(chatKey);
+    this.deps.store.del(`chat-attach:${chatKey}`);
+    if (remote) {
+      this.deps.store.del(`remote-attach:${chatKey}`);
+      // Offline: the computer drops the hold at its next attach.sync.
+      await this.computers.get(remote.computer)?.detach(chatKey).catch(() => {});
+    } else if (cur) this.noteHumanDone(cur);
+  }
+
+  private remoteAttach(chatKey: string): { computer: string; worker: string; target: Target } | undefined {
+    const v = this.deps.store.get(`remote-attach:${chatKey}`);
+    try { return v ? JSON.parse(v) as { computer: string; worker: string; target: Target } : undefined; } catch { return undefined; }
+  }
+  private dropRemoteAttach(chatKey: string) { this.deps.store.del(`remote-attach:${chatKey}`); this.deps.store.del(`chat-attach:${chatKey}`); }
+  /** Chats here attached to workers on computers: chat key → where. */
+  remoteAttaches(): [string, { computer: string; worker: string; target: Target }][] {
+    return this.deps.store.entries("remote-attach:").map(([k]) => [k.slice("remote-attach:".length), this.remoteAttach(k.slice("remote-attach:".length))!] as const)
+      .filter((e): e is [string, { computer: string; worker: string; target: Target }] => !!e[1]);
+  }
+
+  /** A worker on a computer replied to the chat attached to it: posted there (dropped once the chat detached). */
+  async remoteAttachReply(computer: string, chat: string, text: string): Promise<boolean> {
+    const a = this.remoteAttach(chat);
+    if (!a || a.computer !== computer || !text.trim()) return false;
+    const p = this.platformOf(a.target.platform);
+    if (!p) return false;
+    await p.send(a.target, text);
+    return true;
+  }
+
+  // ── on a node: a chat of the main daemon attached to a worker here ─────────
+
+  private attachChannel(chat: string) { return `${UPLINK_PLATFORM}:${ATTACH_CHAT_PREFIX}${chat}`; }
+
+  /** The main daemon's chat `chat` holds this worker until it detaches. */
+  attachFromMain(chat: string, worker: string): { profile: string; cwd: string } {
+    const key = this.workerKey(worker);
+    const m = this.workerMeta(key);
+    if (!m) throw new Error(`unknown worker "${worker}" on this computer`);
+    const ch = this.attachChannel(chat);
+    const by = this.heldBy(key);
+    if (by && by !== ch) throw new Error(`${key} is already held by ${by} on this computer`);
+    this.deps.store.set(`chat-attach:${ch}`, key);
+    return { profile: m.profile, cwd: m.cwd };
+  }
+  detachFromMain(chat: string) { this.deps.store.del(`chat-attach:${this.attachChannel(chat)}`); }
+  /** After a reconnect: holds of chats the main daemon no longer has attached are dropped. */
+  syncMainAttaches(chats: string[]) {
+    const keep = new Set(chats.map((c) => `chat-attach:${this.attachChannel(c)}`));
+    for (const [k] of this.deps.store.entries(`chat-attach:${this.attachChannel("")}`)) if (!keep.has(k)) this.deps.store.del(k);
+  }
+  /** A message of the human in that chat: a trusted human turn of the worker (replies go back over the link).
+   *  Of the chat commands only /stop, /new, /model and /status reach this computer. */
+  async sayFromMain(chat: string, text: string, sender: string) {
+    const ch = this.attachChannel(chat);
+    if (!this.deps.store.get(`chat-attach:${ch}`)) throw new Error("this chat is not attached to a worker on this computer (attach again)");
+    const cmd = /^\/(\w+)/.exec(text.trim())?.[1]?.toLowerCase();
+    if (cmd && !["stop", "new", "model", "status"].includes(cmd)) throw new Error(`/${cmd} doesn't reach a worker on a computer`);
+    const replyTarget = { platform: UPLINK_PLATFORM, chatId: `${ATTACH_CHAT_PREFIX}${chat}` };
+    await this.handleInbound({ platform: UPLINK_PLATFORM, channelKey: ch, replyTarget, ref: { ...replyTarget, messageId: `in${Date.now().toString(36)}` },
+      sender: { id: `main:${chat}`, name: sender.slice(0, 64) || "main daemon" }, trusted: true, multiparty: false, text: text.slice(0, 100_000), attachments: [], receivedAt: Date.now() });
   }
 
   /** Tell the worker's owner a human was driving it (so it doesn't assume nothing changed). */

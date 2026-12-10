@@ -33,6 +33,8 @@ export interface ComputerProfile { name: string; provider: string; model?: strin
 export type NodeOp =
   // main → node
   | "worker.start" | "worker.ask" | "worker.stop" | "workers.list" | "task.get"
+  // main → node: a human in one of the main daemon's chats driving a worker here (/attach); attach.sync after a reconnect
+  | "worker.attach" | "worker.detach" | "worker.say" | "attach.sync"
   // node → main
   | "approval.ask"
   // node → main: UniQlaw tools of the node's sessions that need the main daemon (docs §18.3); refused while disconnected
@@ -75,6 +77,8 @@ export type NodeFrame =
   | { t: "evt"; seq: number; type: "workers"; data: { workers: RemoteWorkerInfo[] } }
   /** A `notify` a session here made while the link was down (from the persisted outbox; `id` makes a replay post once). */
   | { t: "evt"; seq: number; type: "notify"; data: { id: string; from: string; target: string; text: string; at: number } }
+  /** A reply of a worker to the main daemon's chat attached to it (`chat`: that chat's key there). */
+  | { t: "evt"; seq: number; type: "attach.reply"; data: { chat: string; text: string } }
   | { t: "ack"; seq: number }
   /** Node → main heartbeat: a link that dies without a close (sleep, Wi-Fi change) is noticed by the missing pong. */
   | { t: "ping" } | { t: "pong" };
@@ -102,7 +106,15 @@ export interface ComputerLink {
   stopWorker(o: { name: string; forget: boolean }): Promise<{ forgotten: boolean }>;
   /** State of a task the main daemon handed over, as the node's task table has it. */
   taskState(mainTaskId: string): Promise<{ state: "unknown" | "working" | "completed" | "failed"; text?: string }>;
+  /** A chat of the main daemon drives the worker (/attach): it is held there for that chat. */
+  attach(o: { worker: string; chat: string }): Promise<{ profile: string; cwd: string }>;
+  detach(chat: string): Promise<void>;
+  /** A message of the human in an attached chat, for the worker. */
+  say(o: { chat: string; text: string; sender: string }): Promise<void>;
 }
+
+/** On a node, the channel of a main-daemon chat attached to a worker here: `uplink:attach:<chat key there>`. */
+export const ATTACH_CHAT_PREFIX = "attach:";
 
 /** `worker:<name>@<computer>` (or `<name>@<computer>`) → its parts; undefined for a local worker name. */
 export function splitComputerWorker(s: string): { name: string; computer: string } | undefined {

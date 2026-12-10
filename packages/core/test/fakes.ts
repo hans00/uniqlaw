@@ -63,6 +63,7 @@ export class FakePlatform implements PlatformAdapter {
   sent: { target: Target; text: string }[] = [];
   reactions: { ref: MsgRef; emojis: string[] }[] = [];
   choices: ChoiceRequest[] = [];
+  choiceTargets: Target[] = [];
   choiceAnswer: number | null = 0;
   async start(_sink?: import("../src/index.ts").InboundSink) {}
   async stop() {}
@@ -79,8 +80,9 @@ export class FakePlatform implements PlatformAdapter {
   /** true: askChoice waits until answered via `held` or aborted through req.signal (resolves null). */
   holdChoices = false;
   held: ((i: number | null) => void)[] = [];
-  async askChoice(_t: Target, req: ChoiceRequest) {
+  async askChoice(t: Target, req: ChoiceRequest) {
     this.choices.push(req);
+    this.choiceTargets.push(t);
     if (!this.holdChoices) return this.choiceAnswer;
     return new Promise<number | null>((res) => { this.held.push(res); req.signal?.addEventListener("abort", () => res(null), { once: true }); });
   }
