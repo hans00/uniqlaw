@@ -14,10 +14,23 @@ import {
 import { Hub } from "./hub.ts";
 import { acquireLock, claim, deriveInstanceId, registerInstance, stateDirOf, writeRuntime } from "./instance.ts";
 import { startApi } from "./api.ts";
+import { NodeHub } from "./nodes.ts";
+import { NodeUplink, readNodeConfig, type NodeConfig } from "./node-uplink.ts";
+import { NodePairing } from "./node-pair.ts";
+import { NodeNotifications } from "./node-notify.ts";
+import { MAIN_CREDENTIAL_PREFIX, MODEL_APIS, localProxyToken, mainModelProxy, nodeModelRoute, proxyCredential, type ModelApi } from "./model-proxy.ts";
+import { hostname } from "node:os";
 
 export * from "./instance.ts";
 export * from "./hub.ts";
 export * from "./identity.ts";
+export * from "./nodes.ts";
+export * from "./node-uplink.ts";
+export * from "./node-notify.ts";
+export * from "./model-proxy.ts";
+export * from "./node-pair.ts";
+export * from "./node-setup.ts";
+export * from "./dbus.ts";
 export { writeSettingsFile } from "./settings-file.ts";
 
 export const VERSION = "0.1.0";
@@ -84,6 +97,10 @@ export interface Daemon {
   gatewayPort?: number;
   /** Chat platforms, started in the background (their health: channels.health()). */
   channels: ChannelSupervisor;
+  /** Paired computers (main daemon side, docs §18). */
+  nodes: NodeHub;
+  /** This instance as a computer node (when `.uniqlaw/node.json` exists). */
+  uplink?: NodeUplink;
 }
 
 /** Deadline of each shutdown step (a platform that hangs must not hold up a restart). */
@@ -103,6 +120,13 @@ export interface DaemonOptions {
   channels?: SupervisorOptions;
   /** Session health timings (tests). */
   health?: Partial<HealthOptions>;
+  /** Computer node link timings (tests). */
+  node?: { heartbeatMs?: number; linkDownNoticeMs?: number;
+    /** Desktop notifications of a node: false = off; an address = that bus. Default: the session bus, except under
+     *  `bun test` (NODE_ENV=test), where only an explicit address turns them on (tests never reach a real desktop). */
+    notifications?: false | { address: string };
+    /** Test hook: how often a pairing from the app asks the main daemon for the answer. */
+    pairPollMs?: number };
 }
 
 export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}): Promise<Daemon> {
@@ -159,11 +183,20 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     }
 
     // ── profiles ──
+    // A computer (paired as a node) may run profiles on the main daemon's API keys: credential "main:<api>" (§18.5).
+    const nodeConfig = readNodeConfig(stateDir);
+    const proxyToken = nodeConfig ? localProxyToken(stateDir) : undefined;
+    const gwHost = ["0.0.0.0", "::", ""].includes(settings.mcpGateway.host) ? "127.0.0.1" : settings.mcpGateway.host;
     const profiles = new Map<string, Profile>();
     for (const [name, p] of Object.entries(settings.profiles)) {
       if (!providers.has(p.provider)) throw new Error(`profile "${name}": provider "${p.provider}" is not loaded`);
       let credentialResolved: Credential | undefined;
-      if (p.credential) {
+      if (p.credential?.startsWith(MAIN_CREDENTIAL_PREFIX)) {
+        const api = p.credential.slice(MAIN_CREDENTIAL_PREFIX.length) as ModelApi;
+        if (!MODEL_APIS.includes(api)) throw new Error(`profile "${name}": credential "${p.credential}": expected main:anthropic or main:openai`);
+        if (!proxyToken) throw new Error(`profile "${name}": credential "${p.credential}" works only on a paired computer (\`uniqlaw node pair\`)`);
+        credentialResolved = proxyCredential(api, `http://${gwHost.includes(":") ? `[${gwHost}]` : gwHost}:${gatewayPort}`, proxyToken.file);
+      } else if (p.credential) {
         credentialResolved = settings.credentials[p.credential] as Credential | undefined;
         if (!credentialResolved) throw new Error(`profile "${name}": unknown credential "${p.credential}"`);
       }
@@ -215,7 +248,7 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
       approvalJudge: (profile) => judges.get(profile.name),
       approvalAudit,
       systemPrompt: (profile, multiparty, toolNames, session) => buildSystemPrompt(projectDir, settings, profile, multiparty, toolNames, session, memory,
-        (key, tools) => platforms.get(key.split(":")[0]!)?.sessionPrompt?.(key, tools)),
+        (key, tools) => platforms.get(key.split(":")[0]!)?.sessionPrompt?.(key, tools), () => manager.computerSummaries()),
       // The dream session reads memory as data; hints are for sessions that talk to someone.
       ...(recall ? { recall: { hint: (k, o, t) => (k === DREAM_SESSION ? undefined : recall.hint(k, o, t)), forget: (k) => recall.forget(k) } } : {}),
       providerEnv: async (profile, o) => {
@@ -241,6 +274,35 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     restart.prepare();
     manager.start();
     cleanups.push(() => manager.stop());
+    // Computers (docs §18): as the main daemon, paired computers dial in through the web API; as a node
+    // (`.uniqlaw/node.json`, written by `uniqlaw node pair`), this instance dials out to its main daemon.
+    const nodes = new NodeHub(manager, log.child("nodes"), store, opts.node?.linkDownNoticeMs !== undefined ? { linkDownNoticeMs: opts.node.linkDownNoticeMs } : {});
+    cleanups.push(() => nodes.close());
+    // As a node: the link to the main daemon, its tools, notifications and model proxy. At start when paired, or
+    // as soon as a pairing from the desktop app is approved (no restart; `main:<api>` profiles need one).
+    let uplink: NodeUplink | undefined;
+    const startNode = (cfg: NodeConfig) => {
+      const u = new NodeUplink({ manager, store, log: log.child("uplink"), config: cfg, version: VERSION, name: cfg.computer ?? hostname(),
+        ...(opts.node?.heartbeatMs ? { heartbeatMs: opts.node.heartbeatMs } : {}),
+        profiles: Object.entries(settings.profiles).filter(([n]) => !settings.workers.profiles.length || settings.workers.profiles.includes(n))
+          .map(([name, p]) => ({ name, provider: p.provider, ...(p.model ? { model: p.model } : {}) })) });
+      uplink = u;
+      manager.setUplink(u.platform); manager.setRelay(u.relay); cleanups.push(() => u.stop());
+      gateway.addRoute("/model/", nodeModelRoute({ main: cfg.main, nodeToken: cfg.token, localToken: localProxyToken(stateDir).token, log: log.child("model-proxy") }));
+      const nopt = opts.node?.notifications;
+      if (cfg.notifications !== false && nopt !== false && (nopt || process.env.NODE_ENV !== "test")) {
+        // In the background: a slow or missing bus never holds up the daemon.
+        const started = NodeNotifications.start({ uplink: u, manager, log: log.child("notify"), ...(nopt ? { address: nopt.address } : {}) });
+        cleanups.push(async () => (await started)?.close());
+      }
+      return u;
+    };
+    if (nodeConfig) startNode(nodeConfig);
+    const pairing = new NodePairing({ stateDir, ...(opts.node?.pairPollMs ? { pollMs: opts.node.pairPollMs } : {}), onPaired: (cfg) => {
+      log.info("paired as a computer node", { main: cfg.main, computer: cfg.computer });
+      startNode(cfg).start();
+    } });
+    cleanups.push(() => pairing.close());
     // Session health: MCP recovery for reattached sessions, pane watchdog (docs §11.4).
     const health = new HealthMonitor(manager, gateway, log.child("health"), opts.health);
     manager.setHealth(health);
@@ -304,7 +366,8 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     if (settings.web.enabled) {
       const token = settings.web.token ? await resolveSecret(settings.web.token as SecretRef) : undefined;
       const cronDir = (settings.plugins.cron as { dir?: string } | undefined)?.dir ?? ".uniqlaw/jobs";
-      const api = startApi({ manager, store, instanceId, hub: new Hub({ stateDir, selfId: instanceId, selfName: basename(resolve(projectDir)), version: VERSION, log: log.child("hub") }),
+      const api = startApi({ manager, store, instanceId, nodes, uplink: () => uplink, pairing,
+        modelProxy: (req, rest, deviceId) => mainModelProxy(req, rest, { settings, computer: nodes.nameOf(deviceId) ?? deviceId, log: log.child("model-proxy") }), hub: new Hub({ stateDir, selfId: instanceId, selfName: basename(resolve(projectDir)), version: VERSION, log: log.child("hub") }),
         host: settings.web.host, port: settings.web.port, log: log.child("api"), version: VERSION, token, localTrust: settings.web.localTrust, restart,
         sessionForToken: (t) => gateway.sessionForToken(t),
         logFile: join(stateDir, "logs", "daemon.log"), jobsDir: resolve(projectDir, cronDir), timezone: settings.timezone,
@@ -340,13 +403,14 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
       await manager.restore();
       await restart.resume().catch((e) => log.error("restart resume failed", { e: String(e) }));
       restart.start();
+      uplink?.start();
     } else {
       log.warn("not taking over from the previous process: this start is being abandoned");
     }
 
     let stopped: Promise<void> | undefined;
     return {
-      manager, restart, webPort, gatewayPort, channels,
+      manager, restart, webPort, gatewayPort, channels, nodes, get uplink() { return uplink; },
       // Idempotent and single-flight: a second call (SIGTERM during a restart) waits for the first.
       stop: () => (stopped ??= (async () => {
         log.info("stopping");
@@ -384,7 +448,8 @@ export const DREAM_SESSION = "dream";
 
 export async function buildSystemPrompt(projectDir: string, settings: Settings, profile: Profile, multiparty: boolean, toolNames: string[],
   session?: SessionContext, memory?: MemoryStore,
-  platformPrompt?: (channelKey: string, toolNames: string[]) => string | undefined): Promise<SystemPromptParts> {
+  platformPrompt?: (channelKey: string, toolNames: string[]) => string | undefined,
+  computers?: () => Parameters<typeof workersPrompt>[2]): Promise<SystemPromptParts> {
   // Inbound A2A: a remote caller drives the session. It gets the exposed profile's own prompt and nothing of the
   // operator's (no brand, persona files, memory, workers, absolute paths).
   if (session?.a2a) {
@@ -418,13 +483,13 @@ export async function buildSystemPrompt(projectDir: string, settings: Settings, 
     const roots = settings.workers.roots.length ? settings.workers.roots.map((r) => resolve(projectDir, expandHome(r))) : [projectDir];
     const allowed = Object.entries(settings.profiles).filter(([n]) => !settings.workers.profiles.length || settings.workers.profiles.includes(n))
       .map(([name, p]) => ({ name, provider: p.provider, ...(p.model ? { model: p.model } : {}) }));
-    fragments.push({ id: "workers", text: workersPrompt(roots, allowed) });
+    fragments.push({ id: "workers", text: workersPrompt(roots, allowed, computers?.() ?? []) });
   }
   if (session?.worker) fragments.push({ id: "worker-session", text: workerSessionPrompt(session.channelKey, session.cwd ?? projectDir, session.worker.owner) });
   return { fragments };
 }
 
-export { runForever } from "./run.ts";
+export { runForever, selfCommand } from "./run.ts";
 
 /** Foreground entry: `bun packages/daemon/src/index.ts <projectDir>`. */
 // No top-level await here: run.ts imports this module, and awaiting it during this module's own

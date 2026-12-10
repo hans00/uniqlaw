@@ -243,7 +243,9 @@ export function dirScopePrompt(projectDir: string): string {
 }
 
 /** For sessions that can call worker_start: where workers may run and with which profiles. */
-export function workersPrompt(roots: string[], profiles: { name: string; provider: string; model?: string }[]): string {
+export function workersPrompt(roots: string[], profiles: { name: string; provider: string; model?: string }[],
+  computers: { name: string; online: boolean; access?: "connected" | "disconnected"; profiles: { name: string; provider: string; model?: string }[]; roots: string[] }[] = []): string {
+  const prof = (ps: { name: string; provider: string; model?: string }[]) => ps.map((p) => `\`${p.name}\` (${p.provider}${p.model ? ` ${p.model}` : ""})`).join(", ") || "none offered";
   return [
     "## Workers",
     "`worker_start` runs another coding agent on this machine, in its own directory, and hands it a task. Delegating there is allowed even "
@@ -251,6 +253,10 @@ export function workersPrompt(roots: string[], profiles: { name: string; provide
     `Allowed worker directories (and their subdirectories): ${roots.map((r) => `\`${r}\``).join(", ")}.`,
     `Worker profiles: ${profiles.map((p) => `\`${p.name}\` (${p.provider}${p.model ? ` ${p.model}` : ""})`).join(", ")}.`,
     "Use one worker per task and directory, give it a self-contained task, and use agent_ask to `worker:<name>` for follow-ups. A human may take a worker over; then it refuses your messages until they detach.",
+    ...(computers.length ? [
+      "Other computers paired with you: `worker_start` with `computer` runs the worker there (its shell, files and logins are that computer's; directories are paths on it). It is then `worker:<name>@<computer>`. An offline computer keeps its running workers going but takes no new work until it is back.",
+      ...computers.map((c) => `- \`${c.name}\` (${!c.online ? "offline" : c.access === "disconnected" ? "disconnected by its user: no new work, asks or stops until they connect it" : "online"}): profiles ${prof(c.profiles)}; directories ${c.roots.map((r) => `\`${r}\``).join(", ") || "unknown"}.`),
+    ] : []),
   ].join("\n");
 }
 

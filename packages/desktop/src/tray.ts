@@ -1,0 +1,143 @@
+// The tray icon (docs §18.6b/§18.6d): a StatusNotifierItem with a dbusmenu menu, on the session bus. GNOME shows it
+// with the AppIndicator extension (Ubuntu ships it); KDE and most other desktops natively. The menu holds the state,
+// the Connect / Disconnect switch, Stop all, Open window and Quit. GPUIX has no tray, so this is plain D-Bus.
+import { DBus, Variant } from "@uniqlaw/daemon";
+import { CONNECTION_TEXT, type Connection } from "./model.ts";
+
+const SNI = "org.kde.StatusNotifierItem";
+const MENU = "com.canonical.dbusmenu";
+const ITEM_PATH = "/StatusNotifierItem";
+const MENU_PATH = "/MenuBar";
+
+export interface TrayState { connection: Connection; computer?: string; approvals: number; workers: number }
+export interface TrayActions { toggle(): void; stopAll(): void; open(): void; quit(): void }
+
+/** Themed icon names (freedesktop icon naming spec). */
+const ICON: Record<Connection, string> = {
+  connected: "network-transmit-receive", "link-down": "network-offline", disconnected: "network-idle", starting: "network-idle", unreachable: "network-error", "not-paired": "network-error",
+};
+
+interface MenuItem { id: number; label?: string; enabled?: boolean; separator?: boolean; action?: keyof TrayActions }
+
+export function menuItems(s: TrayState): MenuItem[] {
+  const items: MenuItem[] = [
+    { id: 1, label: `${s.computer ? `${s.computer}: ` : ""}${CONNECTION_TEXT[s.connection]}`, enabled: false },
+  ];
+  if (s.approvals) items.push({ id: 2, label: `${s.approvals} approval${s.approvals === 1 ? "" : "s"} waiting`, action: "open" });
+  items.push({ id: 3, separator: true });
+  const known = s.connection !== "unreachable" && s.connection !== "starting" && s.connection !== "not-paired";
+  items.push({ id: 4, label: s.connection === "disconnected" ? "Connect" : "Disconnect", enabled: known, action: "toggle" });
+  items.push({ id: 5, label: s.workers ? `Stop all (${s.workers} worker${s.workers === 1 ? "" : "s"})` : "Stop all", enabled: known, action: "stopAll" });
+  items.push({ id: 6, separator: true }, { id: 7, label: "Open window", action: "open" }, { id: 8, label: "Quit", action: "quit" });
+  return items;
+}
+
+function props(m: MenuItem): [string, Variant][] {
+  if (m.separator) return [["type", new Variant("s", "separator")]];
+  return [["label", new Variant("s", m.label ?? "")], ["enabled", new Variant("b", m.enabled !== false)], ["visible", new Variant("b", true)]];
+}
+
+export class Tray {
+  private state: TrayState = { connection: "starting", approvals: 0, workers: 0 };
+  private revision = 1;
+  readonly name = `org.kde.StatusNotifierItem-${process.pid}-1`;
+
+  private constructor(private readonly bus: DBus, private readonly actions: TrayActions) {}
+
+  /** Export the item and its menu and register with the desktop's watcher. Returns undefined when there is no
+   *  session bus or no tray host (the window still works without it). */
+  static async start(actions: TrayActions, o: { address?: string; log?: (s: string) => void } = {}): Promise<Tray | undefined> {
+    let bus: DBus;
+    try { bus = await DBus.session(o.address); } catch (e) { o.log?.(`tray: no session bus (${e instanceof Error ? e.message : e})`); return undefined; }
+    const t = new Tray(bus, actions);
+    t.exportAll();
+    await bus.requestName(t.name);
+    try {
+      await bus.call({ destination: "org.kde.StatusNotifierWatcher", path: "/StatusNotifierWatcher", interface: "org.kde.StatusNotifierWatcher",
+        member: "RegisterStatusNotifierItem", signature: "s", body: [t.name] });
+    } catch (e) {
+      o.log?.(`tray: no tray host on this desktop (${e instanceof Error ? e.message : e}); on GNOME, enable the AppIndicator extension`);
+    }
+    return t;
+  }
+
+  close() { this.bus.close(); }
+
+  update(s: TrayState) {
+    const was = this.state;
+    this.state = s;
+    if (was.connection !== s.connection || was.approvals !== s.approvals) {
+      this.bus.emit(ITEM_PATH, SNI, "NewIcon");
+      this.bus.emit(ITEM_PATH, SNI, "NewToolTip");
+      this.bus.emit(ITEM_PATH, SNI, "NewStatus", "s", [this.status()]);
+    }
+    if (JSON.stringify(menuItems(was)) !== JSON.stringify(menuItems(s))) {
+      this.revision++;
+      this.bus.emit(MENU_PATH, MENU, "LayoutUpdated", "ui", [this.revision, 0]);
+    }
+  }
+
+  private status() { return this.state.approvals || this.state.connection === "link-down" ? "NeedsAttention" : "Active"; }
+  private tooltip() { return `${CONNECTION_TEXT[this.state.connection]}${this.state.approvals ? ` · ${this.state.approvals} approval(s) waiting` : ""}`; }
+
+  private exportAll() {
+    const bus = this.bus;
+    bus.export(ITEM_PATH, SNI, {
+      properties: {
+        Category: { sig: "s", get: () => "ApplicationStatus" },
+        Id: { sig: "s", get: () => "uniqlaw" },
+        Title: { sig: "s", get: () => "UniQlaw" },
+        Status: { sig: "s", get: () => this.status() },
+        WindowId: { sig: "i", get: () => 0 },
+        IconName: { sig: "s", get: () => ICON[this.state.connection] },
+        AttentionIconName: { sig: "s", get: () => "dialog-warning" },
+        ToolTip: { sig: "(sa(iiay)ss)", get: () => ["", [], "UniQlaw", this.tooltip()] },
+        ItemIsMenu: { sig: "b", get: () => false },
+        Menu: { sig: "o", get: () => MENU_PATH },
+      },
+      methods: {
+        Activate: { in: "ii", fn: () => this.actions.open() },
+        SecondaryActivate: { in: "ii", fn: () => this.actions.open() },
+        ContextMenu: { in: "ii", fn: () => undefined },
+        Scroll: { in: "is", fn: () => undefined },
+      },
+      signals: { NewTitle: "", NewIcon: "", NewAttentionIcon: "", NewToolTip: "", NewStatus: "s" },
+    });
+    const layout = (): unknown[] => [0, [["children-display", new Variant("s", "submenu")]],
+      menuItems(this.state).map((m) => new Variant("(ia{sv}av)", [m.id, props(m), []]))];
+    bus.export(MENU_PATH, MENU, {
+      properties: {
+        Version: { sig: "u", get: () => 3 },
+        TextDirection: { sig: "s", get: () => "ltr" },
+        Status: { sig: "s", get: () => "normal" },
+        IconThemePath: { sig: "as", get: () => [] },
+      },
+      methods: {
+        GetLayout: { in: "iias", out: "u(ia{sv}av)", fn: () => [this.revision, layout()] },
+        GetGroupProperties: { in: "aias", out: "a(ia{sv})", fn: (ids) => {
+          const want = new Set(ids as number[]);
+          return menuItems(this.state).filter((m) => !want.size || want.has(m.id)).map((m) => [m.id, props(m)]);
+        } },
+        GetProperty: { in: "is", out: "v", fn: (id, name) => {
+          const m = menuItems(this.state).find((x) => x.id === id);
+          const p = m ? props(m).find(([k]) => k === name) : undefined;
+          if (!p) throw new Error(`no property ${String(name)} on item ${String(id)}`);
+          return p[1];
+        } },
+        Event: { in: "isvu", fn: (id, eventId) => { if (eventId === "clicked") this.click(Number(id)); } },
+        EventGroup: { in: "a(isvu)", out: "ai", fn: (events) => {
+          for (const [id, eventId] of events as [number, string][]) if (eventId === "clicked") this.click(id);
+          return [];
+        } },
+        AboutToShow: { in: "i", out: "b", fn: () => false },
+        AboutToShowGroup: { in: "ai", out: "aiai", fn: () => [[], []] },
+      },
+      signals: { ItemsPropertiesUpdated: "a(ia{sv})a(ias)", LayoutUpdated: "ui", ItemActivationRequested: "iu" },
+    });
+  }
+
+  private click(id: number) {
+    const m = menuItems(this.state).find((x) => x.id === id);
+    if (m?.action && m.enabled !== false) this.actions[m.action]();
+  }
+}

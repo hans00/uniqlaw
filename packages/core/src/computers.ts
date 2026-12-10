@@ -1,0 +1,125 @@
+// Computer nodes (docs §18): a node is a satellite UniQlaw instance on another computer that dials out to the main
+// daemon over a WebSocket. This file holds what both ends share: the wire format and the interface the manager uses
+// to reach a node's workers. The link itself lives in the daemon package (nodes.ts on the main daemon,
+// node-uplink.ts on the node).
+
+/** Bumped when a frame changes incompatibly; a hello with another version is refused. */
+export const NODE_PROTOCOL = 1;
+
+/** Name of the virtual platform on a node that carries approvals and operator notices to the main daemon. */
+export const UPLINK_PLATFORM = "uplink";
+
+/** A computer name: what `worker:<name>@<computer>` and `worker_start({ computer })` use. */
+export const COMPUTER_NAME = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+
+/** A worker as a node reports it. */
+export interface RemoteWorkerInfo {
+  /** Bare name (without "worker:"). */
+  name: string;
+  profile: string;
+  cwd: string;
+  state: string;
+  heldBy?: string;
+}
+
+/** Whether the person at a computer lets the main daemon act there (docs §18.4). "disconnected": the link stays
+ *  up for status (and later chat), but the node refuses every other request and holds its results; enforced on the
+ *  node, so it holds even if the main daemon misbehaves. */
+export type NodeAccess = "connected" | "disconnected";
+
+/** A worker profile a computer offers (what the main agent may pass as worker_start's profile there). */
+export interface ComputerProfile { name: string; provider: string; model?: string }
+
+export type NodeOp =
+  // main → node
+  | "worker.start" | "worker.ask" | "worker.stop" | "workers.list" | "task.get"
+  // main → node: a human in one of the main daemon's chats driving a worker here (/attach); attach.sync after a reconnect
+  | "worker.attach" | "worker.detach" | "worker.say" | "attach.sync"
+  // main → node: the answer to an agent_ask a session there made (sent again after a reconnect until acknowledged)
+  | "ask.result"
+  // node → main
+  | "approval.ask"
+  // node → main: UniQlaw tools of the node's sessions that need the main daemon (docs §18.3); refused while disconnected
+  | "agents.list" | "agent.ask" | "agent.trigger" | "notify" | "file.chunk" | "file.send"
+  // node → main: the person at the computer chats with the main agent (allowed while disconnected)
+  | "chat.send" | "chat.history" | "chat.choice";
+
+/** Ops a disconnected computer still uses: chatting is the user's own doing. */
+export const CHAT_OPS: ReadonlySet<NodeOp> = new Set(["chat.send", "chat.history", "chat.choice"]);
+
+/** Runtime events of a computer's chat session that the link carries to the node (its desktop app's live view). */
+export const CHAT_EVENTS: ReadonlySet<string> = new Set(["console", "transcript", "turn_start", "turn_end", "tool", "state"]);
+
+/** On a node, the main daemon's agents as remote agents: `main:<name>` (e.g. `main:telegram:123`, `main:worker:fix`). */
+export const MAIN_AGENT_PREFIX = "main:";
+
+/** Why a relayed tool can't reach the main daemon (typed, so an agent can tell waiting from giving up). */
+export const LINK_DOWN = "link_down: the main daemon can't be reached right now (the link is down); try again later";
+export const DISCONNECTED = "disconnected: the person at this computer disconnected it from the main daemon; nothing reaches the main daemon until they connect it again";
+
+/** The main daemon's chat session for the person at a computer: `computer:<name>`. Its replies go back over the link. */
+export const COMPUTER_CHAT_PREFIX = "computer:";
+
+/** One frame on the link. `req` / `res` are request and answer (either direction); `evt` is node → main and carries a
+ *  sequence number the main daemon acknowledges (`ack`), so the node can send unacknowledged events again after a
+ *  reconnect. Persisting them across a node restart is C2; until then the node's task table is the source of truth
+ *  and the main daemon asks it (`task.get`) for every open task on each (re)connect. */
+export type NodeFrame =
+  | { t: "hello"; v: number; name: string; version: string; workers: RemoteWorkerInfo[]; profiles?: ComputerProfile[]; roots?: string[]; access?: NodeAccess }
+  /** Node → main: the person at the computer pressed Connect / Disconnect. */
+  | { t: "access"; access: NodeAccess }
+  /** Node → main: stop waiting on a request this node sent (an approval answered at the computer). */
+  | { t: "cancel"; id: string }
+  /** Main → node: live output of the computer's chat session (a "console" runtime event). */
+  | { t: "chat"; ev: Record<string, unknown> }
+  | { t: "welcome"; v: number; computer: string }
+  | { t: "req"; id: string; op: NodeOp; args: Record<string, unknown> }
+  | { t: "res"; id: string; ok: boolean; result?: unknown; error?: string }
+  | { t: "evt"; seq: number; type: "task.done"; data: { mainTaskId: string; ok: boolean; text: string } }
+  | { t: "evt"; seq: number; type: "workers"; data: { workers: RemoteWorkerInfo[] } }
+  /** A `notify` a session here made while the link was down (from the persisted outbox; `id` makes a replay post once). */
+  | { t: "evt"; seq: number; type: "notify"; data: { id: string; from: string; target: string; text: string; at: number } }
+  /** A reply of a worker to the main daemon's chat attached to it (`chat`: that chat's key there). */
+  | { t: "evt"; seq: number; type: "attach.reply"; data: { chat: string; text: string } }
+  | { t: "ack"; seq: number }
+  /** Node → main heartbeat: a link that dies without a close (sleep, Wi-Fi change) is noticed by the missing pong. */
+  | { t: "ping" } | { t: "pong" };
+
+export function parseFrame(raw: string | Buffer): NodeFrame | undefined {
+  try {
+    const f = JSON.parse(typeof raw === "string" ? raw : raw.toString("utf8")) as NodeFrame;
+    return f && typeof f === "object" && typeof (f as { t?: unknown }).t === "string" ? f : undefined;
+  } catch { return undefined; }
+}
+
+/** The main daemon's handle on one paired computer (implemented by the daemon's node hub). */
+export interface ComputerLink {
+  readonly name: string;
+  online(): boolean;
+  /** Connect / Disconnect as the node last reported it. */
+  access(): NodeAccess;
+  /** Workers as last reported by the node (also while offline). */
+  workers(): RemoteWorkerInfo[];
+  /** Worker profiles and directories the node offered in its last hello. */
+  offers(): { profiles: ComputerProfile[]; roots: string[] };
+  startWorker(o: { name: string; profile?: string; cwd?: string; from: string }): Promise<{ worker: string; cwd: string; profile: string; created: boolean }>;
+  /** Hand a worker a task. Resolves once the node has accepted it; the result comes later (ChannelManager.computerTaskResult). */
+  ask(o: { worker: string; message: string; mainTaskId: string; hop: number; from: string }): Promise<void>;
+  stopWorker(o: { name: string; forget: boolean }): Promise<{ forgotten: boolean }>;
+  /** State of a task the main daemon handed over, as the node's task table has it. */
+  taskState(mainTaskId: string): Promise<{ state: "unknown" | "working" | "completed" | "failed"; text?: string }>;
+  /** A chat of the main daemon drives the worker (/attach): it is held there for that chat. */
+  attach(o: { worker: string; chat: string }): Promise<{ profile: string; cwd: string }>;
+  detach(chat: string): Promise<void>;
+  /** A message of the human in an attached chat, for the worker. */
+  say(o: { chat: string; text: string; sender: string }): Promise<void>;
+}
+
+/** On a node, the channel of a main-daemon chat attached to a worker here: `uplink:attach:<chat key there>`. */
+export const ATTACH_CHAT_PREFIX = "attach:";
+
+/** `worker:<name>@<computer>` (or `<name>@<computer>`) → its parts; undefined for a local worker name. */
+export function splitComputerWorker(s: string): { name: string; computer: string } | undefined {
+  const m = /^(?:worker:)?([^@\s]+)@([^@\s]+)$/.exec(s);
+  return m ? { name: m[1]!, computer: m[2]! } : undefined;
+}

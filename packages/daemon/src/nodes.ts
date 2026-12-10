@@ -1,0 +1,445 @@
+// Main daemon side of computer nodes (docs §18.1): every paired computer is a ComputerLink in the manager; a node
+// dials in over a WebSocket (`/api/nodes/link`, authenticated with its `uqn_` token before the upgrade) and the
+// link carries requests both ways. The node's task table is the source of truth: on every (re)connect the hub asks
+// it about each task still open here, so a dropped link or a restart of either side loses no result.
+import type { ServerWebSocket } from "bun";
+import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  CHAT_EVENTS, CHAT_OPS, COMPUTER_CHAT_PREFIX, COMPUTER_NAME, DISCONNECTED, NODE_PROTOCOL, parseFrame, type RuntimeEvent, type ChannelManager, type ComputerLink, type ConsoleDevice, type Logger, type NodeFrame, type NodeOp, type RemoteWorkerInfo, type StateStore, type ComputerProfile, type NodeAccess,
+} from "@uniqlaw/core";
+
+export interface NodeSocketData { kind: "node"; deviceId: string }
+
+const REQUEST_TIMEOUT_MS = 30_000;
+const HELLO_TIMEOUT_MS = 10_000;
+/** send_file uploads from a computer: unfinished ones are dropped after this. */
+const UPLOAD_TTL_MS = 10 * 60_000;
+const FILE_KINDS = new Set(["image", "audio", "voice", "video", "file"]);
+
+/** A device name as a computer name: lowercase, [a-z0-9._-], at most 32 characters. */
+export function computerNameOf(deviceName: string): string {
+  const n = deviceName.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 32).replace(/-+$/, "");
+  return COMPUTER_NAME.test(n) ? n : "computer";
+}
+
+class NodeLink implements ComputerLink {
+  private ws?: ServerWebSocket<NodeSocketData>;
+  /** Connected but not yet said hello. */
+  private pendingSocket?: ServerWebSocket<NodeSocketData>;
+  private helloTimer?: ReturnType<typeof setTimeout>;
+  private seq = 0;
+  private readonly pending = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+  private list: RemoteWorkerInfo[] = [];
+  private offered: { profiles: ComputerProfile[]; roots: string[] } = { profiles: [], roots: [] };
+  /** Requests from the node in flight (an approval waiting for a human), by request id; aborted when the link goes,
+   *  when the user disconnects the computer, or when the node cancels one (answered at the computer). */
+  private readonly inbound = new Map<string, AbortController>();
+  private accessState: NodeAccess = "connected";
+  /** Pending "offline" notice (sent only if the link stays down a while: a blip is not news). */
+  private downTimer?: ReturnType<typeof setTimeout>;
+  /** Whether the askers were told this computer is gone (offline or disconnected); reset when it is usable again. */
+  private told = false;
+
+  constructor(readonly deviceId: string, readonly name: string, private readonly hub: NodeHub) {}
+
+  online() { return !!this.ws; }
+  access() { return this.accessState; }
+  workers() { return this.list; }
+  offers() { return this.offered; }
+
+  open(ws: ServerWebSocket<NodeSocketData>) {
+    if (this.ws && this.ws !== ws) { try { this.ws.close(4000, "replaced by a newer connection"); } catch { /* gone */ } this.dropped(); }
+    this.ws = undefined; // online only after its hello
+    clearTimeout(this.helloTimer);
+    this.helloTimer = setTimeout(() => { try { ws.close(4001, "no hello"); } catch { /* gone */ } }, HELLO_TIMEOUT_MS);
+    this.pendingSocket = ws;
+  }
+
+  close(ws: ServerWebSocket<NodeSocketData>) {
+    if (ws === this.pendingSocket) { this.pendingSocket = undefined; clearTimeout(this.helloTimer); }
+    if (ws !== this.ws) return;
+    this.ws = undefined;
+    this.dropped();
+    this.hub.log.info("computer offline", { computer: this.name });
+    this.hub.emitState();
+    clearTimeout(this.downTimer);
+    if (this.accessState === "connected" && !this.told) {
+      this.downTimer = setTimeout(() => {
+        if (this.ws || this.told || this.hub.closed) return;
+        this.told = true;
+        this.hub.manager.computerNotice(this.name, `Computer "${this.name}" is offline (link down). Its workers keep running there; their results come when it is back. You can't start, ask or stop workers there meanwhile.`);
+      }, this.hub.linkDownNoticeMs);
+    }
+  }
+
+  private dropped() {
+    for (const [id, p] of this.pending) { clearTimeout(p.timer); p.reject(new Error(`computer "${this.name}" went offline`)); this.pending.delete(id); }
+    this.withdraw();
+  }
+
+  private withdraw() {
+    for (const ac of this.inbound.values()) ac.abort();
+    this.inbound.clear();
+  }
+
+  /** The node reports Connect / Disconnect. */
+  private setAccess(a: NodeAccess, initial: boolean) {
+    const was = this.accessState;
+    this.accessState = a === "disconnected" ? "disconnected" : "connected";
+    if (this.accessState === "disconnected") {
+      // Approvals asked here are now the person at the computer's to answer: the node asks them there.
+      this.withdraw();
+      if (was !== "disconnected" || initial) this.hub.log.info("computer disconnected by its user", { computer: this.name });
+      if (!this.told) {
+        this.told = true;
+        this.hub.manager.computerNotice(this.name, `The user disconnected computer "${this.name}". Its workers keep running there, decoupled from you; their results come when the user connects it again. Until then you can't start, ask or stop workers there.`);
+      }
+    } else {
+      this.told = false;
+      clearTimeout(this.downTimer);
+      if (!initial && was === "disconnected") this.hub.log.info("computer connected again by its user", { computer: this.name });
+      void this.sync();
+    }
+    this.hub.emitState();
+  }
+
+  async message(ws: ServerWebSocket<NodeSocketData>, raw: string | Buffer) {
+    const f = parseFrame(raw);
+    if (!f) return;
+    if (f.t === "hello") {
+      if (ws !== this.pendingSocket) return;
+      clearTimeout(this.helloTimer);
+      if (f.v !== NODE_PROTOCOL) { ws.close(4002, `protocol ${f.v} is not supported (main speaks ${NODE_PROTOCOL}); update UniQlaw on one side`); return; }
+      this.pendingSocket = undefined;
+      this.ws = ws;
+      this.list = Array.isArray(f.workers) ? f.workers : [];
+      this.offered = { profiles: Array.isArray(f.profiles) ? f.profiles.slice(0, 50) : [], roots: Array.isArray(f.roots) ? f.roots.map(String).slice(0, 50) : [] };
+      this.send({ t: "welcome", v: NODE_PROTOCOL, computer: this.name });
+      this.hub.log.info("computer online", { computer: this.name, version: f.version, access: f.access ?? "connected" });
+      clearTimeout(this.downTimer);
+      // Connected: sync its open tasks (setAccess). Disconnected: its results wait until the user connects it.
+      this.setAccess(f.access ?? "connected", true);
+      return;
+    }
+    if (ws !== this.ws) return;
+    if (f.t === "ping") { this.send({ t: "pong" }); return; }
+    if (f.t === "access") { this.setAccess(f.access, false); return; }
+    if (f.t === "cancel") { this.inbound.get(String(f.id))?.abort(); return; }
+    if (f.t === "res") {
+      const p = this.pending.get(f.id);
+      if (!p) return;
+      this.pending.delete(f.id);
+      clearTimeout(p.timer);
+      if (f.ok) p.resolve(f.result); else p.reject(new Error(f.error ?? "failed on the computer"));
+      return;
+    }
+    if (f.t === "evt") {
+      if (f.type === "task.done" && this.accessState === "disconnected") return; // not acked: the node sends it again on connect
+      if (f.type === "notify" && this.accessState === "disconnected") return; // held there until connect
+      if (f.type === "attach.reply" && this.accessState === "disconnected") return; // likewise
+      if (f.type === "attach.reply") await this.hub.manager.remoteAttachReply(this.name, String(f.data.chat ?? ""), String(f.data.text ?? "")).catch((e: unknown) => this.hub.log.warn("attach reply not delivered", { computer: this.name, e: String(e) }));
+      if (f.type === "task.done") this.hub.manager.computerTaskResult(this.name, f.data.mainTaskId, f.data.ok, String(f.data.text ?? ""));
+      else if (f.type === "notify") await this.queuedNotify(f.data);
+      else if (f.type === "workers") { this.list = Array.isArray(f.data.workers) ? f.data.workers : this.list; this.hub.emitState(); }
+      this.send({ t: "ack", seq: f.seq });
+      return;
+    }
+    if (f.t === "req") {
+      const ac = new AbortController();
+      const id = String(f.id);
+      this.inbound.get(id)?.abort();
+      this.inbound.set(id, ac);
+      try {
+        if (this.accessState === "disconnected" && !CHAT_OPS.has(f.op)) throw new Error("this computer is disconnected");
+        const result = await this.serve(f.op, f.args, ac.signal);
+        this.send({ t: "res", id: f.id, ok: true, result });
+      } catch (e) {
+        this.send({ t: "res", id: f.id, ok: false, error: e instanceof Error ? e.message : String(e) });
+      } finally { if (this.inbound.get(id) === ac) this.inbound.delete(id); }
+    }
+  }
+
+  /** agent_ask from a session there, as a task that outlives the link: accepted at once (again when the node sends
+   *  it again after a reconnect: same askId, run once), its result delivered with `ask.result` until the node has
+   *  it (kv `node-ask:<computer>:<askId>`, so it outlives this daemon's restart too). */
+  private readonly asksRunning = new Set<string>();
+  private askKey(askId: string) { return `node-ask:${this.name}:${askId}`; }
+  private relayedAsk(askId: string, from: string, to: string, message: string, hop: number) {
+    if (!/^[\w-]{8,64}$/.test(askId)) throw new Error("bad ask id");
+    const raw = this.hub.store.get(this.askKey(askId));
+    if (raw) {
+      const rec = JSON.parse(raw) as { done?: { ok: boolean; text: string } };
+      if (!rec.done && !this.asksRunning.has(askId)) {
+        // Known but not running: this daemon restarted while it was being answered.
+        this.hub.store.set(this.askKey(askId), JSON.stringify({ done: { ok: false, text: "the main daemon restarted before this was answered; ask again" } }));
+      }
+      void this.deliverAsk(askId);
+      return { accepted: true };
+    }
+    this.hub.store.set(this.askKey(askId), JSON.stringify({}));
+    this.asksRunning.add(askId);
+    void this.hub.manager.askFromComputer(this.name, from, to, message, hop)
+      .catch((e: unknown) => ({ ok: false, text: e instanceof Error ? e.message : String(e) }))
+      .then((done) => {
+        this.asksRunning.delete(askId);
+        this.hub.store.set(this.askKey(askId), JSON.stringify({ done }));
+        void this.deliverAsk(askId);
+      });
+    return { accepted: true };
+  }
+  private async deliverAsk(askId: string) {
+    const raw = this.hub.store.get(this.askKey(askId));
+    const done = raw ? (JSON.parse(raw) as { done?: { ok: boolean; text: string } }).done : undefined;
+    if (!done || !this.ws || this.accessState === "disconnected") return; // sent at the next sync
+    try {
+      await this.request("ask.result", { askId, ok: done.ok, text: done.text });
+      this.hub.store.del(this.askKey(askId));
+    } catch (e) { this.hub.log.warn("relayed ask result not delivered yet", { computer: this.name, askId, e: String(e) }); }
+  }
+
+  /** A notify the node queued while the link was down: posted once (a replay after a lost ack is skipped). */
+  private readonly notified: string[] = [];
+
+  /** send_file from the computer: pieces in order into a temp file, at most files.maxMB in all. */
+  private readonly uploads = new Map<string, { dir: string; path: string; size: number; next: number; timer: ReturnType<typeof setTimeout> }>();
+  private uploadChunk(id: string, index: number, data: string) {
+    if (!/^[\w-]{8,64}$/.test(id)) throw new Error("bad upload id");
+    let u = this.uploads.get(id);
+    if (!u) {
+      if (index !== 0) throw new Error("unknown upload");
+      if (this.uploads.size >= 4) throw new Error("too many uploads from this computer at once");
+      const dir = mkdtempSync(join(tmpdir(), "uniqlaw-node-file-"));
+      u = { dir, path: join(dir, "upload"), size: 0, next: 0, timer: setTimeout(() => this.dropUpload(id), UPLOAD_TTL_MS) };
+      this.uploads.set(id, u);
+    }
+    if (index !== u.next) { this.dropUpload(id); throw new Error(`upload piece ${index} out of order (expected ${u.next})`); }
+    const bytes = Buffer.from(data, "base64");
+    u.size += bytes.length;
+    if (u.size > this.hub.manager.maxFileBytes()) { this.dropUpload(id); throw new Error(`the file is over this daemon's limit (${this.hub.manager.maxFileBytes() / 1048576} MB, settings files.maxMB)`); }
+    appendFileSync(u.path, bytes);
+    u.next++;
+  }
+  private dropUpload(id: string) {
+    const u = this.uploads.get(id);
+    if (!u) return;
+    clearTimeout(u.timer);
+    this.uploads.delete(id);
+    rmSync(u.dir, { recursive: true, force: true });
+  }
+  /** Uploads waiting (tests). */
+  uploadsOpen() { return this.uploads.size; }
+  private async queuedNotify(d: { id: string; from: string; target: string; text: string; at: number }) {
+    const id = String(d.id ?? "");
+    if (!id || this.notified.includes(id) || !/^[\w:.-]{1,120}$/.test(String(d.from ?? ""))) return;
+    this.notified.push(id);
+    if (this.notified.length > 1000) this.notified.shift();
+    const late = Date.now() - Number(d.at || 0) > 60_000 ? `\n\n(written ${new Date(Number(d.at)).toISOString()} on ${this.name}; delayed while its link was down)` : "";
+    try { await this.hub.manager.notify(`${d.from}@${this.name}`, String(d.target ?? ""), `${String(d.text ?? "")}${late}`); }
+    catch (e) { this.hub.log.warn("node: a queued notify could not be posted", { computer: this.name, e: String(e) }); }
+  }
+
+  /** Live output of this computer's chat session: forwarded while linked (missed output is in chat.history). */
+  forwardChat(ev: Record<string, unknown>) { if (this.ws) this.send({ t: "chat", ev }); }
+
+  /** Requests a node may make: only these. */
+  private async serve(op: NodeOp, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
+    const chatKey = `${COMPUTER_CHAT_PREFIX}${this.name}`;
+    if (op === "chat.send") {
+      await this.hub.manager.computerChat(this.name, String(args.text ?? ""), String(args.sender ?? ""));
+      return { key: chatKey };
+    }
+    if (op === "chat.history") {
+      const limit = Math.min(Number(args.limit) || 200, 500);
+      return { key: chatKey, entries: this.hub.manager.transcript?.list(chatKey, limit, Number(args.after) || 0) ?? [],
+        choices: this.hub.manager.console.openChoices(chatKey) };
+    }
+    if (op === "chat.choice") {
+      // Only prompts of this computer's own chat.
+      const id = String(args.id ?? "");
+      if (!this.hub.manager.console.openChoices(chatKey).some((c) => c.id === id)) throw new Error("that question is no longer open");
+      return { ok: this.hub.manager.console.answer(id, Number(args.index)) };
+    }
+    if (op === "agents.list" || op === "agent.ask" || op === "agent.trigger" || op === "notify" || op === "file.chunk" || op === "file.send") {
+      // Tools of the computer's sessions: refused here too while it is disconnected (the node refuses first).
+      if (this.accessState === "disconnected") throw new Error(DISCONNECTED);
+      const from = String(args.from ?? "");
+      if (op !== "agents.list" && op !== "file.chunk" && !/^[\w:.-]{1,120}$/.test(from)) throw new Error("bad caller");
+      if (op === "agents.list") {
+        return { agents: this.hub.manager.listAgents()
+          .filter((a) => a.computer !== this.name && !a.name.startsWith(COMPUTER_CHAT_PREFIX))
+          .map((a) => ({ name: a.name, kind: a.kind, profile: a.profile, state: a.state })) };
+      }
+      if (op === "agent.ask") {
+        const hop = Math.max(1, Number(args.hop) || 1);
+        if (args.askId === undefined) return this.hub.manager.askFromComputer(this.name, from, String(args.to ?? ""), String(args.message ?? ""), hop);
+        return this.relayedAsk(String(args.askId), from, String(args.to ?? ""), String(args.message ?? ""), hop);
+      }
+      if (op === "agent.trigger") {
+        const rt = args.replyTo as { platform?: unknown; chatId?: unknown; threadId?: unknown } | undefined;
+        const replyTo = rt && typeof rt.platform === "string" && typeof rt.chatId === "string"
+          ? { platform: rt.platform, chatId: rt.chatId, ...(typeof rt.threadId === "string" ? { threadId: rt.threadId } : {}) } : undefined;
+        return this.hub.manager.triggerFromComputer(this.name, from, String(args.to ?? ""), String(args.prompt ?? ""), Math.max(1, Number(args.hop) || 1), replyTo);
+      }
+      if (op === "file.chunk") { this.uploadChunk(String(args.upload ?? ""), Number(args.index), String(args.data ?? "")); return { ok: true }; }
+      if (op === "file.send") {
+        const u = this.uploads.get(String(args.upload ?? ""));
+        if (!u) throw new Error("unknown upload (it expired, or the link dropped meanwhile; send the file again)");
+        const name = String(args.name ?? "").replace(/[/\\\0]/g, "_").slice(0, 200) || "file";
+        const kind = FILE_KINDS.has(String(args.kind)) ? String(args.kind) as "file" : undefined;
+        try {
+          return await this.hub.manager.sendFileFromComputer(this.name, from, { path: u.path, target: String(args.target ?? ""), name,
+            ...(kind ? { kind } : {}), ...(typeof args.caption === "string" ? { caption: args.caption.slice(0, 4000) } : {}) });
+        } finally { this.dropUpload(String(args.upload)); }
+      }
+      await this.hub.manager.notify(`${from}@${this.name}`, String(args.target ?? ""), String(args.text ?? ""));
+      return { ok: true };
+    }
+    if (op === "approval.ask") {
+      const options = Array.isArray(args.options) ? args.options.map(String).slice(0, 10) : ["Allow", "Deny"];
+      const timeoutMs = Math.min(Math.max(Number(args.timeoutMs) || 0, 0), 24 * 3600_000);
+      const choice = await this.hub.manager.askComputerApproval(this.name, String(args.mainTaskId ?? ""), {
+        title: String(args.title ?? "Permission request").slice(0, 200), body: String(args.body ?? "").slice(0, 4000), options, timeoutMs,
+        ...(typeof args.worker === "string" ? { worker: args.worker.slice(0, 64) } : {}),
+      }, signal);
+      // Withdrawn (disconnected, answered at the computer, link replaced): not an answer; the node keeps asking there.
+      return signal.aborted ? { choice: null, withdrawn: true } : { choice };
+    }
+    throw new Error(`unknown request "${op}"`);
+  }
+
+  private send(f: NodeFrame) { try { this.ws?.send(JSON.stringify(f)); } catch { /* closed */ } }
+
+  request<T>(op: NodeOp, args: Record<string, unknown>): Promise<T> {
+    if (!this.ws) return Promise.reject(new Error(`computer "${this.name}" is offline`));
+    const id = `m${++this.seq}`;
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`computer "${this.name}" did not answer ${op} in ${REQUEST_TIMEOUT_MS / 1000}s`)); }, REQUEST_TIMEOUT_MS);
+      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
+      this.send({ t: "req", id, op, args });
+    });
+  }
+
+  /** After a (re)connect, or the user connecting the computer again: ask about every task still open here. */
+  private async sync() {
+    if (this.accessState === "disconnected") return;
+    for (const [k] of this.hub.store.entries(`node-ask:${this.name}:`)) void this.deliverAsk(k.slice(`node-ask:${this.name}:`.length));
+    // Holds of chats that detached while the link was down are dropped there.
+    const chats = this.hub.manager.remoteAttaches().filter(([, a]) => a.computer === this.name).map(([c]) => c);
+    await this.request("attach.sync", { chats }).catch((e: unknown) => this.hub.log.warn("attach sync failed", { computer: this.name, e: String(e) }));
+    for (const taskId of this.hub.manager.openComputerTasks(this.name)) {
+      try {
+        const s = await this.taskState(taskId);
+        if (s.state === "completed" || s.state === "failed") this.hub.manager.computerTaskResult(this.name, taskId, s.state === "completed", s.text ?? "");
+        else if (s.state === "unknown") this.hub.manager.computerTaskResult(this.name, taskId, false, `the computer "${this.name}" has no record of this task (it never arrived, or the computer's state was reset)`);
+      } catch (e) { this.hub.log.warn("computer task sync failed", { computer: this.name, taskId, e: String(e) }); }
+    }
+  }
+
+  async startWorker(o: { name: string; profile?: string; cwd?: string; from: string }) {
+    const r = await this.request<{ worker: string; cwd: string; profile: string; created: boolean }>("worker.start", o);
+    void this.refreshWorkers();
+    return r;
+  }
+  async ask(o: { worker: string; message: string; mainTaskId: string; hop: number; from: string }) { await this.request("worker.ask", o); }
+  async stopWorker(o: { name: string; forget: boolean }) {
+    const r = await this.request<{ forgotten: boolean }>("worker.stop", o);
+    void this.refreshWorkers();
+    return r;
+  }
+  async attach(o: { worker: string; chat: string }) {
+    const r = await this.request<{ profile: string; cwd: string }>("worker.attach", o);
+    void this.refreshWorkers();
+    return r;
+  }
+  async detach(chat: string) { await this.request("worker.detach", { chat }); void this.refreshWorkers(); }
+  async say(o: { chat: string; text: string; sender: string }) { await this.request("worker.say", o); }
+  taskState(mainTaskId: string) { return this.request<{ state: "unknown" | "working" | "completed" | "failed"; text?: string }>("task.get", { mainTaskId }); }
+  private async refreshWorkers() {
+    try { this.list = (await this.request<{ workers: RemoteWorkerInfo[] }>("workers.list", {})).workers; this.hub.emitState(); } catch { /* offline */ }
+  }
+  /** Revoked: close and forget. */
+  /** The daemon is stopping: no more timers. */
+  shutdown() { clearTimeout(this.downTimer); clearTimeout(this.helloTimer); for (const id of [...this.uploads.keys()]) this.dropUpload(id); }
+  kick(reason: string) { try { (this.ws ?? this.pendingSocket)?.close(4003, reason); } catch { /* gone */ } }
+}
+
+/** The main daemon's paired computers. */
+export class NodeHub {
+  private readonly links = new Map<string, NodeLink>();
+  /** How long a computer's link may be down before the sessions waiting on it are told (default 60 s). */
+  readonly linkDownNoticeMs: number;
+
+  constructor(readonly manager: ChannelManager, readonly log: Logger, readonly store: StateStore, o: { linkDownNoticeMs?: number } = {}) {
+    this.linkDownNoticeMs = o.linkDownNoticeMs ?? 60_000;
+    manager.events.on("event", this.onEvent);
+    for (const d of manager.nodeDevices.list()) this.ensure(d);
+  }
+
+  /** The link for a paired device (registers it with the manager the first time). Its computer name is chosen
+   *  once, at first sight, and kept (kv `node-name:<deviceId>`): tasks and `worker:x@<name>` refer to it. */
+  private ensure(d: ConsoleDevice): NodeLink {
+    let l = this.links.get(d.id);
+    if (l) return l;
+    let name = this.store.get(`node-name:${d.id}`);
+    if (!name) {
+      const taken = new Set(this.store.entries("node-name:").map(([, v]) => v));
+      name = computerNameOf(d.name);
+      for (let i = 2; taken.has(name); i++) name = `${computerNameOf(d.name).slice(0, 28)}-${i}`;
+      this.store.set(`node-name:${d.id}`, name);
+    }
+    l = new NodeLink(d.id, name, this);
+    this.links.set(d.id, l);
+    this.manager.addComputer(l);
+    return l;
+  }
+
+  /** A paired computer's name, by device id (while it has a link object here). */
+  nameOf(deviceId: string): string | undefined { return this.links.get(deviceId)?.name; }
+
+  /** The device behind a `uqn_` token, or undefined (checked before the WebSocket upgrade). */
+  verify(token: string, ip?: string): ConsoleDevice | undefined {
+    return token.startsWith("uqn_") ? this.manager.nodeDevices.verify(token, ip ? { ip } : undefined) : undefined;
+  }
+
+  closed = false;
+  private readonly onEvent = (ev: RuntimeEvent) => {
+    // Everything live about a computer's chat session (transcript rows, turns, tools, replies, prompts).
+    const key = "channelKey" in ev ? ev.channelKey : undefined;
+    if (!key?.startsWith(COMPUTER_CHAT_PREFIX) || !CHAT_EVENTS.has(ev.type)) return;
+    this.linkOf(key.slice(COMPUTER_CHAT_PREFIX.length))?.forwardChat(ev as unknown as Record<string, unknown>);
+  };
+  /** The daemon is stopping (its store closes next): drop pending timers. */
+  close() { this.closed = true; this.manager.events.off("event", this.onEvent); for (const l of this.links.values()) l.shutdown(); }
+
+  /** The link of a computer by name (tests: drive the protocol directly, past the manager's own checks). */
+  linkOf(computer: string) { return [...this.links.values()].find((l) => l.name === computer); }
+
+  revoke(id: string): boolean {
+    const ok = this.manager.nodeDevices.revoke(id);
+    const l = this.links.get(id);
+    if (l) { l.kick("pairing revoked"); this.links.delete(id); this.manager.removeComputer(l.name); }
+    // The name stays reserved (an old `worker:x@<name>` must never reach a newly paired computer).
+    return ok;
+  }
+
+  list() {
+    return this.manager.nodeDevices.list().map((d) => {
+      const l = this.ensure(d);
+      return { id: d.id, name: d.name, computer: l.name, online: l.online(), access: l.access(), approvedBy: d.approvedBy, lastSeenAt: d.lastSeenAt, ...(d.lastIp ? { lastIp: d.lastIp } : {}), workers: l.workers() };
+    });
+  }
+
+  emitState() { /* live UIs: the console's Computers page comes with C3 */ }
+
+  readonly websocket = {
+    open: (ws: ServerWebSocket<NodeSocketData>) => {
+      const d = this.manager.nodeDevices.get(ws.data.deviceId);
+      if (!d) { ws.close(4003, "not paired"); return; }
+      this.ensure(d).open(ws);
+    },
+    message: (ws: ServerWebSocket<NodeSocketData>, msg: string | Buffer) => { void this.links.get(ws.data.deviceId)?.message(ws, msg); },
+    close: (ws: ServerWebSocket<NodeSocketData>) => { this.links.get(ws.data.deviceId)?.close(ws); },
+  };
+}

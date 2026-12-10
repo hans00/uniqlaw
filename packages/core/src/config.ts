@@ -16,7 +16,8 @@ export const envSchema = z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/),
   z.union([z.string(), secretRef])).prefault({});
 
 export const credentialSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("anthropic-api-key"), key: secretRef }),
+  /** baseUrl: another Anthropic-compatible endpoint (a computer's model proxy, docs §18.5). */
+  z.object({ kind: z.literal("anthropic-api-key"), key: secretRef, baseUrl: z.string().optional() }),
   z.object({ kind: z.literal("openai-api-key"), key: secretRef, baseUrl: z.string().optional(), org: z.string().optional() }),
   z.object({ kind: z.literal("gemini-api-key"), key: secretRef }),
   z.object({ kind: z.literal("openai-compatible"), baseUrl: z.string(), key: secretRef.optional() }),
@@ -240,6 +241,11 @@ export const settingsSchema = z.object({
     /** Profiles a worker may use. Empty = any profile. */
     profiles: z.array(z.string()).default([]),
     max: z.number().int().positive().default(8),
+  }).prefault({}),
+  /** Paired computers (docs §18). modelProxy: credentials of this daemon a computer's workers may use through it
+   *  (a profile there with `credential: "main:anthropic"` / `"main:openai"`); API keys only, never a login. */
+  computers: z.object({
+    modelProxy: z.object({ anthropic: z.string().optional(), openai: z.string().optional() }).prefault({}),
   }).prefault({}),
   /** Switching a chat between profiles (/profile, usage-limit fallback): the conversation moves as raw transcript. */
   profileSwitch: z.object({

@@ -1,0 +1,562 @@
+// Node side of a computer (docs §18): this instance dials out to its main daemon over a WebSocket and serves the
+// main daemon's requests (start / ask / stop workers, task state). Workers run here as ordinary §8.6 workers; their
+// approvals go back over the link through a virtual "uplink" platform, so the human at the top of the main agent's
+// chain answers them. The node opens no port for this.
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  ATTACH_CHAT_PREFIX, CHAT_EVENTS, CHAT_OPS, COMPUTER_CHAT_PREFIX, DISCONNECTED, LINK_DOWN, MAIN_AGENT_PREFIX, NODE_PROTOCOL, UPLINK_PLATFORM, WORKER_PREFIX, parseFrame,
+  type ChannelManager, type ChoiceRequest, type Logger, type MsgRef, type NodeFrame, type NodeOp, type PlatformAdapter, type PlatformCapabilities,
+  type RemoteWorkerInfo, type RuntimeEvent, type ComputerProfile, type StateStore, type Target, type NodeAccess,
+} from "@uniqlaw/core";
+
+/** `.uniqlaw/node.json` (0600), written by `uniqlaw node pair`: where the main daemon is and this node's token. */
+/** send_file over the link: raw bytes per frame (base64 keeps a frame under the 8 MB link limit). */
+const FILE_CHUNK = 4 * 1024 * 1024;
+const FILE_TIMEOUT_MS = 120_000;
+
+export interface NodeConfig { main: string; token: string; computer?: string; allowInsecure?: boolean;
+  /** Desktop notifications for approvals waiting here (default true; needs a notification service on the session bus). */
+  notifications?: boolean }
+
+/** An approval opening or ending at this computer (desktop notifications follow these). */
+export type ApprovalEvent = { op: "open"; approval: { id: string; title: string; body?: string; options: string[] } } | { op: "done"; id: string };
+
+export const nodeConfigPath = (stateDir: string) => join(stateDir, "node.json");
+
+export function readNodeConfig(stateDir: string): NodeConfig | undefined {
+  const p = nodeConfigPath(stateDir);
+  if (!existsSync(p)) return undefined;
+  const c = JSON.parse(readFileSync(p, "utf8")) as NodeConfig;
+  if (typeof c.main !== "string" || typeof c.token !== "string" || !c.token.startsWith("uqn_")) throw new Error(`${p}: expected { main, token } from \`uniqlaw node pair\``);
+  return c;
+}
+
+export function writeNodeConfig(stateDir: string, c: NodeConfig) {
+  const p = nodeConfigPath(stateDir);
+  writeFileSync(p, JSON.stringify(c, null, 2) + "\n", { mode: 0o600 });
+  chmodSync(p, 0o600);
+}
+
+const isLoopbackHost = (h: string) => h === "localhost" || h === "::1" || h === "[::1]" || /^127\./.test(h);
+
+/** ws(s)://…/api/nodes/link for a main daemon URL; plain ws only to a loopback main (or when allowed explicitly). */
+export function linkUrl(main: string, allowInsecure = false): string {
+  const u = new URL(main);
+  if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error(`main daemon URL must be http(s): ${main}`);
+  if (u.protocol === "http:" && !isLoopbackHost(u.hostname) && !allowInsecure) {
+    throw new Error(`refusing plain http to ${u.hostname}: the node token would travel unencrypted. Put TLS in front of the main daemon (https://…), or set "allowInsecure": true in node.json for a trusted network`);
+  }
+  u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
+  u.pathname = u.pathname.replace(/\/+$/, "") + "/api/nodes/link";
+  u.search = ""; u.hash = "";
+  return u.toString();
+}
+
+const REQUEST_TIMEOUT_MS = 30_000;
+/** The persisted outbox (docs §18.4): unacknowledged frames, by sequence number; the last number used. */
+const OUTBOX_PREFIX = "uplink-outbox:";
+const SEQ_KEY = "uplink-seq";
+/** Notifies held while the link is down, at most (results are never dropped). */
+const MAX_QUEUED_NOTIFY = 200;
+/** A relayed agent_ask waits as long as the answer takes (a long task), up to a day. */
+const RELAYED_ASK_MS = 24 * 3600_000;
+const ASK_PREFIX = "uplink-ask:";
+const FROM = "uplink";
+const ACCESS_KEY = "node-access";
+
+/** An approval a worker here is waiting for: asked at the main daemon while connected, and always open to the person
+ *  at this computer (`uniqlaw node approvals`, the tray). The first answer wins. */
+export interface LocalApproval {
+  id: string; title: string; body?: string; options: string[]; mainTaskId: string; createdAt: number;
+  /** Request id of the copy asked at the main daemon, while one is open there. */
+  remote?: string;
+  settle(choice: number | null): void;
+}
+
+export class NodeUplink {
+  private ws?: WebSocket;
+  private ready = false;
+  private stopped = false;
+  private retryMs = 1000;
+  private retryTimer?: ReturnType<typeof setTimeout>;
+  private seq = 0;
+  private reqSeq = 0;
+  /** Events not yet acknowledged by the main daemon (sent again after a reconnect). In memory: see NodeFrame. */
+  private readonly unacked = new Map<number, NodeFrame>();
+  private readonly pending = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+  private readonly onEvent = (ev: RuntimeEvent) => this.watch(ev);
+  private workersTimer?: ReturnType<typeof setTimeout>;
+  private heartbeat?: ReturnType<typeof setInterval>;
+  private agentsTimer?: ReturnType<typeof setInterval>;
+  private lastPong = 0;
+  /** What the main daemon calls this computer (from its welcome). */
+  computer?: string;
+  private readonly approvals = new Map<string, LocalApproval>();
+  private readonly approvalListeners: ((e: ApprovalEvent) => void)[] = [];
+  onApproval(f: (e: ApprovalEvent) => void) { this.approvalListeners.push(f); }
+  private approvalEvent(e: ApprovalEvent) { for (const f of this.approvalListeners) { try { f(e); } catch { /* a listener's problem */ } } }
+  private approvalSeq = 0;
+  readonly platform: UplinkPlatform;
+
+  constructor(private readonly o: { manager: ChannelManager; store: StateStore; log: Logger; config: NodeConfig; version: string; name: string;
+    /** Test hook: WebSocket constructor. */ WebSocketImpl?: typeof WebSocket;
+    /** Worker profiles this computer offers (settings.workers.profiles, else all). */ profiles?: ComputerProfile[];
+    /** Heartbeat interval; the link counts as dead after 2.5 intervals without a pong (default 20 s). */ heartbeatMs?: number }) {
+    this.platform = new UplinkPlatform(this);
+    // The outbox survives a restart of this computer: what the main daemon hadn't acknowledged goes out again.
+    for (const [, v] of o.store.entries(OUTBOX_PREFIX)) {
+      try { const f = JSON.parse(v) as NodeFrame & { seq: number }; this.unacked.set(f.seq, f); } catch { /* skip */ }
+    }
+    this.seq = Math.max(Number(o.store.get(SEQ_KEY) ?? 0) || 0, ...this.unacked.keys());
+  }
+
+  online() { return this.ready; }
+  /** Connect / Disconnect (docs §18.4), kept across restarts: a node restart never quietly reconnects. */
+  // ── Relayed tools (docs §18.3): this node's sessions reach the main daemon's agents and chats ──
+
+  /** A relayed call; a link that is down or a disconnected computer is a typed error the agent can act on. */
+  private async relayed<T>(op: NodeOp, args: Record<string, unknown>, timeoutMs?: number): Promise<T> {
+    if (this.access() === "disconnected") throw new Error(DISCONNECTED);
+    if (!this.ready) throw new Error(LINK_DOWN);
+    try { return await this.request<T>(op, args, timeoutMs); }
+    catch (e) {
+      const m = e instanceof Error ? e.message : String(e);
+      if (m === "disconnected") throw new Error(DISCONNECTED);
+      if (/link to the main daemon is down|did not answer/.test(m)) throw new Error(LINK_DOWN);
+      throw e;
+    }
+  }
+
+  /** agent_ask to the main daemon's agent `to`: a task there that outlives the link. The answer comes as
+   *  `ask.result`; a link that drops meanwhile only delays it (the ask is sent again on reconnect, run once there).
+   *  With the link already down or this computer disconnected it fails at once, typed. */
+  private readonly askWaiters = new Map<string, (r: { ok: boolean; text: string }) => void>();
+  private async askMain(from: string, to: string, message: string, hop: number): Promise<{ ok: boolean; text: string }> {
+    if (this.access() === "disconnected") return { ok: false, text: DISCONNECTED };
+    if (!this.ready) return { ok: false, text: LINK_DOWN };
+    const askId = crypto.randomUUID();
+    const args = { askId, from, to, message, hop };
+    this.o.store.set(`${ASK_PREFIX}${askId}`, JSON.stringify(args));
+    let finish!: (r: { ok: boolean; text: string }) => void;
+    const result = new Promise<{ ok: boolean; text: string }>((resolve) => {
+      const timer = setTimeout(() => finish({ ok: false, text: `no answer from the main daemon in ${RELAYED_ASK_MS / 3600_000} h` }), RELAYED_ASK_MS);
+      finish = (r) => { clearTimeout(timer); this.askWaiters.delete(askId); this.o.store.del(`${ASK_PREFIX}${askId}`); resolve(r); };
+      this.askWaiters.set(askId, finish);
+    });
+    try { await this.relayed("agent.ask", args); }
+    catch (e) {
+      const m = e instanceof Error ? e.message : String(e);
+      // Lost on the way (or its acceptance was): sent again on reconnect. Anything else is an answer.
+      if (m !== LINK_DOWN) finish({ ok: false, text: m });
+    }
+    return result;
+  }
+  /** After a reconnect: asks still waiting are sent again (accepted once there); ones nobody waits for any more (this
+   *  daemon restarted) are forgotten. */
+  private resendAsks() {
+    for (const [k, v] of this.o.store.entries(ASK_PREFIX)) {
+      const askId = k.slice(ASK_PREFIX.length);
+      if (!this.askWaiters.has(askId)) { this.o.store.del(k); continue; }
+      this.relayed("agent.ask", JSON.parse(v) as Record<string, unknown>).catch(() => { /* next reconnect */ });
+    }
+  }
+
+  /** The main daemon's agents, as remote agents `main:<name>` of this node (refreshed on every link-up and each minute). */
+  async refreshMainAgents() {
+    try {
+      const { agents } = await this.relayed<{ agents: { name: string; kind: string; profile: string; state: string }[] }>("agents.list", {});
+      this.o.manager.replaceRemoteAgents(MAIN_AGENT_PREFIX, agents.map((a) => ({
+        name: `${MAIN_AGENT_PREFIX}${a.name}`, description: `${a.kind} on the main daemon (${a.profile})`,
+        ask: (q: { from: string; message: string; hop: number }) => this.askMain(q.from, a.name, q.message, q.hop),
+      })));
+    } catch { /* keep the last list: asks to it then say why they can't go */ }
+  }
+
+  /** For the manager: notify to a chat of the main daemon. */
+  readonly relay = { notify: async (from: string, target: string, text: string): Promise<{ queued?: boolean }> => {
+    try { await this.relayed("notify", { from, target, text }); return {}; }
+    catch (e) {
+      // Link down (not disconnected): kept in the outbox and posted when the link is back.
+      if (e instanceof Error && e.message === LINK_DOWN) { this.queueNotify(from, target, text); return { queued: true }; }
+      throw e;
+    }
+  },
+  trigger: (from: string, to: string, prompt: string, hop: number, replyTo?: Target) =>
+    this.relayed<{ taskId: string }>("agent.trigger", { from, to, prompt, hop, ...(replyTo ? { replyTo } : {}) }),
+  /** The file in pieces (a link frame is at most 8 MB), then posted by the main daemon. */
+  sendFile: async (from: string, o: { path: string; target: string; name: string; kind?: string; caption?: string }) => {
+    const upload = crypto.randomUUID();
+    const fh = await open(o.path, "r");
+    try {
+      const buf = Buffer.alloc(FILE_CHUNK);
+      for (let index = 0, pos = 0; ; index++) {
+        const { bytesRead } = await fh.read(buf, 0, FILE_CHUNK, pos);
+        pos += bytesRead;
+        await this.relayed("file.chunk", { upload, index, data: buf.subarray(0, bytesRead).toString("base64") }, FILE_TIMEOUT_MS);
+        if (bytesRead < FILE_CHUNK) break;
+      }
+    } finally { await fh.close(); }
+    return this.relayed<{ target: string; file: string }>("file.send", { from, upload, target: o.target, name: o.name,
+      ...(o.kind ? { kind: o.kind } : {}), ...(o.caption ? { caption: o.caption } : {}) }, FILE_TIMEOUT_MS);
+  } };
+
+  access(): NodeAccess { return this.o.store.get(ACCESS_KEY) === "disconnected" ? "disconnected" : "connected"; }
+  /** Linked and connected: the main daemon may act here. */
+  private usable() { return this.ready && this.access() === "connected"; }
+
+  /** The person at this computer: stop taking requests from the main daemon. Workers keep running; their results
+   *  and approvals stay here until connect(). */
+  disconnect() {
+    if (this.access() === "disconnected") return;
+    this.o.store.set(ACCESS_KEY, "disconnected");
+    this.o.log.info("node: disconnected by the user (the main daemon can no longer act here)");
+    this.send({ t: "access", access: "disconnected" });
+    // Copies of approvals open at the main daemon are withdrawn there (on the access frame); they stay open here.
+    for (const a of this.approvals.values()) a.remote = undefined;
+    for (const [id, p] of this.pending) { clearTimeout(p.timer); p.reject(new Error("disconnected")); this.pending.delete(id); }
+  }
+
+  connect() {
+    if (this.access() === "connected") return;
+    this.o.store.del(ACCESS_KEY);
+    this.o.log.info("node: connected again by the user");
+    this.send({ t: "access", access: "connected" });
+    this.catchUp();
+    void this.refreshMainAgents();
+  }
+
+  /** Kill switch: disconnect and stop every worker here, those a human drives included (their running tasks fail;
+   *  the main agent hears on connect). Holds stay: while disconnected nobody from the main daemon reaches them. */
+  async kill() {
+    this.disconnect();
+    for (const w of this.o.manager.listWorkers()) {
+      try { await this.o.manager.stopWorker(w.key, false, { force: true }); } catch (e) { this.o.log.warn("node: kill: stop failed", { worker: w.key, e: String(e) }); }
+    }
+    this.workersChanged();
+  }
+
+  /** Chat with the main agent (works while disconnected; needs the link). */
+  chatSend(text: string, sender: string) { return this.request<{ key: string }>("chat.send", { text, sender }); }
+  chatHistory(after = 0, limit = 200) { return this.request<{ key: string; entries: unknown[]; choices: unknown[] }>("chat.history", { after, limit }); }
+  chatChoice(id: string, index: number) { return this.request<{ ok: boolean }>("chat.choice", { id, index }); }
+
+  status() {
+    return { main: this.o.config.main, computer: this.computer ?? this.o.config.computer, linked: this.ready, access: this.access(),
+      workers: this.workers(), approvals: this.pendingApprovals() };
+  }
+
+  pendingApprovals() {
+    return [...this.approvals.values()].map(({ id, title, body, options, createdAt }) => ({ id, title, ...(body ? { body } : {}), options, createdAt }));
+  }
+
+  /** The person at this computer answers an approval. */
+  answer(id: string, choice: number): boolean {
+    const a = this.approvals.get(id);
+    if (!a || !Number.isInteger(choice) || choice < 0 || choice >= a.options.length) return false;
+    a.settle(choice);
+    return true;
+  }
+
+  /** Linked and connected again: held results go out, and open approvals are asked at the main daemon too. */
+  private catchUp() {
+    if (!this.usable()) return;
+    for (const e of [...this.unacked.values()]) this.send(e);
+    for (const a of this.approvals.values()) this.askRemote(a);
+  }
+
+  /** Open an approval here, and at the main daemon while connected. */
+  askApproval(mainTaskId: string, req: ChoiceRequest): Promise<number | null> {
+    return new Promise((resolve) => {
+      const id = `a${Date.now().toString(36)}${(++this.approvalSeq).toString(36)}`;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const a: LocalApproval = { id, title: req.title, ...(req.body ? { body: req.body } : {}), options: req.options, mainTaskId, createdAt: Date.now(),
+        settle: (choice) => {
+          if (!this.approvals.delete(id)) return;
+          clearTimeout(timer);
+          this.approvalEvent({ op: "done", id });
+          if (a.remote) { this.send({ t: "cancel", id: a.remote }); a.remote = undefined; }
+          resolve(choice);
+        } };
+      this.approvals.set(id, a);
+      this.approvalEvent({ op: "open", approval: { id, title: a.title, ...(a.body ? { body: a.body } : {}), options: a.options } });
+      if (req.timeoutMs > 0) timer = setTimeout(() => a.settle(null), req.timeoutMs);
+      req.signal?.addEventListener("abort", () => a.settle(null), { once: true });
+      this.o.log.info("node: approval waiting", { id, title: req.title, asked: this.usable() ? "main daemon and here" : "here (`uniqlaw node approvals`)" });
+      this.askRemote(a);
+    });
+  }
+
+  private askRemote(a: LocalApproval) {
+    if (a.remote || !this.usable() || !this.approvals.has(a.id)) return;
+    const rid = this.nextRequestId();
+    a.remote = rid;
+    this.request<{ choice: number | null; withdrawn?: boolean }>("approval.ask",
+      { mainTaskId: a.mainTaskId, title: a.title, ...(a.body ? { body: a.body } : {}), options: a.options, timeoutMs: 0 }, 7 * 24 * 3600_000, rid)
+      .then((r) => {
+        if (a.remote !== rid) return;
+        a.remote = undefined;
+        if (r.withdrawn) return; // still open here
+        a.settle(typeof r.choice === "number" && r.choice >= 0 && r.choice < a.options.length ? r.choice : null);
+      })
+      .catch(() => { if (a.remote === rid) a.remote = undefined; /* link down / disconnected: still open here */ });
+  }
+
+  start() {
+    this.o.manager.events.on("event", this.onEvent);
+    this.dial();
+  }
+
+  async stop() {
+    this.stopped = true;
+    clearTimeout(this.retryTimer);
+    clearTimeout(this.workersTimer);
+    clearInterval(this.heartbeat);
+    this.o.manager.events.off("event", this.onEvent);
+    try { this.ws?.close(1000, "node stopping"); } catch { /* gone */ }
+    this.dropped();
+  }
+
+  private dial() {
+    if (this.stopped) return;
+    let url: string;
+    try { url = linkUrl(this.o.config.main, this.o.config.allowInsecure); } catch (e) { this.o.log.error("node: cannot connect", { e: String(e) }); return; }
+    const WS = this.o.WebSocketImpl ?? WebSocket;
+    // Bun's WebSocket takes headers; the token never goes into the URL (it would end up in logs).
+    const ws = new WS(url, { headers: { authorization: `Bearer ${this.o.config.token}` } } as unknown as string[]);
+    this.ws = ws;
+    ws.onopen = () => {
+      this.send({ t: "hello", v: NODE_PROTOCOL, name: this.o.name, version: this.o.version, workers: this.workers(), profiles: this.o.profiles ?? [], roots: this.o.manager.workerRoots(), access: this.access() });
+    };
+    ws.onmessage = (m) => { void this.message(typeof m.data === "string" ? m.data : Buffer.from(m.data as ArrayBuffer)); };
+    ws.onclose = (ev) => {
+      if (this.ws !== ws) return;
+      const was = this.ready;
+      this.ws = undefined;
+      this.dropped();
+      if (was) this.o.log.info("node: link down", { code: ev.code, reason: ev.reason });
+      if (ev.code === 4003) { this.o.log.error("node: the main daemon refused this computer (pairing revoked?); run `uniqlaw node pair` again", { reason: ev.reason }); return; }
+      if (ev.code === 4002) this.o.log.error("node: protocol mismatch", { reason: ev.reason });
+      this.retryTimer = setTimeout(() => this.dial(), this.retryMs);
+      this.retryMs = Math.min(this.retryMs * 2, 30_000);
+    };
+    ws.onerror = () => { /* onclose follows */ };
+  }
+
+  /** Give up on a socket that stopped answering: close it and reconnect now (its close may never come). */
+  private abandon(ws: WebSocket | undefined) {
+    if (!ws || this.ws !== ws) return;
+    this.ws = undefined;
+    try { ws.close(4004, "heartbeat lost"); } catch { /* gone */ }
+    this.dropped();
+    this.retryTimer = setTimeout(() => this.dial(), 0);
+  }
+
+  private dropped() {
+    this.ready = false;
+    clearInterval(this.heartbeat);
+    clearInterval(this.agentsTimer);
+    for (const [id, p] of this.pending) { clearTimeout(p.timer); p.reject(new Error("link to the main daemon is down")); this.pending.delete(id); }
+  }
+
+  private send(f: NodeFrame): boolean {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== 1) return false;
+    try { ws.send(JSON.stringify(f)); return true; } catch { return false; }
+  }
+
+  private async message(raw: string | Buffer) {
+    const f = parseFrame(raw);
+    if (!f) return;
+    if (f.t === "welcome") {
+      this.ready = true;
+      this.retryMs = 1000;
+      this.computer = f.computer;
+      this.o.log.info("node: linked to the main daemon", { computer: f.computer });
+      // A link that dies silently (sleep, network change) never closes: no pong for 2.5 beats → reconnect.
+      const beat = this.o.heartbeatMs ?? 20_000;
+      const ws = this.ws;
+      this.lastPong = Date.now();
+      clearInterval(this.heartbeat);
+      this.heartbeat = setInterval(() => {
+        if (this.ws !== ws) return;
+        if (Date.now() - this.lastPong > beat * 2.5) { this.o.log.warn("node: no answer from the main daemon; reconnecting"); this.abandon(ws); return; }
+        this.send({ t: "ping" });
+      }, beat);
+      this.catchUp();
+      this.resendAsks();
+      void this.refreshMainAgents();
+      clearInterval(this.agentsTimer);
+      this.agentsTimer = setInterval(() => { if (this.ws === ws) void this.refreshMainAgents(); }, 60_000);
+      return;
+    }
+    if (f.t === "ack") { this.unacked.delete(f.seq); this.o.store.del(`${OUTBOX_PREFIX}${String(f.seq).padStart(12, "0")}`); return; }
+    if (f.t === "pong") { this.lastPong = Date.now(); return; }
+    // The main agent's chat output: re-emitted here as a console event, so this node's own /api/events (the desktop
+    // app) streams it.
+    if (f.t === "chat") {
+      const ev = f.ev;
+      if (ev && typeof ev === "object" && CHAT_EVENTS.has(String(ev.type)) && String(ev.channelKey ?? "").startsWith(COMPUTER_CHAT_PREFIX)) this.o.manager.events.emit("event", ev as unknown as RuntimeEvent);
+      return;
+    }
+    if (f.t === "res") {
+      const p = this.pending.get(f.id);
+      if (!p) return;
+      this.pending.delete(f.id); clearTimeout(p.timer);
+      if (f.ok) p.resolve(f.result); else p.reject(new Error(f.error ?? "failed on the main daemon"));
+      return;
+    }
+    if (f.t === "req") {
+      try { this.send({ t: "res", id: f.id, ok: true, result: await this.serve(f.op, f.args) }); }
+      catch (e) { this.send({ t: "res", id: f.id, ok: false, error: e instanceof Error ? e.message : String(e) }); }
+    }
+  }
+
+  /** What the main daemon may ask of this node: only these. */
+  private async serve(op: NodeOp, a: Record<string, unknown>): Promise<unknown> {
+    const m = this.o.manager;
+    // Disconnected: enforced here, whatever the main daemon thinks (status only).
+    if (this.access() === "disconnected" && op !== "workers.list") throw new Error(`the user disconnected this computer (${this.computer ?? "node"}); it takes no requests until they connect it again`);
+    switch (op) {
+      case "worker.start": {
+        const r = await m.startWorker(FROM, { name: String(a.name), ...(typeof a.profile === "string" ? { profile: a.profile } : {}), ...(typeof a.cwd === "string" ? { cwd: a.cwd } : {}) });
+        this.workersChanged();
+        return { worker: r.worker.slice(WORKER_PREFIX.length), cwd: r.cwd, profile: r.profile, created: r.created };
+      }
+      case "worker.ask": {
+        const mainTaskId = String(a.mainTaskId);
+        if (!/^[\w-]{8,64}$/.test(mainTaskId)) throw new Error("bad task id");
+        // Applied once: a request sent again after a reconnect finds the task it already started.
+        if (this.o.store.get(`uplink-task:${mainTaskId}`)) return { accepted: true };
+        const hop = Number(a.hop);
+        const r = await m.ask(FROM, `${WORKER_PREFIX}${String(a.worker)}`, String(a.message), false, "worker",
+          { rootTarget: { platform: UPLINK_PLATFORM, chatId: mainTaskId }, ...(Number.isInteger(hop) && hop > 0 ? { hop } : {}) });
+        this.o.store.set(`uplink-task:${mainTaskId}`, r.taskId);
+        this.o.store.set(`uplink-ntask:${r.taskId}`, mainTaskId);
+        this.workersChanged();
+        return { accepted: true };
+      }
+      case "worker.stop": {
+        const r = await m.stopWorker(String(a.name), a.forget === true);
+        this.workersChanged();
+        return { forgotten: r.forgotten };
+      }
+      case "workers.list": return { workers: this.workers() };
+      case "ask.result": {
+        // Nobody waiting (this daemon restarted since): acknowledged all the same, so it isn't sent again.
+        this.askWaiters.get(String(a.askId))?.({ ok: a.ok === true, text: String(a.text ?? "") });
+        return {};
+      }
+      case "worker.attach": {
+        const r = m.attachFromMain(chatArg(a.chat), String(a.worker));
+        this.workersChanged();
+        return r;
+      }
+      case "worker.detach": { m.detachFromMain(chatArg(a.chat)); this.workersChanged(); return {}; }
+      case "worker.say": { await m.sayFromMain(chatArg(a.chat), String(a.text ?? ""), String(a.sender ?? "")); return {}; }
+      case "attach.sync": {
+        m.syncMainAttaches(Array.isArray(a.chats) ? a.chats.map(chatArg) : []);
+        this.workersChanged();
+        return {};
+      }
+      case "task.get": {
+        const nodeTask = this.o.store.get(`uplink-task:${String(a.mainTaskId)}`);
+        const t = nodeTask ? this.o.store.getTask(nodeTask) : undefined;
+        if (!t) return { state: "unknown" };
+        if (t.state === "submitted" || t.state === "working") return { state: "working" };
+        return { state: t.state === "completed" ? "completed" : "failed", text: t.result ?? "" };
+      }
+      default: throw new Error(`unknown request "${op}"`);
+    }
+  }
+
+  /** A task the main daemon handed us finished: report it (sent again until acknowledged). */
+  private watch(ev: RuntimeEvent) {
+    if (ev.type === "bus" && ev.mode === "result" && ev.taskId) {
+      const mainTaskId = this.o.store.get(`uplink-ntask:${ev.taskId}`);
+      const t = mainTaskId ? this.o.store.getTask(ev.taskId) : undefined;
+      if (!mainTaskId || !t || (t.state !== "completed" && t.state !== "failed" && t.state !== "canceled")) return;
+      this.event({ type: "task.done", data: { mainTaskId, ok: t.state === "completed", text: t.result ?? "" } });
+      this.workersChanged();
+    }
+  }
+
+  /** A worker's reply to the main daemon's chat attached to it (kept until acknowledged, like results). */
+  attachReply(chat: string, text: string) { this.event({ type: "attach.reply", data: { chat, text } }); }
+
+  private event(e: { type: "task.done"; data: { mainTaskId: string; ok: boolean; text: string } } | { type: "workers"; data: { workers: RemoteWorkerInfo[] } }
+    | { type: "attach.reply"; data: { chat: string; text: string } }
+    | { type: "notify"; data: { id: string; from: string; target: string; text: string; at: number } }) {
+    const seq = ++this.seq;
+    const f = { t: "evt", seq, ...e } as NodeFrame;
+    if (e.type !== "workers") {
+      // Kept until acknowledged, on disk too.
+      this.unacked.set(seq, f);
+      this.o.store.set(SEQ_KEY, String(seq));
+      this.o.store.set(`${OUTBOX_PREFIX}${String(seq).padStart(12, "0")}`, JSON.stringify(f));
+    }
+    if (e.type === "workers" ? this.ready : this.usable()) this.send(f);
+  }
+
+  /** A notify made while the link is down: posted by the main daemon once it is back (unless this computer is
+   *  disconnected by then: it waits for connect, like results). */
+  private queueNotify(from: string, target: string, text: string) {
+    const queued = [...this.unacked.values()].filter((f) => f.t === "evt" && f.type === "notify").length;
+    if (queued >= MAX_QUEUED_NOTIFY) throw new Error(`${LINK_DOWN} (and ${queued} messages are already waiting to be sent)`);
+    this.event({ type: "notify", data: { id: crypto.randomUUID(), from, target, text, at: Date.now() } });
+  }
+
+  private workersChanged() {
+    clearTimeout(this.workersTimer);
+    this.workersTimer = setTimeout(() => this.event({ type: "workers", data: { workers: this.workers() } }), 500);
+  }
+
+  workers(): RemoteWorkerInfo[] {
+    const agents = new Map(this.o.manager.listAgents().map((a) => [a.name, a]));
+    return this.o.manager.listWorkers().map((w) => {
+      const a = agents.get(w.key);
+      return { name: w.key.slice(WORKER_PREFIX.length), profile: w.profile, cwd: w.cwd, state: a?.state ?? "closed", ...(a?.heldBy ? { heldBy: a.heldBy } : {}) };
+    });
+  }
+
+  private nextRequestId() { return `n${++this.reqSeq}`; }
+
+  request<T>(op: NodeOp, args: Record<string, unknown>, timeoutMs = REQUEST_TIMEOUT_MS, id = this.nextRequestId()): Promise<T> {
+    if (!this.ready) return Promise.reject(new Error("link to the main daemon is down"));
+    if (this.access() === "disconnected" && !CHAT_OPS.has(op)) return Promise.reject(new Error("disconnected"));
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`the main daemon did not answer ${op}`)); }, timeoutMs);
+      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
+      if (!this.send({ t: "req", id, op, args })) { clearTimeout(timer); this.pending.delete(id); reject(new Error("link to the main daemon is down")); }
+    });
+  }
+}
+
+/** A main-daemon chat key as sent over the link. */
+function chatArg(v: unknown): string {
+  const s = String(v ?? "");
+  if (!/^[\w:.@-]{1,200}$/.test(s)) throw new Error("bad chat key");
+  return s;
+}
+
+/** The main daemon as this node's operator: approvals asked here are answered there. Not a chat platform. */
+export class UplinkPlatform implements PlatformAdapter {
+  readonly name = UPLINK_PLATFORM;
+  readonly capabilities: PlatformCapabilities = { edit: false, delete: false, reactions: false, buttons: true, typing: false, maxMessageLength: 100_000 };
+  constructor(private readonly link: NodeUplink) {}
+  async start() {}
+  async stop() {}
+  /** Replies to a main-daemon chat attached to a worker here go back over the link; notices to "the operators" of a
+   *  node are logged only. */
+  async send(t: Target, markdown: string): Promise<MsgRef | undefined> {
+    if (!t.chatId.startsWith(ATTACH_CHAT_PREFIX)) return undefined;
+    this.link.attachReply(t.chatId.slice(ATTACH_CHAT_PREFIX.length), markdown);
+    return { platform: UPLINK_PLATFORM, chatId: t.chatId, messageId: `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}` };
+  }
+  /** Asked at the main daemon while connected and at this computer always; the timeout (timeoutSec) runs here. */
+  askChoice(target: Target, req: ChoiceRequest): Promise<number | null> { return this.link.askApproval(target.chatId, req); }
+  operatorTargets(): Target[] { return [{ platform: UPLINK_PLATFORM, chatId: "operators" }]; }
+  parseTarget(): Target | undefined { return undefined; }
+  channelKeyForTarget(t: Target): string { return `${UPLINK_PLATFORM}:${t.chatId}`; }
+}

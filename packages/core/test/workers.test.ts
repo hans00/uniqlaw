@@ -215,3 +215,12 @@ test("a worker's own async results wait in its pending input while a human holds
   // and the owner can't stop it out from under the human
   await expect(mgr.stopWorker("fix", true)).rejects.toThrow(/held by tg:100/);
 });
+
+test("worker_stop fails the worker's unfinished tasks, so whoever asked hears back", async () => {
+  // A worker that never answers its task.
+  const { mgr } = setup((input, s) => { if (!input.text.includes("from session")) echo(input, s); });
+  const r = await mgr.startWorker("tg:100", { name: "slow", profile: "coder", cwd: "repo", task: "take forever", wait: false });
+  await until(() => store.getTask(r.taskId!)?.state === "working");
+  await mgr.stopWorker("slow");
+  expect(store.getTask(r.taskId!)).toMatchObject({ state: "failed", result: expect.stringContaining("was stopped before it finished") });
+});

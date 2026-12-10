@@ -32,7 +32,7 @@ test("request → pending → approve → token handed out once → verify; only
   expect(d.verify(r.token)?.id).toBe(dev.id);
   expect(d.verify(r.token.slice(0, -1) + (r.token.endsWith("A") ? "B" : "A"))).toBeUndefined();
   const raw = store.entries("console:device:").map(([, v]) => v).join("");
-  expect(raw).not.toContain(r.token.split("_")[2]);                    // secret not on disk
+  expect(raw).not.toContain(r.token.slice(r.token.indexOf("_", 4) + 1)); // secret not on disk (it may hold "_" itself)
   expect(JSON.stringify(d.list())).not.toContain("tokenHash");
 
   expect(d.rename(dev.id, "Work laptop")?.name).toBe("Work laptop");

@@ -3,7 +3,7 @@
 import { existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { findProjectDir } from "./project.ts";
-import { deriveInstanceId, isAlive, listInstances, loadSettings, readRuntime, runForever, stateDirOf } from "@uniqlaw/daemon";
+import { deriveInstanceId, isAlive, listInstances, loadSettings, readRuntime, runForever, selfCommand, stateDirOf } from "@uniqlaw/daemon";
 import { resolveSecret, type SecretRef } from "@uniqlaw/core";
 import { PLATFORM_SECRETS, PLATFORMS } from "./init.ts";
 
@@ -47,8 +47,16 @@ const USAGE = `uniqlaw <command> [options]
   pairing  [list|approve <code>|deny <code>|revoke <platform> <userId>]  DM pairing requests and paired users
   console  [open|list|approve <code>|deny <code>|revoke <id>|rename <id> <name>]  web console: URL, paired
                                                browsers and their pairing requests
+  node     pair <main-url> [--name N] [--allow-insecure] | status | unpair
+           connect | disconnect (the main agent can't act here; workers keep running) | kill (disconnect + stop all workers)
+           approvals | answer <id> <allow|deny|option#>
+                                               make this instance a computer the main agent can work on (docs §18):
+                                               pair asks the main daemon for approval and writes .uniqlaw/node.json;
+                                               the daemon then dials out to it (restart it after pairing)
+  computers [list|approve <code>|deny <code>|revoke <id>]  computers paired with this (main) daemon
   workers  [--project DIR]                     list worker sessions (other coding agents started by sessions)
-  worker   start <name> --profile P [--cwd DIR] [task...]   start a worker (and hand it a task)
+  worker   start <name> --profile P [--cwd DIR] [--computer C] [task...]   start a worker (and hand it a task);
+                                               --computer: on a paired computer (worker:<name>@<computer>)
   worker   stop <name> [--forget]              stop a worker (--forget also drops its conversation)
   attach   <worker|session> [--project DIR]    take over a session in this terminal (claude-tmux: live;
                                                claude-sdk/codex: resumed in their own CLI, handed back on exit)
@@ -56,7 +64,7 @@ const USAGE = `uniqlaw <command> [options]
   mcp-shim                                     stdio⇄HTTP MCP bridge to the gateway (env UNIQLAW_MCP_URL, UNIQLAW_TOKEN)
 `;
 
-const BOOL_FLAGS = new Set(["help", "agent", "no-agent", "slack-no-agent", "no-credential", "now", "cancel", "graceful", "dry-run", "forget", "force", "json", "yes", "no-web", "heartbeat", "allow-empty", "telegram", "discord", "slack", "line"]);
+const BOOL_FLAGS = new Set(["help", "agent", "no-agent", "slack-no-agent", "allow-insecure", "no-credential", "now", "cancel", "graceful", "dry-run", "forget", "force", "json", "yes", "no-web", "heartbeat", "allow-empty", "telegram", "discord", "slack", "line"]);
 
 const INIT_HELP = `uniqlaw init [--project DIR] [--force]                       interactive setup wizard
 uniqlaw init --yes [options]                                   non-interactive (for scripts)
@@ -88,7 +96,8 @@ const COMMAND_FLAGS: Record<string, string[]> = {
   reload: ["reason", "now", "cancel", "from", "json", "in", "at", "graceful"],
   restart: ["reason", "now", "cancel", "from", "json", "in", "at", "graceful"],
   status: [], ls: [], send: [], trigger: [], pairing: [], console: [], workers: [],
-  worker: ["profile", "cwd", "forget"], attach: [], release: [], "mcp-shim": [],
+  worker: ["profile", "cwd", "forget", "computer"], attach: [], release: [], "mcp-shim": [],
+  node: ["name", "allow-insecure"], computers: [],
 };
 
 /** A command's lines from USAGE (with its continuation lines), or init's own longer help. */
@@ -142,7 +151,7 @@ async function api(projectDir: string, path: string, body?: unknown) {
 
 function serviceSpecFor(projectDir: string, svc: typeof import("./service.ts")) {
   return svc.buildService({ projectDir, instanceId: deriveInstanceId(projectDir, loadSettings(projectDir).instance.id),
-    cli: [process.execPath, import.meta.path], path: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin" });
+    cli: selfCommand(import.meta.path), path: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin" });
 }
 
 /** The service for this project, when one is installed (start/stop go through it). */
@@ -333,7 +342,7 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
       const logDir = join(stateDirOf(projectDir), "logs");
       mkdirSync(logDir, { recursive: true });
       const out = openSync(join(logDir, "stdout.log"), "a");
-      const child = Bun.spawn([process.execPath, import.meta.path, "run", "--project", projectDir], {
+      const child = Bun.spawn([...selfCommand(import.meta.path), "run", "--project", projectDir], {
         stdio: ["ignore", out, out], env: process.env,
       });
       child.unref();
@@ -474,6 +483,84 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
       }
       throw new Error("usage: uniqlaw console [open|list] | console approve|deny <code> | console revoke <id> | console rename <id> <name>");
     }
+    case "node": {
+      const nd = await import("./node.ts");
+      const [action, url] = pos;
+      const stateDir = stateDirOf(projectDir);
+      if (action === "pair" && url) {
+        const r = await nd.pairNode(stateDir, url, { ...(typeof flags.name === "string" ? { name: flags.name } : {}), allowInsecure: flags["allow-insecure"] === true });
+        console.log(`paired as computer "${r.computer}" (${r.path})`);
+        const rt = readRuntime(projectDir);
+        console.log(rt && isAlive(rt.pid) ? "the daemon is running: `uniqlaw restart` connects it" : "start the daemon (`uniqlaw start`, or `uniqlaw service install`) to connect");
+        return;
+      }
+      if (!action || action === "status") {
+        console.log(nd.nodeStatus(stateDir));
+        const rt = readRuntime(projectDir);
+        if (rt && isAlive(rt.pid) && rt.webPort) {
+          const r = await api(projectDir, "/api/node");
+          if (r.ok) console.log(nd.liveStatus(r as never));
+        }
+        return;
+      }
+      if (action === "connect" || action === "disconnect" || action === "kill") {
+        const r = await api(projectDir, "/api/node", { action });
+        if (!r.ok) throw new Error(String(r.error));
+        console.log(nd.liveStatus(r as never));
+        return;
+      }
+      if (action === "approvals") {
+        const r = await api(projectDir, "/api/node");
+        if (!r.ok) throw new Error(String(r.error));
+        console.log(nd.approvalsText(r as never));
+        return;
+      }
+      if (action === "answer" && url && pos[2]) {
+        const r = await api(projectDir, "/api/node");
+        if (!r.ok) throw new Error(String(r.error));
+        const a = (r as never as import("./node.ts").LiveStatus).approvals.find((x) => x.id === url);
+        if (!a) throw new Error(`no open approval ${url} (\`uniqlaw node approvals\`)`);
+        const choice = nd.choiceIndex(a.options, pos[2]);
+        const res = await api(projectDir, "/api/node", { action: "answer", id: url, choice });
+        if (!res.ok) throw new Error(String(res.error));
+        console.log(`answered: ${a.options[choice]}`);
+        return;
+      }
+      if (action === "unpair") {
+        console.log(nd.unpairNode(stateDir) ? "unpaired (node.json removed); `uniqlaw restart` disconnects it. Revoke it on the main daemon too: `uniqlaw computers revoke <id>`" : "not paired");
+        return;
+      }
+      throw new Error(usageFor("node"));
+    }
+    case "computers": {
+      const [action, a] = pos;
+      if (!action || action === "list") {
+        const r = await api(projectDir, "/api/nodes");
+        if (!r.ok) throw new Error(String(r.error));
+        const pending = r.pending as { code: string; name: string; ip?: string; expiresAt: number }[];
+        const list = r.computers as { id: string; name: string; computer: string; online: boolean; approvedBy: string; lastSeenAt: number; lastIp?: string; workers: { name: string; state: string; cwd: string }[] }[];
+        console.log(pending.length ? "open requests:" : "no open requests");
+        for (const p of pending) console.log(`  ${p.code.slice(0, 4)}-${p.code.slice(4)}  ${p.name}${p.ip ? `  from ${p.ip}` : ""}  expires ${new Date(p.expiresAt).toLocaleTimeString()}`);
+        console.log(list.length ? "computers:" : "no paired computers");
+        for (const c of list) {
+          console.log(`  ${c.computer}  ${c.online ? "online" : "offline"}  (id ${c.id}, "${c.name}", approved by ${c.approvedBy}, last seen ${new Date(c.lastSeenAt).toLocaleString()}${c.lastIp ? ` from ${c.lastIp}` : ""})`);
+          for (const w of c.workers) console.log(`      worker:${w.name}@${c.computer}  ${w.state}  ${w.cwd}`);
+        }
+        return;
+      }
+      if ((action === "approve" || action === "deny") && a) {
+        const r = await api(projectDir, "/api/nodes", { action, code: a, fromLabel: "cli" });
+        if (!r.ok) throw new Error(String(r.error));
+        console.log(action === "approve" ? `approved: computer "${String(r.computer)}"` : "denied");
+        return;
+      }
+      if (action === "revoke" && a) {
+        const r = await api(projectDir, "/api/nodes", { action, id: a });
+        console.log(r.ok ? "revoked" : "no such computer");
+        return;
+      }
+      throw new Error(usageFor("computers"));
+    }
     case "workers": {
       const r = await api(projectDir, "/api/workers");
       if (!r.ok) throw new Error(String(r.error));
@@ -485,8 +572,10 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
     case "worker": {
       const [action, name, ...words] = pos;
       if ((action !== "start" && action !== "stop") || !name) throw new Error("usage: uniqlaw worker start <name> --profile P [--cwd DIR] [task...] | worker stop <name> [--forget]");
-      const cwd = typeof flags.cwd === "string" ? resolve(flags.cwd) : undefined;
-      const r = await api(projectDir, "/api/workers", { action, name, profile: flags.profile, cwd, task: words.join(" ") || undefined, forget: !!flags.forget, fromLabel: "cli" });
+      const computer = typeof flags.computer === "string" ? flags.computer : undefined;
+      // A directory on another computer is that computer's path: not resolved here.
+      const cwd = typeof flags.cwd === "string" ? (computer ? flags.cwd : resolve(flags.cwd)) : undefined;
+      const r = await api(projectDir, "/api/workers", { action, name, profile: flags.profile, cwd, computer, task: words.join(" ") || undefined, forget: !!flags.forget, fromLabel: "cli" });
       if (!r.ok) throw new Error(String(r.error));
       console.log(JSON.stringify(r));
       return;

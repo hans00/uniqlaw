@@ -13,6 +13,12 @@ import { RESTART_FALLBACK_KEY, StateStore, type RestartKind } from "@uniqlaw/cor
 import { startDaemon, loadSettings, type Daemon } from "./index.ts";
 import { isAlive, readRuntime, stateDirOf } from "./instance.ts";
 
+/** How to run this program again: `[bun, script]` from source; just the binary when compiled (`bun build --compile`,
+ *  where the script is an embedded `/$bunfs/…` path the binary adds itself). */
+export function selfCommand(script: string | undefined): string[] {
+  return !script || script.startsWith("/$bunfs/") || script.startsWith("B:/~BUN/") ? [process.execPath] : [process.execPath, script];
+}
+
 /** Exit code of a restart left to the supervisor. */
 export const RESTART_EXIT_CODE = 75;
 
@@ -94,7 +100,7 @@ export async function runForever(projectDir: string, opts: { logToStderr?: boole
     let why: string;
     try {
       const out = openSync(join(logDir, "stdout.log"), "a");
-      const child = Bun.spawn([process.execPath, ...process.argv.slice(1)], {
+      const child = Bun.spawn([...selfCommand(process.argv[1]), ...process.argv.slice(2)], {
         stdio: ["ignore", out, out], env: { ...process.env, UNIQLAW_RESTART_PARENT: String(process.pid) }, detached: true,
       });
       const readyMs = Number(process.env.UNIQLAW_RESTART_READY_MS ?? 60_000);

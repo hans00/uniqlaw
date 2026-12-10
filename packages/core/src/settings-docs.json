@@ -7,6 +7,7 @@
   "channels.*.deny": "Groups subtracted from `tools`.",
   "channels.*.tools": "Allowed tool groups; \"*\" = every group, plus UniQlaw plugin tools no group names. MCP servers from the user's own Claude Code config are cut by any policy (--strict-mcp-config), \"*\" included once `deny` makes it a policy.",
   "channels.*.toolStatus": "Tool-status message for this chat (\"🔧 Bash: ls\", edited in place, removed when the turn ends). auto: only for turns a human message started, and not in group chats. Default: output.toolStatus.",
+  "computers": "Paired computers (docs §18). modelProxy: credentials of this daemon a computer's workers may use through it (a profile there with `credential: \"main:anthropic\"` / `\"main:openai\"`); API keys only, never a login.",
   "env": "Environment for every agent process this instance starts (providers, workers): plain text or a secret reference ({env} | {file} | {command}), resolved when a session opens. Per profile: profiles.<name>.env. Agents never get the daemon's full environment, so this is how one instance's agents get e.g. OPENCLI_CDP_ENDPOINT or OP_SERVICE_ACCOUNT_TOKEN / BWS_ACCESS_TOKEN that another instance on the same machine doesn't.",
   "files": "send_file: which local files an agent may post to a chat. Always allowed: the project directory, the session's working directory, workers.roots and the system temp directory.",
   "groups": "Group chats (multiparty channels). DMs are never gated.",

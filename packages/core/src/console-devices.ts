@@ -43,10 +43,16 @@ export type PollResult =
   | { status: "approved"; token: string; device: ConsoleDevice }
   | { status: "denied" | "expired" };
 
-const DEVICE = "console:device:";
 // Same alphabet as DM pairing: no 0/O/1/I/L.
 const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-const TOKEN_RE = /^uqd_([0-9a-f]{16})_([A-Za-z0-9_-]{43})$/;
+
+/** What is paired: a console browser (operator power: `uqd_` tokens) or a computer node (docs §18; `uqn_` tokens,
+ *  which only open the node link). Separate store prefixes and token prefixes, so one never verifies as the other. */
+export type PairedKind = "console" | "node";
+const KINDS: Record<PairedKind, { store: string; token: string; noun: string }> = {
+  console: { store: "console:device:", token: "uqd", noun: "web console" },
+  node: { store: "node:device:", token: "uqn", noun: "computer" },
+};
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const normalize = (code: string) => code.toUpperCase().replace(/[^A-Z0-9]/g, "");
@@ -59,6 +65,8 @@ export interface ConsoleDevicesOptions {
   notify?: (text: string) => Promise<void> | void;
   ttlMs?: number;
   maxPending?: number;
+  /** Default "console". */
+  kind?: PairedKind;
   maxPendingPerIp?: number;
 }
 
@@ -67,8 +75,14 @@ export class ConsoleDevices {
   private readonly ttlMs: number;
   private readonly maxPending: number;
   private readonly maxPerIp: number;
+  readonly kind: PairedKind;
+  private readonly prefix: string;
+  private readonly tokenRe: RegExp;
 
   constructor(private readonly o: ConsoleDevicesOptions) {
+    this.kind = o.kind ?? "console";
+    this.prefix = KINDS[this.kind].store;
+    this.tokenRe = new RegExp(`^${KINDS[this.kind].token}_([0-9a-f]{16})_([A-Za-z0-9_-]{43})$`);
     this.ttlMs = o.ttlMs ?? 10 * 60_000;
     this.maxPending = o.maxPending ?? 5;
     this.maxPerIp = o.maxPendingPerIp ?? 2;
@@ -85,7 +99,7 @@ export class ConsoleDevices {
   request(o: { name?: string; ip?: string; userAgent?: string }): { request: ConsolePairRequest; pollToken: string } {
     this.sweep();
     const pending = [...this.open.values()].filter((r) => r.status === "pending");
-    if (pending.length >= this.maxPending) throw new Error("too many open console pairing requests; try again later");
+    if (pending.length >= this.maxPending) throw new Error(`too many open ${KINDS[this.kind].noun} pairing requests; try again later`);
     if (o.ip && pending.filter((r) => r.ip === o.ip).length >= this.maxPerIp) throw new Error("this address already has open pairing requests; approve or wait for them to expire");
     let code: string;
     do code = Array.from({ length: 8 }, () => ALPHABET[randomInt(ALPHABET.length)]).join("");
@@ -96,9 +110,13 @@ export class ConsoleDevices {
     const r: OpenRequest = { id: randomBytes(8).toString("hex"), code, name, createdAt: now, expiresAt: now + this.ttlMs, pollHash: sha256(pollToken), status: "pending",
       ...(o.ip ? { ip: o.ip } : {}), ...(o.userAgent ? { userAgent: o.userAgent.slice(0, 256) } : {}) };
     this.open.set(r.id, r);
-    this.o.log.info("console: pairing request", { id: r.id, name: r.name, ip: r.ip });
+    this.o.log.info(`${this.kind}: pairing request`, { id: r.id, name: r.name, ip: r.ip });
     const where = r.ip ? ` from ${r.ip}` : "";
-    void Promise.resolve(this.o.notify?.(`🖥️ Web console pairing request: "${r.name}"${where}.\nApprove: /pair approve ${prettyConsoleCode(code)} — or deny: /pair deny ${prettyConsoleCode(code)}\n(CLI: uniqlaw console approve ${prettyConsoleCode(code)})\nOnly approve it if you just opened the console yourself.`))
+    const c = prettyConsoleCode(code);
+    const text = this.kind === "node"
+      ? `💻 Computer pairing request: "${r.name}"${where} wants to become a computer your agents can work on.\nApprove: /pair approve ${c} — or deny: /pair deny ${c}\n(CLI: uniqlaw computers approve ${c})\nOnly approve it if you just ran \`uniqlaw node pair\` on that computer yourself.`
+      : `🖥️ Web console pairing request: "${r.name}"${where}.\nApprove: /pair approve ${c} — or deny: /pair deny ${c}\n(CLI: uniqlaw console approve ${c})\nOnly approve it if you just opened the console yourself.`;
+    void Promise.resolve(this.o.notify?.(text))
       .catch((e) => this.o.log.warn("console: operator notify failed", { e: String(e) }));
     return { request: publicRequest(r), pollToken };
   }
@@ -125,58 +143,58 @@ export class ConsoleDevices {
 
   approve(code: string, approvedBy: string): ConsoleDevice {
     const r = this.findPending(code);
-    if (!r) throw new Error(`no open console pairing request with code ${code}`);
+    if (!r) throw new Error(`no open ${KINDS[this.kind].noun} pairing request with code ${code}`);
     const id = randomBytes(8).toString("hex");
-    const token = `uqd_${id}_${randomBytes(32).toString("base64url")}`;
+    const token = `${KINDS[this.kind].token}_${id}_${randomBytes(32).toString("base64url")}`;
     const now = Date.now();
     const dev: StoredDevice = { id, name: r.name, createdAt: now, approvedBy, lastSeenAt: now, tokenHash: sha256(token),
       ...(r.ip ? { lastIp: r.ip } : {}), ...(r.userAgent ? { userAgent: r.userAgent } : {}) };
-    this.o.store.set(DEVICE + id, JSON.stringify(dev));
+    this.o.store.set(this.prefix + id, JSON.stringify(dev));
     r.status = "approved"; r.token = token; r.deviceId = id;
     r.expiresAt = Math.min(r.expiresAt, now + 2 * 60_000);
-    this.o.log.info("console: device approved", { id, name: dev.name, by: approvedBy });
+    this.o.log.info(`${this.kind}: device approved`, { id, name: dev.name, by: approvedBy });
     return strip(dev);
   }
 
   deny(code: string): ConsolePairRequest {
     const r = this.findPending(code);
-    if (!r) throw new Error(`no open console pairing request with code ${code}`);
+    if (!r) throw new Error(`no open ${KINDS[this.kind].noun} pairing request with code ${code}`);
     r.status = "denied";
     r.expiresAt = Math.min(r.expiresAt, Date.now() + 2 * 60_000);
-    this.o.log.info("console: pairing denied", { id: r.id, name: r.name });
+    this.o.log.info(`${this.kind}: pairing denied`, { id: r.id, name: r.name });
     return publicRequest(r);
   }
 
   list(): ConsoleDevice[] {
-    return this.o.store.entries(DEVICE).map(([, v]) => strip(JSON.parse(v) as StoredDevice)).sort((a, b) => a.createdAt - b.createdAt);
+    return this.o.store.entries(this.prefix).map(([, v]) => strip(JSON.parse(v) as StoredDevice)).sort((a, b) => a.createdAt - b.createdAt);
   }
 
   get(id: string): ConsoleDevice | undefined {
-    const v = this.o.store.get(DEVICE + id);
+    const v = this.o.store.get(this.prefix + id);
     return v ? strip(JSON.parse(v) as StoredDevice) : undefined;
   }
 
   revoke(id: string): boolean {
-    if (!this.o.store.get(DEVICE + id)) return false;
-    this.o.store.del(DEVICE + id);
-    this.o.log.info("console: device revoked", { id });
+    if (!this.o.store.get(this.prefix + id)) return false;
+    this.o.store.del(this.prefix + id);
+    this.o.log.info(`${this.kind}: device revoked`, { id });
     return true;
   }
 
   rename(id: string, name: string): ConsoleDevice | undefined {
-    const v = this.o.store.get(DEVICE + id);
+    const v = this.o.store.get(this.prefix + id);
     if (!v) return undefined;
     const dev = JSON.parse(v) as StoredDevice;
     dev.name = name.replace(/[\u0000-\u001f]/g, "").trim().slice(0, 64) || dev.name;
-    this.o.store.set(DEVICE + id, JSON.stringify(dev));
+    this.o.store.set(this.prefix + id, JSON.stringify(dev));
     return strip(dev);
   }
 
   /** The device a token belongs to, or undefined. Records last use (at most once a minute). */
   verify(token: string, seen?: { ip?: string }): ConsoleDevice | undefined {
-    const m = TOKEN_RE.exec(token);
+    const m = this.tokenRe.exec(token);
     if (!m) return undefined;
-    const v = this.o.store.get(DEVICE + m[1]);
+    const v = this.o.store.get(this.prefix + m[1]);
     if (!v) return undefined;
     const dev = JSON.parse(v) as StoredDevice;
     if (!safeEqualHex(dev.tokenHash, sha256(token))) return undefined;
@@ -184,7 +202,7 @@ export class ConsoleDevices {
     if (now - dev.lastSeenAt > 60_000 || (seen?.ip && seen.ip !== dev.lastIp)) {
       dev.lastSeenAt = now;
       if (seen?.ip) dev.lastIp = seen.ip;
-      this.o.store.set(DEVICE + dev.id, JSON.stringify(dev));
+      this.o.store.set(this.prefix + dev.id, JSON.stringify(dev));
     }
     return strip(dev);
   }

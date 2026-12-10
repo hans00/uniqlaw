@@ -164,6 +164,10 @@ export class McpGateway {
   /** Plugin-contributed tools (registered before sessions open, so prompts list them). */
   addTools(tools: GatewayTool[]) { this.extra.push(...tools); }
 
+  /** Plain HTTP routes under a path prefix (a computer's model proxy, docs §18.5); they do their own auth. */
+  private readonly routes: [string, (req: Request, rest: string) => Promise<Response>][] = [];
+  addRoute(prefix: string, fn: (req: Request, rest: string) => Promise<Response>) { this.routes.push([prefix, fn]); }
+
   /** Tools a session may see and call: all of them, minus what its tool policy leaves out (settings.channels for a
    *  chat, the fixed A2A_TOOL_POLICY for an inbound A2A session; see ChannelManager.toolPolicy). */
   toolNames(channelKey?: string) {
@@ -194,6 +198,7 @@ export class McpGateway {
 
   private async handle(req: Request): Promise<Response> {
     const path = new URL(req.url).pathname;
+    for (const [prefix, fn] of this.routes) if (path.startsWith(prefix)) return fn(req, path.slice(prefix.length));
     const hook = path.match(/^\/hook\/([a-f0-9]+)\/permission$/);
     if (hook) return this.permissionHook(req, hook[1]!);
     const m = path.match(/^\/mcp\/([a-f0-9]+)$/);
@@ -336,6 +341,7 @@ export class McpGateway {
         cwd: z.string().optional().describe("working directory (absolute, ~ or relative to the project); must be inside the allowed worker roots; fixed per worker"),
         task: z.string().optional().describe("what to do; omit to just start it"),
         wait: z.boolean().optional(),
+        computer: z.string().optional().describe("run it on a paired computer instead of this machine (agents_list shows its workers as worker:<name>@<computer>); cwd is then a directory on that computer"),
       } },
       wrap(async (a) => {
         const r = await mgr.startWorker(caller, a);

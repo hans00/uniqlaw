@@ -1,0 +1,26 @@
+{
+  "name": "@uniqlaw/desktop",
+  "version": "0.1.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "description": "Desktop app for a UniQlaw computer node: chat with the main agent, approvals, Connect / Disconnect, tray icon",
+  "bin": {
+    "uniqlaw-desktop": "./src/main.tsx"
+  },
+  "dependencies": {
+    "@gpuix/native": "0.11.0",
+    "@gpuix/react": "0.11.0",
+    "@uniqlaw/console": "workspace:*",
+    "@uniqlaw/core": "workspace:*",
+    "@uniqlaw/daemon": "workspace:*",
+    "react": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.3",
+    "@gpuix/native-linux-x64-gnu": "0.11.0"
+  },
+  "scripts": {
+    "build": "sh scripts/build.sh"
+  }
+}
