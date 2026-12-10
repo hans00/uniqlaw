@@ -161,6 +161,44 @@ class NodeLink implements ComputerLink {
     }
   }
 
+  /** agent_ask from a session there, as a task that outlives the link: accepted at once (again when the node sends
+   *  it again after a reconnect: same askId, run once), its result delivered with `ask.result` until the node has
+   *  it (kv `node-ask:<computer>:<askId>`, so it outlives this daemon's restart too). */
+  private readonly asksRunning = new Set<string>();
+  private askKey(askId: string) { return `node-ask:${this.name}:${askId}`; }
+  private relayedAsk(askId: string, from: string, to: string, message: string, hop: number) {
+    if (!/^[\w-]{8,64}$/.test(askId)) throw new Error("bad ask id");
+    const raw = this.hub.store.get(this.askKey(askId));
+    if (raw) {
+      const rec = JSON.parse(raw) as { done?: { ok: boolean; text: string } };
+      if (!rec.done && !this.asksRunning.has(askId)) {
+        // Known but not running: this daemon restarted while it was being answered.
+        this.hub.store.set(this.askKey(askId), JSON.stringify({ done: { ok: false, text: "the main daemon restarted before this was answered; ask again" } }));
+      }
+      void this.deliverAsk(askId);
+      return { accepted: true };
+    }
+    this.hub.store.set(this.askKey(askId), JSON.stringify({}));
+    this.asksRunning.add(askId);
+    void this.hub.manager.askFromComputer(this.name, from, to, message, hop)
+      .catch((e: unknown) => ({ ok: false, text: e instanceof Error ? e.message : String(e) }))
+      .then((done) => {
+        this.asksRunning.delete(askId);
+        this.hub.store.set(this.askKey(askId), JSON.stringify({ done }));
+        void this.deliverAsk(askId);
+      });
+    return { accepted: true };
+  }
+  private async deliverAsk(askId: string) {
+    const raw = this.hub.store.get(this.askKey(askId));
+    const done = raw ? (JSON.parse(raw) as { done?: { ok: boolean; text: string } }).done : undefined;
+    if (!done || !this.ws || this.accessState === "disconnected") return; // sent at the next sync
+    try {
+      await this.request("ask.result", { askId, ok: done.ok, text: done.text });
+      this.hub.store.del(this.askKey(askId));
+    } catch (e) { this.hub.log.warn("relayed ask result not delivered yet", { computer: this.name, askId, e: String(e) }); }
+  }
+
   /** A notify the node queued while the link was down: posted once (a replay after a lost ack is skipped). */
   private readonly notified: string[] = [];
 
@@ -234,7 +272,9 @@ class NodeLink implements ComputerLink {
           .map((a) => ({ name: a.name, kind: a.kind, profile: a.profile, state: a.state })) };
       }
       if (op === "agent.ask") {
-        return this.hub.manager.askFromComputer(this.name, from, String(args.to ?? ""), String(args.message ?? ""), Math.max(1, Number(args.hop) || 1));
+        const hop = Math.max(1, Number(args.hop) || 1);
+        if (args.askId === undefined) return this.hub.manager.askFromComputer(this.name, from, String(args.to ?? ""), String(args.message ?? ""), hop);
+        return this.relayedAsk(String(args.askId), from, String(args.to ?? ""), String(args.message ?? ""), hop);
       }
       if (op === "agent.trigger") {
         const rt = args.replyTo as { platform?: unknown; chatId?: unknown; threadId?: unknown } | undefined;
@@ -284,6 +324,7 @@ class NodeLink implements ComputerLink {
   /** After a (re)connect, or the user connecting the computer again: ask about every task still open here. */
   private async sync() {
     if (this.accessState === "disconnected") return;
+    for (const [k] of this.hub.store.entries(`node-ask:${this.name}:`)) void this.deliverAsk(k.slice(`node-ask:${this.name}:`.length));
     // Holds of chats that detached while the link was down are dropped there.
     const chats = this.hub.manager.remoteAttaches().filter(([, a]) => a.computer === this.name).map(([c]) => c);
     await this.request("attach.sync", { chats }).catch((e: unknown) => this.hub.log.warn("attach sync failed", { computer: this.name, e: String(e) }));
@@ -330,7 +371,7 @@ export class NodeHub {
   /** How long a computer's link may be down before the sessions waiting on it are told (default 60 s). */
   readonly linkDownNoticeMs: number;
 
-  constructor(readonly manager: ChannelManager, readonly log: Logger, private readonly store: StateStore, o: { linkDownNoticeMs?: number } = {}) {
+  constructor(readonly manager: ChannelManager, readonly log: Logger, readonly store: StateStore, o: { linkDownNoticeMs?: number } = {}) {
     this.linkDownNoticeMs = o.linkDownNoticeMs ?? 60_000;
     manager.events.on("event", this.onEvent);
     for (const d of manager.nodeDevices.list()) this.ensure(d);

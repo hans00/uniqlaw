@@ -62,6 +62,7 @@ const SEQ_KEY = "uplink-seq";
 const MAX_QUEUED_NOTIFY = 200;
 /** A relayed agent_ask waits as long as the answer takes (a long task), up to a day. */
 const RELAYED_ASK_MS = 24 * 3600_000;
+const ASK_PREFIX = "uplink-ask:";
 const FROM = "uplink";
 const ACCESS_KEY = "node-access";
 
@@ -128,16 +129,47 @@ export class NodeUplink {
     }
   }
 
+  /** agent_ask to the main daemon's agent `to`: a task there that outlives the link. The answer comes as
+   *  `ask.result`; a link that drops meanwhile only delays it (the ask is sent again on reconnect, run once there).
+   *  With the link already down or this computer disconnected it fails at once, typed. */
+  private readonly askWaiters = new Map<string, (r: { ok: boolean; text: string }) => void>();
+  private async askMain(from: string, to: string, message: string, hop: number): Promise<{ ok: boolean; text: string }> {
+    if (this.access() === "disconnected") return { ok: false, text: DISCONNECTED };
+    if (!this.ready) return { ok: false, text: LINK_DOWN };
+    const askId = crypto.randomUUID();
+    const args = { askId, from, to, message, hop };
+    this.o.store.set(`${ASK_PREFIX}${askId}`, JSON.stringify(args));
+    let finish!: (r: { ok: boolean; text: string }) => void;
+    const result = new Promise<{ ok: boolean; text: string }>((resolve) => {
+      const timer = setTimeout(() => finish({ ok: false, text: `no answer from the main daemon in ${RELAYED_ASK_MS / 3600_000} h` }), RELAYED_ASK_MS);
+      finish = (r) => { clearTimeout(timer); this.askWaiters.delete(askId); this.o.store.del(`${ASK_PREFIX}${askId}`); resolve(r); };
+      this.askWaiters.set(askId, finish);
+    });
+    try { await this.relayed("agent.ask", args); }
+    catch (e) {
+      const m = e instanceof Error ? e.message : String(e);
+      // Lost on the way (or its acceptance was): sent again on reconnect. Anything else is an answer.
+      if (m !== LINK_DOWN) finish({ ok: false, text: m });
+    }
+    return result;
+  }
+  /** After a reconnect: asks still waiting are sent again (accepted once there); ones nobody waits for any more (this
+   *  daemon restarted) are forgotten. */
+  private resendAsks() {
+    for (const [k, v] of this.o.store.entries(ASK_PREFIX)) {
+      const askId = k.slice(ASK_PREFIX.length);
+      if (!this.askWaiters.has(askId)) { this.o.store.del(k); continue; }
+      this.relayed("agent.ask", JSON.parse(v) as Record<string, unknown>).catch(() => { /* next reconnect */ });
+    }
+  }
+
   /** The main daemon's agents, as remote agents `main:<name>` of this node (refreshed on every link-up and each minute). */
   async refreshMainAgents() {
     try {
       const { agents } = await this.relayed<{ agents: { name: string; kind: string; profile: string; state: string }[] }>("agents.list", {});
       this.o.manager.replaceRemoteAgents(MAIN_AGENT_PREFIX, agents.map((a) => ({
         name: `${MAIN_AGENT_PREFIX}${a.name}`, description: `${a.kind} on the main daemon (${a.profile})`,
-        ask: async (q: { from: string; message: string; hop: number }) => {
-          try { return await this.relayed<{ ok: boolean; text: string }>("agent.ask", { from: q.from, to: a.name, message: q.message, hop: q.hop }, RELAYED_ASK_MS); }
-          catch (e) { return { ok: false, text: e instanceof Error ? e.message : String(e) }; }
-        },
+        ask: (q: { from: string; message: string; hop: number }) => this.askMain(q.from, a.name, q.message, q.hop),
       })));
     } catch { /* keep the last list: asks to it then say why they can't go */ }
   }
@@ -352,6 +384,7 @@ export class NodeUplink {
         this.send({ t: "ping" });
       }, beat);
       this.catchUp();
+      this.resendAsks();
       void this.refreshMainAgents();
       clearInterval(this.agentsTimer);
       this.agentsTimer = setInterval(() => { if (this.ws === ws) void this.refreshMainAgents(); }, 60_000);
@@ -409,6 +442,11 @@ export class NodeUplink {
         return { forgotten: r.forgotten };
       }
       case "workers.list": return { workers: this.workers() };
+      case "ask.result": {
+        // Nobody waiting (this daemon restarted since): acknowledged all the same, so it isn't sent again.
+        this.askWaiters.get(String(a.askId))?.({ ok: a.ok === true, text: String(a.text ?? "") });
+        return {};
+      }
       case "worker.attach": {
         const r = m.attachFromMain(chatArg(a.chat), String(a.worker));
         this.workersChanged();

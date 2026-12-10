@@ -35,6 +35,8 @@ export type NodeOp =
   | "worker.start" | "worker.ask" | "worker.stop" | "workers.list" | "task.get"
   // main → node: a human in one of the main daemon's chats driving a worker here (/attach); attach.sync after a reconnect
   | "worker.attach" | "worker.detach" | "worker.say" | "attach.sync"
+  // main → node: the answer to an agent_ask a session there made (sent again after a reconnect until acknowledged)
+  | "ask.result"
   // node → main
   | "approval.ask"
   // node → main: UniQlaw tools of the node's sessions that need the main daemon (docs §18.3); refused while disconnected

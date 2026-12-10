@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DBus, startDaemon, writeNodeConfig, linkUrl, type Daemon } from "../src/index.ts";
+import type { StateStore } from "@uniqlaw/core";
 import { privateBus } from "./fixtures/private-bus.ts";
 import { instances } from "./fixtures/fake-platform.ts";
 
@@ -557,6 +558,33 @@ test("relayed tools: a computer's sessions ask the main daemon's agents and post
   expect(l.result!.text).toStartWith("link_down:");
   // notify is queued instead (the outbox test follows it through).
   expect((await nm.notify("worker:w", "tg:5", "x")).owner).toContain("queued");
+}, 40_000);
+
+test("relayed agent_ask outlives a dropped link (answered once, after the reconnect); a main daemon restart fails it clearly", async () => {
+  let proxy!: ReturnType<typeof freezableProxy>;
+  const p = await pair({ via: (port) => (proxy = freezableProxy(port)).port, heartbeatMs: 200 });
+  const tg = instances.at(-1)!;
+  await dm(tg, "5", "hi");
+  await waitFor(() => tg.sent.some((m) => m.text.includes("echo: hi")), 5000, "chat 5 up");
+  const nm = p.node.manager;
+  await p.node.uplink!.refreshMainAgents();
+  // The link dies silently while the main daemon's session is still answering; the node reconnects (heartbeat).
+  const pending = nm.ask("worker:w", "main:tg:5", "slow 1500 across the drop", true);
+  await Bun.sleep(300);
+  proxy.freeze();
+  await waitFor(() => proxy.count() > 1, 10_000, "reconnected over a new connection");
+  const r = await pending;
+  expect(r.result).toEqual({ ok: true, text: "done across the drop" });
+  // Forgotten there once the computer acknowledged it.
+  await waitFor(() => (p.main.manager as unknown as { deps: { store: StateStore } }).deps.store.entries(`node-ask:${p.computer}:`).length === 0, 5000, "acknowledged");
+  // The main daemon restarts mid-answer: the computer is told, not left waiting.
+  const lost = nm.ask("worker:w", "main:tg:5", "slow 3000 never", true);
+  await Bun.sleep(300);
+  await p.stopMain();
+  await p.startMain();
+  const l = await lost;
+  expect(l.result!.ok).toBe(false);
+  expect(l.result!.text).toContain("restarted before this was answered");
 }, 40_000);
 
 test("relayed tools: agent_trigger makes a main daemon session answer its own chat; send_file uploads in pieces and posts there", async () => {
