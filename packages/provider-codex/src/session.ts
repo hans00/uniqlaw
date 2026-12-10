@@ -1,6 +1,6 @@
 // One UniQlaw session = one codex thread on a (possibly shared) app-server process.
 import type {
-  AgentEvent, AgentSession, Logger, PermissionDecision, ProviderCapabilities, TurnInput,
+  AgentEvent, AgentQuestion, AgentSession, Logger, PermissionDecision, ProviderCapabilities, TurnInput,
 } from "@uniqlaw/core";
 import { AsyncQueue } from "./queue.ts";
 import { RpcError, type AppServer, type RpcId } from "./rpc.ts";
@@ -37,7 +37,7 @@ export interface CodexSessionInit {
 type Pending =
   | { kind: "command" | "fileChange" | "legacyExec" | "legacyPatch"; rpcId: RpcId }
   | { kind: "permissions"; rpcId: RpcId; requested: any }
-  | { kind: "userInput"; rpcId: RpcId; questionIds: string[] }
+  | { kind: "userInput"; rpcId: RpcId; questionIds: string[]; /** question text → id (structured questions) */ byText?: Record<string, string> }
   | { kind: "elicitation"; rpcId: RpcId };
 
 export class CodexSession implements AgentSession {
@@ -138,9 +138,26 @@ export class CodexSession implements AgentSession {
         if (allow) for (const [k, v] of Object.entries(p.requested ?? {})) if (v != null) granted[k] = v;
         return this.o.server.respond(p.rpcId, { permissions: granted, scope: session ? "session" : "turn" });
       }
+      case "userInput": {
+        // Not answered (timed out, or the user would rather talk about it): say so in each answer.
+        const why = (d.behavior === "deny" && d.message) || "The user did not answer.";
+        const answers: Record<string, { answers: string[] }> = {};
+        for (const q of p.questionIds) answers[q] = { answers: [why] };
+        return this.o.server.respond(p.rpcId, { answers });
+      }
       default:
         return;
     }
+  }
+
+  /** request_user_input answered from the chat: question text → answer. */
+  async answerQuestions(id: string, got: Record<string, string>): Promise<void> {
+    const p = this.pending.get(id);
+    if (!p || p.kind !== "userInput") return;
+    this.pending.delete(id);
+    const answers: Record<string, { answers: string[] }> = {};
+    for (const [text, qid] of Object.entries(p.byText ?? {})) if (got[text] !== undefined) answers[qid] = { answers: [got[text]!] };
+    this.o.server.respond(p.rpcId, { answers });
   }
 
   async respondInput(id: string, value: string): Promise<void> {
@@ -273,6 +290,16 @@ export class CodexSession implements AgentSession {
         return;
       case "item/tool/requestUserInput": {
         const qs: any[] = p.questions ?? [];
+        // Multiple choice and nothing secret: the chat's question form (or buttons). A question without options or a
+        // secret one stays a typed answer to the operator.
+        const choice = qs.length > 0 && qs.every((q) => !q.isSecret && Array.isArray(q.options) && q.options.length > 0 && typeof q.question === "string");
+        if (choice) {
+          const questions: AgentQuestion[] = qs.map((q) => ({ question: q.question, ...(q.header ? { header: q.header } : {}),
+            options: q.options.map((o: any) => ({ label: String(o.label), ...(o.description ? { description: String(o.description) } : {}) })) }));
+          this.pending.set(id, { kind: "userInput", rpcId, questionIds: qs.map((q) => q.id), byText: Object.fromEntries(qs.map((q) => [q.question, q.id])) });
+          this.emit({ type: "permission_request", id, tool: "request_user_input", input: { questions: qs }, title: qs[0].question, kind: "question", questions });
+          return;
+        }
         this.pending.set(id, { kind: "userInput", rpcId, questionIds: qs.map((q) => q.id) });
         this.emit({ type: "input_request", id, kind: "elicitation", title: qs.map((q) => q.question || q.header).join("\n") || "The agent needs input" });
         return;
