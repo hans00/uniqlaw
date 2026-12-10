@@ -8,7 +8,7 @@ description: Set up UniQlaw in the current project (interactive wizard → .uniq
    - provider for the main profile (claude-tmux, claude-sdk, codex, opencode, agy, pi) and model,
    - credential: provider login (default) or an API key / AWS / GCP / Azure — **only ever as a reference**: an env var name, `file:/path` or `cmd:<command>`. Never ask the user to paste a secret.
    - which chat platforms to connect, the env var holding each bot token, and the allowed user ids (an empty list means the bot ignores everyone),
-   - for Slack: agent mode or not (default yes: each thread in the app's Messages tab is a session, with streamed replies, task cards and a stop button; say no only if they want a plain bot),
+   - for Slack: the app's name and a short description (`--slack-app-name`, `--slack-app-description`; default name UniQlaw), and agent mode or not (default yes: each thread in the app's Messages tab is a session, with streamed replies, task cards and a stop button; say no only if they want a plain bot),
    - web dashboard on/off, heartbeat on/off.
 4. Then run the non-interactive form, e.g.:
    ```bash

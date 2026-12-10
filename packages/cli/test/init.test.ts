@@ -195,3 +195,36 @@ describe("Slack setup", () => {
     expect(text).not.toContain("xoxb-test");
   });
 });
+
+describe("Slack app name and description", () => {
+  const manifest = (d: string) => JSON.parse(readFileSync(join(d, ".uniqlaw", "slack-manifest.json"), "utf8"));
+  test("init flags name and describe the app", () => {
+    const d = tmp();
+    writeSettings(d, answersFromFlags({ yes: true, provider: "pi", slack: true, "slack-users": "U1", "slack-app-name": "Ops Bot", "slack-app-description": "Runs our deploys" }, ["pi"]));
+    const m = manifest(d);
+    expect(m.display_information).toEqual({ name: "Ops Bot", description: "Runs our deploys" });
+    expect(m.features.bot_user.display_name).toBe("ops-bot");
+    expect(m.features.agent_view.agent_description).toBe("Your Ops Bot agent");
+    expect(() => answersFromFlags({ yes: true, provider: "pi", slack: true, "slack-users": "U1", "slack-app-name": "x".repeat(36) }, ["pi"])).toThrow(/1 to 35/);
+  });
+
+  test("slack-manifest: options override, the file's earlier values (and edits) are kept, bad values refused", () => {
+    const d = tmp();
+    mkdirSync(join(d, ".uniqlaw"), { recursive: true });
+    writeFileSync(join(d, ".uniqlaw", "settings.json"), JSON.stringify({ plugins: { slack: { enabled: true, agent: { enabled: true } } } }));
+    const run = (...a: string[]) => Bun.spawnSync(["bun", MAIN, "slack-manifest", "--project", d, ...a]);
+    expect(run("--name", "Helper", "--color", "#112233", "--agent-description", "Answers questions").exitCode).toBe(0);
+    const m = manifest(d);
+    m.display_information.description = "edited by hand";
+    writeFileSync(join(d, ".uniqlaw", "slack-manifest.json"), JSON.stringify(m));
+    expect(run("--bot-name", "helper-bot").exitCode).toBe(0);
+    const m2 = manifest(d);
+    expect(m2.display_information).toEqual({ name: "Helper", description: "edited by hand", background_color: "#112233" });
+    expect(m2.features.bot_user.display_name).toBe("helper-bot");
+    expect(m2.features.agent_view.agent_description).toBe("Answers questions");
+    const bad = run("--color", "red");
+    expect(bad.exitCode).toBe(2);
+    expect(bad.stderr.toString()).toContain("#4a154b");
+    expect(manifest(d).display_information.background_color).toBe("#112233");
+  });
+});

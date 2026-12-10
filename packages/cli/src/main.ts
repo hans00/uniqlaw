@@ -18,10 +18,12 @@ const USAGE = `uniqlaw <command> [options]
                                                (pi + Codex's ChatGPT login: --credential codex-login [--codex-home DIR]);
                                                --credential-name N stores it under N (default: the profile name)
   doctor   [--project DIR]                     check tools, settings, credentials, ports, bot tokens (Slack: scopes)
-  slack-manifest [--project DIR] [--agent|--no-agent]
+  slack-manifest [--project DIR] [--agent|--no-agent] [--name N] [--description D] [--long-description D]
+                 [--color #RRGGBB] [--bot-name N] [--agent-description D]
                                                write .uniqlaw/slack-manifest.json for this config (agent mode from
-                                               plugins.slack.agent.enabled unless given) and print the link that creates
-                                               the Slack app from it; for an existing app, paste it under App Manifest
+                                               plugins.slack.agent.enabled unless given; name etc. from the options,
+                                               else the file's earlier values) and print the link that creates the
+                                               Slack app from it; for an existing app, paste it under App Manifest
   logs     [--project DIR] [--lines N]         tail the daemon log
   service  install|uninstall|status [--project DIR] [--dry-run]
                                                run the daemon as your own user's service, started at login (and after a
@@ -67,6 +69,7 @@ uniqlaw init --yes [options]                                   non-interactive (
   --<platform>-users ID,ID            allowlist (required unless --allow-empty)
   --telegram-token REF  --discord-token REF  --slack-bot-token REF  --slack-app-token REF
   --slack-no-agent    Slack without agent mode (default: agent mode on; init writes .uniqlaw/slack-manifest.json)
+  --slack-app-name N  --slack-app-description D   the Slack app's name (default UniQlaw) and short description
   --line-channel-access-token REF  --line-channel-secret REF
   --no-web  --heartbeat  --force
 
@@ -77,11 +80,11 @@ An empty platform allowlist is refused unless --allow-empty is given.`;
  *  a typo must not be silently ignored by a command that changes things. */
 const COMMAND_FLAGS: Record<string, string[]> = {
   init: ["yes", "force", "provider", "model", "credential", "key", "base-url", "region", "aws-profile", "gcp-project",
-    "location", "service-account", "endpoint", "deployment", "codex-home", "allow-empty", "no-web", "heartbeat", "slack-no-agent",
+    "location", "service-account", "endpoint", "deployment", "codex-home", "allow-empty", "no-web", "heartbeat", "slack-no-agent", "slack-app-name", "slack-app-description",
     ...PLATFORMS.flatMap((p) => [p, `${p}-users`, ...Object.keys(PLATFORM_SECRETS[p]).map((k) => `${p}-${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`)])],
   provider: ["provider", "model", "credential", "credential-name", "use-credential", "no-credential", "key", "base-url", "region",
     "aws-profile", "gcp-project", "location", "service-account", "endpoint", "deployment", "codex-home"],
-  doctor: [], "slack-manifest": ["agent", "no-agent"], logs: ["lines"], service: ["dry-run"], run: [], start: [], stop: [],
+  doctor: [], "slack-manifest": ["agent", "no-agent", "name", "description", "long-description", "color", "bot-name", "agent-description"], logs: ["lines"], service: ["dry-run"], run: [], start: [], stop: [],
   reload: ["reason", "now", "cancel", "from", "json", "in", "at", "graceful"],
   restart: ["reason", "now", "cancel", "from", "json", "in", "at", "graceful"],
   status: [], ls: [], send: [], trigger: [], pairing: [], console: [], workers: [],
@@ -230,7 +233,12 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
       } catch { /* no project settings: agent mode */ }
       if (flags.agent) agent = true;
       if (flags["no-agent"]) agent = false;
-      const m = init.writeSlackManifest(projectDir, agent);
+      const opt = (k: string) => (typeof flags[k] === "string" ? String(flags[k]) : undefined);
+      let m;
+      try {
+        m = init.writeSlackManifest(projectDir, agent, { name: opt("name"), description: opt("description"), longDescription: opt("long-description"),
+          color: opt("color"), botName: opt("bot-name"), agentDescription: opt("agent-description") });
+      } catch (e) { console.error(e instanceof Error ? e.message : String(e)); process.exit(2); }
       console.log(`wrote ${m.path} (agent mode ${agent ? "on" : "off"})\n`);
       console.log(init.slackSetupNotes(m.url).join("\n"));
       return;
