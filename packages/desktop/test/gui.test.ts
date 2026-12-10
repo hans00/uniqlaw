@@ -2,10 +2,12 @@
 // scripts/gui-test.sh (private Xvfb, software Vulkan, private D-Bus); skipped everywhere else, so a test run never
 // opens a window on the user's desktop.
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { autostartFile } from "../src/autostart.ts";
 import { locateNode } from "../src/client.ts";
+import { runningResident } from "../src/resident.ts";
 import { DBus, Variant, isAlive, readRuntime } from "@uniqlaw/daemon";
 import { cleanup, cleanups, pairedNode, unpairedNode, waitFor } from "./pair.ts";
 
@@ -124,11 +126,12 @@ test.skipIf(!isolated)("first run: the app pairs this computer (address → code
   expect(p.main.manager.computerNames()).toContain("studio");
 }, 90_000);
 
-test.skipIf(!isolated)("first run of an install: set up, start, then Start again after it stopped", async () => {
+test.skipIf(!isolated)("first run of an install: set up, the app runs UniQlaw itself; start at login is an autostart entry; quitting stops it", async () => {
   const dir = join(mkdtempSync(join(tmpdir(), "uq-desktop-setup-")), "node");
   cleanups.push(() => rmSync(dirname(dir), { recursive: true, force: true }));
   // Whatever the test leaves running is stopped by its pid (read from the project, checked alive).
   cleanups.push(() => { const rt = readRuntime(dir); if (rt && isAlive(rt.pid)) process.kill(rt.pid, "SIGTERM"); });
+  cleanups.push(() => { const pid = runningResident(dir); if (pid) process.kill(pid, "SIGTERM"); });
   const { launch } = await import("@gpuix/react/automation");
   const env = { GPUIX_BACKGROUND: "1", UNIQLAW_DESKTOP_TRAY: "0", UNIQLAW_DESKTOP_POLL_MS: "300", XDG_STATE_HOME: process.env.XDG_STATE_HOME! };
   const app = await launch({ command: APP[0]!, args: [...APP.slice(1), "--project", dir], env });
@@ -140,22 +143,31 @@ test.skipIf(!isolated)("first run of an install: set up, start, then Start again
   await app.getByTestId("setup-error").waitFor();
   await shot("10-setup");
   await app.getByTestId("setup-roots").fill("~");
+  // Start at login is on by default: an autostart entry (the throwaway XDG_CONFIG_HOME of gui-test.sh).
   await app.getByTestId("setup-start").click();
-  // The daemon is up and not paired yet: the pairing page.
+  // The app started the daemon itself and it is not paired yet: the pairing page.
   await app.getByTestId("pair").waitFor({ timeoutMs: 30_000 });
+  await app.getByText("On").waitFor({ timeoutMs: 10_000 });
   await shot("11-started");
   expect(JSON.parse(readFileSync(join(dir, ".uniqlaw", "settings.json"), "utf8")).workers.roots).toEqual(["~"]);
-  await app.close();
+  const entry = readFileSync(autostartFile(), "utf8");
+  expect(entry).toContain(`--project ${dir} --background`);
+  const resident = runningResident(dir)!;
+  expect(resident).toBeGreaterThan(0);
+  const daemon = readRuntime(dir)!.pid;
+  expect(isAlive(daemon)).toBe(true);
+  // Start at login off: the entry goes; UniQlaw keeps running.
+  await app.getByTestId("at-login").click();
+  await app.getByText("Off").waitFor({ timeoutMs: 10_000 });
+  expect(existsSync(autostartFile())).toBe(false);
+  expect(isAlive(daemon)).toBe(true);
 
-  // Stopped (as after a reboot without a service): the app offers to start it.
-  const rt = readRuntime(dir)!;
-  process.kill(rt.pid, "SIGTERM");
-  await waitFor(() => !isAlive(rt.pid), 15_000, "daemon stopped");
+  // Quit (the app ends): the daemon it ran stops with it; the window goes too.
+  process.kill(resident, "SIGTERM");
+  await waitFor(() => !isAlive(resident) && !isAlive(daemon), 20_000, "app and daemon stopped");
+  // Opened again (e.g. at the next login): it starts UniQlaw again by itself.
   const again = await launch({ command: APP[0]!, args: [...APP.slice(1), "--project", dir], env });
   cleanups.push(() => again.close().catch(() => {}));
-  await again.getByTestId("unavailable").waitFor({ timeoutMs: 20_000 });
-  await again.getByText("UniQlaw isn't running on this computer").waitFor();
-  await shot("12-stopped");
-  await again.getByTestId("start").click();
   await again.getByTestId("pair").waitFor({ timeoutMs: 30_000 });
+  await shot("12-reopened");
 }, 120_000);

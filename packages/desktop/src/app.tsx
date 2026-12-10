@@ -58,7 +58,10 @@ function useChat(client: NodeClient, linked: boolean) {
 /** Requests from outside the window (the tray menu): "open" (bring it up), "kill" (ask to stop everything). */
 export type AppRequest = "open" | "kill";
 
-export function App({ client, pollMs = 1500, requests }: { client: NodeClient; pollMs?: number; requests?: EventTarget }) {
+/** Start at login (an autostart entry for the app, which runs the node daemon), when the app can change it. */
+export interface AtLogin { get(): Promise<boolean>; set(on: boolean): Promise<void> }
+
+export function App({ client, pollMs = 1500, requests, atLogin, initialRequest }: { client: NodeClient; pollMs?: number; requests?: EventTarget; atLogin?: AtLogin; initialRequest?: AppRequest }) {
   const renderer = useGpuix().renderer;
   const { status, error, refresh, setStatus } = useStatus(client, pollMs);
   const { chat, setChat } = useChat(client, !!status?.linked);
@@ -66,7 +69,7 @@ export function App({ client, pollMs = 1500, requests }: { client: NodeClient; p
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string>();
   const conn = connection(status, error);
-  const [killOpen, setKillOpen] = useState(false);
+  const [killOpen, setKillOpen] = useState(initialRequest === "kill");
   useEffect(() => {
     if (!requests) return;
     const on = (e: Event) => {
@@ -84,7 +87,16 @@ export function App({ client, pollMs = 1500, requests }: { client: NodeClient; p
     finally { setBusy(false); }
   };
 
-  if (status?.paired === false) return <PairView client={client} pairing={status.pairing ?? { state: "idle" }} onChange={() => void refresh()} />;
+  if (status?.paired === false) {
+    return (
+      <div style={{ display: "flex", flexDirection: "column", width: "100%", height: "100%", backgroundColor: C.bg }}>
+        <div style={{ display: "flex", flexDirection: "column", flexGrow: 1 }}>
+          <PairView client={client} pairing={status.pairing ?? { state: "idle" }} onChange={() => void refresh()} />
+        </div>
+        {atLogin && <AtLoginRow atLogin={atLogin} />}
+      </div>
+    );
+  }
 
   return (
     <div testId="app" style={{ display: "flex", flexDirection: "column", width: "100%", height: "100%", backgroundColor: C.bg }}>
@@ -99,6 +111,31 @@ export function App({ client, pollMs = 1500, requests }: { client: NodeClient; p
             onSend={async (text) => { await client.chatSend(text); }}
             onChoice={(c, i) => act(async () => { await client.chatChoice(c.id, i); setChat((s) => ({ ...s, choices: s.choices.filter((x) => x.id !== c.id) })); })} />
         : <WorkersView status={status} />}
+      {atLogin && <AtLoginRow atLogin={atLogin} />}
+    </div>
+  );
+}
+
+/** Footer: whether UniQlaw starts when this user logs in. */
+function AtLoginRow({ atLogin }: { atLogin: AtLogin }) {
+  const [on, setOn] = useState<boolean>();
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string>();
+  useEffect(() => { void atLogin.get().then(setOn, (e: unknown) => setErr(e instanceof Error ? e.message : String(e))); }, [atLogin]);
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 4, padding: 10, backgroundColor: C.panel, borderTopWidth: 1, borderColor: C.line }}>
+      <div style={{ display: "flex", flexDirection: "row", alignItems: "center", gap: 10 }}>
+        <text style={{ color: C.muted, fontSize: 12, flexGrow: 1 }}>Start UniQlaw when I log in</text>
+        <Button testId="at-login" disabled={busy || on === undefined} style={(st) => ({ paddingLeft: 10, paddingRight: 10, paddingTop: 4, paddingBottom: 4, borderRadius: 6,
+          backgroundColor: on ? C.accent : C.raised, opacity: st.disabled ? 0.5 : 1, cursor: "pointer" as const })} onClick={() => {
+          const next = !on;
+          setBusy(true); setErr(undefined);
+          void atLogin.set(next).then(() => setOn(next), (e: unknown) => setErr(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
+        }}>
+          <text style={{ color: C.text, fontSize: 12 }}>{busy ? "…" : on === undefined ? "…" : on ? "On" : "Off"}</text>
+        </Button>
+      </div>
+      {err && <text testId="at-login-error" style={{ color: C.bad, fontSize: 12 }}>{err}</text>}
     </div>
   );
 }
@@ -169,9 +206,10 @@ export function Unavailable({ message, onStart }: { message: string; onStart?():
 
 /** First run of an install: where workers may run, which coding agents were found, then start the node daemon. */
 export function SetupView({ projectDir, agents, defaultRoots, onSetup }: {
-  projectDir: string; agents: string[]; defaultRoots: string; onSetup(roots: string): Promise<void>;
+  projectDir: string; agents: string[]; defaultRoots: string; onSetup(roots: string, atLogin: boolean): Promise<void>;
 }) {
   const [roots, setRoots] = useState(defaultRoots);
+  const [atLogin, setAtLogin] = useState(true);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string>();
   return (
@@ -183,10 +221,14 @@ export function SetupView({ projectDir, agents, defaultRoots, onSetup }: {
       <text testId="setup-agents" style={{ color: C.muted, fontSize: 13 }}>{agents.length
         ? `Coding agents found: ${agents.join(", ")} (they use their own login on this computer)`
         : "No claude or codex command found. Install one later; UniQlaw picks it up after a restart."}</text>
+      <Button testId="setup-at-login" onClick={() => setAtLogin(!atLogin)} style={{ display: "flex", flexDirection: "row", gap: 8, alignItems: "center", cursor: "pointer" as const }}>
+        <text style={{ color: C.text, fontSize: 14 }}>{atLogin ? "☑" : "☐"}</text>
+        <text style={{ color: C.text, fontSize: 13 }}>Start UniQlaw when I log in</text>
+      </Button>
       <text style={{ color: C.muted, fontSize: 12 }}>{`Settings go to ${projectDir}/.uniqlaw/settings.json; change them there later.`}</text>
       <Button testId="setup-start" disabled={busy || !roots.trim()} style={buttonStyle(C.accent)} onClick={() => {
         setBusy(true); setErr(undefined);
-        void onSetup(roots).catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
+        void onSetup(roots, atLogin).catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
       }}>
         <text style={{ color: "#ffffff", fontSize: 14 }}>{busy ? "Starting…" : "Start UniQlaw"}</text>
       </Button>

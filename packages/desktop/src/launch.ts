@@ -24,10 +24,16 @@ export function cliCommand(env: Record<string, string | undefined> = process.env
   return onPath ? [onPath] : undefined;
 }
 
-/** Runs `uniqlaw start` for the project; throws with its output when it fails. */
-export async function startNodeDaemon(projectDir: string, cli = cliCommand()): Promise<void> {
+/** Runs `uniqlaw <args> --project DIR`; throws with the end of its output when it fails. */
+async function runCli(args: string[], projectDir: string, cli: string[] | undefined): Promise<string> {
   if (!cli) throw new Error("the uniqlaw command was not found (install the uniqlaw package, or set UNIQLAW_CLI)");
-  const p = Bun.spawn([...cli, "start", "--project", projectDir], { stdin: "ignore", stdout: "pipe", stderr: "pipe", env: process.env });
+  const p = Bun.spawn([...cli, ...args, "--project", projectDir], { stdin: "ignore", stdout: "pipe", stderr: "pipe", env: process.env });
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
-  if (code !== 0) throw new Error((err.trim() || out.trim() || `uniqlaw start exited with ${code}`).split("\n").slice(-4).join("\n"));
+  if (code !== 0) throw new Error((err.trim() || out.trim() || `uniqlaw ${args.join(" ")} exited with ${code}`).split("\n").slice(-4).join("\n"));
+  return out;
+}
+
+/** Runs `uniqlaw start` for the project (through its service when one is installed). */
+export async function startNodeDaemon(projectDir: string, cli = cliCommand()): Promise<void> {
+  await runCli(["start"], projectDir, cli);
 }
