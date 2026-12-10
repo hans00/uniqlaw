@@ -288,6 +288,8 @@ function toolMeta(ev: { id: string; name: string; input: unknown }): Record<stri
   return { id: ev.id, name: ev.name, ...(input && input !== "{}" ? { input } : {}), ...(reason ? { reason } : {}) };
 }
 
+const CHAT_INSTEAD = "💬 Chat about this";
+
 export class ChannelRuntime {
   private _state: RuntimeState = "closed";
   get state(): RuntimeState { return this._state; }
@@ -1657,19 +1659,23 @@ export class ChannelRuntime {
         const got = await platform.askQuestions(where, { questions: qs, approverIds, timeoutMs, ...(signal ? { signal } : {}) }).catch(() => null);
         if (signal?.aborted) { this.record("permission", `${ev.tool}: cancelled (resolved elsewhere)`, { decision: "cancelled" }); return; }
         if (!got) return this.deny(s, ev, "The user did not answer the question in time; ask it in your reply instead.");
+        if (got === "chat") return this.chatInstead(s, ev);
         Object.assign(answers, got);
         last = qs[qs.length - 1]!.options.findIndex((o) => o.label === got[qs[qs.length - 1]!.question]);
       } else for (const q of qs) {
         const labels = q.options.map((o) => o.label);
         if (!labels.length) return this.deny(s, ev, "A question without options; ask it in your reply instead.");
+        // Structured questions get Claude Code's "Chat about this" too (a TUI dialog lists its own).
+        const choices = structured ? [...labels, CHAT_INSTEAD] : labels;
         const body = [
           q.question,
           ...q.options.filter((o) => o.description).map((o) => `• **${o.label}**: ${o.description}`),
           ...(q.multiSelect ? ["_Pick one here; to choose several, write them in a reply._"] : []),
         ].join("\n");
         const choice = await platform.askChoice!(where, {
-          title: `❓ ${q.header || "Question"}`, body, options: labels, approverIds, timeoutMs, ...(signal ? { signal } : {}),
+          title: `❓ ${q.header || "Question"}`, body, options: choices, approverIds, timeoutMs, ...(signal ? { signal } : {}),
         }).catch(() => null);
+        if (choice !== null && choices[choice] === CHAT_INSTEAD) return this.chatInstead(s, ev);
         if (signal?.aborted) { this.record("permission", `${ev.tool}: cancelled (resolved elsewhere)`, { decision: "cancelled" }); return; }
         if (choice === null) return this.deny(s, ev, "The user did not answer the question in time; ask it in your reply instead.");
         answers[q.question] = labels[choice]!;
@@ -1682,6 +1688,13 @@ export class ChannelRuntime {
     this.record("permission", `${ev.tool}: ${Object.values(answers).join(" / ")}`, { decision: "answer" });
     if (structured) return s.answerQuestions!(ev.id, answers);
     return s.respondPermission!(ev.id, { behavior: "allow" }, last + 1);
+  }
+
+  /** The user chose to talk about the questions rather than answer them. */
+  private chatInstead(s: AgentSession, ev: { id: string; tool: string; options?: string[] }) {
+    this.record("permission", `${ev.tool}: chat about it instead`, { decision: "chat" });
+    return this.deny(s, ev, "The user chose to talk about these questions in the chat instead of answering them. "
+      + "Don't guess the answers: end your turn with a short note and wait for their next message.");
   }
 
   /** Session kinds this request answers to: the session's own (A2A, worker) and one per origin of the turn. The

@@ -197,10 +197,11 @@ export interface PlatformAdapter {
   setTitle?(target: Target, title: string): Promise<string | undefined>;
   /** Show buttons; resolves with the chosen option index, or null on timeout. */
   askChoice?(target: Target, req: ChoiceRequest): Promise<number | null>;
-  /** Show all of an agent's questions as one form (single choice / several choices per question, one submit);
-   *  resolves question text → chosen label (several joined by ", "), or null on timeout / abort. Without it the
+  /** Show all of an agent's questions as one form (single choice / several choices per question, an own answer, one
+   *  submit); resolves question text → answer (chosen labels joined by ", ", or the text typed), "chat" when the user
+   *  chose to talk about it instead (Claude Code's "Chat about this"), or null on timeout / abort. Without it the
    *  runtime asks each question with askChoice. */
-  askQuestions?(target: Target, req: QuestionsRequest): Promise<Record<string, string> | null>;
+  askQuestions?(target: Target, req: QuestionsRequest): Promise<Record<string, string> | "chat" | null>;
   setCommands?(cmds: PlatformCommand[]): Promise<void>;
   /** Users approved by pairing: accepted like allowedUserIds, but never operators. Replaces the previous set. */
   setPairedUsers?(userIds: string[]): void;

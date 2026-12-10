@@ -86,7 +86,7 @@ interface PendingForm {
   channel: string;
   ts: string;
   req: QuestionsRequest;
-  resolve: (answers: Record<string, string> | null) => void;
+  resolve: (answers: Record<string, string> | "chat" | null) => void;
   timer: ReturnType<typeof setTimeout> | undefined;
 }
 
@@ -444,8 +444,9 @@ export class SlackAdapter implements PlatformAdapter {
       return this.handleFeedback(p, action);
     }
     const aid = String(action?.action_id ?? "");
-    if (aid.startsWith("uq_q:")) return; // a choice in an open form: read on submit (from the payload's state)
+    if (aid.startsWith("uq_q:") || aid.startsWith("uq_qo:")) return; // a choice in an open form: read on submit (the payload's state)
     if (aid.startsWith("uq_qs:")) return this.submitForm(p, aid.slice(6));
+    if (aid.startsWith("uq_qc:")) return this.submitForm(p, aid.slice(6), true);
     const m = /^c:([a-f0-9]+):(\d+)$/.exec(aid);
     const pend = m ? this.pending.get(m[1]!) : undefined;
     const userId = String(p.user?.id ?? "");
@@ -605,7 +606,7 @@ export class SlackAdapter implements PlatformAdapter {
    * AskUserQuestion as one message: each question a section with radio buttons (one choice) or checkboxes (several),
    * option descriptions under their labels, and a Submit button. Choices are read from the submit payload's state.
    */
-  async askQuestions(target: Target, req: QuestionsRequest): Promise<Record<string, string> | null> {
+  async askQuestions(target: Target, req: QuestionsRequest): Promise<Record<string, string> | "chat" | null> {
     const channel = await this.resolveChannel(target.chatId);
     if (!channel) return null;
     const token = randomBytes(6).toString("hex");
@@ -618,8 +619,14 @@ export class SlackAdapter implements PlatformAdapter {
           options: q.options.slice(0, 10).map((o, j) => ({ text: plain(o.label), value: String(j), ...(o.description ? { description: plain(o.description) } : {}) })),
         },
       });
+      // Claude Code's "Other": an answer of one's own (checked on real Slack: input blocks are accepted in a message).
+      blocks.push({ type: "input", block_id: `o:${i}`, optional: true, label: plain("Other"),
+        element: { type: "plain_text_input", action_id: `uq_qo:${token}:${i}`, placeholder: plain("Or type your own answer", 150) } });
     });
-    blocks.push({ type: "actions", elements: [{ type: "button", action_id: `uq_qs:${token}`, style: "primary", text: plain("Submit"), value: "submit" }] });
+    blocks.push({ type: "actions", elements: [
+      { type: "button", action_id: `uq_qs:${token}`, style: "primary", text: plain("Submit"), value: "submit" },
+      { type: "button", action_id: `uq_qc:${token}`, text: plain("💬 Chat about this"), value: "chat" },
+    ] });
     const text = req.questions.map((q) => q.question).join(" / ");
     const r = await this.web("chat.postMessage", { channel, text: clip(text, 3000), blocks, ...(target.threadId ? { thread_ts: target.threadId } : {}) });
     if (!r?.ok || !r.ts) { this.log.error(`slack: askQuestions post failed: ${r?.error ?? "?"}`); return null; }
@@ -641,13 +648,20 @@ export class SlackAdapter implements PlatformAdapter {
     });
   }
 
-  private async submitForm(p: any, token: string): Promise<void> {
+  private async submitForm(p: any, token: string, chat = false): Promise<void> {
     const f = this.forms.get(token);
     const userId = String(p.user?.id ?? "");
     const channel = String(p.channel?.id ?? f?.channel ?? "");
     if (!f) { if (channel && userId) await this.web("chat.postEphemeral", { channel, user: userId, text: "Expired" }); return; }
     if (!f.req.approverIds.includes(userId)) {
       await this.web("chat.postEphemeral", { channel: f.channel, user: userId, text: "You are not allowed to answer this" });
+      return;
+    }
+    if (chat) {
+      this.forms.delete(token);
+      clearTimeout(f.timer);
+      await this.closeForm(f, undefined, `💬 ${(await this.userName(userId)).name} chose to talk about it in the chat`);
+      f.resolve("chat");
       return;
     }
     const values = p.state?.values ?? {};
@@ -657,6 +671,9 @@ export class SlackAdapter implements PlatformAdapter {
       const v = values[`q:${i}`]?.[`uq_q:${token}:${i}`];
       const picked: any[] = q.multiSelect ? (v?.selected_options ?? []) : v?.selected_option ? [v.selected_option] : [];
       const labels = picked.map((o) => q.options[Number(o?.value)]?.label).filter((l): l is string => !!l);
+      // Typed text answers the question on its own (one choice) or adds to the boxes ticked (several).
+      const own = String(values[`o:${i}`]?.[`uq_qo:${token}:${i}`]?.value ?? "").trim();
+      if (own) { if (q.multiSelect) labels.push(own); else labels.splice(0, labels.length, own); }
       if (labels.length) answers[q.question] = labels.join(", "); else missing.push(q.header || q.question);
     });
     if (missing.length) {

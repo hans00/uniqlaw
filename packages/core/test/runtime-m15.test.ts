@@ -515,7 +515,7 @@ test("AskUserQuestion: each question goes to the asker's chat as buttons (only t
   await until(() => s?.answers.length === 1);
   expect(s.answers[0]).toEqual({ id: "q1", answers: { "Which DB?": "SQLite", "Which features?": "Billing" } });
   expect(platform.choices).toHaveLength(2);
-  expect(platform.choices[0]).toMatchObject({ title: "❓ Database", options: ["Postgres", "SQLite"], approverIds: ["7"] });
+  expect(platform.choices[0]).toMatchObject({ title: "❓ Database", options: ["Postgres", "SQLite", "💬 Chat about this"], approverIds: ["7"] });
   expect(platform.choices[0]!.body).toContain("**Postgres**: the usual");
   expect(platform.choices[1]!.body).toContain("choose several");
   expect(s.permissions).toHaveLength(0);
@@ -556,4 +556,19 @@ test("AskUserQuestion on a platform with forms: all questions in one askQuestion
   expect(forms[0]).toMatchObject({ approverIds: ["7"] });
   expect(forms[0]!.questions).toHaveLength(2);
   expect(platform.choices).toHaveLength(0);
+});
+
+test("AskUserQuestion: Chat about this denies the tool, telling the agent to wait for the user", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => {
+    s = sess;
+    s.emit({ type: "permission_request", id: "q1", tool: "AskUserQuestion", input: {}, title: "Q", kind: "question",
+      questions: [{ question: "Q?", options: [{ label: "A" }, { label: "B" }] }] });
+  });
+  platform.choiceAnswer = 2;
+  await mgr.handleInbound(inbound("go"));
+  await until(() => s?.permissions.length === 1);
+  expect(s.permissions[0]!.d).toMatchObject({ behavior: "deny" });
+  expect((s.permissions[0]!.d as { message: string }).message).toMatch(/talk about these questions.*wait for their next message/);
+  expect(s.answers).toHaveLength(0);
 });

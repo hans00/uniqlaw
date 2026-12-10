@@ -637,9 +637,11 @@ test("askQuestions: one form (radio / checkboxes + Submit); submit reads the sta
   await waitFor(() => fake.callsOf("chat.postMessage").length === 1);
   const post = fake.callsOf("chat.postMessage")[0]!.body;
   expect(post.thread_ts).toBe("1.5");
-  expect(post.blocks.map((b: any) => b.accessory?.type ?? b.type)).toEqual(["section", "radio_buttons", "checkboxes", "actions"]);
+  expect(post.blocks.map((b: any) => b.accessory?.type ?? b.type)).toEqual(["section", "radio_buttons", "input", "checkboxes", "input", "actions"]);
   expect(post.blocks[1].accessory.options[0]).toEqual({ text: { type: "plain_text", text: "Postgres" }, value: "0", description: { type: "plain_text", text: "server" } });
-  const a0 = post.blocks[1].accessory.action_id, a1 = post.blocks[2].accessory.action_id, submit = post.blocks[3].elements[0].action_id;
+  const a0 = post.blocks[1].accessory.action_id, a1 = post.blocks[3].accessory.action_id, submit = post.blocks[5].elements[0].action_id;
+  const o1 = post.blocks[4].element.action_id;
+  expect(post.blocks[5].elements[1].text.text).toBe("💬 Chat about this");
   const ts = "1"; // the form is found by its token, not the message ts
   const click = (user: string, values: Record<string, unknown>) => fake.interactive({ type: "block_actions", user: { id: user }, channel: { id: "C1" },
     message: { ts, thread_ts: "1.5" }, state: { values }, actions: [{ type: "button", action_id: submit }] });
@@ -650,8 +652,8 @@ test("askQuestions: one form (radio / checkboxes + Submit); submit reads the sta
   await waitFor(() => fake.callsOf("chat.postEphemeral").length === 2);
   expect(fake.callsOf("chat.postEphemeral").map((c) => c.body.text)).toEqual(["You are not allowed to answer this", "Please answer: Which extras?"]);
   click(OWNER, { "q:0": { [a0]: { type: "radio_buttons", selected_option: { value: "1" } } },
-    "q:1": { [a1]: { type: "checkboxes", selected_options: [{ value: "0" }, { value: "1" }] } } });
-  expect(await p).toEqual({ "Which DB?": "SQLite", "Which extras?": "Tests, CI" });
+    "q:1": { [a1]: { type: "checkboxes", selected_options: [{ value: "0" }, { value: "1" }] } }, "o:1": { [o1]: { type: "plain_text_input", value: " Docs " } } });
+  expect(await p).toEqual({ "Which DB?": "SQLite", "Which extras?": "Tests, CI, Docs" });
   const done = fake.callsOf("chat.update").at(-1)!.body;
   expect(done.blocks[0].text.text).toContain("→ *SQLite*");
   expect(done.blocks.at(-1).type).toBe("context");
@@ -665,4 +667,21 @@ test("askQuestions: aborted → null and the form says so", async () => {
   ac.abort();
   expect(await p).toBeNull();
   expect(fake.callsOf("chat.update").at(-1)!.body.text).toContain("Cancelled");
+});
+
+test("askQuestions: typed text answers a one-choice question on its own; Chat about this resolves \"chat\"", async () => {
+  const q = [{ question: "Which DB?", options: [{ label: "Postgres" }, { label: "SQLite" }] }];
+  const p1 = adapter.askQuestions({ platform: "slack", chatId: "C1" }, { approverIds: [OWNER], timeoutMs: 0, questions: q });
+  await waitFor(() => fake.callsOf("chat.postMessage").length === 1);
+  let b = fake.callsOf("chat.postMessage")[0]!.body.blocks;
+  fake.interactive({ type: "block_actions", user: { id: OWNER }, channel: { id: "C1" }, message: { ts: "1" }, actions: [{ type: "button", action_id: b.at(-1).elements[0].action_id }],
+    state: { values: { "q:0": { [b[1].accessory.action_id]: { selected_option: { value: "0" } } }, "o:0": { [b[2].element.action_id]: { value: "DuckDB" } } } } });
+  expect(await p1).toEqual({ "Which DB?": "DuckDB" });
+
+  const p2 = adapter.askQuestions({ platform: "slack", chatId: "C1" }, { approverIds: [OWNER], timeoutMs: 0, questions: q });
+  await waitFor(() => fake.callsOf("chat.postMessage").length === 2);
+  b = fake.callsOf("chat.postMessage")[1]!.body.blocks;
+  fake.interactive({ type: "block_actions", user: { id: OWNER }, channel: { id: "C1" }, message: { ts: "2" }, actions: [{ type: "button", action_id: b.at(-1).elements[1].action_id }] });
+  expect(await p2).toBe("chat");
+  expect(fake.callsOf("chat.update").at(-1)!.body.text).toContain("chose to talk about it");
 });
