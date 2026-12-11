@@ -138,3 +138,10 @@ test("tool policy: the agenda tools are in the cron group", async () => {
   expect(mgr.toolAllowed("tg:8", "heartbeat_next")).toBe(false);
   expect(mgr.toolAllowed("heartbeat", "agenda_update")).toBe(true);
 });
+
+test("a heartbeat beat whose reply is delivered to a chat (replyTo) is outreach there", async () => {
+  const { mgr, platform } = setup(reply("a note for you"));
+  await mgr.fireScheduled({ channelKey: "heartbeat", job: "agenda", text: "[beat]", sourceLine: "[heartbeat]", raw: true, deliverTo: "tg:600" });
+  await until(() => platform.sent.some((m) => m.target.chatId === "600"));
+  expect(mgr.chatActivity("tg:600").outreach.length).toBe(1);
+});

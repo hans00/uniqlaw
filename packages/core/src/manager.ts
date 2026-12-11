@@ -129,6 +129,8 @@ export class ChannelManager {
   private activity!: ChatActivity;
   /** agent_trigger tasks a beat started: what the triggered chat posts is outreach. */
   private beatTasks = new Set<string>();
+  /** Chat a beat's reply is delivered to (replyTo / deliverTo) → the session running that beat. */
+  private beatDelivery = new Map<string, string>();
   /** Sessions plugins run with complete({ discard }): gone after one turn. */
   private ephemeral = new Set<string>();
   /** Usage-limit fallback offers waiting for the owner, per chat: the failed turns to re-send after a switch. */
@@ -557,7 +559,11 @@ export class ChannelManager {
       const emit = (t: Target) => {
         try { this.events.emit("event", { type: "message", dir: "out", platform: name, chat: `${t.platform}:${t.chatId}`, at: Date.now() } satisfies RuntimeEvent); } catch { /* listeners */ }
         if (name !== CONSOLE_PLATFORM && name !== UPLINK_PLATFORM) {
-          try { const key = p.channelKeyForTarget(t); this.activity.noteAgent(key, Date.now(), this.causedByBeat(key)); } catch { /* best effort */ }
+          try {
+            const key = p.channelKeyForTarget(t);
+            const via = this.beatDelivery.get(key);
+            this.activity.noteAgent(key, Date.now(), this.causedByBeat(key) || (via !== undefined && this.causedByBeat(via)));
+          } catch { /* best effort */ }
         }
       };
       w = new Proxy(p, { get: (target, key, recv) => {
@@ -1266,6 +1272,7 @@ export class ChannelManager {
       item: { text: o.text, receivedAt: Date.now(), sourceLine: o.sourceLine, raw: o.raw },
       attachments: [],
     });
+    if (BEAT_JOBS.has(o.job) && o.deliverTo && o.deliverTo !== "none" && o.deliverTo !== o.channelKey) this.beatDelivery.set(o.deliverTo, o.channelKey);
     return true;
   }
 
