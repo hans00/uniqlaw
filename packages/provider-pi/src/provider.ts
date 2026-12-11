@@ -18,6 +18,8 @@ import { PI_COMPAT_PROVIDER, PI_PROVIDER_FOR_KIND, azureDeploymentMap, piAuthFor
 import { decide, excludedTools, summarize } from "./policy.ts";
 import { EventQueue } from "./queue.ts";
 import { CodexAuthStore, codexAuthProblem } from "./codex-auth.ts";
+import { ImageBudgeter, withBashTimeout, withImageLimit } from "./limits.ts";
+import { JobRegistry, createJobTools, reapOrphanJobs } from "./jobs.ts";
 
 export const configSchema = z.object({
   /** Fallback model when a profile has none, as "<pi provider>/<model id>". */
@@ -45,6 +47,32 @@ export const profileOptionsSchema = z.object({
   /** Model metadata for openai-compatible endpoints. */
   contextWindow: z.number().int().positive().default(128_000),
   maxTokens: z.number().int().positive().default(8192),
+  /** Seconds a bash call waits when the model gives no timeout. With bashBackground (default) a command still running
+   *  then moves to the background as a job instead of being killed; without it, it is killed. 0 = no default. */
+  bashTimeoutSec: z.number().int().nonnegative().default(120),
+  /** Longest one bash call blocks the turn, whatever `timeout` the model gives; then it moves to the background
+   *  (with bashBackground). 0 = no cap. */
+  bashForegroundMaxSec: z.number().int().nonnegative().default(600),
+  /** Hard maximum run time of any bash command or job, in seconds: it is killed then (0 = none; pi itself waits forever). */
+  bashMaxTimeoutSec: z.number().int().nonnegative().default(1800),
+  /** Background bash jobs: timeout moves a command to the background, `run_in_background`, bash_output / bash_kill.
+   *  false = pi's plain bash tool with the timeouts above (killed at the timeout). */
+  bashBackground: z.boolean().default(true),
+  /** Background jobs running at once per session; a command reaching its timeout past this is killed instead. */
+  bashMaxJobs: z.number().int().positive().default(4),
+  /** Output bytes kept per job in its log file (the rest is read and dropped). */
+  bashJobOutputMaxBytes: z.number().int().positive().default(16_000_000),
+  /** When a background job ends, tell the model at once, like the other providers' agents do with their own
+   *  background tasks: an idle session gets a turn of its own (unsolicited, origin system/background, its reply
+   *  routed by backgroundNotify); a running turn gets the note injected before its next model call. false = the
+   *  note waits for the next input. */
+  bashWakeOnJobEnd: z.boolean().default(true),
+  /** Per-image size sent to the model, base64 bytes; larger images are downscaled / re-encoded by pi
+   *  (pi's own default is 4.5 MB). 0 = pi's default. */
+  imageMaxBytes: z.number().int().nonnegative().default(750_000),
+  /** All images in one request together, base64 bytes; the oldest are left out past it. Keeps requests
+   *  under providers' byte caps (~30 MB) with room for text. 0 = no budget. */
+  requestImageBytes: z.number().int().nonnegative().default(20_000_000),
 }).passthrough();
 
 export const PI_CAPABILITIES: ProviderCapabilities = {
@@ -87,7 +115,13 @@ export class PiProvider implements AgentProvider {
   /** The user's own pi agent dir, captured before we ever set PI_CODING_AGENT_DIR ourselves. */
   private readonly userAgentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
   private claimedAgentDir?: string;
-  constructor(private cfg: PiConfig, private deps: PiDeps) {}
+  constructor(private cfg: PiConfig, private deps: PiDeps) {
+    // Background bash job groups a previous daemon left running (it died without closing its sessions).
+    try {
+      const r = reapOrphanJobs(join(deps.stateDir, "pi-jobs"));
+      if (r.killed.length || r.removed) deps.log.info("pi: reaped background jobs of a previous daemon", { killed: r.killed.length, stale: r.removed });
+    } catch (e) { deps.log.warn("pi: reaping old background jobs failed", { e: String(e) }); }
+  }
 
   capabilities(_p: Profile): ProviderCapabilities { return PI_CAPABILITIES; }
 
@@ -113,7 +147,8 @@ export class PiProvider implements AgentProvider {
     const { runtime, model } = await this.buildRuntime(spec.profile, cred, opts, agentDir);
 
     const session = new PiAgentSession(spec, log);
-    await session.start({ runtime, model, agentDir, sessionDir: join(this.deps.stateDir, "pi-sessions"), opts });
+    const jobsDir = join(this.deps.stateDir, "pi-jobs", spec.sessionId.replace(/[^\w.-]+/g, "_"));
+    await session.start({ runtime, model, agentDir, sessionDir: join(this.deps.stateDir, "pi-sessions"), jobsDir, opts });
     return session;
   }
 
@@ -177,6 +212,8 @@ interface StartArgs {
   model: Model<Api>;
   agentDir: string;
   sessionDir: string;
+  /** Where background bash job logs go (per session). */
+  jobsDir: string;
   opts: z.infer<typeof profileOptionsSchema>;
 }
 
@@ -195,12 +232,25 @@ class PiAgentSession implements AgentSession {
   private usage = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
   private pending = new Map<string, Pending>();
   private busToolNames = new Set<string>();
+  private imageMaxBytes = 0;
+  private jobs?: JobRegistry;
+  private wakeOnJobEnd = false;
+  private wakeTimer?: ReturnType<typeof setTimeout>;
+  /** A wake prompt was sent and its run has not started yet: input arriving now joins it as a steer. */
+  private wakeStarting?: Promise<void>;
+  private wakeStarted?: () => void;
+  /** Job notes steered into a running turn that the model has not been shown yet (agent_settled re-delivers them). */
+  private steeredNotes = new Set<string>();
+  /** Job notes held back (the turn they were steered into was interrupted): sent with the next input. */
+  private heldNotes: string[] = [];
 
   constructor(private spec: SessionSpec, private log: Logger) {}
 
   async start(a: StartArgs) {
     this.runtime = a.runtime;
+    this.imageMaxBytes = a.opts.imageMaxBytes;
     const spec = this.spec;
+    const images = new ImageBudgeter({ perImage: a.opts.imageMaxBytes, total: a.opts.requestImageBytes });
     for (const t of spec.nativeTools ?? []) this.busToolNames.add(t.name);
     const mcp = !spec.nativeTools?.length ? spec.mcp : undefined;
 
@@ -208,6 +258,11 @@ class PiAgentSession implements AgentSession {
       pi.on("tool_call", async (event: { toolCallId: string; toolName: string; input: unknown }) => {
         try { return await this.gate(event.toolCallId, event.toolName, event.input); }
         catch (e) { return { block: true, reason: `permission check failed: ${e instanceof Error ? e.message : String(e)}` }; }
+      });
+      // Runs on pi's per-request copy of the context: history keeps its images.
+      pi.on("context", async (event: { messages: unknown[] }) => {
+        const messages = images.apply(event.messages as never);
+        return messages ? { messages: messages as never } : undefined;
       });
       if (mcp) pi.registerMcpServer("uniqlaw", { url: mcp.url, exposure: "direct" } as never);
     };
@@ -226,20 +281,97 @@ class PiAgentSession implements AgentSession {
     await resourceLoader.reload({ resolveProjectTrust: async () => a.opts.trustProject });
 
     mkdirSync(a.sessionDir, { recursive: true });
+    const excluded = excludedTools(spec.profile.permissions);
+    if (a.opts.bashBackground && !excluded.includes("bash")) {
+      this.jobs = new JobRegistry(a.jobsDir, {
+        backgroundAfterSec: a.opts.bashTimeoutSec, foregroundMaxSec: a.opts.bashForegroundMaxSec, hardMaxSec: a.opts.bashMaxTimeoutSec,
+        maxJobs: a.opts.bashMaxJobs, maxOutputBytes: a.opts.bashJobOutputMaxBytes,
+      });
+      this.wakeOnJobEnd = a.opts.bashWakeOnJobEnd;
+      this.jobs.onJobEnd = () => this.scheduleJobWake();
+    }
     const sessionManager = await this.sessionManager(a.sessionDir);
     const { session } = await createAgentSession({
-      cwd: spec.cwd, model: a.model, modelRuntime: a.runtime, resourceLoader, settingsManager, sessionManager,
+      cwd: spec.cwd, model: withImageLimit(a.model, a.opts.imageMaxBytes), modelRuntime: a.runtime, resourceLoader, settingsManager, sessionManager,
       ...(a.opts.thinkingLevel ? { thinkingLevel: a.opts.thinkingLevel } : {}),
       // pi runs in-process, so its bash tool would see the daemon's env: replace it with one that adds the session's
       // env (settings `env` / `profiles.<name>.env`). Same name = it takes the built-in's place.
-      customTools: [createBashToolDefinition(spec.cwd, { spawnHook: (c) => ({ ...c, env: { ...c.env, ...spec.env } }) }),
-        ...(spec.nativeTools ?? []).map(toPiTool)],
-      excludeTools: excludedTools(spec.profile.permissions),
+      // It also gets timeouts (pi has none: a hung command would block the turn forever) and, by default, background
+      // jobs: a command still running at its timeout moves to the background instead of being killed (jobs.ts).
+      customTools: [...this.bashTools(a), ...(spec.nativeTools ?? []).map(toPiTool)],
+      excludeTools: excluded,
     } as never);
     this.pi = session;
     await session.bindExtensions({});
     session.subscribe((e: unknown) => this.onPiEvent(e as PiEvent));
     this.events.push({ type: "session", providerSessionId: session.sessionId });
+  }
+
+  private bashTools(a: StartArgs): unknown[] {
+    const spawnHook = (c: { command: string; cwd: string; env: NodeJS.ProcessEnv }) => ({ ...c, env: { ...c.env, ...this.spec.env } });
+    if (!this.jobs) {
+      return [withBashTimeout(createBashToolDefinition(this.spec.cwd, { spawnHook }), { defaultSec: a.opts.bashTimeoutSec, maxSec: a.opts.bashMaxTimeoutSec })];
+    }
+    const t = createJobTools(this.spec.cwd, this.jobs, spawnHook);
+    return [t.bash, t.bashOutput, t.bashKill];
+  }
+
+  /** Background jobs that ended since the model last looked: told on its next input (after the text, so a
+   *  slash command still leads). */
+  private withJobNotes(text: string): string {
+    const held = this.heldNotes.splice(0);
+    const notes = this.jobs?.takeNotes() ?? [];
+    const all = [...held, ...(notes.length ? [jobNoteText(notes)] : [])];
+    return all.length ? `${text}\n\n${all.join("\n")}` : text;
+  }
+
+  // ── waking on background job end ──
+  /** Batch endings that come close together into one note. */
+  private scheduleJobWake() {
+    if (!this.wakeOnJobEnd || this.disposed) return;
+    clearTimeout(this.wakeTimer);
+    this.wakeTimer = setTimeout(() => { this.wakeTimer = undefined; void this.deliverJobNotes(); }, JOB_WAKE_BATCH_MS);
+    this.wakeTimer.unref?.();
+  }
+
+  /** Mid-turn: inject the note into the running turn (pi delivers a steer before its next model call, and keeps
+   *  the run going for it). Idle: start a turn of our own, announced to core as unsolicited (origin background). */
+  private async deliverJobNotes(carried: string[] = []): Promise<void> {
+    if (this.disposed || !this.jobs) return;
+    if (this.wakeStarting) { await this.wakeStarting; return this.deliverJobNotes(carried); }
+    const notes = this.jobs.takeNotes();
+    const texts = [...carried, ...(notes.length ? [jobNoteText(notes)] : [])];
+    if (!texts.length) return;
+    const text = texts.join("\n");
+    if (this.pi.isStreaming || this.turnOpen) {
+      this.steeredNotes.add(text);
+      await this.pi.steer(text).catch((e: unknown) => { this.steeredNotes.delete(text); this.heldNotes.push(text); this.log.warn("steering a job note failed", { e: String(e) }); });
+      return;
+    }
+    this.wakeStarting = new Promise((r) => { this.wakeStarted = () => { this.wakeStarting = undefined; this.wakeStarted = undefined; r(); }; });
+    this.events.push({ type: "unsolicited_turn", source: "background" });
+    void this.pi.prompt(`${WAKE_PREFIX}\n${text}`).catch((e: unknown) => {
+      const msg = e instanceof Error ? e.message : String(e);
+      this.log.warn("job wake prompt rejected", { msg });
+      this.heldNotes.push(text);
+      this.wakeStarted?.();
+      if (!this.turnOpen) { this.turnN++; this.events.push({ type: "turn_start", turnId: this.turnId() }); }
+      this.turnOpen = false;
+      this.events.push({ type: "turn_end", turnId: this.turnId(), reason: "error", error: classifyError(msg) });
+    });
+  }
+
+  /** The run ended: job notes steered into it that the model never saw are sent again (or held, after an interrupt). */
+  private afterRun(aborted: boolean) {
+    if (!this.steeredNotes.size) return;
+    const lost = [...this.steeredNotes];
+    this.steeredNotes.clear();
+    // Still in pi's queue (steered just as the run ended): take them out, unless a human steer waits there too.
+    const queued = (this.pi.getSteeringMessages?.() ?? []) as string[];
+    if (queued.length && queued.every((t) => lost.includes(t))) this.pi.clearQueue();
+    else if (queued.some((t) => lost.includes(t))) return; // they go out with that steer at the next run
+    if (aborted || !this.wakeOnJobEnd) { this.heldNotes.push(...lost); return; }
+    setTimeout(() => void this.deliverJobNotes(lost), 0);
   }
 
   private async sessionManager(dir: string) {
@@ -285,7 +417,12 @@ class PiAgentSession implements AgentSession {
   // ── input ──
   async send(input: TurnInput) {
     if (this.disposed) throw new Error("session closed");
-    const { text, images } = await toPrompt(input);
+    const prompt = await toPrompt(input);
+    const images = prompt.images;
+    if (this.wakeStarting) await this.wakeStarting;
+    // A turn started on its own (a job wake) or the caller raced it: join it as a steer.
+    if (this.pi.isStreaming) { await this.pi.steer(this.withJobNotes(prompt.text), images); return; }
+    const text = this.withJobNotes(prompt.text);
     // prompt() resolves when the whole run (incl. retries) ends; events carry the progress.
     void this.pi.prompt(text, { images, expandPromptTemplates: !!input.slashCommand || text.startsWith("/") }).catch((e: unknown) => {
       const msg = e instanceof Error ? e.message : String(e);
@@ -299,7 +436,7 @@ class PiAgentSession implements AgentSession {
   async steer(input: TurnInput) {
     if (!this.pi.isStreaming) return this.send(input);
     const { text, images } = await toPrompt(input);
-    await this.pi.steer(text, images);
+    await this.pi.steer(this.withJobNotes(text), images);
   }
 
   async interrupt() {
@@ -315,14 +452,17 @@ class PiAgentSession implements AgentSession {
       ? [model.slice(0, slash), model.slice(slash + 1)] : [cur?.provider ?? "", model];
     const m = this.runtime.getModel(provider, id);
     if (!m) throw new Error(`pi: unknown model "${provider}/${id}"`);
-    await this.pi.setModel(m);
+    await this.pi.setModel(withImageLimit(m, this.imageMaxBytes));
     this.events.push({ type: "model", model: `${provider}/${id}` });
   }
 
   async close() {
     if (this.disposed) return;
     this.disposed = true;
+    clearTimeout(this.wakeTimer);
+    this.wakeStarted?.();
     this.denyAllPending("session closed");
+    this.jobs?.closeAll({ removeLogs: true });
     try { this.pi?.dispose(); } catch (e) { this.log.warn("dispose failed", { e: String(e) }); }
     this.events.close();
   }
@@ -335,6 +475,7 @@ class PiAgentSession implements AgentSession {
   private onPiEvent(e: PiEvent) {
     switch (e.type) {
       case "agent_start":
+        this.wakeStarted?.();
         if (this.turnOpen) return; // retries / queued follow-ups stay inside the same turn
         this.turnN++; this.turnOpen = true; this.aborted = false; this.lastError = undefined;
         this.usage = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
@@ -349,6 +490,10 @@ class PiAgentSession implements AgentSession {
       }
       case "message_end": {
         const m = e.message;
+        if (m?.role === "user" && this.steeredNotes.size) {
+          const seen = (m.content ?? []).map((c) => c.text ?? "").join("");
+          for (const t of this.steeredNotes) if (seen.includes(t)) this.steeredNotes.delete(t);
+        }
         if (m?.role !== "assistant") return;
         if (m.stopReason === "aborted") this.aborted = true;
         if (m.stopReason === "error" && m.errorMessage) this.lastError = m.errorMessage;
@@ -377,11 +522,19 @@ class PiAgentSession implements AgentSession {
         this.events.push({ type: "turn_end", turnId: this.turnId(), reason, usage: { ...this.usage },
           ...(reason === "error" ? { error: classifyError(this.lastError!) } : {}) });
         this.aborted = false;
+        this.afterRun(reason === "interrupted");
+        // A job ended while the run was winding down (its note was not taken): deliver it now.
+        if (this.jobs?.hasNotes()) this.scheduleJobWake();
         return;
       }
     }
   }
 }
+
+/** Endings of background jobs that come within this long of each other go out as one note. */
+const JOB_WAKE_BATCH_MS = 1000;
+const WAKE_PREFIX = "[UniQlaw: background job update. This is not a message from the user.]";
+const jobNoteText = (notes: string[]) => `[Background jobs: ${notes.join("; ")}.]`;
 
 interface PiEvent {
   type: string;
