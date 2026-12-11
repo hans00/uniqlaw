@@ -230,7 +230,7 @@ These protect money, not manners.
 | Setting | Default | Meaning |
 |---|---|---|
 | `minDelay` | 5 min | Floor for any wake, including `look: "now"` and `heartbeat_next`; also the minimum gap between two beats of one session |
-| `maxDelay` | `interval` (default 2 h) | Ceiling for `heartbeat_next`. A tick with nothing due costs nothing |
+| `maxDelay` | `interval` (60 min unless set) | Ceiling for `heartbeat_next`. A tick with nothing due costs nothing |
 | `maxBeatsPerDay` | 24 | Beats across all targets. Past it, beats are skipped until local midnight |
 | `excludeWindows` | — | Quiet hours, as today. A beat that falls due during quiet hours runs when they end |
 | `profile` / `model` | — | As today, for beats in `heartbeat` only. A beat in a chat or worker runs on that session's own profile and model, with no model switch |
