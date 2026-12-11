@@ -29,7 +29,7 @@ That design has four gaps:
   Items have no types and no domain fields. How to check, and what to do about it, is left to the agent's tools and judgement. The scheduler only says "it is time to look".
 - **Agenda**: the assistant's single, shared list of items, kept as one Markdown file.
 - **Beat**: one turn in one session that looks at that session's due items, and either acts on them or does nothing.
-- **Run target**: the session a beat runs in. By default this is the session that added the item, so the follow-up happens where the conversation is. It can also be the internal session `heartbeat`.
+- **Run target**: the session a beat runs in. It is one of exactly two things: the session that added the item, so the follow-up happens where the conversation is, or the internal session `heartbeat`. No session can place an item in another session.
 - **Self-pacing**: the `heartbeat` session ends each of its beats by choosing its next wake (a delay, a one-sentence reason, and a noop flag), as in Claude Code's `/loop` dynamic mode. The scheduler clamps that delay. Items that run in other sessions are paced by their own `look` times (§5.4).
 - **Event wake**: something that happens wakes the session it concerns directly, through normal input or a provider's unsolicited turn. Examples are a background job ending, a worker report, or a human message. The heartbeat is for things nobody will tell the agent about.
 
@@ -50,7 +50,7 @@ There is one agenda per assistant, at `<projectDir>/heartbeat/AGENDA.md`. It is 
 |---|---|---|
 | Heading | yes | `## <id> · <what>` |
 | `look` | yes | An ISO time, `every <n><m\|h\|d\|w>`, or `<time> then every <n>` |
-| `run` | yes | A session key such as `telegram:<chatId>`, `worker:<name>` or `cron:<job>`, or `heartbeat`. It defaults to the session that added the item; items written by hand without it go to `heartbeat` |
+| `run` | yes | The key of the session that added the item (such as `telegram:<chatId>`, `worker:<name>` or `cron:<job>`), or `heartbeat`. Items written by hand without it go to `heartbeat` |
 | `done-when` | no | Free text |
 | `from` | no | Where the item came from, who added it, and when |
 | `log` | no | The agent's own short notes, newest last. The scheduler keeps only the last 5 |
@@ -68,11 +68,18 @@ These are bus tools, available in **every** session. That way the agent can add 
 
 | Tool | Arguments | Effect |
 |---|---|---|
-| `agenda_add` | `what`, `look`, `done_when?`, `run?` | Creates an item. `run` is the calling session unless given (`"heartbeat"` or another session key). `from` is filled in. Returns the id |
-| `agenda_update` | `id`, any of `what` / `look` / `done_when` / `run` / `note` | `note` appends a log line. `look: "now"` makes the item due at once, subject to `minDelay` |
+| `agenda_add` | `what`, `look`, `done_when?`, `run?` | Creates an item. `run` is `"self"` (the default) or `"heartbeat"`. `from` is filled in. Returns the id |
+| `agenda_update` | `id`, any of `what` / `look` / `done_when` / `run` / `note` | `note` appends a log line. `look: "now"` makes the item due at once, subject to `minDelay`. `run` takes the same two values; `"self"` means the calling session |
 | `agenda_done` | `id`, `reason` | Removes the item. It stays on a "recently closed" list, with its reason, for 7 days, so it is not re-added by mistake |
 | `agenda_list` | `due_only?`, `run?` | Lists items |
 | `heartbeat_next` | `delaySeconds`, `reason`, `noop` | Used only in the `heartbeat` session, at the end of a beat (§5.4) |
+
+**No silent rewrites.** The tools never quietly change where an item runs. In these cases they reject the call with a clear error instead:
+
+- `run` names any other session: "run can only be this session or heartbeat; you can set run: heartbeat".
+- The calling session may not own items: "this session can't own agenda items; you can set run: heartbeat". This covers transient sessions that will not exist when a beat fires: A2A contexts and the one-shot `complete()` sessions that plugins discard after use.
+
+Workers follow the same rule. A worker can keep items for itself or put them in `heartbeat`. No other session can put items in a worker.
 
 The system prompt fragment that comes with these tools gives principles, not rules:
 
@@ -94,17 +101,34 @@ Before any model call, a gate skips the beat if:
 
 A skipped beat costs nothing, and its items stay due.
 
-### 5.2 A busy target
+### 5.2 Deferral and interruptions
 
-If a target is busy (a turn is running or input is queued), only that target's beat is deferred, until the target is idle. A worker that a human is currently driving counts as busy. The other targets go ahead. While an item waits, it stays due, so it is picked up at the first tick after the target goes idle.
+The harness can't tell whether the last exchange in a chat is finished, or whether interrupting is OK. So the work is split in two: a cheap mechanical deferral, then the agent's own judgement.
 
-### 5.3 A target that is gone
+**Mechanical deferral, with no judgement involved.** A target's beat waits while:
 
-A target is "gone" when its key no longer resolves: a removed worker, an expired A2A context, a chat whose platform is no longer configured, or an internal session that was forgotten. A chat session that is merely closed is not gone; core reopens it on input, as it does today.
+- a turn is running there;
+- input is queued there;
+- a human is driving the worker; or
+- less than `idleWindow` has passed since the last human or agent message in that chat (default 10 min, configurable).
 
-A gone target's due items go to `heartbeat`, with a note: "Item a7 was meant to run in worker:report-bot, which no longer exists. It came from telegram:116013788." The agent can then move it somewhere sensible with `agenda_update run`, act on it itself, or close it.
+The `idleWindow` check applies only to chat targets. Only that target waits; the others go ahead. The deferred items stay due and are picked up at the first tick after the target is free.
 
-The same fallback applies when the target has no access to the agenda tools, for example in a chat whose `channels` policy restricts tools. Otherwise that session could not close or reschedule what it was asked to look at.
+**The agent judges.** The beat runs in the same session, so the agent sees the whole conversation. The beat prompt asks it first: "Is the conversation still going on or unresolved? If now isn't a good moment, push `look` later and reply NO_REPLY." A chat beat is invisible unless the agent posts, so a beat that decides "not now" interrupts nothing. The only cost is a few seconds of queueing if the human types during the beat.
+
+### 5.3 A target that is gone (the only fallback)
+
+Changing an item's target at fire time is the one place the design ever does so, and it is never silent.
+
+A target is "gone" when its key no longer resolves when the beat fires. Examples: a removed worker, a chat whose platform is no longer configured, or an internal session that was forgotten. A chat session that is merely closed is not gone; core reopens it on input, as it does today.
+
+A gone target's due items go to `heartbeat`, with a note: "Item a7 was meant to run in worker:report-bot, which no longer exists. It came from telegram:116013788." The agent can then:
+
+- act on it itself;
+- close it;
+- or keep it in `heartbeat` (`run: heartbeat`), since `heartbeat` cannot hand it to another session.
+
+The same fallback, with the same kind of note, applies when the target can no longer use the agenda tools at fire time. For example, the chat's `channels` policy may have been tightened since the item was added, or a hand edit may name a session without them. Without the fallback, that session could not close or reschedule the item.
 
 ### 5.4 Pacing: `heartbeat_next` exists only in the `heartbeat` session
 
@@ -128,6 +152,7 @@ A beat is enqueued like a scheduled job, through the existing `fireScheduled` pa
 
 ```
 [UniQlaw agenda — not a message from the user. Items you asked to look at again:]
+First: is the conversation here still going on or unresolved? If now isn't a good moment, push look later and reply NO_REPLY.
 - a7 · Promised Hans the Q4 report by Friday (look was Thu 09:00; done-when: report sent). Log: 12-12 drafted outline
 [Outreach in this chat: your last message here was 3 days ago, unanswered; 2 of your last 3 went unanswered.
  Closed here recently: "remind me about the gym", asked to stop.]
@@ -176,7 +201,8 @@ These protect money, not manners.
 | `maxDelay` | 2 h | Ceiling for `heartbeat_next`. A tick with nothing due costs nothing |
 | `maxBeatsPerDay` | 24 | Beats across all targets. Past it, beats are skipped until local midnight |
 | `excludeWindows` | — | Quiet hours, as today. A beat that falls due during quiet hours runs when they end |
-| `profile` / `model` | — | As today, applied to beats in `heartbeat`. Chat-session beats use that chat's own profile |
+| `profile` / `model` | — | As today, for beats in `heartbeat` only. A beat in a chat or worker runs on that session's own profile and model, with no model switch |
+| `idleWindow` | 10 min | A chat beat waits this long after the last human or agent message there (§5.2). It is a timing guard, not an etiquette rule |
 
 There are no idle beats. A target with nothing due is not woken. The only exception is the `heartbeat` session after its own explicit `heartbeat_next`.
 
@@ -196,7 +222,7 @@ There are no idle beats. A target with nothing due is not woken. The only except
 | A life reminder: the passport expires in March | `Hans's passport expires 2027-03-14; renewal takes ~6 weeks` · look: 2027-01-10 (`run`: Hans's DM) | Raises it once in January and logs that. The next mention waits until Hans brings it up or the date gets close |
 | Watching for a change: a price, a web page, the weather | `Flight TPE→NRT on 2/3 was NT$12,400; Hans would buy under 10k` · look: every 1 d · done-when: bought, or 2/1 (`run`: `heartbeat`) | Checks the price with web tools. Unchanged: `noop`. Under 10k: tells Hans |
 | A companion check-in: Hans said he is exhausted this week | `Hans said he's exhausted this week; ask how he's doing` · look: Mon 19:00 · done-when: asked once (`run`: Hans's DM) | Monday evening in the DM, with the whole conversation at hand: asks how the week turned out. One message, then closes the item |
-| Engineering: "the release CI is flaky; see if the rerun passes" | `Release CI rerun on PR #41` · look: in 30 min · done-when: green, or failed twice (`run`: the worker that started it) | If the worker still exists, it checks and reports there. If it was removed, the beat falls back to `heartbeat` with a note on where the item came from |
+| Engineering: "the release CI is flaky; see if the rerun passes" | The worker that started the rerun adds, for itself: `Release CI rerun on PR #41` · look: in 30 min · done-when: green, or failed twice (`run`: self, which is the worker) | If the worker still exists, it checks and reports to its owner. If the worker was removed, the beat falls back to `heartbeat` with a note on where the item came from |
 
 ## 10. Migration
 
@@ -213,19 +239,21 @@ There are no idle beats. A target with nothing due is not woken. The only except
 | Part | Lines (approx.) |
 |---|---|
 | Agenda file: parse, write, lock, tolerant of hand edits | 150 |
-| Scheduler: grouping by `run`, per-target busy/defer, fallback for gone targets, clamps, daily cap, `heartbeat` self-pacing and streak | 230 |
-| Bus tools (`agenda_*`, `heartbeat_next`) and the prompt fragment | 170 |
-| Core: per-chat outreach record (read-only info) and the beat's input marker | 60 |
+| Scheduler: grouping by `run`, per-target deferral (busy, queued input, `idleWindow`), fallback for gone targets, clamps, daily cap, `heartbeat` self-pacing and streak | 220 |
+| Bus tools (`agenda_*`, `heartbeat_next`), `run` validation with errors, and the prompt fragment | 160 |
+| Core: per-chat outreach and last-message record (read-only info) and the beat's input marker | 60 |
 | Chat commands (`/heartbeat pause/list/drop`) and a console view | 100 |
 | Docs and settings docs | 70 |
-| Tests: scheduler clock and grouping, fallback, file round-trips, tools, outreach info | 380 |
+| Tests: scheduler clock and grouping, deferral, fallback, `run` rejections, file round-trips, tools, outreach info | 360 |
 
-Roughly 1,160 lines, about 4 days. The hard etiquette machinery (held posts, gaps, urgency) is gone. Routing adds a little.
+Roughly 1,120 lines, about 4 days. Allowing only `self` or `heartbeat` as a target removes the cross-session cases. The idle window and `run` validation add a little back.
 
 ## 12. Open questions
 
-1. **Recently active chats.** Should a chat-session beat also wait while the human has been talking there in the last few minutes, even if no turn is running? This would avoid cutting into a live exchange. It could equally be left to the agent's judgement, since the outreach info shows the agent the last human message.
-2. **Workers and other non-chat sessions as targets.** A worker beat interrupts no one, but its reply goes to whoever owns the worker. Should `run: worker:<name>` be allowed by default, or only when the agent asks for it explicitly?
-3. **Items added during a `heartbeat` beat.** These default to `run: heartbeat`. Should the agent be nudged to route them to the conversation they are about?
-4. **Model choice for chat-session beats.** They use the chat's own profile, which may be expensive. Should the `heartbeat` `model` override also apply to them, at the cost of a live model switch inside a human's session?
-5. **Several assistants sharing a project directory.** Do they get one agenda each (keyed by assistant), or a single file with an `owner` key?
+1. **A "hold" hint at the end of a normal turn.** For example, `agenda_hold { until: "human-speaks" | "<n>h" }`, to say "this conversation is still open, hold beats here". It is not in the design for now:
+   - `idleWindow` plus the agent's own check at the start of each beat already cover most cases;
+   - the agent can always push its items' `look` later.
+
+   The one thing `look` cannot express is "until the human speaks". A `look: "after-reply"` value would be a smaller way to add that than a separate per-chat hold. Revisit if beats are often deferred by hand in practice.
+2. **Items added during a `heartbeat` beat.** These can only run in `heartbeat`. Is that enough for things that are really about one conversation? Such a beat can tell that conversation's session with `agent_trigger`, and the session can add an item of its own. Is that round trip acceptable, or too indirect?
+3. **`idleWindow` for workers and internal sessions.** Should it apply only to chats (as proposed), or to every target?
