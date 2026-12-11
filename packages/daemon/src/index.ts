@@ -244,6 +244,7 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     if (engine !== "none" && !transcriber) throw new Error(`transcription.engine "${engine}" is not a loaded transcriber plugin; add "plugins": { "${engine}": { … } } (built-in: whisper, transcribe-api)`);
     manager = new ChannelManager({
       log, settings, store, transcript, projectDir, instanceId, providers, platforms, profiles, ...(transcriber ? { transcriber } : {}),
+      chatCommands: [...schedulers.values()].flatMap((s) => s.chatCommands?.() ?? []),
       gatewayFor: (key) => gateway.endpointFor(key),
       approvalJudge: (profile) => judges.get(profile.name),
       approvalAudit,
@@ -343,6 +344,9 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
         complete: (o) => manager.complete(o),
         ...(memory ? { memory } : {}),
         noteToOpenChats: (label, text) => manager.noteToOpenChats(label, text),
+        sessionInfo: (k) => manager.sessionInfo(k),
+        toolAllowed: (k, tool) => manager.toolAllowed(k, tool),
+        chatActivity: (k) => manager.chatActivity(k),
         ...(restart.lastRestart() ? { lastRestart: restart.lastRestart()! } : {}),
       });
       cleanups.push(() => sch.stop());

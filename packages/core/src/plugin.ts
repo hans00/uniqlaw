@@ -3,6 +3,7 @@ import type { z } from "zod";
 import type { AgentProvider } from "./provider.ts";
 import type { PlatformAdapter } from "./platform.ts";
 import type { MemoryStore } from "./memory.ts";
+import type { ChatActivityInfo } from "./chat-activity.ts";
 
 export interface Logger {
   debug(msg: string, extra?: Record<string, unknown>): void;
@@ -27,12 +28,26 @@ export interface ScheduledFire {
   deliverTo?: string; raw?: boolean; profile?: string; model?: string;
 }
 
+/** What the scheduler may know about a session (heartbeat v2 routing). */
+export interface SessionInfo {
+  kind: "chat" | "internal" | "worker" | "a2a";
+  /** The key still resolves: a chat whose platform is loaded, a worker that exists. Internal sessions always do. */
+  exists: boolean;
+  /** Inputs waiting in its queue (isBusy covers only a turn in flight). */
+  queued: number;
+  /** A human is driving it (a worker taken over). */
+  held: boolean;
+  /** A one-shot session a plugin discards after use (ChannelManager.complete with discard). */
+  ephemeral: boolean;
+}
+
 /** What a scheduler plugin may do (docs §3). */
 export interface SchedulerApi {
   /** Run a prompt in a session as a scheduled turn. channelKey may be a chat ("telegram:<id>") or an
    *  internal session name ("heartbeat", "cron:<job>"). deliverTo "none" = don't post the final reply.
-   *  profile pins the session to a profile (sticky); model switches model for this turn only. */
-  fire(o: ScheduledFire): Promise<void>;
+   *  profile pins the session to a profile (sticky); model switches model for this turn only.
+   *  Resolves false when the turn was skipped (a human drives the worker; the profile is at its usage limit). */
+  fire(o: ScheduledFire): Promise<boolean | void>;
   isBusy(channelKey: string): boolean;
   /** Durable per-plugin key/value (e.g. lastFiredAt for catch-up). */
   kvGet(key: string): string | undefined;
@@ -45,6 +60,19 @@ export interface SchedulerApi {
   noteToOpenChats?(label: string, text: string): number;
   /** Set when this start follows a recorded restart / reload / stop (the previous process's restart record). */
   lastRestart?: { kind: "restart" | "reload" | "stop"; stoppedAt: number };
+  /** Session kind and whether it still resolves (heartbeat v2). */
+  sessionInfo?(channelKey: string): SessionInfo;
+  /** May this session call this UniQlaw tool (its channel policy)? */
+  toolAllowed?(channelKey: string, tool: string): boolean;
+  /** When a human last wrote in a chat, when the agent last posted, its recent outreach (heartbeat v2 §6). */
+  chatActivity?(channelKey: string): ChatActivityInfo;
+}
+
+/** A chat command a plugin adds (e.g. /heartbeat): only trusted senders reach it; the returned text is the reply. */
+export interface ChatCommand {
+  name: string;
+  description: string;
+  run(arg: string, ctx: { channelKey: string }): Promise<string>;
 }
 
 /** A tool a plugin contributes to the MCP Gateway. `caller` is the calling session (from its token). */
@@ -61,6 +89,8 @@ export interface Scheduler {
   stop(): void | Promise<void>;
   /** Optional MCP tools for agents (e.g. cron job management). */
   tools?(): GatewayTool[];
+  /** Optional chat commands (e.g. /heartbeat). */
+  chatCommands?(): ChatCommand[];
   /** Optional run outside the schedule (in-process callers and tests; not exposed over the API). */
   runNow?(opts: Record<string, unknown>): Promise<unknown>;
 }

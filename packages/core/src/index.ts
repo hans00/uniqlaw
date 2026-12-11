@@ -33,3 +33,4 @@ export * from "./channel-supervisor.ts";
 export * from "./health.ts";
 export * from "./settings-docs.ts";
 export * from "./settle.ts";
+export * from "./chat-activity.ts";
