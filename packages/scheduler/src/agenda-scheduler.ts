@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { z } from "zod";
 import type { ChatActivityInfo, ChatCommand, GatewayTool, Logger, Scheduler, SchedulerApi, SessionInfo } from "@uniqlaw/core";
-import { AgendaFile, formatLocal, itemState, oneLine, parseDuration, parseLook, type AgendaItem, type ItemState } from "./agenda.ts";
+import { AgendaFile, addedAt, formatLocal, itemState, oneLine, parseDuration, parseLook, type AgendaItem, type ItemState } from "./agenda.ts";
 import { inExcludeWindow } from "./exclude.ts";
 
 export interface AgendaConfig {
@@ -58,14 +58,17 @@ export class AgendaScheduler implements Scheduler {
   private kvSet(k: string, v: number | string) { this.api?.kvSet(k, String(v)); }
   private kvJson<T>(k: string, d: T): T { try { return JSON.parse(this.api?.kvGet(k) ?? "") as T; } catch { return d; } }
 
-  private firstSeen(id: string): number {
-    const k = `seen:${id}`;
-    const v = this.kv(k);
-    if (v) return v;
-    const t = this.now();
-    this.kvSet(k, t);
-    return t;
+  /** When the item's current look was set: exact for tool edits; a hand-written or hand-changed look counts from when
+   *  it is first seen (a new item: from its `from` time). Keyed by id, re-armed whenever the look text changes. */
+  private armedAt(item: AgendaItem): number {
+    const k = `arm:${item.id}`;
+    const rec = this.kvJson<{ look: string; at: number } | null>(k, null);
+    if (rec && rec.look === item.look) return rec.at;
+    const at = rec ? this.now() : (addedAt(item, this.tz) ?? this.now());
+    this.arm(item.id, item.look, at);
+    return at;
   }
+  private arm(id: string, look: string, at = this.now()) { this.api?.kvSet(`arm:${id}`, JSON.stringify({ look, at })); }
 
   private runTarget(item: AgendaItem): string { return !item.run || item.run === HEARTBEAT_RUN ? this.cfg.target : item.run; }
   private isHeartbeat(key: string) { return key === this.cfg.target || key === HEARTBEAT_RUN; }
@@ -73,7 +76,7 @@ export class AgendaScheduler implements Scheduler {
   stateOf(item: AgendaItem): ItemState {
     const t = this.runTarget(item);
     const lastHumanAt = this.isHeartbeat(t) ? undefined : this.api?.chatActivity?.(t).lastHumanAt;
-    return itemState(item, this.now(), this.tz, { ...(lastHumanAt ? { lastHumanAt } : {}), firstSeen: this.firstSeen(item.id) });
+    return itemState(item, this.now(), this.tz, { ...(lastHumanAt ? { lastHumanAt } : {}), armedAt: this.armedAt(item) });
   }
 
   closed(): Closed[] {
@@ -316,6 +319,7 @@ export class AgendaScheduler implements Scheduler {
             const item: AgendaItem = { id: this.nextId(d.items), what: oneLine(String(a.what)), look, run, log: [], extra: [],
               ...(a.done_when ? { doneWhen: oneLine(String(a.done_when)) } : {}), from: `${who} · agent · ${formatLocal(this.now(), this.tz)}` };
             d.items.push(item);
+            this.arm(item.id, item.look);
             return item;
           });
           return r === false ? { error: "not saved" } : this.describe(r);
@@ -330,7 +334,7 @@ export class AgendaScheduler implements Scheduler {
             const it = d.items.find((i) => i.id === String(a.id));
             if (!it) throw new Error(`no agenda item "${a.id}"`);
             const newRun = run ?? it.run ?? HEARTBEAT_RUN;
-            if (a.look !== undefined) { it.look = this.resolveLook(a.look, newRun); delete it.looked; }
+            if (a.look !== undefined) { it.look = this.resolveLook(a.look, newRun); delete it.looked; this.arm(it.id, it.look); }
             else if (run !== undefined && /after-reply/i.test(it.look)) this.resolveLook(it.look, newRun);
             if (run !== undefined) it.run = run;
             if (a.what !== undefined) it.what = oneLine(String(a.what));

@@ -274,6 +274,47 @@ describe("agenda beats", () => {
     expect(chat).toContain("First: is the conversation here still going on");
   });
 
+  test("after-reply: due only after a human message later than when it was armed, same minute included", async () => {
+    const { s, call, fired, advance, w, now, setNow } = setup({}, "2026-12-12 10:00");
+    setNow("2026-12-12 10:00");
+    w.activity.set("tg:1", { lastHumanAt: now() + 30_000, outreach: [] });
+    advance(0.75); // 10:00:45, after the human's 10:00:30 message
+    await call("agenda_add", { what: "Ask how it went", look: "after-reply" }, "tg:1");
+    await call("heartbeat_next", { delaySeconds: 7200, reason: "quiet", noop: true }, "heartbeat");
+    advance(30);
+    expect(await s.tick()).toEqual([]);
+    w.activity.set("tg:1", { lastHumanAt: now() - 15 * MIN, outreach: [] });
+    expect(await s.tick()).toEqual(["tg:1"]); // 10:15 is after it was armed (10:00:45)
+  });
+
+  test("a look change re-arms from now (an old item switched to every 1d isn't due at once)", async () => {
+    const { s, call, advance } = setup();
+    await call("agenda_add", { what: "Old", look: "2026-12-30 09:00" }, "tg:1");
+    await call("heartbeat_next", { delaySeconds: 7200, reason: "quiet", noop: true }, "heartbeat");
+    advance(3 * 24 * 60);
+    await call("heartbeat_next", { delaySeconds: 7200, reason: "quiet", noop: true }, "heartbeat");
+    expect(await call("agenda_update", { id: "a1", look: "every 1d" }, "tg:1")).toMatchObject({ state: "waiting" });
+    advance(60);
+    expect(await s.tick()).toEqual([]);
+    advance(23 * 60);
+    expect(await s.tick()).toContain("tg:1"); // (the heartbeat's own 2 h wake is due too by now)
+  });
+
+  test("a look changed by hand re-arms when first seen; a dormant one-shot given a new time fires again", async () => {
+    const { s, call, advance, file, dir } = setup();
+    await call("agenda_add", { what: "Once", look: "2026-12-12 10:30" }, "tg:1");
+    await call("heartbeat_next", { delaySeconds: 7200, reason: "quiet", noop: true }, "heartbeat");
+    advance(30);
+    expect(await s.tick()).toEqual(["tg:1"]);
+    advance(3 * 24 * 60);
+    expect(s.listText()).toContain("💤 dormant");
+    writeFileSync(join(dir, "heartbeat/AGENDA.md"), file().replace("- look: 2026-12-12 10:30", "- look: every 1d"));
+    expect(s.listText()).toContain("(⏳");
+    writeFileSync(join(dir, "heartbeat/AGENDA.md"), file().replace("- look: every 1d", "- look: 2026-12-15 11:00"));
+    advance(30);
+    expect(s.listText()).toContain("⏰ due");
+  });
+
   test("/heartbeat list and drop", async () => {
     const { s, call } = setup();
     await call("agenda_add", { what: "Parcel", look: "2026-12-14 09:00" }, "tg:1");

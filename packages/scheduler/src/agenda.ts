@@ -115,10 +115,11 @@ export type ItemState = "due" | "waiting" | "dormant" | "invalid";
  * Due rules (§5.1): one-shot times fire once (then dormant until look changes); cadences come back at looked + every;
  * after-reply re-arms on the next human message after looked (or after it was added).
  */
-export function itemState(item: AgendaItem, now: number, tz: string, o: { lastHumanAt?: number; firstSeen?: number }): ItemState {
+export function itemState(item: AgendaItem, now: number, tz: string, o: { lastHumanAt?: number; armedAt?: number }): ItemState {
   const look = parseLook(item.look, tz);
   if (typeof look === "string") return "invalid";
-  const base = item.looked ?? addedAt(item, tz) ?? o.firstSeen ?? now;
+  // armedAt: when this look was set (exact; a look change re-arms). Without it, when the item was added.
+  const base = Math.max(item.looked ?? -Infinity, o.armedAt ?? addedAt(item, tz) ?? now);
   const atFired = look.at !== undefined && item.looked !== undefined && item.looked >= look.at;
   if (look.afterReply) {
     const replied = (o.lastHumanAt ?? 0) > base;
