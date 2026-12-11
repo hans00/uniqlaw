@@ -248,8 +248,16 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
       gatewayFor: (key) => gateway.endpointFor(key),
       approvalJudge: (profile) => judges.get(profile.name),
       approvalAudit,
-      systemPrompt: (profile, multiparty, toolNames, session) => buildSystemPrompt(projectDir, settings, profile, multiparty, toolNames, session, memory,
-        (key, tools) => platforms.get(key.split(":")[0]!)?.sessionPrompt?.(key, tools), () => manager.computerSummaries()),
+      systemPrompt: async (profile, multiparty, toolNames, session) => {
+        const parts = await buildSystemPrompt(projectDir, settings, profile, multiparty, toolNames, session, memory,
+          (key, tools) => platforms.get(key.split(":")[0]!)?.sessionPrompt?.(key, tools), () => manager.computerSummaries());
+        // Plugin guidance (e.g. the heartbeat agenda), for sessions that have the plugin's tools; never inbound A2A.
+        if (session && !session.a2a) for (const [name, sch] of schedulers) {
+          const text = sch.promptFragment?.({ channelKey: session.channelKey, toolNames })?.trim();
+          if (text) parts.fragments.push({ id: `plugin:${name}`, text });
+        }
+        return parts;
+      },
       // The dream session reads memory as data; hints are for sessions that talk to someone.
       ...(recall ? { recall: { hint: (k, o, t) => (k === DREAM_SESSION ? undefined : recall.hint(k, o, t)), forget: (k) => recall.forget(k) } } : {}),
       providerEnv: async (profile, o) => {

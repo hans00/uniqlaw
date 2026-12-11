@@ -91,6 +91,8 @@ export interface Scheduler {
   tools?(): GatewayTool[];
   /** Optional chat commands (e.g. /heartbeat). */
   chatCommands?(): ChatCommand[];
+  /** Optional system prompt guidance for a session (e.g. when it has this plugin's tools). */
+  promptFragment?(o: { channelKey: string; toolNames: string[] }): string | undefined;
   /** Optional run outside the schedule (in-process callers and tests; not exposed over the API). */
   runNow?(opts: Record<string, unknown>): Promise<unknown>;
 }
