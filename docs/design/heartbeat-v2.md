@@ -49,11 +49,12 @@ There is one agenda per assistant, at `<projectDir>/heartbeat/AGENDA.md`. It is 
 | Field | Required | Meaning |
 |---|---|---|
 | Heading | yes | `## <id> · <what>` |
-| `look` | yes | An ISO time, `every <n><m\|h\|d\|w>`, or `<time> then every <n>` |
+| `look` | yes | An ISO time, `every <n><m\|h\|d\|w>`, `<time> then every <n>`, `after-reply`, or `after-reply or <time>` (§5.1) |
 | `run` | yes | The key of the session that added the item (such as `telegram:<chatId>`, `worker:<name>` or `cron:<job>`), or `heartbeat`. Items written by hand without it go to `heartbeat` |
 | `done-when` | no | Free text |
 | `from` | no | Where the item came from, who added it, and when |
 | `log` | no | The agent's own short notes, newest last. The scheduler keeps only the last 5 |
+| `looked` | — | Written by the scheduler: when a beat last delivered the item. Changing `look` clears it |
 
 The file is meant to be edited by hand, so it is read and written leniently:
 
@@ -64,7 +65,9 @@ The file is meant to be edited by hand, so it is read and written leniently:
 
 ## 4. Agent-facing tools
 
-These are bus tools, available in **every** session. That way the agent can add an item from any conversation the moment it decides "I should come back to this", and a session woken by an event can close the item that event settles.
+These are bus tools, available in **every session that may use scheduling tools**. That way the agent can add an item from any conversation the moment it decides "I should come back to this", and a session woken by an event can close the item that event settles.
+
+They belong to the `cron` tool group, which is an admin group (`channels` policies). A chat restricted by `channels` without `cron` does not get them. Otherwise text from such a chat could be planted into the unrestricted `heartbeat` session. Unrestricted chats, internal sessions and workers have them.
 
 | Tool | Arguments | Effect |
 |---|---|---|
@@ -79,6 +82,8 @@ These are bus tools, available in **every** session. That way the agent can add 
 - `run` names any other session: "run can only be this session or heartbeat; you can set run: heartbeat".
 - The calling session may not own items: "this session can't own agenda items; you can set run: heartbeat". This covers transient sessions that will not exist when a beat fires: A2A contexts and the one-shot `complete()` sessions that plugins discard after use.
 
+- `look: "after-reply"` (alone or with a backstop time) on an item whose target has no chat, such as `heartbeat` or a worker: "after-reply needs a chat to reply in; use a time".
+
 Workers follow the same rule. A worker can keep items for itself or put them in `heartbeat`. No other session can put items in a worker.
 
 The system prompt fragment that comes with these tools gives principles, not rules:
@@ -86,6 +91,7 @@ The system prompt fragment that comes with these tools gives principles, not rul
 - When to add an item: "When you tell someone you will follow up, when you are waiting for something outside your control, or when something someone said deserves a later check, add an agenda item. You don't need permission."
 - Where it should run: "Usually right here, so the follow-up happens in this conversation. Use `heartbeat` for things that belong to no conversation."
 - A light line on privacy: "Mind where you bring things up. Something said in one chat may not be meant for another."
+- For `heartbeat` beats only: "If an item really belongs to a conversation, ask that conversation's session to add it there (`agent_trigger`), then close yours." This round trip is the accepted pattern. `heartbeat` itself can only keep items for itself.
 
 ## 5. How beats run
 
@@ -100,6 +106,23 @@ Before any model call, a gate skips the beat if:
 - today's beat cap is used up (§7).
 
 A skipped beat costs nothing, and its items stay due.
+
+**When an item is due.** The scheduler stamps `looked: <time>` on every item a beat delivers. An item fires again only according to its kind of `look`:
+
+| `look` | Due when | After a beat that left it untouched |
+|---|---|---|
+| `<time>` | that time has passed and the item was not looked at since | **Fire once.** It stays in the agenda, dormant, until the agent or a human changes `look` or closes it |
+| `every <d>` | `looked + d` has passed; with no `looked`, `added + d` has passed | Due again at `looked + d` |
+| `<time> then every <d>` | `<time>` has passed, then every `d` after `looked` | Due again at `looked + d` |
+| `after-reply` | a human message arrived in the target chat after `looked` (or after the item was added) | Re-armed: due after the next human message |
+| `after-reply or <time>` | whichever of those comes first | The reply part re-arms. The time part fires once |
+
+Nothing re-fires automatically and nothing backs off. To keep a dormant item from being dropped silently, its existence is reported (information, not policy):
+
+- `heartbeat`-session beats list dormant items briefly: "Dormant items, delivered and untouched: 3 (a7, a9, a12)", with at most 10 ids;
+- `/heartbeat list` marks them as dormant.
+
+`look: "now"` is stored as the current time, so it is a one-shot time and fires once.
 
 ### 5.2 Deferral and interruptions
 
@@ -148,7 +171,9 @@ The `heartbeat` session keeps full self-pacing for things that belong to no conv
 
 ### 5.5 What the beat looks like to the agent
 
-A beat is enqueued like a scheduled job, through the existing `fireScheduled` path with origin `{ kind: "scheduler", job: "agenda" }`. It is never a human origin, so the approval judge, `output.toolStatus` (off for scheduler turns) and recall hints treat it as a scheduled turn. The input is visibly marked, in the same style as other system notices:
+A beat is enqueued like a scheduled job, through the existing `fireScheduled` path with origin `{ kind: "scheduler", job: "agenda" }`. It is never a human origin, so `output.toolStatus` (off for scheduler turns) and recall hints treat it as a scheduled turn.
+
+The approval judge gives it the same trust as a cron job: the beat prompt is its `scheduledTask`. That trust is defined as written by the operator, or by an agent in a session the operator drove, and the agenda tools sit behind the same admin group as `cron_save`. If a human message is queued into the same turn, the turn is a normal human turn. The input is visibly marked, in the same style as other system notices:
 
 ```
 [UniQlaw agenda — not a message from the user. Items you asked to look at again:]
@@ -176,7 +201,9 @@ The harness does **not** enforce manners. There is no minimum gap per chat, no h
 - how many of the recent outreaches went unanswered;
 - which items from that chat were recently closed because the human asked to stop.
 
-Core already sees every post and every human message, so this is a small per-chat record (§9), not a policy engine.
+Core already sees every post and every human message, so this is a small per-chat record, not a policy engine.
+
+**What counts as outreach.** A post to a chat counts as outreach when it comes from a turn whose origins are all non-human and include an agenda or heartbeat beat. That covers the beat's own reply, plus posts that turn sends with `notify` or causes with `agent_trigger`. A beat that ends up merged with a human message in the queue is a normal human turn and does not count.
 
 **Guidance in the prompt fragment** consists of principles without numbers:
 
@@ -248,12 +275,22 @@ There are no idle beats. A target with nothing due is not woken. The only except
 
 Roughly 1,120 lines, about 4 days. Allowing only `self` or `heartbeat` as a target removes the cross-session cases. The idle window and `run` validation add a little back.
 
-## 12. Open questions
+## 12. Resolved decisions and future work
 
-1. **A "hold" hint at the end of a normal turn.** For example, `agenda_hold { until: "human-speaks" | "<n>h" }`, to say "this conversation is still open, hold beats here". It is not in the design for now:
-   - `idleWindow` plus the agent's own check at the start of each beat already cover most cases;
-   - the agent can always push its items' `look` later.
+**Resolved** (2026-12-12):
 
-   The one thing `look` cannot express is "until the human speaks". A `look: "after-reply"` value would be a smaller way to add that than a separate per-chat hold. Revisit if beats are often deferred by hand in practice.
-2. **Items added during a `heartbeat` beat.** These can only run in `heartbeat`. Is that enough for things that are really about one conversation? Such a beat can tell that conversation's session with `agent_trigger`, and the session can add an item of its own. Is that round trip acceptable, or too indirect?
-3. **`idleWindow` for workers and internal sessions.** Should it apply only to chats (as proposed), or to every target?
+- **Not-now hints.** There is no separate `agenda_hold`. `look: "after-reply"` (optionally `after-reply or <time>` as a backstop) covers "wait until the human speaks". It still goes through `idleWindow`, the agent's own check and `minDelay`.
+- **Items about a conversation, added in `heartbeat`.** These go through the `agent_trigger` round trip. It is written into the prompt fragment for `heartbeat` beats.
+- **`idleWindow` scope.** It applies to chat targets only.
+- **Untouched items.** One-shot items fire once and then go dormant. Dormant items are reported to `heartbeat` beats and in `/heartbeat list`. There is no re-firing and no back-off.
+- **Tool group.** The agenda tools are in the `cron` admin group, so restricted chats do not get them.
+- **Judge trust.** Beats get the same trust as cron jobs.
+- **Outreach.** The definition is in §6.
+- **Out of scope.**
+  - Several assistants sharing one project directory: one assistant per project is assumed.
+  - Model switches for chat-session beats: they run on the chat's own profile and model.
+
+**Future work:**
+
+- A console view of the agenda. `/heartbeat list` and the file itself cover it for now.
+- Suppressing a `noop: true` reply at the harness level. Today the agent is asked to reply `NO_REPLY` with it.
