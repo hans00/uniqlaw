@@ -112,17 +112,19 @@ A skipped beat costs nothing, and its items stay due.
 | `look` | Due when | After a beat that left it untouched |
 |---|---|---|
 | `<time>` | that time has passed and the item was not looked at since | **Fire once.** It stays in the agenda, dormant, until the agent or a human changes `look` or closes it |
-| `every <d>` | `looked + d` has passed; with no `looked`, `added + d` has passed | Due again at `looked + d` |
+| `every <d>` | `looked + d` has passed; with no `looked`, `armed + d` has passed | Due again at `looked + d` |
 | `<time> then every <d>` | `<time>` has passed, then every `d` after `looked` | Due again at `looked + d` |
-| `after-reply` | a human message arrived in the target chat after `looked` (or after the item was added) | Re-armed: due after the next human message |
+| `after-reply` | a human message arrived in the target chat after `looked` (or after it was armed) | Re-armed: due after the next human message |
 | `after-reply or <time>` | whichever of those comes first | The reply part re-arms. The time part fires once |
 
 Nothing re-fires automatically and nothing backs off. To keep a dormant item from being dropped silently, its existence is reported (information, not policy):
 
-- `heartbeat`-session beats list dormant items briefly: "Dormant items, delivered and untouched: 3 (a7, a9, a12)", with at most 10 ids;
+- `heartbeat`-session beats list dormant items briefly: "Dormant items, delivered and untouched: 3 (a7 tg:1, looked 12-14; a9 heartbeat, looked 12-15; …)", with at most 10 ids, each with its run target and when it was delivered;
 - `/heartbeat list` marks them as dormant.
 
-`look: "now"` is stored as the current time, so it is a one-shot time and fires once.
+`look: "now"` is stored as the current time, so it is a one-shot time and fires once. The tools also take `in <d>` (e.g. `in 3d`), stored as that time.
+
+**Armed time.** The baseline for "since" is the later of `looked` and the time the current `look` was set (*armed*): exact for tool calls, so a human message in the same minute as `agenda_add` doesn't count as the reply; for a look written or changed by hand, the time UniQlaw first sees it (a new hand-written item: its `from` time). Changing `look` re-arms from now: an old item switched to `every 1d` is due a day later, not at once.
 
 ### 5.2 Deferral and interruptions
 
@@ -214,9 +216,12 @@ Core already sees every post and every human message, so this is a small per-cha
 
 **The human's override** is a set of deterministic chat commands, not a harness policy:
 
-- `/heartbeat pause [duration]`
+- `/heartbeat pause [duration]` (no duration: until `/heartbeat resume`)
+- `/heartbeat resume`
 - `/heartbeat list`
 - `/heartbeat drop <id>`
+
+They are for trusted senders only; anyone else's `/heartbeat` goes to the agent as a normal message.
 
 ## 7. Cost guards
 
@@ -224,8 +229,8 @@ These protect money, not manners.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `minDelay` | 5 min | Floor for any wake, including `look: "now"` and `heartbeat_next` |
-| `maxDelay` | 2 h | Ceiling for `heartbeat_next`. A tick with nothing due costs nothing |
+| `minDelay` | 5 min | Floor for any wake, including `look: "now"` and `heartbeat_next`; also the minimum gap between two beats of one session |
+| `maxDelay` | `interval` (default 2 h) | Ceiling for `heartbeat_next`. A tick with nothing due costs nothing |
 | `maxBeatsPerDay` | 24 | Beats across all targets. Past it, beats are skipped until local midnight |
 | `excludeWindows` | — | Quiet hours, as today. A beat that falls due during quiet hours runs when they end |
 | `profile` / `model` | — | As today, for beats in `heartbeat` only. A beat in a chat or worker runs on that session's own profile and model, with no model switch |
@@ -289,6 +294,20 @@ Roughly 1,120 lines, about 4 days. Allowing only `self` or `heartbeat` as a targ
 - **Out of scope.**
   - Several assistants sharing one project directory: one assistant per project is assumed.
   - Model switches for chat-session beats: they run on the chat's own profile and model.
+
+**Implementation choices** (made while building it):
+
+- The agenda path is a setting, `file` (default `heartbeat/AGENDA.md`).
+- The armed time (§5.1) replaces "added" as the baseline, so same-minute replies and look changes behave.
+- Schedulers can add system prompt guidance (`promptFragment`) and chat commands; the heartbeat plugin uses both only in agenda mode.
+- Outreach attribution: a reply a heartbeat beat delivers to a chat through `replyTo` counts as outreach there.
+- `fireScheduled` now reports whether it queued the turn; a skipped fire (worker held, usage limit) leaves the items due.
+
+**Known limitations:**
+
+- Which `agent_trigger` tasks a beat started, which sessions are ephemeral and where beats deliver are kept in memory: after a restart, a reply still in flight is recorded as a plain agent message, not outreach.
+- Per-item kv records (`arm:<id>`) and daily beat counters are not pruned yet. They are small.
+- Outreach attribution by delivery target is per chat: a cron job's post to a chat while a heartbeat beat delivering there is running would also count as outreach.
 
 **Future work:**
 
