@@ -203,6 +203,59 @@ test("A2A sessions from before docs §20 move to their channel key once, keeping
   expect(store.get("a2a-keys")).toBe("v2");
 });
 
+function fakeDirectory() {
+  const connected: string[] = [];
+  const dir: import("../src/index.ts").RemoteDirectory = {
+    localAgents: async () => [{ instance: "peer", url: "http://127.0.0.1:1/local", name: "Peer", description: "", skills: [], auth: "none", bindings: ["JSONRPC"] }],
+    connected: () => connected.map((n) => ({ name: n, url: "u", source: "agent" as const })),
+    card: async (url) => ({ url, name: "Far", description: "far away", skills: [], auth: "none", bindings: ["JSONRPC"] }),
+    isLocal: async (url) => url.includes("/local"),
+    connect: async ({ name }) => { const n = `a2a:${name ?? "far"}`; connected.push(n); return { name: n, ask: async () => ({ ok: true, text: "pong" }) }; },
+    disconnect: (n) => { const i = connected.indexOf(n); if (i < 0) return false; connected.splice(i, 1); return true; },
+  };
+  return dir;
+}
+
+test("a2a_connect: a local agent connects at once; another one only with the approval of the trusted human the turn answers", async () => {
+  let result: unknown;
+  const { mgr, platform } = setup((input, s) => {
+    void (async () => {
+      result = await mgr.a2aConnect("global", "https://far.example", input.text.includes("named") ? "far2" : undefined).catch((e: Error) => e.message);
+      s.emit({ type: "turn_end", turnId: s.turnId(), reason: "done" });
+    })();
+  });
+  mgr.setRemoteDirectory(fakeDirectory());
+  // Local: no one is asked, from any session.
+  expect(await mgr.a2aConnect("cron:x", "http://127.0.0.1:1/local", "peer")).toEqual({ name: "a2a:peer" });
+  expect(platform.choices).toHaveLength(0);
+  // Not local, no turn with a trusted human: refused.
+  await expect(mgr.a2aConnect("cron:x", "https://far.example")).rejects.toThrow(/needs an operator's approval/);
+  // A trusted human approves in the chat.
+  platform.choiceAnswer = 0;
+  await mgr.handleInbound(inbound("connect please"));
+  await until(() => result !== undefined);
+  expect(result).toEqual({ name: "a2a:far" });
+  expect(JSON.stringify(platform.choices.at(-1))).toContain("Far");
+  expect(mgr.listAgents().map((a) => a.name)).toContain("a2a:far");
+  expect((await mgr.ask("global", "a2a:far", "ping", true)).result).toEqual({ ok: true, text: "pong" });
+  // Declined.
+  result = undefined;
+  platform.choiceAnswer = 1;
+  await mgr.handleInbound(inbound("connect named"));
+  await until(() => result !== undefined);
+  expect(result).toMatch(/declined/);
+  // An untrusted sender's turn can't approve.
+  result = undefined;
+  await mgr.handleInbound({ ...inbound("connect named"), trusted: false });
+  await until(() => result !== undefined);
+  expect(result).toMatch(/needs an operator's approval/);
+  // Disconnect.
+  expect(mgr.a2aDisconnect("global", "far")).toEqual({ disconnected: "a2a:far" });
+  expect(mgr.listAgents().map((a) => a.name)).not.toContain("a2a:far");
+  expect(() => mgr.a2aDisconnect("global", "a2a:nope")).toThrow(/not connected by an agent/);
+  expect(await mgr.a2aDiscover()).toMatchObject({ localAgents: [{ name: "Peer" }], connected: [{ name: "a2a:peer" }] });
+});
+
 test("inbound A2A sessions run deny-by-default: at most strict, no shell/write tools, no auto-allow", async () => {
   const { mgr, provider } = setup((_i, s) => s.emit({ type: "turn_end", turnId: s.turnId(), reason: "done" }),
     { profiles: { main: { provider: "fake", permissions: { level: "unrestricted", allowTools: ["Bash(git:*)", "Read"], approval: { mode: "auto-allow" } } } } });

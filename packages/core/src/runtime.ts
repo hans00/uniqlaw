@@ -1202,6 +1202,9 @@ export class ChannelRuntime {
     return options;
   }
 
+  /** The running turn answers a trusted human (an operator), so asking that human can approve something. */
+  trustedHumanInTurn(): boolean { return this.lastHumanOrigin()?.trusted === true; }
+
   private lastHumanOrigin() {
     const h = [...(this.turn?.origins ?? [])].reverse().find((o) => o.kind === "human");
     return h?.kind === "human" ? h : undefined;

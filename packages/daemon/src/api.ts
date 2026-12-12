@@ -73,7 +73,7 @@ export interface ApiOptions {
 }
 
 /** The agent's identity as saved now (settings.json `identity` over the identity prompt file). */
-function identityFrom(projectDir: string | undefined, stateDir: string | undefined) {
+export function identityFrom(projectDir: string | undefined, stateDir: string | undefined) {
   let raw: { identity?: IdentityFields & { file?: string }; prompts?: { files?: string[] } } = {};
   try { if (stateDir) raw = readSettingsFile(stateDir).raw as typeof raw; } catch { /* no settings file */ }
   const files = Array.isArray(raw.prompts?.files) ? raw.prompts.files : ["prompts/IDENTITY.md"];

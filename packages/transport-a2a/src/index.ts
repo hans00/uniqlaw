@@ -11,7 +11,7 @@ import {
 import { ClientFactory, DefaultAgentCardResolver, JsonRpcTransportFactory, RestTransportFactory, type TransportFactory } from "@a2a-js/sdk/client";
 import { handleRest } from "./rest.ts";
 import { startGrpcServer } from "./grpc.ts";
-import { definePlugin, resolveSecret, type Logger, type RemoteAgent, type SecretRef, type Transport, type TransportApi } from "@uniqlaw/core";
+import { definePlugin, resolveSecret, type A2ACardInfo, type Logger, type RemoteAgent, type RemoteDirectory, type SecretRef, type Transport, type TransportApi } from "@uniqlaw/core";
 
 // Enum values from the A2A v1.0 proto (TaskState / Role).
 const STATE = { SUBMITTED: 1, WORKING: 2, COMPLETED: 3, FAILED: 4, CANCELED: 5, INPUT_REQUIRED: 6, REJECTED: 7 } as const;
@@ -31,8 +31,10 @@ const a2aConfigObject = z.object({
   /** Serve this instance as an A2A agent. Which profile answers is chosen like a chat's: bindings.channels
    *  (`"a2a"` for every A2A conversation, `"a2a:<token name>"` for one caller), else bindings.default. */
   serve: z.boolean().default(false),
-  /** The instance's Agent Card. */
-  card: z.object({ name: z.string().optional(), description: z.string().default(""), skills: z.array(skill).default([]) }).prefault({}),
+  /** The instance's Agent Card. Name, description and icon default to the agent's identity (settings.identity, or the
+   *  `- **Name:** / **Description:** / **Avatar:**` lines of IDENTITY.md); set them here only to differ from it. */
+  card: z.object({ name: z.string().optional(), description: z.string().optional(), iconUrl: z.string().url().optional(),
+    skills: z.array(skill).default([]) }).prefault({}),
   /** System prompt for remote callers, whatever profile answers. The operator's own prompt files (settings.prompts.files:
    *  IDENTITY/USER/SOUL…) are never used for them. `promptFiles` are relative to the project and appended. */
   prompt: z.string().optional(),
@@ -142,6 +144,37 @@ const callerOf = (context: { user?: { isAuthenticated?: boolean; userName?: stri
   context.user?.isAuthenticated && context.user.userName ? context.user.userName : ANONYMOUS;
 
 interface Served { card: Record<string, unknown>; rpc: JsonRpcTransportHandler; handler: DefaultRequestHandler }
+type RemoteConfig = { url: string; bearer?: z.infer<typeof secretRef>; description?: string; preferredTransports?: Binding[] };
+
+/** kv key of the remotes agents connected (a2a_connect): [{ name, url, description }]. */
+const CONNECTED_KEY = "a2a-connected";
+const CARD_MAX_BYTES = 256 * 1024;
+const clip = (v: unknown, n: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, n);
+/** The Agent Card URL for a base URL (or the card's own URL). */
+const cardUrlOf = (url: string) => { const u = url.replace(/\/+$/, ""); return u.endsWith(".json") ? u : `${u}/.well-known/agent-card.json`; };
+const baseOf = (url: string) => url.replace(/\/+$/, "").replace(/\/\.well-known\/agent-card\.json$/, "");
+const originOf = (url: string) => { try { const u = new URL(url); return `${u.protocol}//${["localhost", "[::1]"].includes(u.hostname) ? "127.0.0.1" : u.hostname}:${u.port || (u.protocol === "https:" ? "443" : "80")}${u.pathname.replace(/\/+$/, "")}`; } catch { return url; } };
+
+/** Read an Agent Card (v1.0 JSON; v0.3 field names too). Its text comes from the other side: clipped, never instructions. */
+export async function readAgentCard(url: string, fetcher: typeof fetch = fetch): Promise<A2ACardInfo> {
+  if (!/^https?:\/\//i.test(url)) throw new Error("the URL must start with http:// or https://");
+  const at = cardUrlOf(url);
+  const r = await fetcher(at, { signal: AbortSignal.timeout(8000), redirect: "error", headers: { accept: "application/json" } });
+  if (!r.ok) throw new Error(`no Agent Card at ${at} (HTTP ${r.status})`);
+  const text = await r.text();
+  if (text.length > CARD_MAX_BYTES) throw new Error(`the Agent Card at ${at} is too large`);
+  let c: Record<string, unknown>;
+  try { c = JSON.parse(text) as Record<string, unknown>; } catch { throw new Error(`${at} is not an Agent Card (not JSON)`); }
+  if (typeof c.name !== "string") throw new Error(`${at} is not an Agent Card (no name)`);
+  const list = (v: unknown) => (Array.isArray(v) ? v : []) as Record<string, unknown>[];
+  const security = list(c.securityRequirements).length > 0 || list(c.security).length > 0;
+  return {
+    url: baseOf(url), name: clip(c.name, 80), description: clip(c.description, 500),
+    skills: list(c.skills).slice(0, 20).map((k) => ({ name: clip(k.name ?? k.id, 80), description: clip(k.description, 200) })),
+    auth: security ? "bearer" : "none",
+    bindings: [...new Set([...list(c.supportedInterfaces), ...list(c.additionalInterfaces)].map((i) => String(i.protocolBinding ?? i.transport ?? "")).filter(Boolean))],
+  };
+}
 type Binding = "JSONRPC" | "HTTP+JSON" | "GRPC";
 
 // ── client side ────────────────────────────────────────────────────────────
@@ -150,7 +183,7 @@ class A2ARemote implements RemoteAgent {
   readonly name: string;
   private client?: Promise<Awaited<ReturnType<ClientFactory["createFromAgentCard"]>>>;
   private contexts = new Map<string, string>(); // calling session → contextId (conversation continuity)
-  constructor(private short: string, private cfg: A2AConfig["remotes"][string], private log: Logger) {
+  constructor(private short: string, private cfg: RemoteConfig, private log: Logger) {
     this.name = `a2a:${short}`;
   }
   get description() { return this.cfg.description; }
@@ -236,7 +269,9 @@ export class A2ATransport implements Transport {
   private served?: Served;
   private tokens: { name: string; token: string }[] = [];
   private remotes: A2ARemote[];
-  constructor(private cfg: A2AConfig, private log: Logger, private projectDir = process.cwd()) {
+  /** Remotes agents connected (a2a_connect), by short name; kept in kv. */
+  private agentRemotes = new Map<string, A2ARemote>();
+  constructor(private cfg: A2AConfig, private log: Logger, private projectDir = process.cwd(), private fetcher: typeof fetch = fetch) {
     this.remotes = Object.entries(cfg.remotes).map(([n, r]) => new A2ARemote(n, r, log.child(`remote:${n}`)));
   }
 
@@ -254,15 +289,70 @@ export class A2ATransport implements Transport {
     return [...new Set([this.baseUrl, `http://${this.cfg.host}:${this.server.port}`])];
   }
   get baseUrl() { return this.cfg.publicUrl?.replace(/\/$/, "") ?? `http://${this.cfg.host}:${this.server?.port}`; }
-  remoteAgents(): RemoteAgent[] { return this.remotes; }
+  remoteAgents(): RemoteAgent[] { return [...this.remotes, ...this.agentRemotes.values()]; }
+
+  private saveConnected() {
+    this.api?.kv?.set(CONNECTED_KEY, JSON.stringify([...this.agentRemotes.values()].map((r) => ({ name: r.name.slice(4), url: r.endpoint, ...(r.description ? { description: r.description } : {}) }))));
+  }
+
+  directory(): RemoteDirectory {
+    const self = this;
+    const local = async () => {
+      const peers = this.api?.localA2A?.() ?? [];
+      const cards = await Promise.all(peers.map(async (p) => {
+        try { return { ...(await readAgentCard(p.url, this.fetcher)), instance: p.instance }; } catch { return undefined; }
+      }));
+      return cards.filter((c): c is A2ACardInfo & { instance: string } => !!c);
+    };
+    return {
+      localAgents: local,
+      connected: () => [
+        ...this.remotes.map((r) => ({ name: r.name, url: r.endpoint, ...(r.description ? { description: r.description } : {}), source: "settings" as const })),
+        ...[...this.agentRemotes.values()].map((r) => ({ name: r.name, url: r.endpoint, ...(r.description ? { description: r.description } : {}), source: "agent" as const })),
+      ],
+      card: (url) => readAgentCard(url, this.fetcher),
+      async isLocal(url) {
+        const o = originOf(baseOf(url));
+        return (self.api?.localA2A?.() ?? []).some((p) => originOf(p.url) === o);
+      },
+      async connect({ url, name }) {
+        const base = baseOf(url);
+        const known = [...self.remotes, ...self.agentRemotes.values()].find((r) => originOf(baseOf(r.endpoint)) === originOf(base));
+        if (known) return known;
+        const card = await readAgentCard(base, self.fetcher);
+        if (card.auth === "bearer") throw new Error(`"${card.name}" asks for a token, which only the operator can set: ask them to add it to a2a.remotes with a bearer`);
+        const short = (name ?? card.name).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "agent";
+        let n = short;
+        for (let i = 2; self.remotes.some((r) => r.name === `a2a:${n}`) || self.agentRemotes.has(n); i++) n = `${short}-${i}`;
+        const r = new A2ARemote(n, { url: base, ...(card.description ? { description: card.description } : {}) }, self.log.child(`remote:${n}`));
+        self.agentRemotes.set(n, r);
+        self.saveConnected();
+        self.log.info("A2A remote connected by an agent", { name: r.name, url: base });
+        return r;
+      },
+      disconnect(name) {
+        const short = name.replace(/^a2a:/, "");
+        if (!self.agentRemotes.delete(short)) return false;
+        self.saveConnected();
+        return true;
+      },
+    };
+  }
 
   async start(api: TransportApi) {
     this.api = api;
     this.tokens = await Promise.all(this.cfg.auth.bearerTokens.map(async (t, i) =>
       "token" in t ? { name: t.name, token: await resolveSecret(t.token as SecretRef) }
         : { name: `token#${i}`, token: await resolveSecret(t as SecretRef) }));
+    try {
+      const saved = JSON.parse(api.kv?.get(CONNECTED_KEY) ?? "[]") as { name: string; url: string; description?: string }[];
+      for (const r of saved) {
+        if (this.remotes.some((x) => x.name === `a2a:${r.name}`)) continue; // a settings remote of that name wins
+        this.agentRemotes.set(r.name, new A2ARemote(r.name, { url: r.url, ...(r.description ? { description: r.description } : {}) }, this.log.child(`remote:${r.name}`)));
+      }
+    } catch (e) { this.log.warn("a2a: ignoring unreadable connected remotes", { e: String(e) }); }
     if (!this.cfg.serve) {
-      this.log.info("a2a: not serving (a2a.serve is off)", { remotes: this.remotes.map((r) => r.name) });
+      this.log.info("a2a: not serving (a2a.serve is off)", { remotes: this.remoteAgents().map((r) => r.name) });
       return;
     }
     if (!this.tokens.length && !isLoopback(this.cfg.host)) {
@@ -292,15 +382,14 @@ export class A2ATransport implements Transport {
       this.grpc = await startGrpcServer({ host: this.cfg.host, port: this.cfg.grpcPort, handler: () => grpcHandler!,
         auth: { check: (a) => this.checkBearer(a) } });
     }
-    const c = this.cfg.card;
-    const card = {
-      name: c.name ?? "UniQlaw agent", description: c.description, version: "1.0.0", provider: { organization: "UniQlaw", url: "" },
+    const card: Record<string, unknown> = {
+      ...this.cardIdentity(), version: "1.0.0", provider: { organization: "UniQlaw", url: "" },
       supportedInterfaces: this.cfg.transports.map((b) => this.interfaceFor(b)),
       capabilities: { streaming: true, pushNotifications: false, extensions: [], extendedAgentCard: false },
       securitySchemes: this.tokens.length ? { bearer: { scheme: { $case: "httpAuthSecurityScheme", value: { description: "UniQlaw bearer token", scheme: "Bearer", bearerFormat: "" } } } } : {},
       securityRequirements: this.tokens.length ? [{ schemes: { bearer: { list: [] } } }] : [],
       defaultInputModes: ["text/plain"], defaultOutputModes: ["text/plain"],
-      skills: c.skills.map((s) => ({ ...s, inputModes: ["text/plain"], outputModes: ["text/plain"], securityRequirements: [] })),
+      skills: this.cfg.card.skills.map((s) => ({ ...s, inputModes: ["text/plain"], outputModes: ["text/plain"], securityRequirements: [] })),
       signatures: [],
     };
     // Tasks are stored per caller: GetTask / CancelTask / SubscribeToTask (and continuing a task by id) from another
@@ -314,6 +403,16 @@ export class A2ATransport implements Transport {
   }
 
   stop() { this.server?.stop(true); this.grpc?.stop(); }
+
+  /** Name, description and icon: a2a.card where set, else the agent's identity (read on each call, so an edit shows
+   *  without a restart). */
+  private cardIdentity(): { name: string; description: string; iconUrl?: string } {
+    const c = this.cfg.card;
+    let id: { name?: string; description?: string; avatar?: string } = {};
+    try { id = this.api?.identity?.() ?? {}; } catch (e) { this.log.warn("a2a: identity unreadable", { e: String(e) }); }
+    const icon = c.iconUrl ?? (id.avatar && /^https:\/\//i.test(id.avatar) ? id.avatar : undefined);
+    return { name: c.name ?? id.name ?? "UniQlaw agent", description: c.description ?? id.description ?? "", ...(icon ? { iconUrl: icon } : {}) };
+  }
 
   private interfaceFor(b: Binding) {
     if (b === "JSONRPC") return { url: this.baseUrl, protocolBinding: "JSONRPC", tenant: "", protocolVersion: "1.0" };
@@ -350,7 +449,11 @@ export class A2ATransport implements Transport {
     const e = this.served;
     // One agent per instance, at the root (docs §20). Paths of the per-profile agents from before are not served.
     if (req.method === "GET" && url.pathname === "/.well-known/agent-card.json") {
-      return e ? Response.json(e.card, { headers: { "Cache-Control": "no-cache" } }) : new Response("not found", { status: 404 });
+      if (!e) return new Response("not found", { status: 404 });
+      // The same object the request handler holds, so GetExtendedAgentCard agrees.
+      delete e.card.iconUrl;
+      Object.assign(e.card, this.cardIdentity());
+      return Response.json(e.card, { headers: { "Cache-Control": "no-cache" } });
     }
     if (!e) return new Response("not found", { status: 404 });
     // REST binding: /rest/...

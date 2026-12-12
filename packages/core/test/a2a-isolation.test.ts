@@ -104,6 +104,8 @@ test("daemon_restart sits in the config tool group, which inbound A2A sessions n
   expect(TOOL_GROUPS.config.mcp).toContain("daemon_restart");
   expect(A2A_DENIED_GROUPS).toContain("config");
   expect(A2A_DENIED_MCP_TOOLS.has("daemon_restart")).toBe(true);
+  // Discovering and connecting to other A2A agents is cross-session work: never for a remote caller.
+  for (const t of ["a2a_discover", "a2a_connect", "a2a_disconnect"]) expect(A2A_DENIED_MCP_TOOLS.has(t)).toBe(true);
   expect(mcpToolAllowed(A2A_TOOL_POLICY, "daemon_restart")).toBe(false);
   // A restricted chat needs the group explicitly.
   expect(mcpToolAllowed({ mode: "allow", groups: ["chat", "memory"] }, "daemon_restart")).toBe(false);

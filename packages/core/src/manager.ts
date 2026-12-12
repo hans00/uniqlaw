@@ -3,7 +3,7 @@
 import type { AgentProvider, AgentQuestion, PaneInspection, Profile, TurnInput, UsageLimit } from "./provider.ts";
 import type { ChannelHealth } from "./channel-supervisor.ts";
 import { insideRoots, type HealthMonitor, type SessionHealth } from "./health.ts";
-import type { ChatCommand, InboundRequest, RemoteAgent, ScheduledFire, SessionInfo, Transcriber } from "./plugin.ts";
+import type { ChatCommand, InboundRequest, RemoteAgent, RemoteDirectory, ScheduledFire, SessionInfo, Transcriber } from "./plugin.ts";
 import type { ChoiceRequest, InboundMessage, OutboundFile, PlatformAdapter, Target } from "./platform.ts";
 import type { Origin } from "./origin.ts";
 import type { GroupMode } from "./config.ts";
@@ -306,6 +306,55 @@ export class ChannelManager {
   }
 
   addRemoteAgents(list: RemoteAgent[]) { for (const r of list) this.remotes.set(r.name, r); }
+
+  // ── A2A discovery and connection by agents (docs §20.4) ──────────────────
+
+  private directory?: RemoteDirectory;
+  setRemoteDirectory(d: RemoteDirectory) { this.directory = d; }
+  /** The a2a plugin is loaded: the gateway offers a2a_discover / a2a_connect / a2a_disconnect. */
+  get a2aAvailable(): boolean { return !!this.directory; }
+  private needDirectory(): RemoteDirectory {
+    if (!this.directory) throw new Error("A2A is not configured on this instance (no a2a plugin)");
+    return this.directory;
+  }
+
+  /** a2a_discover: without a URL, the A2A agents on this machine and the remotes known now; with one, its Agent Card. */
+  async a2aDiscover(url?: string): Promise<unknown> {
+    const d = this.needDirectory();
+    if (url) return d.card(url);
+    return { localAgents: await d.localAgents(), connected: d.connected() };
+  }
+
+  /** a2a_connect: an agent on this machine is connected at once; anything else only with the approval of the trusted
+   *  human the calling turn answers (asked in that chat). The connection is kept across restarts. */
+  async a2aConnect(from: string, url: string, name?: string): Promise<{ name: string; description?: string }> {
+    const d = this.needDirectory();
+    if (!(await d.isLocal(url))) {
+      const rt = this.runtimes.get(from);
+      if (!rt?.trustedHumanInTurn()) {
+        throw new Error("connecting to an A2A agent outside this machine needs an operator's approval, asked in a turn that answers them; tell them, or have them add it to a2a.remotes");
+      }
+      const card = await d.card(url);
+      const r = await rt.askUser([{ question: `Connect to the A2A agent "${card.name}" at ${card.url}? Agents here can then send it messages.`,
+        header: "A2A", options: [{ label: "Connect", description: card.description || undefined }, { label: "Don't connect" }] }]);
+      if (!("answers" in r) || !Object.values(r.answers).includes("Connect")) {
+        throw new Error("answers" in r ? "the operator declined the connection" : `not approved: ${r.unanswered}`);
+      }
+    }
+    const remote = await d.connect({ url, ...(name ? { name } : {}) });
+    this.addRemoteAgents([remote]);
+    this.deps.log.info("A2A remote connected", { by: from, name: remote.name, url });
+    return { name: remote.name, ...(remote.description ? { description: remote.description } : {}) };
+  }
+
+  /** a2a_disconnect: forget a remote an agent connected (remotes from settings stay). */
+  a2aDisconnect(from: string, name: string): { disconnected: string } {
+    const full = name.startsWith("a2a:") ? name : `a2a:${name}`;
+    if (!this.needDirectory().disconnect(full)) throw new Error(`"${full}" was not connected by an agent (remotes in settings are changed there)`);
+    this.remotes.delete(full);
+    this.deps.log.info("A2A remote disconnected", { by: from, name: full });
+    return { disconnected: full };
+  }
   /** Replace every remote agent whose name starts with `prefix` (a node's view of the main daemon's agents). */
   replaceRemoteAgents(prefix: string, list: RemoteAgent[]) {
     for (const k of [...this.remotes.keys()]) if (k.startsWith(prefix)) this.remotes.delete(k);

@@ -12,8 +12,8 @@ import {
   type Profile, type Scheduler, type SecretRef, type Settings, type SessionContext, type SystemPromptParts, type Transcriber, type Transport,
 } from "@uniqlaw/core";
 import { Hub } from "./hub.ts";
-import { acquireLock, claim, deriveInstanceId, registerInstance, stateDirOf, writeRuntime } from "./instance.ts";
-import { startApi } from "./api.ts";
+import { acquireLock, claim, deriveInstanceId, listInstances, registerInstance, stateDirOf, writeRuntime } from "./instance.ts";
+import { identityFrom, startApi } from "./api.ts";
 import { NodeHub } from "./nodes.ts";
 import { NodeUplink, readNodeConfig, type NodeConfig } from "./node-uplink.ts";
 import { NodePairing } from "./node-pair.ts";
@@ -365,11 +365,17 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
       await t.start({
         runInbound: (o) => manager.runInbound(o),
         inboundProfile: (caller) => manager.bindingProfile(a2aSessionKey(caller, "")),
+        identity: () => identityFrom(projectDir, stateDir),
+        // Same user, same machine: other instances that serve A2A (a2a_discover). The A2A server binds 127.0.0.1 by default.
+        localA2A: () => listInstances().filter((r) => r.instanceId !== instanceId && r.transportPorts?.a2a)
+          .map((r) => ({ instance: r.instanceId, url: `http://127.0.0.1:${r.transportPorts!.a2a}` })),
+        kv: { get: (k) => store.get(`transport:${name}:${k}`), set: (k, v) => store.set(`transport:${name}:${k}`, v) },
         profiles: () => [...profiles.values()].map((p) => ({ name: p.name, provider: p.provider,
           isolation: !!providers.get(p.provider)?.capabilities(p).isolation })),
         maxHops: settings.bus.maxHops,
       });
       if (t.remoteAgents) manager.addRemoteAgents(t.remoteAgents());
+      if (t.directory) manager.setRemoteDirectory(t.directory());
       cleanups.push(() => t.stop());
       log.info("transport started", { name });
     }

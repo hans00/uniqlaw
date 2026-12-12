@@ -31,7 +31,7 @@ export const TOOL_GROUPS: Record<ToolGroup, ToolGroupDef> = {
   cron: { mcp: ["cron_list", "cron_save", "cron_delete", "agenda_add", "agenda_update", "agenda_done", "agenda_list", "heartbeat_next"], claude: ["CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger"] },
   worker: { mcp: ["worker_start", "worker_stop"], claude: [] },
   // Talking to other sessions (ListAgents / SendMessage are always disallowed by claude-common).
-  xsession: { mcp: ["agents_list", "agent_ask", "agent_trigger", "task_status"], claude: ["SendToProject", "SendToProjectContext", "ListAgents", "SendMessage"] },
+  xsession: { mcp: ["agents_list", "agent_ask", "agent_trigger", "task_status", "a2a_discover", "a2a_connect", "a2a_disconnect"], claude: ["SendToProject", "SendToProjectContext", "ListAgents", "SendMessage"] },
   // Reaching people outside this chat: other chats, push notifications, published pages.
   notify: { mcp: ["notify"], claude: ["PushNotification", "Artifact", "ArtifactData", "ArtifactComments", "DesignSync", "SendFeedback"] },
   // Tools that change or restart UniQlaw itself (daemon_restart: also limited to the operator's own chat).

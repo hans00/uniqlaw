@@ -160,7 +160,7 @@ export const settingsSchema = z.object({
     /** channelKey → profile name; matched by exact key, then shorter ":" prefixes ("a2a" binds every inbound A2A conversation, "a2a:<token name>" one caller, "slack:dm" every Slack DM) */
     channels: z.record(z.string(), z.string()).prefault({}),
   }).prefault({}),
-  /** Who the agent is, for the web console (favicon, avatars, titles). Each field overrides the same field in the
+  /** Who the agent is, for the web console (favicon, avatars, titles) and its A2A Agent Card (name, description, https avatar as icon). Each field overrides the same field in the
    *  identity file (`- **Name:** …`, `- **Emoji:** …`, `- **Avatar:** …`, as in OpenClaw's IDENTITY.md).
    *  avatar: an image file in the project (path relative to it), an https URL (fetched by the daemon) or a data URI. */
   identity: z.object({
@@ -168,6 +168,8 @@ export const settingsSchema = z.object({
      *  else CLAUDE.md or AGENTS.md in the project root (the first block of `- **Key:** value` lines). */
     file: z.string().optional(),
     name: z.string().max(80).optional(),
+    /** One or two sentences about the agent: shown on its A2A Agent Card (a2a.card.description overrides it). */
+    description: z.string().max(500).optional(),
     emoji: z.string().max(16).optional(),
     avatar: z.string().max(3_000_000).optional(),
   }).prefault({}),

@@ -107,6 +107,34 @@ export interface RemoteAgent {
   ask(o: { from: string; message: string; hop: number; signal?: AbortSignal }): Promise<{ ok: boolean; text: string }>;
 }
 
+/** What an Agent Card says about an A2A agent (a2a_discover). */
+export interface A2ACardInfo {
+  /** Where the card was read (the agent's base URL, or the card's own URL). */
+  url: string;
+  name: string;
+  description: string;
+  skills: { name: string; description: string }[];
+  /** "bearer": the card asks for a token, which only the operator can configure (a2a.remotes.<name>.bearer). */
+  auth: "none" | "bearer";
+  bindings: string[];
+}
+
+/** A2A agents an agent can find and connect to by itself (docs §20.4). Implemented by the A2A transport. */
+export interface RemoteDirectory {
+  /** Other UniQlaw instances on this machine that serve A2A (same user), with their cards. */
+  localAgents(): Promise<(A2ACardInfo & { instance: string })[]>;
+  /** Remote agents known now: from settings (a2a.remotes) and connected by agents. */
+  connected(): { name: string; url: string; description?: string; source: "settings" | "agent" }[];
+  /** Read the Agent Card at a URL (base URL or the card's own URL). */
+  card(url: string): Promise<A2ACardInfo>;
+  /** Whether a URL is one of this machine's local A2A agents (connecting to it needs no approval). */
+  isLocal(url: string): Promise<boolean>;
+  /** Add a remote reached at `url` (kept across restarts); returns it. */
+  connect(o: { url: string; name?: string }): Promise<RemoteAgent>;
+  /** Remove a remote an agent connected; settings remotes can't be removed. */
+  disconnect(name: string): boolean;
+}
+
 export interface InboundRequest {
   /** Authenticated identity (token name, or "anonymous"); part of the session key. */
   caller: string;
@@ -131,6 +159,12 @@ export interface TransportApi {
   profiles(): { name: string; provider: string; isolation?: boolean }[];
   /** The profile a new inbound conversation from this caller starts on (bindings, as for any channel). */
   inboundProfile(caller: string): string;
+  /** The agent's identity (settings.identity / IDENTITY.md), read on each call: the Agent Card is built from it. */
+  identity?(): { name?: string; description?: string; avatar?: string };
+  /** Other UniQlaw instances on this machine that serve A2A: base URLs. */
+  localA2A?(): { instance: string; url: string }[];
+  /** Small persistent key/value store (state.db kv). */
+  kv?: { get(key: string): string | undefined; set(key: string, value: string): void };
   maxHops: number;
 }
 
@@ -138,6 +172,8 @@ export interface Transport {
   start(api: TransportApi): void | Promise<void>;
   stop(): void | Promise<void>;
   remoteAgents?(): RemoteAgent[];
+  /** Agent-driven discovery of and connection to remote agents (a2a_discover / a2a_connect). */
+  directory?(): RemoteDirectory;
   /** Actual listening ports after start() (published in runtime.json), e.g. { a2a: 41234, "a2a-grpc": 41235 }. */
   ports?(): Record<string, number>;
   /** URLs other agents reach this instance at (the console maps remote agents to the instances behind them). */
