@@ -477,7 +477,7 @@ export function startApi(o: ApiOptions) {
             req.signal.addEventListener("abort", () => { sseClients.delete(ctl); try { ctl.close(); } catch {} });
             return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" } });
           }
-          const m = path.match(/^\/api\/sessions\/([^/]+)\/(transcript|stop|reset|send|choices)$/);
+          const m = path.match(/^\/api\/sessions\/([^/]+)\/(transcript|stop|reset|send|choices|profile)$/);
           if (m) {
             const key = decodeURIComponent(m[1]!);
             if (SYSTEM_SESSIONS.has(key)) return json({ ok: false, error: "not a session you can open" }, 404);
@@ -499,6 +499,12 @@ export function startApi(o: ApiOptions) {
               return json({ ok: true });
             }
             if (req.method === "GET" && m[2] === "choices") return json({ ok: true, choices: manager.console.openChoices(key) });
+            // The operator's /profile for any channel, inbound A2A included (docs §20): GET shows, POST {name|"reset"} switches.
+            if (m[2] === "profile" && (req.method === "GET" || req.method === "POST")) {
+              const b = req.method === "POST" ? (await req.json().catch(() => ({}))) as { name?: string } : {};
+              if (req.method === "POST" && (typeof b.name !== "string" || !b.name.trim())) return json({ ok: false, error: "name is required" }, 400);
+              return json({ ok: true, text: await manager.profileCommand(key, b.name?.trim()), profile: manager.profileFor(key).name });
+            }
             if (req.method === "POST" && m[2] === "reset") {
               if (!store.getSession(key) && !manager.runtimes.has(key)) return json({ ok: false, error: "unknown session" }, 404);
               await manager.runtime(key).reset();

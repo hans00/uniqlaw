@@ -44,6 +44,8 @@ const USAGE = `uniqlaw <command> [options]
   send     <target> <text...> [--project DIR]  post text to a chat (e.g. telegram:<chatId>); text that starts
                                                with "-": put -- before it
   trigger  <target> <prompt...> [--project DIR] make a session answer its own chat (-- as for send)
+  profile  <channelKey> [<profile>|reset]      show or switch a channel's profile, as /profile does in a chat
+                                               (any channel, e.g. a2a:<caller>:<contextId>)
   pairing  [list|approve <code>|deny <code>|revoke <platform> <userId>]  DM pairing requests and paired users
   console  [open|list|approve <code>|deny <code>|revoke <id>|rename <id> <name>]  web console: URL, paired
                                                browsers and their pairing requests
@@ -96,7 +98,7 @@ const COMMAND_FLAGS: Record<string, string[]> = {
   reload: ["reason", "now", "cancel", "from", "json", "in", "at", "graceful"],
   restart: ["reason", "now", "cancel", "from", "json", "in", "at", "graceful"],
   status: [], ls: [], send: [], trigger: [], pairing: [], console: [], workers: [],
-  worker: ["profile", "cwd", "forget", "computer"], attach: [], release: [], "mcp-shim": [],
+  worker: ["profile", "cwd", "forget", "computer"], attach: [], release: [], profile: [], "mcp-shim": [],
   node: ["name", "allow-insecure"], computers: [],
 };
 
@@ -600,6 +602,15 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
         const r = await api(projectDir, "/api/release", { key: t.key }).catch((e) => ({ ok: false, error: String(e) }));
         console.error(r.ok ? `Released ${t.key} back to UniQlaw.` : `warning: release failed (${String(r.error)}); run \`uniqlaw release ${t.key}\` when the daemon is reachable`);
       }
+      return;
+    }
+    case "profile": {
+      const [key, name] = pos;
+      if (!key) throw new Error("usage: uniqlaw profile <channelKey> [<profile>|reset]");
+      const path = `/api/sessions/${encodeURIComponent(key)}/profile`;
+      const r = name ? await api(projectDir, path, { name }) : await api(projectDir, path);
+      if (!r.ok) throw new Error(String(r.error));
+      console.log(String(r.text));
       return;
     }
     case "release": {

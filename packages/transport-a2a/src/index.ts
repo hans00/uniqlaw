@@ -1,5 +1,6 @@
-// A2A v1.0 transport (docs §9): exposes selected profiles as A2A agents (one Agent Card
-// per profile) and makes configured remote A2A agents reachable as `a2a:<name>`.
+// A2A v1.0 transport (docs §9, §20): serves the instance as one A2A agent (one Agent Card, at the root; each inbound
+// conversation is a channel whose profile core picks like a chat's) and makes configured remote A2A agents reachable
+// as `a2a:<name>`.
 import { z } from "zod";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -22,27 +23,28 @@ const SSE_HEADERS = { "Content-Type": "text/event-stream", "Cache-Control": "no-
 const secretRef = z.union([z.object({ env: z.string() }), z.object({ file: z.string() }), z.object({ command: z.string() })]);
 const skill = z.object({ id: z.string(), name: z.string(), description: z.string().default(""), tags: z.array(z.string()).default([]), examples: z.array(z.string()).default([]) });
 
-export const a2aConfigSchema = z.object({
+const a2aConfigObject = z.object({
   host: z.string().default("127.0.0.1"),
   port: z.number().int().nonnegative().default(0),
-  /** Externally reachable base URL (behind a proxy); default http://host:port. */
+  /** Externally reachable base URL (behind a proxy or the hub); default http://host:port. */
   publicUrl: z.string().url().optional(),
-  /** Profiles exposed as A2A agents (only these get an Agent Card). */
-  expose: z.record(z.string(), z.object({
-    description: z.string().default(""), name: z.string().optional(), skills: z.array(skill).default([]),
-    /** System prompt for remote callers of this profile. The operator's own prompt files (settings.prompts.files:
-     *  IDENTITY/USER/SOUL…) are never used for them. `promptFiles` are relative to the project and appended. */
-    prompt: z.string().optional(),
-    promptFiles: z.array(z.string()).default([]),
-    /** Allow this profile although its provider can't isolate remote-driven sessions (only claude-tmux and
-     *  claude-sdk can): remote callers then run with the operator's settings, MCP servers and file access. */
-    unsafeProvider: z.boolean().default(false),
-  })).prefault({}),
+  /** Serve this instance as an A2A agent. Which profile answers is chosen like a chat's: bindings.channels
+   *  (`"a2a"` for every A2A conversation, `"a2a:<token name>"` for one caller), else bindings.default. */
+  serve: z.boolean().default(false),
+  /** The instance's Agent Card. */
+  card: z.object({ name: z.string().optional(), description: z.string().default(""), skills: z.array(skill).default([]) }).prefault({}),
+  /** System prompt for remote callers, whatever profile answers. The operator's own prompt files (settings.prompts.files:
+   *  IDENTITY/USER/SOUL…) are never used for them. `promptFiles` are relative to the project and appended. */
+  prompt: z.string().optional(),
+  promptFiles: z.array(z.string()).default([]),
+  /** Profiles allowed to answer remote callers although their provider can't isolate them (only claude-tmux and
+   *  claude-sdk can): remote callers then run with the operator's settings, MCP servers and file access. */
+  unsafeProviders: z.array(z.string()).default([]),
   auth: z.object({
-    /** Accepted bearer tokens; the caller is identified as `token#<index>` (or the entry's name). A named entry
-     *  may list the exposed profiles it can use (`profiles`, default all); any other profile answers 403. Names
-     *  are the caller's identity, so they must be unique and must not look like a generated `token#<n>`. */
-    bearerTokens: z.array(z.union([secretRef, z.object({ name: z.string().min(1), token: secretRef, profiles: z.array(z.string()).optional() })])).default([])
+    /** Accepted bearer tokens; the caller is identified as `token#<index>` (or the entry's name). Names are the
+     *  caller's identity (and the `a2a:<name>` binding key), so they must be unique and must not look like a
+     *  generated `token#<n>`. */
+    bearerTokens: z.array(z.union([secretRef, z.object({ name: z.string().min(1), token: secretRef }).strict()])).default([])
       .superRefine((list, ctx) => {
         const seen = new Set<string>();
         list.forEach((t, i) => {
@@ -65,7 +67,17 @@ export const a2aConfigSchema = z.object({
   /** Host advertised for the gRPC endpoint (default: host). */
   grpcPublicHost: z.string().optional(),
 });
-export type A2AConfig = z.infer<typeof a2aConfigSchema>;
+
+/** Settings from before docs §20 are refused with the new field names, so nothing is silently exposed or hidden. */
+export const a2aConfigSchema = z.preprocess((raw, ctx) => {
+  if (raw && typeof raw === "object" && "expose" in raw) {
+    ctx.addIssue({ code: "custom", path: ["expose"], input: raw,
+      message: "a2a.expose was removed: the instance is one A2A agent now. Set a2a.serve: true; the Agent Card is a2a.card {name, description, skills}; the prompt is a2a.prompt / promptFiles; unsafeProvider is a2a.unsafeProviders; which profile answers is bindings.channels[\"a2a\"] (else bindings.default)" });
+    return z.NEVER;
+  }
+  return raw;
+}, a2aConfigObject);
+export type A2AConfig = z.infer<typeof a2aConfigObject>;
 
 const isLoopback = (h: string) => h === "127.0.0.1" || h === "::1" || h === "localhost";
 const textPart = (text: string) => ({ content: { $case: "text" as const, value: text }, metadata: undefined, filename: "", mediaType: "text/plain" });
@@ -77,8 +89,8 @@ const partsText = (parts: AnyPart[] | undefined) => (parts ?? []).filter((p) => 
 class UniqlawExecutor implements AgentExecutor {
   private contexts = new Map<string, string>(); // taskId → contextId
   private canceled = new Set<string>();
-  constructor(private profile: string, private api: () => TransportApi, private log: Logger,
-    private opts: { prompt?: string; unsafeProvider?: boolean } = {}) {}
+  constructor(private api: () => TransportApi, private log: Logger,
+    private opts: { prompt?: string; unsafeProviders: string[] }) {}
 
   async execute(ctx: RequestContext, bus: ExecutionEventBus): Promise<void> {
     const { taskId, contextId } = ctx;
@@ -95,8 +107,8 @@ class UniqlawExecutor implements AgentExecutor {
     const remote = caller !== ANONYMOUS ? caller : `anonymous${meta["uniqlaw.from"] ? `(${String(meta["uniqlaw.from"])})` : ""}`;
     let r: { ok: boolean; text: string };
     try {
-      r = await this.api().runInbound({ profile: this.profile, caller, remote, contextId, taskId, text: partsText(ctx.userMessage.parts as AnyPart[]), hop,
-        ...(this.opts.prompt ? { prompt: this.opts.prompt } : {}), ...(this.opts.unsafeProvider ? { unsafeProvider: true } : {}) });
+      r = await this.api().runInbound({ caller, remote, contextId, taskId, text: partsText(ctx.userMessage.parts as AnyPart[]), hop,
+        ...(this.opts.prompt ? { prompt: this.opts.prompt } : {}), unsafeProviders: this.opts.unsafeProviders });
     } catch (e) {
       r = { ok: false, text: e instanceof Error ? e.message : String(e) };
     }
@@ -106,7 +118,7 @@ class UniqlawExecutor implements AgentExecutor {
         artifact: { artifactId: crypto.randomUUID(), name: "answer", description: "", parts: [textPart(r.text)], metadata: {}, extensions: [] } } as never });
       bus.publish({ kind: "statusUpdate", data: { taskId, contextId, status: status(STATE.COMPLETED), metadata: {} } as never });
     } else {
-      this.log.warn("inbound A2A task failed", { profile: this.profile, taskId, error: r.text });
+      this.log.warn("inbound A2A task failed", { caller, taskId, error: r.text });
       bus.publish({ kind: "statusUpdate", data: { taskId, contextId, status: status(STATE.FAILED, r.text), metadata: {} } as never });
     }
     bus.finished();
@@ -129,7 +141,7 @@ const ANONYMOUS = "anonymous";
 const callerOf = (context: { user?: { isAuthenticated?: boolean; userName?: string } }) =>
   context.user?.isAuthenticated && context.user.userName ? context.user.userName : ANONYMOUS;
 
-interface Exposed { profile: string; card: Record<string, unknown>; rpc: JsonRpcTransportHandler; handler: DefaultRequestHandler }
+interface Served { card: Record<string, unknown>; rpc: JsonRpcTransportHandler; handler: DefaultRequestHandler }
 type Binding = "JSONRPC" | "HTTP+JSON" | "GRPC";
 
 // ── client side ────────────────────────────────────────────────────────────
@@ -221,8 +233,8 @@ export class A2ATransport implements Transport {
   private server?: ReturnType<typeof Bun.serve>;
   private grpc?: { port: number; stop: () => void };
   private api?: TransportApi;
-  private exposed = new Map<string, Exposed>();
-  private tokens: { name: string; token: string; profiles?: string[] }[] = [];
+  private served?: Served;
+  private tokens: { name: string; token: string }[] = [];
   private remotes: A2ARemote[];
   constructor(private cfg: A2AConfig, private log: Logger, private projectDir = process.cwd()) {
     this.remotes = Object.entries(cfg.remotes).map(([n, r]) => new A2ARemote(n, r, log.child(`remote:${n}`)));
@@ -247,64 +259,67 @@ export class A2ATransport implements Transport {
   async start(api: TransportApi) {
     this.api = api;
     this.tokens = await Promise.all(this.cfg.auth.bearerTokens.map(async (t, i) =>
-      "token" in t ? { name: t.name, token: await resolveSecret(t.token as SecretRef), ...(t.profiles ? { profiles: t.profiles } : {}) }
+      "token" in t ? { name: t.name, token: await resolveSecret(t.token as SecretRef) }
         : { name: `token#${i}`, token: await resolveSecret(t as SecretRef) }));
-    if (!this.tokens.length && !isLoopback(this.cfg.host) && Object.keys(this.cfg.expose).length) {
-      throw new Error("a2a: auth.bearerTokens is required when exposing profiles on a non-loopback host");
+    if (!this.cfg.serve) {
+      this.log.info("a2a: not serving (a2a.serve is off)", { remotes: this.remotes.map((r) => r.name) });
+      return;
+    }
+    if (!this.tokens.length && !isLoopback(this.cfg.host)) {
+      throw new Error("a2a: auth.bearerTokens is required when serving on a non-loopback host");
     }
     const known = new Map(api.profiles().map((p) => [p.name, p]));
-    for (const [name, e] of Object.entries(this.cfg.expose)) {
+    for (const name of this.cfg.unsafeProviders) {
+      if (!known.has(name)) throw new Error(`a2a.unsafeProviders: unknown profile "${name}"`);
+      this.log.warn("UNSAFE: this profile may answer remote callers although its provider cannot isolate them — they run with the operator's settings, MCP servers and file access", { profile: name, provider: known.get(name)!.provider });
+    }
+    // The profiles a new conversation starts on (bindings): refuse to start on one that would fail every request.
+    for (const caller of [...new Set(["anonymous", ...this.tokens.map((t) => t.name)])]) {
+      const name = api.inboundProfile(caller);
       const p = known.get(name);
-      if (!p) throw new Error(`a2a.expose: unknown profile "${name}"`);
-      // Fail closed: remote callers must not run with the operator's settings, MCP servers and files.
-      if (!p.isolation) {
-        if (!e.unsafeProvider) throw new Error(`a2a.expose.${name}: provider "${p.provider}" cannot isolate remote callers (no separate working directory, settings or MCP servers); use a claude-tmux / claude-sdk profile, or set "unsafeProvider": true to accept the risk`);
-        this.log.warn("UNSAFE: exposing a profile whose provider cannot isolate remote callers — they run with the operator's settings, MCP servers and file access", { profile: name, provider: p.provider });
+      if (!p) throw new Error(`a2a: inbound conversations${caller === "anonymous" ? "" : ` from "${caller}"`} are bound to unknown profile "${name}"`);
+      if (!p.isolation && !this.cfg.unsafeProviders.includes(name)) {
+        throw new Error(`a2a: inbound conversations${caller === "anonymous" ? "" : ` from "${caller}"`} are bound to profile "${name}", whose provider "${p.provider}" cannot isolate remote callers (no separate working directory, settings or MCP servers); bind them to a claude-tmux / claude-sdk profile with bindings.channels["a2a"], or add "${name}" to a2a.unsafeProviders to accept the risk`);
       }
     }
-    if (!this.tokens.length && Object.keys(this.cfg.expose).length) {
-      this.log.warn("a2a: no auth.bearerTokens — every local process can call the exposed profiles, and all of them are the same caller (\"anonymous\": they share sessions and tasks)", { host: this.cfg.host });
-    }
-    for (const t of this.tokens) for (const p of t.profiles ?? []) {
-      if (!this.cfg.expose[p]) throw new Error(`a2a.auth.bearerTokens "${t.name}": profile "${p}" is not exposed`);
+    if (!this.tokens.length) {
+      this.log.warn("a2a: no auth.bearerTokens — every local process can call this agent, and all of them are the same caller (\"anonymous\": they share sessions and tasks)", { host: this.cfg.host });
     }
 
     this.server = Bun.serve({ hostname: this.cfg.host, port: this.cfg.port, idleTimeout: 255, fetch: (req) => this.handle(req) });
-    const grpcProfiles = new Map<string, { handler: DefaultRequestHandler; card: unknown }>();
-    if (this.cfg.transports.includes("GRPC") && Object.keys(this.cfg.expose).length) {
-      this.grpc = await startGrpcServer({ host: this.cfg.host, port: this.cfg.grpcPort, profiles: grpcProfiles,
-        auth: { check: (a) => this.checkBearer(a), mayUse: (name, profile) => this.mayUse(name, profile) } });
+    let grpcHandler: DefaultRequestHandler | undefined;
+    if (this.cfg.transports.includes("GRPC")) {
+      this.grpc = await startGrpcServer({ host: this.cfg.host, port: this.cfg.grpcPort, handler: () => grpcHandler!,
+        auth: { check: (a) => this.checkBearer(a) } });
     }
-    for (const [profile, e] of Object.entries(this.cfg.expose)) {
-      const card = {
-        name: e.name ?? profile, description: e.description, version: "1.0.0", provider: { organization: "UniQlaw", url: "" },
-        supportedInterfaces: this.cfg.transports.map((b) => this.interfaceFor(b, profile)),
-        capabilities: { streaming: true, pushNotifications: false, extensions: [], extendedAgentCard: false },
-        securitySchemes: this.tokens.length ? { bearer: { scheme: { $case: "httpAuthSecurityScheme", value: { description: "UniQlaw bearer token", scheme: "Bearer", bearerFormat: "" } } } } : {},
-        securityRequirements: this.tokens.length ? [{ schemes: { bearer: { list: [] } } }] : [],
-        defaultInputModes: ["text/plain"], defaultOutputModes: ["text/plain"],
-        skills: e.skills.map((s) => ({ ...s, inputModes: ["text/plain"], outputModes: ["text/plain"], securityRequirements: [] })),
-        signatures: [],
-      };
-      // Tasks are stored per caller: GetTask / CancelTask / SubscribeToTask (and continuing a task by id) from another
-      // caller find nothing, so they answer "task not found" and task ids don't leak.
-      const prompt = [e.prompt ?? "", ...e.promptFiles.map((f) => readFileSync(resolve(this.projectDir, f), "utf8"))].map((t) => t.trim()).filter(Boolean).join("\n\n");
-      const handler = new DefaultRequestHandler(card as never, new InMemoryTaskStore(callerOf), new UniqlawExecutor(profile, () => this.api!, this.log.child(profile),
-        { ...(prompt ? { prompt } : {}), unsafeProvider: e.unsafeProvider }));
-      this.exposed.set(profile, { profile, card, handler, rpc: new JsonRpcTransportHandler(handler) });
-      grpcProfiles.set(profile, { handler, card });
-    }
-    this.log.info("a2a listening", { url: this.baseUrl, grpcPort: this.grpc?.port, transports: this.cfg.transports, exposed: [...this.exposed.keys()], remotes: this.remotes.map((r) => r.name) });
+    const c = this.cfg.card;
+    const card = {
+      name: c.name ?? "UniQlaw agent", description: c.description, version: "1.0.0", provider: { organization: "UniQlaw", url: "" },
+      supportedInterfaces: this.cfg.transports.map((b) => this.interfaceFor(b)),
+      capabilities: { streaming: true, pushNotifications: false, extensions: [], extendedAgentCard: false },
+      securitySchemes: this.tokens.length ? { bearer: { scheme: { $case: "httpAuthSecurityScheme", value: { description: "UniQlaw bearer token", scheme: "Bearer", bearerFormat: "" } } } } : {},
+      securityRequirements: this.tokens.length ? [{ schemes: { bearer: { list: [] } } }] : [],
+      defaultInputModes: ["text/plain"], defaultOutputModes: ["text/plain"],
+      skills: c.skills.map((s) => ({ ...s, inputModes: ["text/plain"], outputModes: ["text/plain"], securityRequirements: [] })),
+      signatures: [],
+    };
+    // Tasks are stored per caller: GetTask / CancelTask / SubscribeToTask (and continuing a task by id) from another
+    // caller find nothing, so they answer "task not found" and task ids don't leak.
+    const prompt = [this.cfg.prompt ?? "", ...this.cfg.promptFiles.map((f) => readFileSync(resolve(this.projectDir, f), "utf8"))].map((t) => t.trim()).filter(Boolean).join("\n\n");
+    const handler = new DefaultRequestHandler(card as never, new InMemoryTaskStore(callerOf), new UniqlawExecutor(() => this.api!, this.log.child("inbound"),
+      { ...(prompt ? { prompt } : {}), unsafeProviders: this.cfg.unsafeProviders }));
+    this.served = { card, handler, rpc: new JsonRpcTransportHandler(handler) };
+    grpcHandler = handler;
+    this.log.info("a2a listening", { url: this.baseUrl, grpcPort: this.grpc?.port, transports: this.cfg.transports, remotes: this.remotes.map((r) => r.name) });
   }
 
   stop() { this.server?.stop(true); this.grpc?.stop(); }
 
-  private interfaceFor(b: Binding, profile: string) {
-    const p = encodeURIComponent(profile);
-    if (b === "JSONRPC") return { url: `${this.baseUrl}/${p}`, protocolBinding: "JSONRPC", tenant: "", protocolVersion: "1.0" };
-    if (b === "HTTP+JSON") return { url: `${this.baseUrl}/${p}/rest`, protocolBinding: "HTTP+JSON", tenant: "", protocolVersion: "1.0" };
+  private interfaceFor(b: Binding) {
+    if (b === "JSONRPC") return { url: this.baseUrl, protocolBinding: "JSONRPC", tenant: "", protocolVersion: "1.0" };
+    if (b === "HTTP+JSON") return { url: `${this.baseUrl}/rest`, protocolBinding: "HTTP+JSON", tenant: "", protocolVersion: "1.0" };
     const host = this.cfg.grpcPublicHost ?? this.cfg.host;
-    return { url: `${host.includes(":") ? `[${host}]` : host}:${this.grpc?.port ?? this.cfg.grpcPort}`, protocolBinding: "GRPC", tenant: profile, protocolVersion: "1.0" };
+    return { url: `${host.includes(":") ? `[${host}]` : host}:${this.grpc?.port ?? this.cfg.grpcPort}`, protocolBinding: "GRPC", tenant: "", protocolVersion: "1.0" };
   }
 
   private checkBearer(authorization: string | null | undefined): { ok: boolean; name?: string } {
@@ -316,17 +331,9 @@ export class A2ATransport implements Transport {
 
   private auth(req: Request): { ok: boolean; name?: string } { return this.checkBearer(req.headers.get("authorization")); }
 
-  /** Whether an authenticated token may use an exposed profile (named tokens can be limited with `profiles`). */
-  private mayUse(name: string | undefined, profile: string): boolean {
-    const t = name ? this.tokens.find((x) => x.name === name) : undefined;
-    return !t?.profiles || t.profiles.includes(profile);
-  }
-
-  /** 401 for missing/invalid credentials, 403 for a valid token that may not use this profile; undefined = allowed. */
-  private deny(who: { ok: boolean; name?: string }, profile: string): Response | undefined {
-    if (!who.ok) return new Response("unauthorized", { status: 401, headers: { "WWW-Authenticate": "Bearer" } });
-    if (!this.mayUse(who.name, profile)) return new Response("forbidden", { status: 403 });
-    return undefined;
+  /** 401 for missing or invalid credentials; undefined = allowed. */
+  private deny(who: { ok: boolean }): Response | undefined {
+    return who.ok ? undefined : new Response("unauthorized", { status: 401, headers: { "WWW-Authenticate": "Bearer" } });
   }
 
   private context(req: Request, who: { name?: string }) {
@@ -340,27 +347,22 @@ export class A2ATransport implements Transport {
 
   private async handle(req: Request): Promise<Response> {
     const url = new URL(req.url);
-    const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
-    // Agent cards are public discovery documents.
-    if (req.method === "GET" && url.pathname.endsWith("/.well-known/agent-card.json")) {
-      const profile = parts.length === 3 ? parts[0] : [...this.exposed.keys()][0];
-      const e = profile ? this.exposed.get(profile) : undefined;
+    const e = this.served;
+    // One agent per instance, at the root (docs §20). Paths of the per-profile agents from before are not served.
+    if (req.method === "GET" && url.pathname === "/.well-known/agent-card.json") {
       return e ? Response.json(e.card, { headers: { "Cache-Control": "no-cache" } }) : new Response("not found", { status: 404 });
     }
-    // REST binding: /<profile>/rest/...
-    if (parts.length >= 2 && parts[1] === "rest" && this.cfg.transports.includes("HTTP+JSON")) {
-      const ex = this.exposed.get(parts[0]!);
-      if (!ex) return new Response("not found", { status: 404 });
-      const who = this.auth(req);
-      const denied = this.deny(who, ex.profile);
-      if (denied) return denied;
-      const sub = url.pathname.slice(url.pathname.indexOf("/rest") + "/rest".length) || "/";
-      return handleRest(ex.handler, ex.card, sub, req, this.context(req, who));
-    }
-    const e = parts.length === 1 && req.method === "POST" && this.cfg.transports.includes("JSONRPC") ? this.exposed.get(parts[0]!) : undefined;
     if (!e) return new Response("not found", { status: 404 });
+    // REST binding: /rest/...
+    if ((url.pathname === "/rest" || url.pathname.startsWith("/rest/")) && this.cfg.transports.includes("HTTP+JSON")) {
+      const who = this.auth(req);
+      const denied = this.deny(who);
+      if (denied) return denied;
+      return handleRest(e.handler, e.card, url.pathname.slice("/rest".length) || "/", req, this.context(req, who));
+    }
+    if (url.pathname !== "/" || req.method !== "POST" || !this.cfg.transports.includes("JSONRPC")) return new Response("not found", { status: 404 });
     const who = this.auth(req);
-    const denied = this.deny(who, e.profile);
+    const denied = this.deny(who);
     if (denied) return denied;
 
     let body: Record<string, unknown>;

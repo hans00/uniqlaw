@@ -4,7 +4,7 @@ import type { CronScheduler, DreamingScheduler } from "@uniqlaw/scheduler";
 import { z } from "zod";
 import { basename, join, resolve } from "node:path";
 import {
-  BRAND_PROMPT, ChannelManager, channelPolicyWarnings, ISOLATED_SCOPE_PROMPT, McpGateway, REACTION_PROMPT, SILENT_REPLY_PROMPT, StateStore, TranscriptStore, busToolsPrompt, internalSessionPrompt, expandHome, workerSessionPrompt, workersPrompt,
+  BRAND_PROMPT, ChannelManager, channelPolicyWarnings, ISOLATED_SCOPE_PROMPT, a2aSessionKey, McpGateway, REACTION_PROMPT, SILENT_REPLY_PROMPT, StateStore, TranscriptStore, busToolsPrompt, internalSessionPrompt, expandHome, workerSessionPrompt, workersPrompt,
   createLogger, dirScopePrompt, memoryPrompt, rankCandidates, DEFAULT_DREAMING, parseSettings, settingsSchema, describeSchema, resolveEnvLayers, resolveSecret, MemoryStore, RecallHinter, RestartCoordinator, type MemoryOriginKind, type RestartKind,
   ApprovalAudit, type ApprovalJudge, type ApprovalJudgeConfig, ChannelSupervisor, withDeadline, type SupervisorOptions,
   HealthMonitor, type HealthOptions,
@@ -364,6 +364,7 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     for (const [name, t] of transports) {
       await t.start({
         runInbound: (o) => manager.runInbound(o),
+        inboundProfile: (caller) => manager.bindingProfile(a2aSessionKey(caller, "")),
         profiles: () => [...profiles.values()].map((p) => ({ name: p.name, provider: p.provider,
           isolation: !!providers.get(p.provider)?.capabilities(p).isolation })),
         maxHops: settings.bus.maxHops,

@@ -157,7 +157,7 @@ export const settingsSchema = z.object({
   profiles: z.record(z.string(), profileSchema).prefault({ main: { provider: "claude-tmux" } as never }),
   bindings: z.object({
     default: z.string().default("main"),
-    /** channelKey → profile name */
+    /** channelKey → profile name; matched by exact key, then shorter ":" prefixes ("a2a" binds every inbound A2A conversation, "a2a:<token name>" one caller, "slack:dm" every Slack DM) */
     channels: z.record(z.string(), z.string()).prefault({}),
   }).prefault({}),
   /** Who the agent is, for the web console (favicon, avatars, titles). Each field overrides the same field in the

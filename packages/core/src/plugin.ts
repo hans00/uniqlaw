@@ -108,7 +108,6 @@ export interface RemoteAgent {
 }
 
 export interface InboundRequest {
-  profile: string;
   /** Authenticated identity (token name, or "anonymous"); part of the session key. */
   caller: string;
   /** Display label for the caller. */
@@ -117,18 +116,21 @@ export interface InboundRequest {
   taskId: string;
   text: string;
   hop: number;
-  /** The exposed profile's own system prompt (persona files are never given to remote callers). */
+  /** The instance's A2A system prompt (persona files are never given to remote callers). */
   prompt?: string;
-  /** The operator allowed this profile although its provider lacks the `isolation` capability. */
-  unsafeProvider?: boolean;
+  /** Profiles the operator allows for inbound A2A although their provider lacks the `isolation` capability. */
+  unsafeProviders?: string[];
 }
 
 export interface TransportApi {
-  /** Run an inbound request from a remote agent against a local profile. Resolves with the answer.
+  /** Run an inbound request from a remote agent. The session is the channel `a2a:<caller>:<contextId>`, and its
+   *  profile is chosen like a chat's (docs §20). Resolves with the answer.
    *  `caller` is the authenticated identity (token name, or "anonymous"); `remote` is a display label. */
   runInbound(o: InboundRequest): Promise<{ ok: boolean; text: string }>;
-  /** Profiles that may be exposed (name + provider; `isolation` = its provider can isolate remote-driven sessions). */
+  /** Profiles (name + provider; `isolation` = its provider can isolate remote-driven sessions). */
   profiles(): { name: string; provider: string; isolation?: boolean }[];
+  /** The profile a new inbound conversation from this caller starts on (bindings, as for any channel). */
+  inboundProfile(caller: string): string;
   maxHops: number;
 }
 

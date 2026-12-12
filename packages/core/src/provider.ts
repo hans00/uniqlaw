@@ -34,7 +34,7 @@ export interface ProviderCapabilities {
   toolPolicy?: boolean;
   /** Honors SessionSpec.isolated and enforces PermissionPolicy.denyTools exactly (tool names and path rules) on its
    *  own tools. Without it, core refuses inbound A2A sessions on this provider (fail closed) unless the operator
-   *  opted in with `expose.<profile>.unsafeProvider`. */
+   *  opted in with `a2a.unsafeProviders`. */
   isolation?: boolean;
 }
 

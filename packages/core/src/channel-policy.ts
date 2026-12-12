@@ -60,13 +60,20 @@ const NATIVE_GROUPS = (Object.keys(TOOL_GROUPS) as ToolGroup[]).filter((g) => TO
 export interface ToolPolicy { mode: "allow" | "deny"; groups: ToolGroup[] }
 
 /** Settings entry for a channel: exact key, then shorter prefixes (Slack thread → channel), then "defaults". */
-function entryFor(channels: Settings["channels"], channelKey: string): ChannelPolicyConfig | undefined {
+/** The entry for a channel key: the exact key first, then ever shorter `:` prefixes (`slack:dm:U1` → `slack:dm` →
+ *  `slack`, `a2a:<caller>:<contextId>` → `a2a:<caller>` → `a2a`). Shared by settings.channels and bindings.channels. */
+export function byKeyPrefix<T>(entries: Record<string, T>, channelKey: string): T | undefined {
   const parts = channelKey.split(":");
-  for (let n = parts.length; n >= 2; n--) {
-    const e = channels[parts.slice(0, n).join(":")];
-    if (e) return e;
+  for (let n = parts.length; n >= 1; n--) {
+    const k = parts.slice(0, n).join(":");
+    if (Object.hasOwn(entries, k)) return entries[k];
   }
   return undefined;
+}
+
+function entryFor(channels: Settings["channels"], channelKey: string): ChannelPolicyConfig | undefined {
+  // "defaults" never matches: every channel key has a ":" after its platform.
+  return byKeyPrefix(channels as Record<string, ChannelPolicyConfig | undefined>, channelKey);
 }
 
 /** Tool-status mode for a chat: its settings.channels entry (exact key, prefixes, "defaults"), else output.toolStatus. */

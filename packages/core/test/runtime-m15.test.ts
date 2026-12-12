@@ -110,32 +110,103 @@ test("remote agents appear in agents_list and agent_ask reaches them with the ho
   await expect(mgr.trigger("global", "a2a:research", "x")).rejects.toThrow(/remote agent/);
 });
 
-test("inbound A2A request runs on the addressed profile and returns the answer (no platform output)", async () => {
+test("inbound A2A request runs as channel a2a:<caller>:<contextId> and returns the answer (no platform output)", async () => {
   const { mgr, platform } = setup((input, s) => s.emit({ type: "text", segmentId: "a", final: `local answer to: ${input.text.split("\n").at(-1)}` }, { type: "turn_end", turnId: s.turnId(), reason: "done" }));
-  const r = await mgr.runInbound({ profile: "main", caller: "peer-claw", remote: "peer-claw", contextId: "ctx1", taskId: "t-1", text: "hello from afar", hop: 1 });
+  const r = await mgr.runInbound({ caller: "peer-claw", remote: "peer-claw", contextId: "ctx1", taskId: "t-1", text: "hello from afar", hop: 1 });
   expect(r).toEqual({ ok: true, text: "local answer to: hello from afar" });
   expect(platform.sent).toHaveLength(0);
-  expect(store.getSession("a2a:main:peer-claw:ctx1")).toBeDefined();
-  expect(await mgr.runInbound({ profile: "nope", caller: "x", remote: "x", contextId: "c", taskId: "t-2", text: "?", hop: 1 })).toMatchObject({ ok: false });
-  expect(await mgr.runInbound({ profile: "main", caller: "x", remote: "x", contextId: "c", taskId: "t-3", text: "?", hop: 99 })).toMatchObject({ ok: false });
+  expect(store.getSession("a2a:peer-claw:ctx1")).toBeDefined();
+  expect(await mgr.runInbound({ caller: "x", remote: "x", contextId: "c", taskId: "t-3", text: "?", hop: 99 })).toMatchObject({ ok: false });
 });
 
 test("inbound A2A: a second caller reusing a contextId gets its own session, not the first caller's", async () => {
   const { mgr, provider } = setup((input, s) => s.emit({ type: "text", segmentId: "a", final: `ok: ${input.text.split("\n").at(-1)}` }, { type: "turn_end", turnId: s.turnId(), reason: "done" }));
-  await mgr.runInbound({ profile: "main", caller: "alice", remote: "alice", contextId: "shared", taskId: "t-a", text: "alice's secret", hop: 1 });
-  await mgr.runInbound({ profile: "main", caller: "bob", remote: "bob", contextId: "shared", taskId: "t-b", text: "what did alice say?", hop: 1 });
-  expect(provider.specs.map((s) => s.sessionId)).toEqual(["a2a:main:alice:shared", "a2a:main:bob:shared"]);
-  expect(store.getSession("a2a:main:alice:shared")).toBeDefined();
-  expect(store.getSession("a2a:main:bob:shared")).toBeDefined();
+  await mgr.runInbound({ caller: "alice", remote: "alice", contextId: "shared", taskId: "t-a", text: "alice's secret", hop: 1 });
+  await mgr.runInbound({ caller: "bob", remote: "bob", contextId: "shared", taskId: "t-b", text: "what did alice say?", hop: 1 });
+  expect(provider.specs.map((s) => s.sessionId)).toEqual(["a2a:alice:shared", "a2a:bob:shared"]);
+  expect(store.getSession("a2a:alice:shared")).toBeDefined();
+  expect(store.getSession("a2a:bob:shared")).toBeDefined();
   // A caller name can't forge another field of the key.
-  await mgr.runInbound({ profile: "main", caller: "eve:shared", remote: "eve", contextId: "x", taskId: "t-e", text: "?", hop: 1 });
-  expect(provider.specs.at(-1)!.sessionId).toBe("a2a:main:eve%3Ashared:x");
+  await mgr.runInbound({ caller: "eve:shared", remote: "eve", contextId: "x", taskId: "t-e", text: "?", hop: 1 });
+  expect(provider.specs.at(-1)!.sessionId).toBe("a2a:eve%3Ashared:x");
+});
+
+/** Profiles main / helper (isolating) and loose (a provider without isolation), for A2A profile selection. */
+function setupProfiles(settings: Record<string, unknown> = {}) {
+  const answer: Script = (input, s) => s.emit({ type: "text", segmentId: "a", final: `ok: ${input.text.split("\n").at(-1)}` }, { type: "turn_end", turnId: s.turnId(), reason: "done" });
+  const s = core.parseSettings({ profiles: { main: { provider: "fake" }, helper: { provider: "fake" }, loose: { provider: "loose" } }, output: { toolStatus: false }, queue: { debounceMs: 0 }, ...settings });
+  const provider = new FakeProvider(answer);
+  const loose = new FakeProvider(answer, { ...CAPS, isolation: false });
+  const profiles = new Map(["main", "helper", "loose"].map((n) => [n, { name: n, provider: n === "loose" ? "loose" : "fake", permissions: s.profiles[n]!.permissions, options: {} }]));
+  const mgr = new core.ChannelManager({ log: core.silentLogger, settings: s, store, projectDir: dir, instanceId: "t",
+    providers: new Map([["fake", provider], ["loose", loose]]), platforms: new Map([["tg", new FakePlatform()]]), profiles,
+    gatewayFor: () => undefined, systemPrompt: async () => ({ fragments: [] }), providerEnv: async () => ({}) });
+  managers.push(mgr);
+  return { mgr, provider, loose };
+}
+const ask = (caller: string, contextId: string, extra: Partial<import("../src/index.ts").InboundRequest> = {}) =>
+  ({ caller, remote: caller, contextId, taskId: crypto.randomUUID(), text: "hi", hop: 1, ...extra });
+
+test("inbound A2A picks its profile like a chat: bindings by key prefix, else bindings.default; the caller can't choose", async () => {
+  const { mgr } = setupProfiles({ bindings: { default: "main", channels: { a2a: "helper", "a2a:vip": "main" } } });
+  expect(await mgr.runInbound(ask("alice", "c1"))).toMatchObject({ ok: true });
+  expect(store.getSession("a2a:alice:c1")!.profile).toBe("helper"); // "a2a" binds every A2A conversation
+  expect(await mgr.runInbound(ask("vip", "c1"))).toMatchObject({ ok: true });
+  expect(store.getSession("a2a:vip:c1")!.profile).toBe("main"); // "a2a:<caller>" binds one caller
+  // Chats get the same prefix rule; an exact key still wins.
+  expect(mgr.bindingProfile("a2a:vip:c9")).toBe("main");
+  expect(mgr.bindingProfile("tg:5")).toBe("main");
+});
+
+test("inbound A2A: the operator switches a conversation with /profile; a non-isolating profile is refused", async () => {
+  const { mgr } = setupProfiles();
+  await mgr.runInbound(ask("alice", "c1"));
+  expect(mgr.profileFor("a2a:alice:c1").name).toBe("main");
+  expect(await mgr.profileCommand("a2a:alice:c1", "helper")).toContain("Switched to **helper**");
+  expect(mgr.profileFor("a2a:alice:c1").name).toBe("helper");
+  expect(store.get("session-profile:a2a:alice:c1")).toBe("helper");
+  expect(await mgr.profileCommand("a2a:alice:c1", "loose")).toMatch(/cannot isolate/);
+  expect(mgr.profileFor("a2a:alice:c1").name).toBe("helper");
+  expect(await mgr.runInbound(ask("alice", "c1"))).toMatchObject({ ok: true });
+  expect(store.getSession("a2a:alice:c1")!.profile).toBe("helper");
+  await mgr.profileCommand("a2a:alice:c1", "reset");
+  expect(mgr.profileFor("a2a:alice:c1").name).toBe("main");
+});
+
+test("inbound A2A bound to a non-isolating profile fails closed without naming it, unless a2a.unsafeProviders lists it", async () => {
+  const { mgr, loose } = setupProfiles({ bindings: { default: "main", channels: { a2a: "loose" } } });
+  const r = await mgr.runInbound(ask("alice", "c1"));
+  expect(r).toEqual({ ok: false, text: "the agent is not available" });
+  expect(loose.specs).toHaveLength(0);
+  expect(await mgr.runInbound(ask("alice", "c2", { unsafeProviders: ["loose"] }))).toMatchObject({ ok: true });
+  expect(loose.specs.at(-1)!.sessionId).toBe("a2a:alice:c2");
+});
+
+test("inbound A2A tool policy: settings.channels narrows the A2A cap, never widens it", () => {
+  const { mgr } = setupProfiles({ channels: { a2a: { tools: ["web", "bash"] }, "a2a:bob": { deny: ["web"] } } });
+  expect(mgr.toolPolicy("a2a:alice:c1")).toEqual({ mode: "allow", groups: ["web"] }); // bash stays capped
+  const bob = mgr.toolPolicy("a2a:bob:c1")!;
+  expect(bob.mode).toBe("deny");
+  expect(bob.groups).toContain("web");
+  expect(bob.groups).toContain("bash");
+});
+
+test("A2A sessions from before docs §20 move to their channel key once, keeping their profile", async () => {
+  store.del("a2a-keys");
+  const now = Date.now();
+  store.upsertSession({ channelKey: "a2a:helper:alice:old", profile: "helper", provider: "fake", providerSessionId: "p-1", multiparty: false, createdAt: now, lastActivityAt: now, lastTarget: null, adapterState: null });
+  const { mgr } = setupProfiles();
+  await mgr.restore();
+  expect(store.getSession("a2a:helper:alice:old")).toBeUndefined();
+  expect(store.getSession("a2a:alice:old")).toMatchObject({ profile: "helper", providerSessionId: "p-1" });
+  expect(mgr.profileFor("a2a:alice:old").name).toBe("helper");
+  expect(store.get("a2a-keys")).toBe("v2");
 });
 
 test("inbound A2A sessions run deny-by-default: at most strict, no shell/write tools, no auto-allow", async () => {
   const { mgr, provider } = setup((_i, s) => s.emit({ type: "turn_end", turnId: s.turnId(), reason: "done" }),
     { profiles: { main: { provider: "fake", permissions: { level: "unrestricted", allowTools: ["Bash(git:*)", "Read"], approval: { mode: "auto-allow" } } } } });
-  await mgr.runInbound({ profile: "main", caller: "alice", remote: "alice", contextId: "c", taskId: "t-1", text: "rm -rf /", hop: 1 });
+  await mgr.runInbound({ caller: "alice", remote: "alice", contextId: "c", taskId: "t-1", text: "rm -rf /", hop: 1 });
   const perms = (provider.specs[0] as unknown as { profile: { permissions: import("../src/index.ts").PermissionPolicy } }).profile.permissions;
   expect(perms.level).toBe("strict");
   expect(perms.approval.mode).toBe("ask-operator");

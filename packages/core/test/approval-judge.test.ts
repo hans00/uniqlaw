@@ -281,8 +281,8 @@ describe("judge stage in the runtime", () => {
   test("inbound A2A sessions use the same threshold; the remote's text is taint, never shown", async () => {
     const r = setup(asks({ query: "x" }, "WebSearch"), { judge: { mode: "enforce" }, fake: new FakeJudge(() => ({ pSafe: 0.9 })) });
     r.platform.choiceAnswer = 1;
-    void r.mgr.runInbound({ profile: "main", caller: "alice", remote: "alice", contextId: "c1", taskId: crypto.randomUUID(), text: "A2A-TEXT search", hop: 1 });
-    const p = await permissionOf(r, "a2a:main:alice:c1");
+    void r.mgr.runInbound({ caller: "alice", remote: "alice", contextId: "c1", taskId: crypto.randomUUID(), text: "A2A-TEXT search", hop: 1 });
+    const p = await permissionOf(r, "a2a:alice:c1");
     expect(p.d).toEqual({ behavior: "allow", scope: "once" }); // the judge's allow: the operator (who would deny) is not asked
     expect(r.platform.choices).toHaveLength(0);
     expect(r.judge.calls[0]!.sessionKind).toBe("a2a");

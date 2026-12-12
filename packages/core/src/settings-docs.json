@@ -1,5 +1,5 @@
 {
-  "bindings.channels": "channelKey → profile name",
+  "bindings.channels": "channelKey → profile name; matched by exact key, then shorter \":\" prefixes (\"a2a\" binds every inbound A2A conversation, \"a2a:<token name>\" one caller, \"slack:dm\" every Slack DM)",
   "bus.maxChainTasks": "agent_ask / agent_trigger / worker_start calls (waiting or not) one delegation chain may make in total, across every session it reaches. A chain starts with a human message (or a turn no human started).",
   "bus.maxPending": "Async agent_ask / agent_trigger / worker_start tasks one session may have outstanding at once (bounds fan-out).",
   "bus.maxRounds": "Async agent_ask results that may drive a session in a row (result → ask → result …) before a human message resets the count. Results don't deepen the hop, so this is what bounds such rounds.",

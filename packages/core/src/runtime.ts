@@ -41,7 +41,7 @@ export interface SessionContext {
   internal: boolean;
   cwd?: string;
   worker?: { owner?: string };
-  /** Inbound A2A session: the prompt is built from the exposed profile's own `prompt` only (no persona files,
+  /** Inbound A2A session: the prompt is built from the instance's A2A `prompt` only (no persona files,
    *  memory or brand prompt), and it names no path. */
   a2a?: { prompt?: string };
 }
@@ -67,7 +67,7 @@ export interface RuntimeHost {
   /** Worker sessions: who started it. */
   workerOf?(channelKey: string): { owner?: string } | undefined;
   /** Inbound A2A sessions: open isolated (SessionSpec.isolated); `unsafeProvider` = the operator allowed a provider
-   *  without the `isolation` capability; `prompt` = the exposed profile's own prompt. */
+   *  without the `isolation` capability; `prompt` = the instance's A2A prompt. */
   isolation?(channelKey: string): { unsafeProvider: boolean; prompt?: string } | undefined;
   /** Override where background output goes: a target, null = nowhere, undefined = backgroundNotify policy. */
   backgroundTarget?(channelKey: string): Target | null | undefined;
@@ -719,7 +719,7 @@ export class ChannelRuntime {
       // Fail closed: a remote-driven session on a provider that can't isolate it would run with the operator's
       // settings, MCP servers and files.
       if (iso && !this.capabilities.isolation && !iso.unsafeProvider) {
-        throw new Error(`provider "${this.profile.provider}" cannot isolate inbound A2A sessions (set expose.${this.profile.name}.unsafeProvider to allow it anyway)`);
+        throw new Error(`provider "${this.profile.provider}" cannot isolate inbound A2A sessions (add "${this.profile.name}" to a2a.unsafeProviders to allow it anyway)`);
       }
       // Chats only: an inbound A2A session's native tools are covered by the check above (an isolating provider
       // runs it with no built-in tools and enforces the profile's denyTools, which a2aPermissions fills).

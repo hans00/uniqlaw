@@ -1,5 +1,5 @@
 // Inbound A2A sessions are isolated from the operator: fail closed on providers that can't isolate them, an empty
-// working directory outside the project, no native memory, the exposed profile's own prompt, no file/agent tools.
+// working directory outside the project, no native memory, the instance's A2A prompt only, no file/agent tools.
 import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -31,28 +31,28 @@ function setup(isolation: boolean) {
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }), () => rmSync(base, { recursive: true, force: true }), () => store.close(), () => mgr.stop());
   return { mgr, provider, prompts, envOpts, dir, base, specs: () => provider.specs as unknown as Spec[] };
 }
-const req = (o: Record<string, unknown> = {}) => ({ profile: "main", caller: "alice", remote: "alice", contextId: "c1", taskId: crypto.randomUUID(), text: "hi", hop: 1, ...o });
+const req = (o: Record<string, unknown> = {}) => ({ caller: "alice", remote: "alice", contextId: "c1", taskId: crypto.randomUUID(), text: "hi", hop: 1, ...o });
 
 test("fail closed: a provider without the isolation capability never opens an inbound A2A session", async () => {
   const { mgr, specs } = setup(false);
   const r = await mgr.runInbound(req());
-  expect(r).toEqual({ ok: false, text: 'profile "main" runs on a provider that cannot isolate remote requests' });
-  expect(mgr.runtimes.has("a2a:main:alice:c1")).toBe(false); // refused before any session or task was created
+  expect(r).toEqual({ ok: false, text: "the agent is not available" }); // names no profile or provider
+  expect(mgr.runtimes.has("a2a:alice:c1")).toBe(false); // refused before any session or task was created
   expect(specs()).toHaveLength(0);
   // The runtime refuses too (e.g. a session restored after a restart, opened without runInbound).
-  const rt = mgr.runtime("a2a:main:alice:c2");
+  const rt = mgr.runtime("a2a:alice:c2");
   await rt.ensureOpen(); // open() reports failures to the turn's origin and leaves the runtime closed
   expect(rt.state).toBe("closed");
   expect(specs()).toHaveLength(0);
 });
 
-test("unsafeProvider (operator opt-in) opens it anyway, still flagged isolated", async () => {
+test("a2a.unsafeProviders (operator opt-in) opens it anyway, still flagged isolated", async () => {
   const { mgr, specs } = setup(false);
-  expect(await mgr.runInbound(req({ unsafeProvider: true }))).toEqual({ ok: true, text: "ok: hi" });
+  expect(await mgr.runInbound(req({ unsafeProviders: ["main"] }))).toEqual({ ok: true, text: "ok: hi" });
   expect(specs()[0]!.isolated).toBe(true);
 });
 
-test("isolated spec: empty working directory of its own outside the project, no native memory, the exposed prompt only", async () => {
+test("isolated spec: empty working directory of its own outside the project, no native memory, the A2A prompt only", async () => {
   const { mgr, specs, prompts, envOpts, dir, base } = setup(true);
   await mgr.runInbound(req({ prompt: "You are the public research agent." }));
   await mgr.runInbound(req({ caller: "bob" }));
@@ -65,7 +65,7 @@ test("isolated spec: empty working directory of its own outside the project, no 
   expect(readdirSync(a!.cwd)).toEqual([]);
   expect(existsSync(join(a!.cwd, ".git"))).toBe(false);
   expect(a!.cwd).not.toContain("alice"); // the path names no caller
-  expect(prompts[0]).toMatchObject({ channelKey: "a2a:main:alice:c1", a2a: { prompt: "You are the public research agent." } });
+  expect(prompts[0]).toMatchObject({ channelKey: "a2a:alice:c1", a2a: { prompt: "You are the public research agent." } });
   expect(prompts[1]!.a2a).toEqual({});
   // Chats keep the project directory, their native memory setting and no a2a context.
   await mgr.runtime("tg:1").ensureOpen();
@@ -77,10 +77,10 @@ test("isolated spec: empty working directory of its own outside the project, no 
   expect(envOpts).toEqual([{ isolated: true }, { isolated: true }, undefined]);
 });
 
-test("a restored A2A session runs on the profile its key names, not the default binding", () => {
+test("an A2A channel's profile is capped whichever profile it runs on", () => {
   const { mgr } = setup(true);
-  expect(mgr.profileFor("a2a:other:alice:c1").name).toBe("other");
-  expect(mgr.profileFor("a2a:other:alice:c1").permissions.level).toBe("strict");
+  expect(mgr.profileFor("a2a:alice:c1").name).toBe("main");
+  expect(mgr.profileFor("a2a:alice:c1").permissions.level).toBe("strict");
 });
 
 test("default denied set also covers file reads and sub-agents/skills", () => {
@@ -92,12 +92,12 @@ test("default denied set also covers file reads and sub-agents/skills", () => {
 test("session directory: 0700, and a pre-created world-writable one (shared temp dir) is refused", () => {
   const base = mkdtempSync(join(tmpdir(), "uq-a2a-dir-"));
   cleanups.push(() => rmSync(base, { recursive: true, force: true }));
-  const d = a2aSessionDir("i1", "a2a:main:alice:c", base);
+  const d = a2aSessionDir("i1", "a2a:alice:c", base);
   expect(statSync(d).mode & 0o777).toBe(0o700);
   expect(statSync(join(base, "uniqlaw-a2a-i1")).mode & 0o777).toBe(0o700);
   mkdirSync(join(base, "uniqlaw-a2a-i2"));
   chmodSync(join(base, "uniqlaw-a2a-i2"), 0o777); // planted by another user
-  expect(() => a2aSessionDir("i2", "a2a:main:alice:c", base)).toThrow(/refusing A2A session directory/);
+  expect(() => a2aSessionDir("i2", "a2a:alice:c", base)).toThrow(/refusing A2A session directory/);
 });
 
 test("daemon_restart sits in the config tool group, which inbound A2A sessions never get", () => {
