@@ -54,7 +54,7 @@ There is one agenda per assistant, at `<projectDir>/heartbeat/AGENDA.md`. It is 
 | `done-when` | no | Free text |
 | `from` | no | Where the item came from, who added it, and when |
 | `log` | no | The agent's own short notes, newest last. The scheduler keeps only the last 5 |
-| `looked` | — | Written by the scheduler: when a beat last delivered the item. Changing `look` clears it |
+| `looked` | — | Written by the scheduler: the exact instant a beat last delivered the item (`YYYY-MM-DD HH:MM:SS[.mmm]`; a hand-written `HH:MM` is still read). Changing `look`, by tool or by hand, clears it |
 
 The file is meant to be edited by hand, so it is read and written leniently:
 
@@ -124,7 +124,9 @@ Nothing re-fires automatically and nothing backs off. To keep a dormant item fro
 
 `look: "now"` is stored as the current time, so it is a one-shot time and fires once. The tools also take `in <d>` (e.g. `in 3d`), stored as that time.
 
-**Armed time.** The baseline for "since" is the later of `looked` and the time the current `look` was set (*armed*): exact for tool calls, so a human message in the same minute as `agenda_add` doesn't count as the reply; for a look written or changed by hand, the time UniQlaw first sees it (a new hand-written item: its `from` time). Changing `look` re-arms from now: an old item switched to `every 1d` is due a day later, not at once.
+**Armed time.** The baseline for "since" is the later of `looked` and the time the current `look` was set (*armed*): exact for tool calls, so a human message in the same minute as `agenda_add` doesn't count as the reply; for a look written or changed by hand, the time UniQlaw first sees it (a new hand-written item: its `from` time). Changing `look` re-arms from now: an old item switched to `every 1d` is due a day later, not at once. A `looked` from before the current look was armed belongs to the old look and is ignored (and removed from the file), so a hand edit to a time at or before the last delivery fires again.
+
+**Items with problems** (an unreadable `look` or `looked`, a duplicate id) are never scheduled. They are logged once and shown in `/heartbeat list` with the problem, until fixed.
 
 ### 5.2 Deferral and interruptions
 

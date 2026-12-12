@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { z } from "zod";
 import type { ChatActivityInfo, ChatCommand, GatewayTool, Logger, Scheduler, SchedulerApi, SessionInfo } from "@uniqlaw/core";
-import { AgendaFile, addedAt, formatLocal, itemState, oneLine, parseDuration, parseLook, type AgendaItem, type ItemState } from "./agenda.ts";
+import { AgendaFile, addedAt, formatLocal, itemState, oneLine, parseDuration, parseLook, type AgendaDoc, type AgendaItem, type ItemState } from "./agenda.ts";
 import { inExcludeWindow } from "./exclude.ts";
 
 export interface AgendaConfig {
@@ -64,7 +64,8 @@ export class AgendaScheduler implements Scheduler {
     const k = `arm:${item.id}`;
     const rec = this.kvJson<{ look: string; at: number } | null>(k, null);
     if (rec && rec.look === item.look) return rec.at;
-    const at = rec ? this.now() : (addedAt(item, this.tz) ?? this.now());
+    // First sight: armed when added (or when last delivered, if earlier); a changed look: armed now.
+    const at = rec ? this.now() : Math.min(addedAt(item, this.tz) ?? Infinity, item.looked ?? Infinity, this.now());
     this.arm(item.id, item.look, at);
     return at;
   }
@@ -73,7 +74,21 @@ export class AgendaScheduler implements Scheduler {
   private runTarget(item: AgendaItem): string { return !item.run || item.run === HEARTBEAT_RUN ? this.cfg.target : item.run; }
   private isHeartbeat(key: string) { return key === this.cfg.target || key === HEARTBEAT_RUN; }
 
+  /** Ids with parse problems (unreadable stamp, duplicate id, bad look) in the last read: never scheduled. */
+  private bad = new Set<string>();
+  private readDoc(): AgendaDoc {
+    const doc = this.file.read();
+    this.bad = new Set(doc.problems.map((p) => p.id));
+    return doc;
+  }
+
+  /** looked, unless it belongs to an earlier look (the look changed by hand since). */
+  private liveLooked(item: AgendaItem): number | undefined {
+    return item.looked !== undefined && item.looked >= this.armedAt(item) ? item.looked : undefined;
+  }
+
   stateOf(item: AgendaItem): ItemState {
+    if (this.bad.has(item.id)) return "invalid";
     const t = this.runTarget(item);
     const lastHumanAt = this.isHeartbeat(t) ? undefined : this.api?.chatActivity?.(t).lastHumanAt;
     return itemState(item, this.now(), this.tz, { ...(lastHumanAt ? { lastHumanAt } : {}), armedAt: this.armedAt(item) });
@@ -96,7 +111,7 @@ export class AgendaScheduler implements Scheduler {
   private async pass(): Promise<string[]> {
     const api = this.api!;
     const now = this.now();
-    const doc = this.file.read();
+    const doc = this.readDoc();
     for (const p of doc.problems) {
       const k = `${p.id}:${p.problem}`;
       if (!this.warned.has(k)) { this.warned.add(k); this.log.warn("agenda: unreadable item", p); }
@@ -105,6 +120,11 @@ export class AgendaScheduler implements Scheduler {
     if (this.kv("pausedUntil") > now) return [];
     if (inExcludeWindow(new Date(now), this.cfg.excludeWindows, this.tz)) return [];
 
+    const stale = doc.items.filter((i) => !this.bad.has(i.id) && i.looked !== undefined && this.liveLooked(i) === undefined).map((i) => i.id);
+    if (stale.length) {
+      await this.file.update((d) => { for (const it of d.items) if (stale.includes(it.id)) delete it.looked; });
+      for (const it of doc.items) if (stale.includes(it.id)) delete it.looked;
+    }
     const groups = new Map<string, Group>();
     const group = (t: string) => { let g = groups.get(t); if (!g) { g = { target: t, items: [], notes: [], selfWake: false }; groups.set(t, g); } return g; };
     for (const item of doc.items) {
@@ -196,7 +216,7 @@ export class AgendaScheduler implements Scheduler {
   // ── prompts ───────────────────────────────────────────────────────────────
 
   private itemLine(it: AgendaItem): string {
-    const bits = [`look: ${it.look}`, ...(it.doneWhen ? [`done-when: ${it.doneWhen}`] : []), ...(it.looked !== undefined ? [`last looked ${formatLocal(it.looked, this.tz)}`] : [])];
+    const bits = [`look: ${it.look}`, ...(it.doneWhen ? [`done-when: ${it.doneWhen}`] : []), ...(this.liveLooked(it) !== undefined ? [`last looked ${formatLocal(it.looked!, this.tz)}`] : [])];
     const log = it.log.length ? ` Log: ${it.log.slice(-3).join(" | ")}` : "";
     return `- ${it.id} · ${it.what} (${bits.join("; ")}).${log}`;
   }
@@ -301,7 +321,7 @@ export class AgendaScheduler implements Scheduler {
   private describe(i: AgendaItem) {
     return { id: i.id, what: i.what, look: i.look, run: i.run ?? HEARTBEAT_RUN, ...(i.doneWhen ? { doneWhen: i.doneWhen } : {}),
       ...(i.from ? { from: i.from } : {}), ...(i.log.length ? { log: i.log } : {}),
-      ...(i.looked !== undefined ? { looked: formatLocal(i.looked, this.tz) } : {}), state: this.stateOf(i) };
+      ...(this.liveLooked(i) !== undefined ? { looked: formatLocal(i.looked!, this.tz) } : {}), state: this.stateOf(i) };
   }
 
   tools(): GatewayTool[] {
@@ -363,7 +383,7 @@ export class AgendaScheduler implements Scheduler {
         handler: async (a, caller) => {
           this.requireApi();
           const want = a.run === undefined ? undefined : this.isHeartbeat(String(a.run)) || (a.run === "self" && this.isHeartbeat(caller)) ? HEARTBEAT_RUN : a.run === "self" ? caller : String(a.run);
-          const items = this.file.read().items.filter((i) => want === undefined || (i.run ?? HEARTBEAT_RUN) === want).map((i) => this.describe(i));
+          const items = this.readDoc().items.filter((i) => want === undefined || (i.run ?? HEARTBEAT_RUN) === want).map((i) => this.describe(i));
           return { items: a.due_only ? items.filter((i) => i.state === "due") : items, recentlyClosed: this.closed().slice(-10).map((c) => ({ id: c.id, what: c.what, reason: c.reason })) };
         } },
       { name: "heartbeat_next",
@@ -416,12 +436,12 @@ export class AgendaScheduler implements Scheduler {
   }
 
   listText(): string {
-    const doc = this.file.read();
+    const doc = this.readDoc();
     const now = this.now();
     const lines = doc.items.map((i) => {
       const s = this.stateOf(i);
       const mark = s === "due" ? "⏰ due" : s === "dormant" ? "💤 dormant" : s === "invalid" ? "⚠️ unreadable" : "⏳";
-      return `• ${i.id} · ${i.what} — ${i.look} → ${i.run ?? HEARTBEAT_RUN} (${mark}${i.looked !== undefined ? `, looked ${formatLocal(i.looked, this.tz)}` : ""})`;
+      return `• ${i.id} · ${i.what} — ${i.look} → ${i.run ?? HEARTBEAT_RUN} (${mark}${this.liveLooked(i) !== undefined ? `, looked ${formatLocal(i.looked!, this.tz)}` : ""})`;
     });
     const paused = this.kv("pausedUntil") > now ? `⏸ Paused until ${this.kv("pausedUntil") > now + 50 * 365 * 86_400_000 ? "/heartbeat resume" : formatLocal(this.kv("pausedUntil"), this.tz)}.` : "";
     const wake = this.kv("hb:nextWake");

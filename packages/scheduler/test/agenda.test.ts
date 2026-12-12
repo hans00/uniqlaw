@@ -315,6 +315,54 @@ describe("agenda beats", () => {
     expect(s.listText()).toContain("⏰ due");
   });
 
+  test("looked keeps the exact delivery instant: a one-shot with seconds and a same-minute after-reply don't re-fire", async () => {
+    const { s, call, advance, file, w, now } = setup({ idleWindow: 0 });
+    await call("agenda_add", { what: "Seconds", look: "2026-12-12T10:30:30Z" }, "tg:1");
+    await call("agenda_add", { what: "Reply", look: "after-reply" }, "tg:2");
+    await call("heartbeat_next", { delaySeconds: 7200, reason: "quiet", noop: true }, "heartbeat");
+    advance(30.75); // 10:30:45
+    w.activity.set("tg:2", { lastHumanAt: now() - 35_000, outreach: [] }); // 10:30:10, same minute as the delivery
+    expect((await s.tick()).sort()).toEqual(["tg:1", "tg:2"]);
+    expect(file()).toContain("- looked: 2026-12-12 10:30:45");
+    advance(10);
+    expect(await s.tick()).toEqual([]);
+    expect(s.listText()).toContain("💤 dormant");
+  });
+
+  test("a hand edit of look invalidates the old looked, even to a time at or before the last delivery", async () => {
+    const { s, call, advance, file, dir } = setup();
+    await call("agenda_add", { what: "Once", look: "2026-12-12 10:30" }, "tg:1");
+    await call("heartbeat_next", { delaySeconds: 7200, reason: "quiet", noop: true }, "heartbeat");
+    advance(30);
+    expect(await s.tick()).toEqual(["tg:1"]);
+    advance(20);
+    writeFileSync(join(dir, "heartbeat/AGENDA.md"), file().replace("- look: 2026-12-12 10:30", "- look: 2026-12-12 10:00"));
+    expect(s.listText()).toContain("⏰ due");
+    expect(await s.tick()).toEqual(["tg:1"]);
+    advance(10);
+    expect(await s.tick()).toEqual([]);
+  });
+
+  test("items with parse problems (unreadable looked, duplicate id) are never scheduled, only listed", async () => {
+    const { s, dir, advance, fired } = setup();
+    mkdirSync(join(dir, "heartbeat"), { recursive: true });
+    writeFileSync(join(dir, "heartbeat/AGENDA.md"), [
+      "# Agenda", "",
+      "## x1 · Bad stamp", "- look: 2026-12-12 09:00", "- run: tg:1", "- looked: last tuesday", "",
+      "## d1 · First copy", "- look: 2026-12-12 09:00", "- run: tg:2", "",
+      "## d1 · Second copy", "- look: 2026-12-12 09:00", "- run: tg:3", "",
+    ].join("\n"));
+    advance(30);
+    const out = await s.tick();
+    expect(out.filter((t) => t !== "heartbeat")).toEqual([]);
+    for (const f of fired) { expect(f.text).not.toContain("Bad stamp"); expect(f.text).not.toContain("copy"); }
+    const list = s.listText();
+    expect(list).toContain("x1 · Bad stamp");
+    expect(list).toContain("⚠️ x1: can't read looked");
+    expect(list).toContain("⚠️ d1: duplicate id");
+    expect(list).not.toContain("⏰ due");
+  });
+
   test("/heartbeat list and drop", async () => {
     const { s, call } = setup();
     await call("agenda_add", { what: "Parcel", look: "2026-12-14 09:00" }, "tg:1");

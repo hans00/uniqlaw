@@ -63,6 +63,12 @@ export function formatLocal(t: number, tz: string): string {
   return `${s.slice(0, 10)} ${s.slice(11, 16)}`;
 }
 
+/** "YYYY-MM-DD HH:MM:SS[.mmm]" in tz: the exact instant, for stamps (`looked`) that must round-trip. */
+export function formatLocalExact(t: number, tz: string): string {
+  const s = new Date(t + offsetAt(t, tz) * 60_000).toISOString();
+  return `${s.slice(0, 10)} ${s.slice(11, 19)}${t % 1000 ? s.slice(19, 23) : ""}`;
+}
+
 const UNIT: Record<string, number> = { m: 60_000, min: 60_000, h: 3_600_000, d: 86_400_000, w: 7 * 86_400_000 };
 
 export function parseDuration(s: string): number | undefined {
@@ -74,13 +80,14 @@ export function parseDuration(s: string): number | undefined {
 export function parseTime(s: string, tz: string): number | undefined {
   const t = s.trim();
   if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(t) && /T|\s\d/.test(t)) { const v = Date.parse(t.replace(" ", "T")); return Number.isFinite(v) ? v : undefined; }
-  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{1,2}):(\d{2})(?::\d{2})?)?$/.exec(t);
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)?$/.exec(t);
   if (!m) return undefined;
   const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
   if (mo < 1 || mo > 12 || d < 1 || d > 31) return undefined;
   const h = m[4] !== undefined ? Number(m[4]) : 9, mi = m[5] !== undefined ? Number(m[5]) : 0;
-  if (h > 23 || mi > 59) return undefined;
-  return zonedEpoch(y, mo, d, h, mi, tz);
+  const sec = m[6] !== undefined ? Number(m[6]) : 0, ms = m[7] !== undefined ? Number(m[7].padEnd(3, "0")) : 0;
+  if (h > 23 || mi > 59 || sec > 59) return undefined;
+  return zonedEpoch(y, mo, d, h, mi, tz) + sec * 1000 + ms;
 }
 
 export interface Look { at?: number; every?: number; afterReply?: boolean }
@@ -119,8 +126,10 @@ export function itemState(item: AgendaItem, now: number, tz: string, o: { lastHu
   const look = parseLook(item.look, tz);
   if (typeof look === "string") return "invalid";
   // armedAt: when this look was set (exact; a look change re-arms). Without it, when the item was added.
-  const base = Math.max(item.looked ?? -Infinity, o.armedAt ?? addedAt(item, tz) ?? now);
-  const atFired = look.at !== undefined && item.looked !== undefined && item.looked >= look.at;
+  // A delivery before the current look was armed belongs to an earlier look and doesn't count.
+  const looked = item.looked !== undefined && (o.armedAt === undefined || item.looked >= o.armedAt) ? item.looked : undefined;
+  const base = Math.max(looked ?? -Infinity, o.armedAt ?? addedAt(item, tz) ?? now);
+  const atFired = look.at !== undefined && looked !== undefined && looked >= look.at;
   if (look.afterReply) {
     const replied = (o.lastHumanAt ?? 0) > base;
     const timeDue = look.at !== undefined && now >= look.at && !atFired;
@@ -184,7 +193,7 @@ export function renderAgenda(doc: AgendaDoc, tz: string): string {
     if (it.doneWhen) out.push(`- done-when: ${oneLine(it.doneWhen)}`);
     if (it.from) out.push(`- from: ${oneLine(it.from)}`);
     for (const l of it.log.slice(-LOG_KEEP)) out.push(`- log: ${oneLine(l)}`);
-    if (it.looked !== undefined) out.push(`- looked: ${formatLocal(it.looked, tz)}`);
+    if (it.looked !== undefined) out.push(`- looked: ${formatLocalExact(it.looked, tz)}`);
     out.push(...it.extra.filter((l) => !KNOWN.has(FIELD.exec(l.trim())?.[1]?.toLowerCase() ?? "")));
     out.push("");
   }
