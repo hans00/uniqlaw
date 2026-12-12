@@ -9,6 +9,8 @@ import type { Origin } from "./origin.ts";
 import type { GroupMode } from "./config.ts";
 import { ChannelRuntime, type QueuedInput, type RuntimeHost } from "./runtime.ts";
 import { PairingService } from "./pairing.ts";
+import { randomInt } from "node:crypto";
+import type { StateStore } from "./state.ts";
 import { ConsoleDevices, prettyConsoleCode } from "./console-devices.ts";
 import { CONSOLE_PLATFORM, ConsolePlatform } from "./console-platform.ts";
 import { ATTACH_CHAT_PREFIX, COMPUTER_CHAT_PREFIX, MAIN_AGENT_PREFIX, COMPUTER_NAME, UPLINK_PLATFORM, splitComputerWorker, type ComputerLink } from "./computers.ts";
@@ -310,6 +312,7 @@ export class ChannelManager {
   // ── A2A discovery and connection by agents (docs §20.4) ──────────────────
 
   private directory?: RemoteDirectory;
+  private a2aPairing = new A2APairing(() => this.deps.store, () => this.deps.settings.pairing.ttlMinutes);
   setRemoteDirectory(d: RemoteDirectory) { this.directory = d; }
   /** The a2a plugin is loaded: the gateway offers a2a_discover / a2a_connect / a2a_disconnect. */
   get a2aAvailable(): boolean { return !!this.directory; }
@@ -325,32 +328,50 @@ export class ChannelManager {
     return { localAgents: await d.localAgents(), connected: d.connected() };
   }
 
-  /** a2a_connect: an agent on this machine is connected at once; anything else only with the approval of the trusted
-   *  human the calling turn answers (asked in that chat). The connection is kept across restarts. */
-  async a2aConnect(from: string, url: string, name?: string): Promise<{ name: string; description?: string }> {
+  /** a2a_connect, gated like a DM (a2a.connect): denied, connected, or — for a URL neither list names, with pairing
+   *  on — a request the operators approve with `/pair approve <code>` (the agent is told when it is answered). What
+   *  the call itself may do (a token reference, an unknown host) is for the provider's permission check and the
+   *  approval judge, as for any tool. */
+  async a2aConnect(from: string, url: string, name?: string, bearer?: Record<string, string>): Promise<Record<string, unknown>> {
     const d = this.needDirectory();
-    if (!(await d.isLocal(url))) {
-      const rt = this.runtimes.get(from);
-      if (!rt?.trustedHumanInTurn()) {
-        throw new Error("connecting to an A2A agent outside this machine needs an operator's approval, asked in a turn that answers them; tell them, or have them add it to a2a.remotes");
-      }
-      const card = await d.card(url);
-      const r = await rt.askUser([{ question: `Connect to the A2A agent "${card.name}" at ${card.url}? Agents here can then send it messages.`,
-        header: "A2A", options: [{ label: "Connect", description: card.description || undefined }, { label: "Don't connect" }] }]);
-      if (!("answers" in r) || !Object.values(r.answers).includes("Connect")) {
-        throw new Error("answers" in r ? "the operator declined the connection" : `not approved: ${r.unanswered}`);
-      }
+    const access = await d.access(url);
+    if (access === "deny") throw new Error(`a2a.connect does not allow ${url} (deny list, or not in the allow list with pairing off)`);
+    if (access === "allow") {
+      const remote = await d.connect({ url, ...(name ? { name } : {}), ...(bearer ? { bearer } : {}) });
+      this.addRemoteAgents([remote]);
+      this.deps.log.info("A2A remote connected", { by: from, name: remote.name, url });
+      return { name: remote.name, ...(remote.description ? { description: remote.description } : {}) };
     }
-    const remote = await d.connect({ url, ...(name ? { name } : {}) });
-    this.addRemoteAgents([remote]);
-    this.deps.log.info("A2A remote connected", { by: from, name: remote.name, url });
-    return { name: remote.name, ...(remote.description ? { description: remote.description } : {}) };
+    const card = await d.card(url); // a pairing request names what it would connect to
+    const req = this.a2aPairing.request({ from, url: card.url, cardName: card.name, ...(name ? { name } : {}), ...(bearer ? { bearer } : {}) });
+    await this.notifyOperators(`🔗 ${from} asks to connect to the A2A agent "${card.name}" at ${card.url}.\nApprove: /pair approve ${req.pretty} (or \`uniqlaw pairing approve ${req.pretty}\`)`)
+      .catch((e) => this.deps.log.warn("a2a pairing notice failed", { e: String(e) }));
+    return { pending: req.pretty, message: `Waiting for an operator to approve (code ${req.pretty}); you will be told here when they answer.` };
   }
 
-  /** a2a_disconnect: forget a remote an agent connected (remotes from settings stay). */
+  /** `/pair approve|deny <code>` for an A2A connection request. */
+  private async a2aPairAnswer(action: "approve" | "deny", code: string): Promise<string> {
+    const r = this.a2aPairing.take(code);
+    if (!r) throw new Error("unknown or expired code");
+    if (action === "deny") {
+      this.deps.store.pushPending(r.from, "external", { label: "A2A connection", text: `The operator declined connecting to "${r.cardName}" at ${r.url}.` });
+      return `🚫 Declined the A2A connection to ${r.cardName}.`;
+    }
+    const remote = await this.needDirectory().connect({ url: r.url, ...(r.name ? { name: r.name } : {}), ...(r.bearer ? { bearer: r.bearer } : {}) });
+    this.addRemoteAgents([remote]);
+    this.deps.store.pushPending(r.from, "external", { label: "A2A connection", text: `The operator approved: "${r.cardName}" is now ${remote.name} (agent_ask it).` });
+    return `✅ Connected the A2A agent ${r.cardName} as ${remote.name}.`;
+  }
+
+  /** Open A2A connection requests, and answering one (API / CLI `uniqlaw pairing`). */
+  a2aPairingPending() { return this.a2aPairing.pending(); }
+  a2aPairingHas(code: string) { return this.a2aPairing.has(code); }
+  a2aPairingAnswer(action: "approve" | "deny", code: string) { return this.a2aPairAnswer(action, code); }
+
+  /** a2a_disconnect: remove a remote (from settings too). */
   a2aDisconnect(from: string, name: string): { disconnected: string } {
     const full = name.startsWith("a2a:") ? name : `a2a:${name}`;
-    if (!this.needDirectory().disconnect(full)) throw new Error(`"${full}" was not connected by an agent (remotes in settings are changed there)`);
+    if (!this.needDirectory().disconnect(full)) throw new Error(`unknown A2A remote "${full}"`);
     this.remotes.delete(full);
     this.deps.log.info("A2A remote disconnected", { by: from, name: full });
     return { disconnected: full };
@@ -1895,11 +1916,16 @@ export class ChannelManager {
         const r = this.nodeDevices.deny(code); return `🚫 Denied computer request ${prettyConsoleCode(r.code)} (${r.name}).`;
       } catch (e) { return `⚠️ ${e instanceof Error ? e.message : String(e)}`; }
     }
+    if ((action === "approve" || action === "deny") && code && this.a2aPairing.has(code)) {
+      try { return await this.a2aPairAnswer(action, code); } catch (e) { return `⚠️ ${e instanceof Error ? e.message : String(e)}`; }
+    }
     const out = await this.pairing.command(arg);
     const computers = action ? [] : this.nodeDevices.pending();
     const consoles = action ? [] : this.consoleDevices.pending();
     const list = (head: string, rs: typeof consoles) => rs.length ? `\n\n${head}:\n${rs.map((r) => `- ${prettyConsoleCode(r.code)}: ${r.name}${r.ip ? ` from ${r.ip}` : ""}`).join("\n")}` : "";
-    return out + list("Web console requests", consoles) + list("Computer requests", computers);
+    const a2a = action ? [] : this.a2aPairing.pending();
+    return out + list("Web console requests", consoles) + list("Computer requests", computers)
+      + (a2a.length ? `\n\nA2A connection requests:\n${a2a.map((r) => `- ${r.pretty}: ${r.from} → ${r.cardName} (${r.url})`).join("\n")}` : "");
   }
 
   /** Tell the operators something directly (their own chats), e.g. a restart that failed with no record to report on. */
@@ -2033,4 +2059,38 @@ export function kindFromName(name: string): OutboundFile["kind"] {
   if ([".mp3", ".m4a", ".wav", ".flac", ".aac"].includes(ext)) return "audio";
   if ([".mp4", ".mov", ".webm", ".mkv"].includes(ext)) return "video";
   return "file";
+}
+
+interface A2APairRequest { code: string; pretty: string; from: string; url: string; cardName: string; name?: string; bearer?: Record<string, string>; createdAt: number; expiresAt: number }
+
+/** Outbound A2A connection requests waiting for an operator (`/pair approve <code>`), in state.db kv. */
+class A2APairing {
+  private static readonly PREFIX = "a2a-pair:";
+  private static readonly ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  constructor(private store: () => StateStore, private ttlMinutes: () => number) {}
+  private norm(code: string) { return code.toUpperCase().replace(/[^A-Z0-9]/g, ""); }
+  pending(): A2APairRequest[] {
+    const now = Date.now();
+    const out: A2APairRequest[] = [];
+    for (const [k, v] of this.store().entries(A2APairing.PREFIX)) {
+      const r = JSON.parse(v) as A2APairRequest;
+      if (r.expiresAt <= now) this.store().del(k); else out.push(r);
+    }
+    return out.sort((a, b) => a.createdAt - b.createdAt);
+  }
+  has(code: string) { return this.pending().some((r) => r.code === this.norm(code)); }
+  request(o: Omit<A2APairRequest, "code" | "pretty" | "createdAt" | "expiresAt">): A2APairRequest {
+    const same = this.pending().find((r) => r.from === o.from && r.url === o.url);
+    if (same) return same;
+    const code = Array.from({ length: 8 }, () => A2APairing.ALPHABET[randomInt(A2APairing.ALPHABET.length)]).join("");
+    const now = Date.now();
+    const r: A2APairRequest = { ...o, code, pretty: `${code.slice(0, 4)}-${code.slice(4)}`, createdAt: now, expiresAt: now + this.ttlMinutes() * 60_000 };
+    this.store().set(`${A2APairing.PREFIX}${code}`, JSON.stringify(r));
+    return r;
+  }
+  take(code: string): A2APairRequest | undefined {
+    const r = this.pending().find((x) => x.code === this.norm(code));
+    if (r) this.store().del(`${A2APairing.PREFIX}${r.code}`);
+    return r;
+  }
 }

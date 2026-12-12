@@ -33,6 +33,7 @@ export * from "./node-pair.ts";
 export * from "./node-setup.ts";
 export * from "./dbus.ts";
 export { writeSettingsFile } from "./settings-file.ts";
+import { readSettingsFile, writeSettingsFile } from "./settings-file.ts";
 
 export const VERSION = "0.1.0";
 
@@ -370,7 +371,16 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
         // Same user, same machine: other instances that serve A2A (a2a_discover). The A2A server binds 127.0.0.1 by default.
         localA2A: () => listInstances().filter((r) => r.instanceId !== instanceId && r.transportPorts?.a2a)
           .map((r) => ({ instance: r.instanceId, url: `http://127.0.0.1:${r.transportPorts!.a2a}` })),
-        kv: { get: (k) => store.get(`transport:${name}:${k}`), set: (k, v) => store.set(`transport:${name}:${k}`, v) },
+        // a2a_connect / a2a_disconnect: the remote goes into settings.json like one the operator wrote (the running
+        // transport already has it, so no reload).
+        saveRemote: (remote, cfg) => {
+          const f = readSettingsFile(stateDir);
+          const plugins = (f.raw.plugins ??= {}) as Record<string, Record<string, unknown>>;
+          const p = (plugins[name] ??= {});
+          const remotes = (p.remotes ??= {}) as Record<string, unknown>;
+          if (cfg) remotes[remote] = cfg; else delete remotes[remote];
+          writeSettingsFile(stateDir, f.raw);
+        },
         profiles: () => [...profiles.values()].map((p) => ({ name: p.name, provider: p.provider,
           isolation: !!providers.get(p.provider)?.capabilities(p).isolation })),
         maxHops: settings.bus.maxHops,

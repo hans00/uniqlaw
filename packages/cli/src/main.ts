@@ -436,12 +436,15 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
         for (const p of pending) console.log(`  ${p.code.slice(0, 4)}-${p.code.slice(4)}  ${p.platform}  ${p.userId}  ${p.name}${p.username ? ` (@${p.username})` : ""}  expires ${new Date(p.expiresAt).toLocaleTimeString()}`);
         console.log(paired.length ? "paired users:" : "no paired users");
         for (const u of paired) console.log(`  ${u.platform}  ${u.userId}  ${u.name}`);
+        const a2a = (r.a2a ?? []) as { pretty: string; from: string; cardName: string; url: string }[];
+        if (a2a.length) console.log("A2A connection requests:");
+        for (const q of a2a) console.log(`  ${q.pretty}  ${q.from} → ${q.cardName}  ${q.url}`);
         return;
       }
       if ((action === "approve" || action === "deny") && a) {
         const r = await api(projectDir, "/api/pairing", { action, code: a });
         if (!r.ok) throw new Error(String(r.error));
-        console.log(action === "approve" ? "approved" : "denied");
+        console.log(typeof r.a2a === "string" ? r.a2a : action === "approve" ? "approved" : "denied");
         return;
       }
       if (action === "revoke" && a && b) {

@@ -57,6 +57,16 @@ const a2aConfigObject = z.object({
         });
       }),
   }).prefault({}),
+  /** Which A2A agents agents may connect to themselves (a2a_connect), like who may DM the bot: `deny` wins, then
+   *  `allow`, else `pairing` asks the operators with a code (`/pair approve <code>`), else refused. Entries: "local"
+   *  (UniQlaw instances on this machine), a URL prefix ("https://agents.example.com/team"), a host ("example.com",
+   *  "*.example.com"), or "*". Which tools an agent may call, and with what (a token reference), is the provider's
+   *  permission check and the approval judge's, as for any tool. */
+  connect: z.object({
+    allow: z.array(z.string()).default(["local"]),
+    deny: z.array(z.string()).default([]),
+    pairing: z.boolean().default(true),
+  }).prefault({}),
   remotes: z.record(z.string(), z.object({
     url: z.string().url(), bearer: secretRef.optional(), description: z.string().optional(),
     /** Transport preference when the remote card offers several (default: the card's own order). */
@@ -146,8 +156,6 @@ const callerOf = (context: { user?: { isAuthenticated?: boolean; userName?: stri
 interface Served { card: Record<string, unknown>; rpc: JsonRpcTransportHandler; handler: DefaultRequestHandler }
 type RemoteConfig = { url: string; bearer?: z.infer<typeof secretRef>; description?: string; preferredTransports?: Binding[] };
 
-/** kv key of the remotes agents connected (a2a_connect): [{ name, url, description }]. */
-const CONNECTED_KEY = "a2a-connected";
 const CARD_MAX_BYTES = 256 * 1024;
 const clip = (v: unknown, n: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 /** The Agent Card URL for a base URL (or the card's own URL). */
@@ -271,8 +279,6 @@ export class A2ATransport implements Transport {
   private served?: Served;
   private tokens: { name: string; token: string }[] = [];
   private remotes: A2ARemote[];
-  /** Remotes agents connected (a2a_connect), by short name; kept in kv. */
-  private agentRemotes = new Map<string, A2ARemote>();
   constructor(private cfg: A2AConfig, private log: Logger, private projectDir = process.cwd(), private fetcher: typeof fetch = fetch) {
     this.remotes = Object.entries(cfg.remotes).map(([n, r]) => new A2ARemote(n, r, log.child(`remote:${n}`)));
   }
@@ -291,10 +297,26 @@ export class A2ATransport implements Transport {
     return [...new Set([this.baseUrl, `http://${this.cfg.host}:${this.server.port}`])];
   }
   get baseUrl() { return this.cfg.publicUrl?.replace(/\/$/, "") ?? `http://${this.cfg.host}:${this.server?.port}`; }
-  remoteAgents(): RemoteAgent[] { return [...this.remotes, ...this.agentRemotes.values()]; }
+  remoteAgents(): RemoteAgent[] { return this.remotes; }
 
-  private saveConnected() {
-    this.api?.kv?.set(CONNECTED_KEY, JSON.stringify([...this.agentRemotes.values()].map((r) => ({ name: r.name.slice(4), url: r.endpoint, ...(r.description ? { description: r.description } : {}) }))));
+  /** a2a.connect for a URL: deny wins, then allow, then pairing. */
+  private async access(url: string): Promise<"allow" | "deny" | "pair"> {
+    const base = baseOf(url);
+    let host = "";
+    try { host = new URL(base).hostname.toLowerCase(); } catch { return "deny"; }
+    const here = originOf(base); // scheme, host (localhost = 127.0.0.1), port, path
+    const local = (this.api?.localA2A?.() ?? []).some((p) => originOf(p.url) === here);
+    const hit = (e: string) => {
+      if (e === "*") return true;
+      if (e === "local") return local;
+      if (/^https?:\/\//i.test(e)) { const n = originOf(e); return here === n || here.startsWith(`${n}/`); } // URL prefix, on a path boundary
+      const h = e.toLowerCase();
+      return h.startsWith("*.") ? host.endsWith(h.slice(1)) : host === h;
+    };
+    const c = this.cfg.connect;
+    if (c.deny.some(hit)) return "deny";
+    if (c.allow.some(hit)) return "allow";
+    return c.pairing ? "pair" : "deny";
   }
 
   directory(): RemoteDirectory {
@@ -308,34 +330,34 @@ export class A2ATransport implements Transport {
     };
     return {
       localAgents: local,
-      connected: () => [
-        ...this.remotes.map((r) => ({ name: r.name, url: r.endpoint, ...(r.description ? { description: r.description } : {}), source: "settings" as const })),
-        ...[...this.agentRemotes.values()].map((r) => ({ name: r.name, url: r.endpoint, ...(r.description ? { description: r.description } : {}), source: "agent" as const })),
-      ],
+      connected: () => this.remotes.map((r) => ({ name: r.name, url: r.endpoint, ...(r.description ? { description: r.description } : {}) })),
       card: (url) => readAgentCard(url, this.fetcher),
-      async isLocal(url) {
-        const o = originOf(baseOf(url));
-        return (self.api?.localA2A?.() ?? []).some((p) => originOf(p.url) === o);
-      },
-      async connect({ url, name }) {
+      access: (url) => this.access(url),
+      async connect({ url, name, bearer }) {
         const base = baseOf(url);
-        const known = [...self.remotes, ...self.agentRemotes.values()].find((r) => originOf(baseOf(r.endpoint)) === originOf(base));
-        if (known) return known;
+        const known = self.remotes.find((r) => originOf(baseOf(r.endpoint)) === originOf(base));
+        if (known && !bearer) return known;
         const card = await readAgentCard(base, self.fetcher);
-        if (card.auth === "bearer") throw new Error(`"${card.name}" asks for a token, which only the operator can set: ask them to add it to a2a.remotes with a bearer`);
-        const short = (name ?? card.name).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "agent";
-        let n = short;
-        for (let i = 2; self.remotes.some((r) => r.name === `a2a:${n}`) || self.agentRemotes.has(n); i++) n = `${short}-${i}`;
-        const r = new A2ARemote(n, { url: base, ...(card.description ? { description: card.description } : {}) }, self.log.child(`remote:${n}`));
-        self.agentRemotes.set(n, r);
-        self.saveConnected();
-        self.log.info("A2A remote connected by an agent", { name: r.name, url: base });
+        if (card.auth === "bearer" && !bearer) throw new Error(`"${card.name}" asks for a token: pass bearer (a secret reference: {"env": …}, {"file": …} or {"command": …})`);
+        let n = known?.name.slice(4);
+        if (!n) {
+          const short = (name ?? card.name).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "agent";
+          n = short;
+          for (let i = 2; self.remotes.some((r) => r.name === `a2a:${n}`); i++) n = `${short}-${i}`;
+        }
+        const cfg: RemoteConfig = { url: base, ...(bearer ? { bearer: bearer as RemoteConfig["bearer"] } : {}), ...(card.description ? { description: card.description } : {}) };
+        const r = new A2ARemote(n, cfg, self.log.child(`remote:${n}`));
+        self.remotes = [...self.remotes.filter((x) => x.name !== r.name), r];
+        // Like any remote: in settings.json (plugins.a2a.remotes), where the operator and agents edit it.
+        self.api?.saveRemote?.(n, cfg);
+        self.log.info("A2A remote connected", { name: r.name, url: base });
         return r;
       },
       disconnect(name) {
-        const short = name.replace(/^a2a:/, "");
-        if (!self.agentRemotes.delete(short)) return false;
-        self.saveConnected();
+        const full = name.startsWith("a2a:") ? name : `a2a:${name}`;
+        if (!self.remotes.some((r) => r.name === full)) return false;
+        self.remotes = self.remotes.filter((r) => r.name !== full);
+        self.api?.saveRemote?.(full.slice(4), undefined);
         return true;
       },
     };
@@ -346,13 +368,6 @@ export class A2ATransport implements Transport {
     this.tokens = await Promise.all(this.cfg.auth.bearerTokens.map(async (t, i) =>
       "token" in t ? { name: t.name, token: await resolveSecret(t.token as SecretRef) }
         : { name: `token#${i}`, token: await resolveSecret(t as SecretRef) }));
-    try {
-      const saved = JSON.parse(api.kv?.get(CONNECTED_KEY) ?? "[]") as { name: string; url: string; description?: string }[];
-      for (const r of saved) {
-        if (this.remotes.some((x) => x.name === `a2a:${r.name}`)) continue; // a settings remote of that name wins
-        this.agentRemotes.set(r.name, new A2ARemote(r.name, { url: r.url, ...(r.description ? { description: r.description } : {}) }, this.log.child(`remote:${r.name}`)));
-      }
-    } catch (e) { this.log.warn("a2a: ignoring unreadable connected remotes", { e: String(e) }); }
     if (!this.cfg.serve) {
       this.log.info("a2a: not serving (a2a.serve is off)", { remotes: this.remoteAgents().map((r) => r.name) });
       return;

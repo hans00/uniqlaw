@@ -779,7 +779,7 @@ export function startApi(o: ApiOptions) {
           const dh = path.match(/^\/api\/dreams\/history\/(MEMORY-[\w-]+\.md)$/);
           if (req.method === "GET" && dh && o.memoryDir) return json({ ok: true, name: dh[1], text: readTail(join(o.memoryDir, ".history", dh[1]!)) });
           if (req.method === "GET" && path === "/api/pairing") {
-            return json({ ok: true, pending: manager.pairing.pending(), paired: manager.pairing.paired() });
+            return json({ ok: true, pending: manager.pairing.pending(), paired: manager.pairing.paired(), a2a: manager.a2aPairingPending() });
           }
           if (req.method === "POST" && path === "/api/pairing") {
             const b = (await req.json()) as { action?: "approve" | "deny" | "revoke"; code?: string; platform?: string; userId?: string };
@@ -789,6 +789,7 @@ export function startApi(o: ApiOptions) {
             }
             if (!b.code || (b.action !== "approve" && b.action !== "deny")) return json({ ok: false, error: "action (approve|deny|revoke) and code are required" }, 400);
             try {
+              if (manager.a2aPairingHas(b.code)) return json({ ok: true, a2a: await manager.a2aPairingAnswer(b.action, b.code) });
               return json({ ok: true, ...(b.action === "approve" ? { user: await manager.pairing.approve(b.code) } : { request: manager.pairing.deny(b.code) }) });
             } catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 404); }
           }

@@ -363,14 +363,17 @@ export class McpGateway {
         wrap(async ({ url }) => mgr.a2aDiscover(url)));
 
       s.registerTool("a2a_connect", {
-        description: "Connect to an A2A agent so you (and other sessions here) can agent_ask it as a2a:<name>. An agent on this "
-          + "machine connects at once; any other needs the approval of the operator you are talking to (they are asked in this chat). "
-          + "Agents that need a token can only be added by the operator (a2a.remotes). The connection is kept across restarts.",
-        inputSchema: { url: z.string().describe("the agent's base URL, from a2a_discover"), name: z.string().optional().describe("short name; default from its card") } },
-        wrap(async ({ url, name }) => mgr.a2aConnect(caller, url, name)));
+        description: "Connect to an A2A agent so you (and other sessions here) can agent_ask it as a2a:<name>; it is saved in settings "
+          + "(a2a.remotes). Who may be connected is set by a2a.connect, like DM access: allowed URLs connect at once, denied ones never, "
+          + "others wait for an operator to approve a pairing code (you are told when they answer). bearer: a secret reference for an "
+          + "agent that asks for a token.",
+        inputSchema: { url: z.string().describe("the agent's base URL, from a2a_discover"), name: z.string().optional().describe("short name; default from its card"),
+          bearer: z.union([z.object({ env: z.string() }), z.object({ file: z.string() }), z.object({ command: z.string() })]).optional()
+            .describe("where the token is: {\"env\": VAR}, {\"file\": path} or {\"command\": cmd}") } },
+        wrap(async ({ url, name, bearer }) => mgr.a2aConnect(caller, url, name, bearer as Record<string, string> | undefined)));
 
       s.registerTool("a2a_disconnect", {
-        description: "Forget an A2A agent connected with a2a_connect (remotes the operator set in settings stay).",
+        description: "Remove an A2A agent from a2a.remotes (settings).",
         inputSchema: { name: z.string().describe("a2a:<name> from agents_list") } },
         wrap(async ({ name }) => mgr.a2aDisconnect(caller, name)));
     }

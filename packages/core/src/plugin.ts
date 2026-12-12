@@ -123,15 +123,15 @@ export interface A2ACardInfo {
 export interface RemoteDirectory {
   /** Other UniQlaw instances on this machine that serve A2A (same user), with their cards. */
   localAgents(): Promise<(A2ACardInfo & { instance: string })[]>;
-  /** Remote agents known now: from settings (a2a.remotes) and connected by agents. */
-  connected(): { name: string; url: string; description?: string; source: "settings" | "agent" }[];
+  /** Remote agents known now (a2a.remotes). */
+  connected(): { name: string; url: string; description?: string }[];
   /** Read the Agent Card at a URL (base URL or the card's own URL). */
   card(url: string): Promise<A2ACardInfo>;
-  /** Whether a URL is one of this machine's local A2A agents (connecting to it needs no approval). */
-  isLocal(url: string): Promise<boolean>;
-  /** Add a remote reached at `url` (kept across restarts); returns it. */
-  connect(o: { url: string; name?: string }): Promise<RemoteAgent>;
-  /** Remove a remote an agent connected; settings remotes can't be removed. */
+  /** a2a.connect for a URL, like DM access: deny, allow, or pair (ask the operators with a code). */
+  access(url: string): Promise<"allow" | "deny" | "pair">;
+  /** Add (or update) a remote reached at `url`, saved in settings like any remote; returns it. */
+  connect(o: { url: string; name?: string; bearer?: Record<string, string> }): Promise<RemoteAgent>;
+  /** Remove a remote (from settings too). */
   disconnect(name: string): boolean;
 }
 
@@ -163,8 +163,8 @@ export interface TransportApi {
   identity?(): { name?: string; description?: string; avatar?: string };
   /** Other UniQlaw instances on this machine that serve A2A: base URLs. */
   localA2A?(): { instance: string; url: string }[];
-  /** Small persistent key/value store (state.db kv). */
-  kv?: { get(key: string): string | undefined; set(key: string, value: string): void };
+  /** Save a remote in settings.json (`plugins.<transport>.remotes.<name>`; undefined removes it), without a reload. */
+  saveRemote?(name: string, cfg: Record<string, unknown> | undefined): void;
   maxHops: number;
 }
 

@@ -7,9 +7,10 @@ const stops: (() => void)[] = [];
 process.env.UQ_DIR_TOKEN = "t";
 afterEach(() => { for (const s of stops.splice(0)) s(); });
 
-function kvStore() {
-  const m = new Map<string, string>();
-  return { m, kv: { get: (k: string) => m.get(k), set: (k: string, v: string) => { m.set(k, v); } } };
+/** settings.json's plugins.a2a.remotes, as saveRemote writes it. */
+function settingsStore() {
+  const remotes: Record<string, Record<string, unknown>> = {};
+  return { remotes, saveRemote: (n: string, c: Record<string, unknown> | undefined) => { if (c) remotes[n] = c; else delete remotes[n]; } };
 }
 
 function apiOf(o: Partial<TransportApi> = {}): TransportApi {
@@ -51,35 +52,54 @@ test("readAgentCard: base URL or card URL; clipped text; auth and bindings; not-
   await expect(readAgentCard(`${a.baseUrl}/nope`)).rejects.toThrow(/no Agent Card/);
 });
 
-test("connect: a local agent becomes a2a:<name from its card>, kept in kv and restored on the next start; disconnect forgets it", async () => {
+test("connect: a remote named from its card, saved in settings (plugins.a2a.remotes) like any remote; disconnect removes it", async () => {
   const peer = await start({ serve: true, card: { name: "Research Claw" } });
-  const { kv, m } = kvStore();
+  const st = settingsStore();
   const localA2A = () => [{ instance: "peer", url: peer.baseUrl }];
-  const me = await start({}, apiOf({ kv, localA2A }));
+  const me = await start({}, apiOf({ saveRemote: st.saveRemote, localA2A }));
   const dir = me.directory();
-  expect(await dir.isLocal(peer.baseUrl.replace("127.0.0.1", "localhost") + "/")).toBe(true);
-  expect(await dir.isLocal("https://example.com")).toBe(false);
   expect((await dir.localAgents()).map((a) => [a.instance, a.name])).toEqual([["peer", "Research Claw"]]);
 
   const r = await dir.connect({ url: peer.baseUrl });
   expect(r.name).toBe("a2a:research-claw");
   expect(await r.ask({ from: "tg:1", message: "ping", hop: 1 })).toEqual({ ok: true, text: "hi ping" });
   expect(await dir.connect({ url: `${peer.baseUrl}/` })).toBe(r); // same URL: the same remote
-  expect(dir.connected()).toEqual([{ name: "a2a:research-claw", url: peer.baseUrl, source: "agent" }]);
-  expect(JSON.parse(m.get("a2a-connected")!)).toEqual([{ name: "research-claw", url: peer.baseUrl }]);
+  expect(dir.connected()).toEqual([{ name: "a2a:research-claw", url: peer.baseUrl }]);
+  expect(st.remotes).toEqual({ "research-claw": { url: peer.baseUrl } });
 
-  const again = await start({}, apiOf({ kv, localA2A }));
+  // The next start reads it from settings, as the daemon would.
+  const again = await start({ remotes: st.remotes }, apiOf({ saveRemote: st.saveRemote, localA2A }));
   expect(again.remoteAgents().map((x) => x.name)).toEqual(["a2a:research-claw"]);
   expect(again.directory().disconnect("a2a:research-claw")).toBe(true);
   expect(again.remoteAgents()).toEqual([]);
-  expect(JSON.parse(m.get("a2a-connected")!)).toEqual([]);
+  expect(st.remotes).toEqual({});
 });
 
-test("connect: a card that asks for a token is refused (only the operator sets tokens); names don't collide with settings remotes", async () => {
+test("connect: a card that asks for a token needs a bearer reference; names don't collide", async () => {
   const locked = await start({ serve: true, card: { name: "Locked" }, auth: { bearerTokens: [{ env: "UQ_DIR_TOKEN" }] } });
   const open = await start({ serve: true, card: { name: "Alpha" } });
-  const me = await start({ remotes: { alpha: { url: "http://127.0.0.1:9" } } }, apiOf({ kv: kvStore().kv }));
+  const st = settingsStore();
+  const me = await start({ remotes: { alpha: { url: "http://127.0.0.1:9" } } }, apiOf({ saveRemote: st.saveRemote }));
   await expect(me.directory().connect({ url: locked.baseUrl })).rejects.toThrow(/asks for a token/);
+  const l = await me.directory().connect({ url: locked.baseUrl, bearer: { env: "UQ_DIR_TOKEN" } });
+  expect(await l.ask({ from: "tg:1", message: "ping", hop: 1 })).toEqual({ ok: true, text: "hi ping" });
+  expect(st.remotes.locked).toEqual({ url: locked.baseUrl, bearer: { env: "UQ_DIR_TOKEN" } });
   expect((await me.directory().connect({ url: open.baseUrl })).name).toBe("a2a:alpha-2");
-  expect(me.directory().disconnect("a2a:alpha")).toBe(false); // settings remotes stay
+});
+
+test("a2a.connect works like DM access: deny wins, then allow (local, URL prefix, host, *.host), else pairing or refused", async () => {
+  const peer = await start({ serve: true });
+  const localA2A = () => [{ instance: "peer", url: peer.baseUrl }];
+  const access = async (connect: Record<string, unknown>, url: string) =>
+    (await start({ connect }, apiOf({ localA2A }))).directory().access(url);
+  expect(await access({}, peer.baseUrl)).toBe("allow"); // default allow: ["local"]
+  expect(await access({}, "https://far.example")).toBe("pair");
+  expect(await access({ pairing: false }, "https://far.example")).toBe("deny");
+  expect(await access({ allow: ["far.example"] }, "https://far.example/a2a")).toBe("allow");
+  expect(await access({ allow: ["*.example.com"] }, "https://a.b.example.com")).toBe("allow");
+  expect(await access({ allow: ["*.example.com"] }, "https://example.com.evil.net")).toBe("pair");
+  expect(await access({ allow: ["https://agents.example.com/team/"] }, "https://agents.example.com/team/x")).toBe("allow");
+  expect(await access({ allow: ["https://agents.example.com/team/"] }, "https://agents.example.com/other")).toBe("pair");
+  expect(await access({ deny: ["local"] }, peer.baseUrl)).toBe("deny");
+  expect(await access({ allow: ["*"], deny: ["bad.example"] }, "https://bad.example")).toBe("deny");
 });
