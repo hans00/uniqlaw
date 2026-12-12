@@ -165,7 +165,8 @@ test("gateway: event-streams get keep-alive comments (headers at once; Bun would
   const res = await fetch(url, { headers: { accept: "text/event-stream" }, signal: ac.signal });
   expect(res.headers.get("content-type")).toContain("text/event-stream");
   const first = await res.body!.getReader().read();
-  expect(new TextDecoder().decode(first.value)).toBe(": keepalive\n\n");
+  // (A client that never listed tools here may also be told its list changed, §8.3: the keep-alive still comes first.)
+  expect(new TextDecoder().decode(first.value).startsWith(": keepalive\n\n")).toBe(true);
   ac.abort();
   await until(() => gw.link("tg:2")!.streams === 0);
 });

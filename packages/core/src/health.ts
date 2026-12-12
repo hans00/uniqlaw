@@ -60,6 +60,8 @@ export interface GatewayView {
   link(channelKey: string): McpLink | undefined;
   /** When the gateway started listening. */
   startedAt: number;
+  /** Since when the session's tools differ from what its MCP client last fetched (undefined: up to date). */
+  toolsStaleSince?(channelKey: string): number | undefined;
 }
 
 const NOTIFIED = "health-notified:";
@@ -129,6 +131,10 @@ export class HealthMonitor {
     const link = this.gateway.link(key);
     const since = Math.max(this.gateway.startedAt, rt.openedAt);
     if (mcpLinkState(link) === "unknown") return now - since >= this.o.mcpGraceMs;
+    // Its tools changed and it hasn't listed them again: the gateway tells it on its event-stream, but a client that
+    // kept its link without one (POSTs still work) never hears it. Reconnecting makes it list them.
+    const stale = this.gateway.toolsStaleSince?.(key);
+    if (stale !== undefined && now - stale >= this.o.streamLossMs) return true;
     // Its event-stream went away and nothing came from it since.
     return !!link && link.streams === 0 && !!link.streamClosedAt && (link.lastRequestAt ?? 0) <= link.streamClosedAt
       && now - link.streamClosedAt >= this.o.streamLossMs;

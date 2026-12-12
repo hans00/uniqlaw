@@ -34,6 +34,12 @@ export function mcpLinkState(l: McpLink | undefined): McpLinkState {
 /** Keep-alive comment interval on GET event-streams (well under Bun's idleTimeout). */
 export const SSE_KEEPALIVE_MS = 25_000;
 
+/** How often an open event-stream checks whether its session's tool set changed (cheap: names and plugin tool shapes). */
+export const TOOLS_CHECK_MS = 5_000;
+
+/** Sent on a session's event-stream when its tools differ from what it last fetched: the client lists them again. */
+const LIST_CHANGED = new TextEncoder().encode(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" })}\n\n`);
+
 /** How long a request that arrives before the daemon is ready waits for it (then 503). */
 const READY_WAIT_MS = 30_000;
 
@@ -55,15 +61,23 @@ export class McpGateway {
   private ready = true;
   private readyWaiters: (() => void)[] = [];
   private links = new Map<string, McpLink>();
+  /** channelKey → fingerprint of the tool set its client last fetched (tools/list); kept across restarts. */
+  private listed = new Map<string, string>();
+  /** channelKey → when the gateway first saw its tool set differ from what its client last fetched. */
+  private staleAt = new Map<string, number>();
+  /** channelKey → the tool set its client was last told about (notifications/tools/list_changed), once per change. */
+  private told = new Map<string, string>();
+  private toolsCheckMs: number;
   /** When this gateway started listening. */
   startedAt = 0;
 
   /** `stateFile` keeps the port and channel tokens across daemon restarts: claude-tmux sessions outlive
    *  the daemon and are reattached with the MCP URL they were spawned with, so that URL must stay valid. */
-  constructor(private manager: () => ChannelManager, private log: Logger, private stateFile?: string) {
+  constructor(private manager: () => ChannelManager, private log: Logger, private stateFile?: string, o: { toolsCheckMs?: number } = {}) {
+    this.toolsCheckMs = o.toolsCheckMs ?? TOOLS_CHECK_MS;
     if (stateFile && existsSync(stateFile)) {
       try {
-        const s = JSON.parse(readFileSync(stateFile, "utf8")) as { port?: number; tokens?: Record<string, string>; hookTokens?: Record<string, string> };
+        const s = JSON.parse(readFileSync(stateFile, "utf8")) as { port?: number; tokens?: Record<string, string>; hookTokens?: Record<string, string>; listed?: Record<string, string> };
         this.lastPort = s.port;
         for (const [key, token] of Object.entries(s.tokens ?? {})) {
           this.byKey.set(key, token);
@@ -73,12 +87,13 @@ export class McpGateway {
           this.hookByKey.set(key, token);
           this.hookTokens.set(token, key);
         }
+        for (const [key, fp] of Object.entries(s.listed ?? {})) this.listed.set(key, fp);
       } catch (e) { log.warn("ignoring unreadable gateway state file", { file: stateFile, error: String(e) }); }
     }
   }
 
   private save() {
-    if (this.stateFile) writeFileSync(this.stateFile, JSON.stringify({ port: this.server?.port, tokens: Object.fromEntries(this.byKey), hookTokens: Object.fromEntries(this.hookByKey) }, null, 2), { mode: 0o600 });
+    if (this.stateFile) writeFileSync(this.stateFile, JSON.stringify({ port: this.server?.port, tokens: Object.fromEntries(this.byKey), hookTokens: Object.fromEntries(this.hookByKey), listed: Object.fromEntries(this.listed) }, null, 2), { mode: 0o600 });
   }
 
   /** With `port` 0, the previous run's port is tried first (see constructor). */
@@ -127,7 +142,7 @@ export class McpGateway {
   }
 
   /** Count an open event-stream until the client goes away or the stream ends. */
-  private trackStream(req: Request, res: Response, l: McpLink): Response {
+  private trackStream(caller: string, res: Response, l: McpLink): Response {
     if (!res.body || !res.headers.get("content-type")?.includes("text/event-stream")) return res;
     l.streams++;
     let ended = false;
@@ -144,11 +159,23 @@ export class McpGateway {
     // headers at once (Bun sends them with the first chunk).
     const ping = new TextEncoder().encode(": keepalive\n\n");
     let timer: ReturnType<typeof setInterval> | undefined;
-    const stopPing = () => { clearInterval(timer); timer = undefined; };
+    let checker: ReturnType<typeof setInterval> | undefined;
+    const stopPing = () => { clearInterval(timer); clearInterval(checker); timer = checker = undefined; };
+    // Tool-set changes (a restart with other plugins, a settings reload, a tool group): the client keeps the list it
+    // fetched, so tell it once per change (it lists again; that clears the staleness). Checked when the stream opens
+    // (a client that kept its link through a restart reopens it) and every toolsCheckMs.
+    const check = (c: ReadableStreamDefaultController<Uint8Array>) => {
+      const fp = this.untold(caller);
+      if (fp === undefined) return;
+      c.enqueue(LIST_CHANGED); // throws on a closed stream: then it wasn't told
+      this.markTold(caller, fp);
+    };
     const body = new ReadableStream<Uint8Array>({
-      start(c) {
+      start: (c) => {
         c.enqueue(ping);
         timer = setInterval(() => { try { c.enqueue(ping); } catch { stopPing(); } }, SSE_KEEPALIVE_MS);
+        try { check(c); } catch (e) { this.log.warn("tool change check failed", { caller, e: String(e) }); }
+        checker = setInterval(() => { try { check(c); } catch { stopPing(); } }, this.toolsCheckMs);
       },
       async pull(c) {
         try {
@@ -175,6 +202,55 @@ export class McpGateway {
     if (channelKey === undefined) return all;
     const policy = this.manager().toolPolicy(channelKey);
     return all.filter((n) => mcpToolAllowed(policy, n));
+  }
+
+  /** What tools/list would serve this session right now, as a fingerprint (names, and plugin tools' shapes). */
+  private toolsFingerprint(channelKey: string): string {
+    const names = this.toolNames(channelKey);
+    const shapes = this.extra.filter((t) => names.includes(t.name)).map((t) => [t.name, t.description, Object.keys(t.inputSchema).sort()]);
+    return Bun.hash(JSON.stringify([[...names].sort(), shapes])).toString(36);
+  }
+
+  /** Since when this session's tool set differs from what its client last fetched (undefined: up to date, or the
+   *  gateway hasn't heard from its client at all). A client that never listed tools here, or before a run that
+   *  recorded it, counts as out of date. */
+  toolsStaleSince(channelKey: string): number | undefined {
+    if (!this.links.has(channelKey) && !this.listed.has(channelKey)) return undefined;
+    if (this.listed.get(channelKey) === this.toolsFingerprint(channelKey)) { this.staleAt.delete(channelKey); return undefined; }
+    let t = this.staleAt.get(channelKey);
+    if (t === undefined) { t = Date.now(); this.staleAt.set(channelKey, t); }
+    return t;
+  }
+
+  /** The session's tools changed and its client wasn't told about this change yet (marks it told). */
+  /** The fingerprint to tell the session's client about, if its tools changed and it wasn't told of this change yet.
+   *  Nothing is marked: call told() once the notification was actually sent. */
+  private untold(caller: string): string | undefined {
+    if (this.toolsStaleSince(caller) === undefined) return undefined;
+    const fp = this.toolsFingerprint(caller);
+    return this.told.get(caller) === fp ? undefined : fp;
+  }
+
+  private markTold(caller: string, fp: string) {
+    this.told.set(caller, fp);
+    this.log.info("told an MCP client its tools changed", { caller });
+  }
+
+  /** A JSON answer to a POST, re-sent as an SSE stream with notifications/tools/list_changed first. Claude Code
+   *  doesn't reopen its event-stream after an outage (§11.4), so after a restart this is how it hears of new tools:
+   *  on its next request. Only for a client that accepts SSE answers (the Streamable HTTP spec requires it). */
+  private async withListChanged(caller: string, fp: string, req: Request, res: Response): Promise<Response> {
+    // Only an answer that can carry it (not a 202 to a client notification, an error, or an SSE answer already):
+    // otherwise the change stays untold for the next request or the event-stream.
+    if (res.status !== 200 || !res.headers.get("content-type")?.includes("application/json")) return res;
+    if (!req.headers.get("accept")?.includes("text/event-stream")) return res;
+    this.markTold(caller, fp);
+    const text = await res.text();
+    const headers = new Headers(res.headers);
+    headers.set("content-type", "text/event-stream");
+    headers.delete("content-length");
+    const enc = new TextEncoder();
+    return new Response(new Blob([LIST_CHANGED, enc.encode(`event: message\ndata: ${text.replace(/\n/g, "")}\n\n`)]), { status: 200, headers });
   }
 
   get port() { return this.server?.port; }
@@ -206,17 +282,28 @@ export class McpGateway {
     if (!caller) return new Response("unknown token", { status: 401 });
     if (!(await this.waitReady())) return new Response("daemon starting", { status: 503 });
     const link = this.touch(caller);
+    let listing: string | undefined; // the tool set the client holds after this request (initialize, tools/list)
     if (req.method === "POST") {
       try {
         const body = await req.clone().json() as unknown;
         const msgs = Array.isArray(body) ? body : [body];
-        if (msgs.some((x) => (x as { method?: unknown } | null)?.method === "initialize")) link.lastInitializeAt = Date.now();
+        const method = (x: unknown) => (x as { method?: unknown } | null)?.method;
+        if (msgs.some((x) => method(x) === "initialize")) link.lastInitializeAt = Date.now();
+        // A client that (re)initializes holds no older list: it fetches the current one as it connects.
+        if (msgs.some((x) => method(x) === "tools/list" || method(x) === "initialize")) listing = this.toolsFingerprint(caller);
       } catch { /* not JSON: the transport answers it */ }
     }
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     await this.build(caller).connect(transport);
     const res = await transport.handleRequest(req);
-    return req.method === "GET" ? this.trackStream(req, res, link) : res;
+    if (listing !== undefined && res.ok) {
+      this.staleAt.delete(caller);
+      if (this.listed.get(caller) !== listing) { this.listed.set(caller, listing); this.save(); }
+    }
+    if (req.method === "GET") return this.trackStream(caller, res, link);
+    const fp = req.method === "POST" && listing === undefined ? this.untold(caller) : undefined;
+    if (fp !== undefined) return this.withListChanged(caller, fp, req, res);
+    return res;
   }
 
   /** Claude Code `PermissionRequest` HTTP hook (docs §10.4): the approval judge decides on the structured request.
