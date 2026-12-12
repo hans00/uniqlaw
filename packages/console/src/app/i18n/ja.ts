@@ -72,6 +72,8 @@ export default {
   "{n} waiting": "{n} 件保留",
   "Stop": "停止",
   "Drop the conversation context and start over": "会話の文脈を破棄してやり直す",
+  "Stop the agent to switch": "切り替えるにはエージェントを停止してください",
+  "Which profile answers this conversation": "この会話に応答するプロファイル",
   "New session": "新しいセッション",
   "Session": "セッション",
   "Replies to": "返信先",

@@ -1,0 +1,96 @@
+// The A2A hub (docs §20.3): one address for this machine's instances, /<name>/… forwarded to each.
+import { afterEach, expect, test } from "bun:test";
+import { silentLogger, type TransportApi } from "@uniqlaw/core";
+import { A2ATransport, a2aConfigSchema } from "@uniqlaw/transport-a2a";
+import { startA2AHub, type RuntimeInfo } from "../src/index.ts";
+
+const stops: (() => void)[] = [];
+afterEach(() => { for (const s of stops.splice(0)) s(); });
+process.env.UQ_HUB_TOKEN = "hub-secret";
+
+async function instance(id: string, cfg: Record<string, unknown> = {}) {
+  const calls: string[] = [];
+  const api: TransportApi = { runInbound: async (o) => { calls.push(o.text); return { ok: true, text: `${id}: ${o.text}` }; },
+    profiles: () => [{ name: "main", provider: "fake", isolation: true }], inboundProfile: () => "main", maxHops: 4,
+    identity: () => ({ name: `Agent ${id}` }) };
+  const t = new A2ATransport(a2aConfigSchema.parse({ serve: true, transports: ["JSONRPC", "HTTP+JSON", "GRPC"], ...cfg }), silentLogger);
+  await t.start(api);
+  stops.push(() => t.stop());
+  const info = { pid: process.pid, instanceId: id, projectDir: `/p/${id}`, transportPorts: { a2a: t.port! }, version: "test" } as unknown as RuntimeInfo;
+  return { t, calls, info };
+}
+
+function hub(list: RuntimeInfo[], o: Parameters<typeof startA2AHub>[0] = {}) {
+  const h = startA2AHub({ list: () => list, ...o });
+  stops.push(() => h.stop());
+  return h;
+}
+
+/** UniQlaw's own A2A client, reaching `url` with one binding. */
+async function client(url: string, binding: "JSONRPC" | "HTTP+JSON") {
+  const c = new A2ATransport(a2aConfigSchema.parse({ remotes: { x: { url, preferredTransports: [binding] } } }), silentLogger);
+  await c.start({ runInbound: async () => ({ ok: false, text: "" }), profiles: () => [], inboundProfile: () => "main", maxHops: 4 });
+  stops.push(() => c.stop());
+  return c.remoteAgents()[0] as unknown as { ask(o: { from: string; message: string; hop: number }): Promise<{ ok: boolean; text: string }>; protocol(): Promise<string> };
+}
+
+test("each instance is /<name>/ on the hub: its card points back through the hub (no gRPC), JSON-RPC and REST reach it", async () => {
+  const a = await instance("alpha");
+  const b = await instance("beta");
+  const h = hub([a.info, b.info], { names: { alpha: "alpha", beta: "/p/beta" }, defaultName: "alpha" });
+  const card = await (await fetch(`${h.url}/alpha/.well-known/agent-card.json`)).json() as { name: string; supportedInterfaces: { url: string; protocolBinding: string }[] };
+  expect(card.name).toBe("Agent alpha");
+  expect(card.supportedInterfaces).toEqual([
+    expect.objectContaining({ url: `${h.url}/alpha`, protocolBinding: "JSONRPC" }),
+    expect.objectContaining({ url: `${h.url}/alpha/rest`, protocolBinding: "HTTP+JSON" }),
+  ]);
+  expect(((await (await fetch(`${h.url}/.well-known/agent-card.json`)).json()) as { name: string }).name).toBe("Agent alpha");
+
+  const viaRpc = await client(`${h.url}/alpha`, "JSONRPC");
+  expect(await viaRpc.ask({ from: "tg:1", message: "hi alpha", hop: 1 })).toEqual({ ok: true, text: "alpha: hi alpha" });
+  expect(await viaRpc.protocol()).toBe("JSONRPC");
+  const viaRest = await client(`${h.url}/beta`, "HTTP+JSON");
+  expect(await viaRest.ask({ from: "tg:1", message: "hi beta", hop: 1 })).toEqual({ ok: true, text: "beta: hi beta" });
+  expect(await viaRest.protocol()).toBe("HTTP+JSON");
+  expect(a.calls).toEqual(["hi alpha"]);
+  expect(b.calls).toEqual(["hi beta"]);
+  // SSE passes through the hub as a stream.
+  const sse = await fetch(`${h.url}/beta/rest/message:stream`, { method: "POST", headers: { "content-type": "application/json", "A2A-Version": "1.0", accept: "text/event-stream" },
+    body: JSON.stringify({ message: { messageId: "m1", role: "ROLE_USER", parts: [{ text: "stream beta" }] } }) });
+  expect(sse.headers.get("content-type")).toContain("text/event-stream");
+  expect(await sse.text()).toContain("beta: stream beta");
+
+  expect((await fetch(`${h.url}/gamma/.well-known/agent-card.json`)).status).toBe(404);
+  expect((await fetch(`${h.url}/alpha/main/.well-known/agent-card.json`)).status).toBe(404); // per-profile paths are gone
+});
+
+test("without --names every local instance that serves A2A is reachable by its instance id", async () => {
+  const a = await instance("i-1");
+  const h = hub([a.info, { ...a.info, instanceId: "no-a2a", transportPorts: {} } as RuntimeInfo]);
+  expect((await fetch(`${h.url}/i-1/.well-known/agent-card.json`)).status).toBe(200);
+  expect((await fetch(`${h.url}/no-a2a/.well-known/agent-card.json`)).status).toBe(404);
+  expect((await fetch(`${h.url}/.well-known/agent-card.json`)).status).toBe(404); // no default
+});
+
+test("beyond loopback the hub serves only instances with tokens; auth stays with the instance", async () => {
+  const anon = await instance("anon");
+  const locked = await instance("locked", { auth: { bearerTokens: [{ name: "peer", token: { env: "UQ_HUB_TOKEN" } }] } });
+  const h = hub([anon.info, locked.info], { host: "0.0.0.0" });
+  const local = h.url.replace("0.0.0.0", "127.0.0.1");
+  const rpc = (name: string, headers: Record<string, string> = {}) => fetch(`${local}/${name}`, { method: "POST",
+    headers: { "content-type": "application/json", "A2A-Version": "1.0", ...headers },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "SendMessage", params: { message: { messageId: "m", role: "ROLE_USER", parts: [{ text: "x" }] } } }) });
+  expect((await fetch(`${local}/anon/.well-known/agent-card.json`)).status).toBe(404);
+  expect((await rpc("anon")).status).toBe(404);
+  expect(anon.calls).toEqual([]);
+  expect((await fetch(`${local}/locked/.well-known/agent-card.json`)).status).toBe(200);
+  const denied = await rpc("locked");
+  expect(denied.status).toBe(401);
+  expect(denied.headers.get("www-authenticate")).toBe("Bearer");
+  expect((await rpc("locked", { authorization: "Bearer hub-secret" })).status).toBe(200);
+  expect(locked.calls).toEqual(["x"]);
+});
+
+test("invalid names are refused", () => {
+  expect(() => startA2AHub({ names: { "a/b": "x" }, list: () => [] })).toThrow(/not a valid name/);
+});

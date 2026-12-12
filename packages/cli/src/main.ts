@@ -3,7 +3,8 @@
 import { existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { findProjectDir } from "./project.ts";
-import { deriveInstanceId, isAlive, listInstances, loadSettings, readRuntime, runForever, selfCommand, stateDirOf } from "@uniqlaw/daemon";
+import { deriveInstanceId, isAlive, listInstances, loadSettings, readRuntime, runForever, selfCommand, startA2AHub, stateDirOf } from "@uniqlaw/daemon";
+import { createLogger } from "@uniqlaw/core";
 import { resolveSecret, type SecretRef } from "@uniqlaw/core";
 import { PLATFORM_SECRETS, PLATFORMS } from "./init.ts";
 
@@ -44,6 +45,11 @@ const USAGE = `uniqlaw <command> [options]
   send     <target> <text...> [--project DIR]  post text to a chat (e.g. telegram:<chatId>); text that starts
                                                with "-": put -- before it
   trigger  <target> <prompt...> [--project DIR] make a session answer its own chat (-- as for send)
+  hub      [--host H] [--port N] [--public-url URL] [--names NAME=INSTANCE,…] [--default NAME]
+                                               one A2A address for this machine's instances: /<name>/… is forwarded to
+                                               that instance (INSTANCE: instance id or project dir; default: every
+                                               instance that serves A2A, by id). Beyond loopback, only instances with
+                                               auth.bearerTokens are served
   profile  <channelKey> [<profile>|reset]      show or switch a channel's profile, as /profile does in a chat
                                                (any channel, e.g. a2a:<caller>:<contextId>)
   pairing  [list|approve <code>|deny <code>|revoke <platform> <userId>]  DM pairing requests and paired users
@@ -98,7 +104,7 @@ const COMMAND_FLAGS: Record<string, string[]> = {
   reload: ["reason", "now", "cancel", "from", "json", "in", "at", "graceful"],
   restart: ["reason", "now", "cancel", "from", "json", "in", "at", "graceful"],
   status: [], ls: [], send: [], trigger: [], pairing: [], console: [], workers: [],
-  worker: ["profile", "cwd", "forget", "computer"], attach: [], release: [], profile: [], "mcp-shim": [],
+  worker: ["profile", "cwd", "forget", "computer"], attach: [], release: [], profile: [], hub: ["host", "port", "public-url", "names", "default"], "mcp-shim": [],
   node: ["name", "allow-insecure"], computers: [],
 };
 
@@ -602,6 +608,24 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
         const r = await api(projectDir, "/api/release", { key: t.key }).catch((e) => ({ ok: false, error: String(e) }));
         console.error(r.ok ? `Released ${t.key} back to UniQlaw.` : `warning: release failed (${String(r.error)}); run \`uniqlaw release ${t.key}\` when the daemon is reachable`);
       }
+      return;
+    }
+    case "hub": {
+      const names = typeof flags.names === "string" ? Object.fromEntries(flags.names.split(",").filter(Boolean).map((p) => {
+        const i = p.indexOf("=");
+        if (i < 1) throw new Error(`--names: "${p}" is not NAME=INSTANCE`);
+        return [p.slice(0, i), p.slice(i + 1)];
+      })) : undefined;
+      const hub = startA2AHub({
+        ...(typeof flags.host === "string" ? { host: flags.host } : {}),
+        ...(typeof flags.port === "string" ? { port: Number(flags.port) } : {}),
+        ...(typeof flags["public-url"] === "string" ? { publicUrl: flags["public-url"] } : {}),
+        ...(names ? { names } : {}),
+        ...(typeof flags.default === "string" ? { defaultName: flags.default } : {}),
+        log: createLogger({ stderr: true }),
+      });
+      console.log(`A2A hub at ${hub.url} (Ctrl-C to stop)`);
+      await new Promise<void>((res) => { for (const sig of ["SIGINT", "SIGTERM"] as const) process.once(sig, () => { hub.stop(); res(); }); });
       return;
     }
     case "profile": {

@@ -72,6 +72,8 @@ export default {
   "{n} waiting": "{n} 則待處理",
   "Stop": "停止",
   "Drop the conversation context and start over": "捨棄對話脈絡，重新開始",
+  "Stop the agent to switch": "先停止代理才能切換",
+  "Which profile answers this conversation": "由哪個 profile 回應這段對話",
   "New session": "新對話",
   "Session": "Session",
   "Replies to": "回覆到",

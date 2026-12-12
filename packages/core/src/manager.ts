@@ -785,6 +785,12 @@ export class ChannelManager {
     return byKeyPrefix(this.deps.settings.bindings.channels, channelKey) ?? this.deps.settings.bindings.default;
   }
 
+  /** Profiles a channel can switch to (provider loaded), with the one it is bound to. */
+  profileChoices(channelKey: string): { profile: string; default: string; profiles: { name: string; provider: string }[] } {
+    return { profile: this.profileFor(channelKey).name, default: this.bindingProfile(channelKey),
+      profiles: [...this.deps.profiles.values()].filter((p) => this.deps.providers.has(p.provider)).map((p) => ({ name: p.name, provider: p.provider })) };
+  }
+
   /** `/profile [name|reset]` for a channel: from a trusted sender in a chat, or from the operator (API / CLI) for
    *  any channel, inbound A2A included. Returns the text to show. */
   async profileCommand(channelKey: string, arg?: string): Promise<string> {

@@ -23,6 +23,7 @@ import { hostname } from "node:os";
 
 export * from "./instance.ts";
 export * from "./hub.ts";
+export * from "./a2a-hub.ts";
 export * from "./identity.ts";
 export * from "./nodes.ts";
 export * from "./node-uplink.ts";

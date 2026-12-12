@@ -503,7 +503,8 @@ export function startApi(o: ApiOptions) {
             if (m[2] === "profile" && (req.method === "GET" || req.method === "POST")) {
               const b = req.method === "POST" ? (await req.json().catch(() => ({}))) as { name?: string } : {};
               if (req.method === "POST" && (typeof b.name !== "string" || !b.name.trim())) return json({ ok: false, error: "name is required" }, 400);
-              return json({ ok: true, text: await manager.profileCommand(key, b.name?.trim()), profile: manager.profileFor(key).name });
+              const text = await manager.profileCommand(key, b.name?.trim());
+              return json({ ok: true, text, ...manager.profileChoices(key) });
             }
             if (req.method === "POST" && m[2] === "reset") {
               if (!store.getSession(key) && !manager.runtimes.has(key)) return json({ ok: false, error: "unknown session" }, 404);

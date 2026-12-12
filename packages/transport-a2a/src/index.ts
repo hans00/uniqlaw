@@ -206,7 +206,9 @@ class A2ARemote implements RemoteAgent {
       this.bearer = this.cfg.bearer ? await resolveSecret(this.cfg.bearer as SecretRef) : undefined;
       const fetchImpl = await this.fetchImpl();
       const resolver = new DefaultAgentCardResolver({ fetchImpl });
-      const card = this.cfg.url.endsWith(".json") ? await resolver.resolve(this.cfg.url, "") : await resolver.resolve(this.cfg.url);
+      // The card URL is built here: the SDK resolver resolves "/.well-known/…" against the origin, which drops a path
+      // prefix (an agent behind the hub at /<name>, or behind a proxy) and would read another agent's card.
+      const card = await resolver.resolve(cardUrlOf(this.cfg.url), "");
       const transports: TransportFactory[] = [new JsonRpcTransportFactory({ fetchImpl }), new RestTransportFactory({ fetchImpl })];
       const offersGrpc = ((card as { supportedInterfaces?: { protocolBinding: string }[] }).supportedInterfaces ?? []).some((i) => i.protocolBinding === "GRPC");
       if (offersGrpc) {
