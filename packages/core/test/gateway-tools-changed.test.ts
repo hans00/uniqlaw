@@ -126,3 +126,27 @@ test("a client without an event-stream (Claude Code doesn't reopen it after an o
   expect(await r2.text()).not.toContain("list_changed");
   expect(b.toolsStaleSince("telegram:3")).toBeNumber(); // until it lists them again
 });
+
+test("a request whose answer can't carry the notification (a client notification → 202) doesn't use it up", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "uq-gw-tools-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "gateway.json");
+  const mgr = () => ({ toolPolicy: () => undefined }) as unknown as ChannelManager;
+  const a = new McpGateway(mgr, log, file);
+  a.start("127.0.0.1", 0);
+  const url = a.endpointFor("telegram:4")!.url;
+  const post = (msg: Record<string, unknown>) => fetch(url, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", ...msg }) });
+  await post({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } } });
+  a.stop();
+
+  const b = new McpGateway(mgr, log, file);
+  b.addTools([agendaTool]);
+  b.start("127.0.0.1", 0);
+  cleanups.push(() => b.stop());
+  const n = await post({ method: "notifications/cancelled", params: { requestId: 9 } });
+  expect(n.status).toBe(202);
+  expect(await n.text()).not.toContain("list_changed");
+  const r = await post({ id: 2, method: "ping" });
+  expect(await r.text()).toContain("notifications/tools/list_changed");
+});

@@ -164,7 +164,12 @@ export class McpGateway {
     // Tool-set changes (a restart with other plugins, a settings reload, a tool group): the client keeps the list it
     // fetched, so tell it once per change (it lists again; that clears the staleness). Checked when the stream opens
     // (a client that kept its link through a restart reopens it) and every toolsCheckMs.
-    const check = (c: ReadableStreamDefaultController<Uint8Array>) => { if (this.shouldTell(caller)) c.enqueue(LIST_CHANGED); };
+    const check = (c: ReadableStreamDefaultController<Uint8Array>) => {
+      const fp = this.untold(caller);
+      if (fp === undefined) return;
+      c.enqueue(LIST_CHANGED); // throws on a closed stream: then it wasn't told
+      this.markTold(caller, fp);
+    };
     const body = new ReadableStream<Uint8Array>({
       start: (c) => {
         c.enqueue(ping);
@@ -218,21 +223,28 @@ export class McpGateway {
   }
 
   /** The session's tools changed and its client wasn't told about this change yet (marks it told). */
-  private shouldTell(caller: string): boolean {
-    if (this.toolsStaleSince(caller) === undefined) return false;
+  /** The fingerprint to tell the session's client about, if its tools changed and it wasn't told of this change yet.
+   *  Nothing is marked: call told() once the notification was actually sent. */
+  private untold(caller: string): string | undefined {
+    if (this.toolsStaleSince(caller) === undefined) return undefined;
     const fp = this.toolsFingerprint(caller);
-    if (this.told.get(caller) === fp) return false;
+    return this.told.get(caller) === fp ? undefined : fp;
+  }
+
+  private markTold(caller: string, fp: string) {
     this.told.set(caller, fp);
-    this.log.info("telling an MCP client its tools changed", { caller });
-    return true;
+    this.log.info("told an MCP client its tools changed", { caller });
   }
 
   /** A JSON answer to a POST, re-sent as an SSE stream with notifications/tools/list_changed first. Claude Code
    *  doesn't reopen its event-stream after an outage (§11.4), so after a restart this is how it hears of new tools:
    *  on its next request. Only for a client that accepts SSE answers (the Streamable HTTP spec requires it). */
-  private async withListChanged(req: Request, res: Response): Promise<Response> {
+  private async withListChanged(caller: string, fp: string, req: Request, res: Response): Promise<Response> {
+    // Only an answer that can carry it (not a 202 to a client notification, an error, or an SSE answer already):
+    // otherwise the change stays untold for the next request or the event-stream.
     if (res.status !== 200 || !res.headers.get("content-type")?.includes("application/json")) return res;
     if (!req.headers.get("accept")?.includes("text/event-stream")) return res;
+    this.markTold(caller, fp);
     const text = await res.text();
     const headers = new Headers(res.headers);
     headers.set("content-type", "text/event-stream");
@@ -289,7 +301,8 @@ export class McpGateway {
       if (this.listed.get(caller) !== listing) { this.listed.set(caller, listing); this.save(); }
     }
     if (req.method === "GET") return this.trackStream(caller, res, link);
-    if (req.method === "POST" && listing === undefined && this.shouldTell(caller)) return this.withListChanged(req, res);
+    const fp = req.method === "POST" && listing === undefined ? this.untold(caller) : undefined;
+    if (fp !== undefined) return this.withListChanged(caller, fp, req, res);
     return res;
   }
 
