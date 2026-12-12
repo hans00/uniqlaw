@@ -116,6 +116,9 @@ test("forwarded requests are not local; unsigned callers: open, reject, or token
   expect((await post(a)).status).toBe(200); // loopback default: open
   const rej = await start({ serve: true, auth: { unsigned: "reject" } });
   expect((await post(rej)).status).toBe(401);
+  // reject means reject: a static token defined alongside it does not reopen unsigned access.
+  const rejTok = await start({ serve: true, auth: { unsigned: "reject", bearerTokens: [{ name: "ci", token: { env: "UQ_DIR_TOKEN" } }] } });
+  expect((await post(rejTok, "Bearer t")).status).toBe(401);
   const tok = await start({ serve: true, auth: { bearerTokens: [{ name: "ci", token: { env: "UQ_DIR_TOKEN" } }] } }); // tokens set: unsigned "token"
   expect((await post(tok)).status).toBe(401);
   expect((await post(tok, "Bearer t")).status).toBe(200);
@@ -144,6 +147,14 @@ test("a2a_connect remembers an agent in state (not settings); a2a.deny keeps one
   expect(await deny([open.baseUrl], `${open.baseUrl}/`)).toMatch(/deny/);
   expect(await deny([open.keyId!], open.baseUrl)).toMatch(/deny/);
   expect(await deny(["*"], open.baseUrl)).toMatch(/deny/);
+  // A settings remote denied by its key: the key is only known from its card, so the call is refused there, and
+  // once known it is no longer listed.
+  const byKey = await start({ deny: [open.keyId!], remotes: { alpha: { url: open.baseUrl } } }, apiOf({ kv: stateOf().kv }));
+  const r = byKey.remoteAgents().find((x) => x.name === "a2a:alpha")!;
+  const refused = await ask(r, "hi");
+  expect(refused.ok).toBe(false);
+  expect(refused.text).toMatch(/deny/);
+  expect(byKey.remoteAgents().map((x) => x.name)).not.toContain("a2a:alpha");
   // Found on this machine but denied: not listed.
   const hidden = await start({ deny: ["local"] }, apiOf({ kv: stateOf().kv, localA2A: () => [{ instance: "o", url: open.baseUrl }] }));
   expect(await hidden.directory().list(true)).toEqual([]);

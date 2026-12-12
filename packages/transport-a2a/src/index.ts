@@ -217,10 +217,13 @@ class A2ARemote implements RemoteAgent {
   private contexts = new Map<string, string>(); // calling session → contextId (conversation continuity)
   /** The remote's key (from its card): a signed call is addressed to it. */
   private aud?: string;
-  constructor(private short: string, private cfg: RemoteConfig, private log: Logger, private signer?: Signer) {
+  /** `denied(url, key)`: a2a.deny, checked again once the card names the agent's key. */
+  constructor(private short: string, private cfg: RemoteConfig, private log: Logger, private signer?: Signer, private denied?: (url: string, key?: string) => boolean) {
     this.name = `a2a:${short}`;
   }
   get description() { return this.cfg.description; }
+  /** The agent's key fingerprint, once its card has been read. */
+  get key() { return this.aud; }
   get endpoint() { return this.cfg.url; }
 
   private async fetchImpl(): Promise<typeof fetch> {
@@ -244,6 +247,7 @@ class A2ARemote implements RemoteAgent {
       // prefix (an agent behind the hub at /<name>, or behind a proxy) and would read another agent's card.
       const card = await resolver.resolve(cardUrlOf(this.cfg.url), "");
       this.aud = cardKey(card as unknown as Record<string, unknown>);
+      if (this.denied?.(this.cfg.url, this.aud)) throw new Error(`a2a.deny names this agent (${this.aud ?? this.cfg.url})`);
       const transports: TransportFactory[] = [new JsonRpcTransportFactory({ fetchImpl }), new RestTransportFactory({ fetchImpl })];
       const offersGrpc = ((card as { supportedInterfaces?: { protocolBinding: string }[] }).supportedInterfaces ?? []).some((i) => i.protocolBinding === "GRPC");
       if (offersGrpc) {
@@ -334,7 +338,7 @@ export class A2ATransport implements Transport {
   /** One remote object per URL, and the name it got (stable while the process runs). */
   private byUrl = new Map<string, A2ARemote>();
   constructor(private cfg: A2AConfig, private log: Logger, private projectDir = process.cwd(), private fetcher: typeof fetch = fetch) {
-    this.remotes = Object.entries(cfg.remotes).map(([n, r]) => new A2ARemote(n, r, log.child(`remote:${n}`), (aud) => this.sign(aud)));
+    this.remotes = Object.entries(cfg.remotes).map(([n, r]) => new A2ARemote(n, r, log.child(`remote:${n}`), (aud) => this.sign(aud), (url, key) => this.denied(url, key)));
   }
 
   get port() { return this.server?.port; }
@@ -428,6 +432,9 @@ export class A2ATransport implements Transport {
       if (p.status === "blocked") return { ok: true, name, label: c.name, refused: "This agent does not accept calls from you." };
       return { ok: true, name, label: c.name, refused: `Not accepted yet: the operator of this agent has not allowed "${c.name}" (${c.fp}) to talk to it. Try again later.` };
     }
+    // Unsigned: `reject` refuses every one, static tokens included; `token` needs one of them; `open` takes anyone
+    // (a token, if presented, must still be right: it names the caller).
+    if (this.unsigned === "reject") return { ok: false };
     if (tok && this.tokens.length) {
       const hit = this.tokens.find((t) => timingSafeEqual(t.token, tok));
       return hit ? { ok: true, name: hit.name } : { ok: false };
@@ -518,13 +525,13 @@ export class A2ATransport implements Transport {
     let n = slug(f.name);
     for (let i = 2; taken.has(`a2a:${n}`); i++) n = `${slug(f.name)}-${i}`;
     r = new A2ARemote(n, { url: f.url, ...(f.description ? { description: f.description } : {}), ...(f.bearer ? { bearer: f.bearer as RemoteConfig["bearer"] } : {}) },
-      this.log.child(`remote:${n}`), (aud) => this.sign(aud));
+      this.log.child(`remote:${n}`), (aud) => this.sign(aud), (url, key) => this.denied(url, key));
     this.byUrl.set(at, r);
     return r;
   }
 
   remoteAgents(): RemoteAgent[] {
-    const configured = this.remotes.filter((r) => !this.denied(r.endpoint));
+    const configured = this.remotes.filter((r) => !this.denied(r.endpoint, r.key));
     const urls = new Set(configured.map((r) => originOf(r.endpoint)));
     return [...configured, ...this.found().filter((f) => !urls.has(originOf(f.url))).map((f) => this.remoteFor(f))];
   }
@@ -532,7 +539,7 @@ export class A2ATransport implements Transport {
   directory(): RemoteDirectory {
     const self = this;
     const describe = (): DiscoveredAgent[] => {
-      const configured = this.remotes.filter((r) => !this.denied(r.endpoint));
+      const configured = this.remotes.filter((r) => !this.denied(r.endpoint, r.key));
       const urls = new Set(configured.map((r) => originOf(r.endpoint)));
       return [
         ...configured.map((r): DiscoveredAgent => ({ name: r.name, url: r.endpoint, ...(r.description ? { description: r.description } : {}), source: "settings" })),
