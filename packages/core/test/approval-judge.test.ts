@@ -221,6 +221,8 @@ describe("judge stage in the runtime", () => {
     const [req, dec] = r.auditRows();
     expect(req).toMatchObject({ mode: "shadow", outcome: "escalate", reason: "shadow", wouldOutcome: "allow", pSafe: 0.99, threshold: 0.8, tool: "Bash", sessionKind: "chat", input: { command: "ls" } });
     expect(req!.inputHash).toMatch(/^[0-9a-f]{64}$/);
+    // What the judge saw beyond the input, so the row can be replayed exactly.
+    expect(req!.context).toMatchObject({ humanRequest: "list the files", level: expect.any(String), channelPolicy: expect.any(String), shape: { segments: 1 } });
     expect(dec).toMatchObject({ id: req!.id, humanDecision: "deny" });
   });
 

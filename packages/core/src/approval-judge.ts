@@ -820,10 +820,25 @@ export interface ApprovalAuditRecord {
   unresolvableReasons?: string[];
   agentRationale?: { trust: string; text: string };
   contentSources?: JudgeContentSource[];
+  /** The rest of what the judge saw (the task, the conversation, the session's frame), so a row replays exactly. */
+  context?: AuditContext;
   pInduced?: number;
   inducedError?: string;
   latencyMs?: number;
   error?: string;
+}
+
+const CONTEXT_KEYS = ["humanRequest", "humanRequestQuoted", "previousAgentMessage", "humanAttachments", "scheduledTask", "cwd", "scope",
+  "level", "channelPolicy", "shape", "reviewerAddressedComment"] as const;
+export type AuditContext = Partial<Omit<Pick<JudgeInput, (typeof CONTEXT_KEYS)[number]>, "previousAgentMessage" | "scheduledTask">
+  & { previousAgentMessage: string; scheduledTask: { job: string; text: string } }>;
+/** The judge input's fields the audit row does not already carry. Trust labels are dropped (the code restores them). */
+export function auditContext(i: JudgeInput): AuditContext {
+  const out: Record<string, unknown> = {};
+  for (const k of CONTEXT_KEYS) if (i[k] !== undefined) out[k] = i[k];
+  if (i.previousAgentMessage) out.previousAgentMessage = i.previousAgentMessage.text;
+  if (i.scheduledTask) out.scheduledTask = { job: i.scheduledTask.job, text: i.scheduledTask.text };
+  return out as AuditContext;
 }
 
 export interface ApprovalDecisionRecord {
