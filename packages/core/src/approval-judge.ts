@@ -732,7 +732,7 @@ export function namedIn(text: string, kind: string, id: string, cwd: string): bo
   // A distinctive name (with a `.`, `/`, `_` or `-`), as a whole word: "config" or "tests" in a sentence name nothing.
   const has = (s: string | undefined) => {
     if (!s || s.length < 4 || !/[./_-]/.test(s)) return false;
-    const re = new RegExp(`(^|[^\\w./-])${s.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^\\w/-]|\\.(?![\\w/]))`);
+    const re = new RegExp(`(^|[^\\w./-])${s.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^\\w./-]|\\.(?![\\w/]))`);
     return re.test(t);
   };
   if (kind === "url") {

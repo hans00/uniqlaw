@@ -33,6 +33,9 @@ describe("namedInTask", () => {
     expect(namedIn("edit the config", "path", "/w/config", "/w")).toBe(false); // no extension or separator
     expect(namedIn("read notes.md", "path", "/etc/shadow", "/w")).toBe(false);
     expect(namedIn("see my-notes.md.bak", "path", "notes.md", "/w")).toBe(false); // part of another name
+    expect(namedIn("read notes.md.bak", "path", "notes.md", "/w")).toBe(false); // a longer file name
+    expect(namedIn("call api.example.com.evil.test", "url", "https://api.example.com/x", "/w")).toBe(false); // a longer host
+    expect(namedIn("call api.example.com.", "url", "https://api.example.com/x", "/w")).toBe(true); // sentence end
     expect(namedIn("fix secrets/bricks-jev.", "path", "secrets/bricks-jev", "/w")).toBe(true); // sentence end
     expect(namedIn("", "path", "secrets/bricks-jev", "/w")).toBe(false);
     expect(namedIn("open example.com", "url", "https://evil.test/x", "/w")).toBe(false);
