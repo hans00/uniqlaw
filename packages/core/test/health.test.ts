@@ -29,6 +29,8 @@ class FakeGw {
   startedAt = Date.now();
   link(k: string) { const l = this.links.get(k); return l ? { ...l } : undefined; }
   init(k: string) { this.links.set(k, { streams: 1, lastRequestAt: Date.now(), lastInitializeAt: Date.now() }); }
+  stale = new Map<string, number>();
+  toolsStaleSince(k: string) { return this.stale.get(k); }
 }
 
 class HealthSession extends FakeSession {
@@ -121,6 +123,25 @@ test("periodic: an idle open session silent since the gateway started is reconne
   await until(() => sess(provider, "tg:5").reconnects === 1);
   await Bun.sleep(30);
   expect(sess(provider, "worker:w").reconnects).toBe(0);
+});
+
+test("periodic: a connected session whose tool list stays out of date (no event-stream to tell it) is reconnected", async () => {
+  const { mgr, provider, gw, health } = setup({ health: { streamLossMs: 40 } });
+  provider.configure = (s, k) => {
+    s.reattached = false;
+    s.onReconnect = async () => { gw.stale.delete(k); gw.init(k); return { ok: true, outcome: "reconnected", detail: "ok" }; };
+  };
+  await mgr.runtime("tg:8").ensureOpen();
+  await mgr.runtime("tg:9").ensureOpen();
+  // Both kept their link through a restart (POSTs work, no stream); only tg:8 was served an older tool list.
+  for (const k of ["tg:8", "tg:9"]) gw.links.set(k, { streams: 0, lastRequestAt: Date.now() });
+  gw.stale.set("tg:8", Date.now());
+  await health.tick(); // stale for less than streamLossMs: the event-stream may still tell it
+  expect(sess(provider, "tg:8").reconnects).toBe(0);
+  await Bun.sleep(60);
+  await health.tick();
+  await until(() => sess(provider, "tg:8").reconnects === 1);
+  expect(sess(provider, "tg:9").reconnects).toBe(0);
 });
 
 test("reconnect fails → one respawn with resume, verified by the gateway; reported once if that fails too", async () => {

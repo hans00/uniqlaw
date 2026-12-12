@@ -411,6 +411,17 @@ The contract tests must include "two sessions with MCP attached at the same time
   - The counters live in memory: a daemon restart resets them.
 The system prompt of an `origin=peer` turn injects "reply once and stop".
 
+**Tool-set changes reach connected clients.** An MCP client keeps the `tools/list` it fetched when it connected, and a
+claude-tmux session outlives the daemon, so new tools (a restart with another plugin, e.g. agenda mode; a settings
+reload; a changed tool group) would stay invisible to it. The gateway records, per session, a fingerprint of the tool
+set its client last fetched (`initialize` or `tools/list`; kept in `gateway.json` across restarts) and compares it
+with what that session would be served now (tool names after the tool policy, plus plugin tools' description and
+argument names). When they differ it sends `notifications/tools/list_changed` once per change: on the session's open
+event-stream (checked when the stream opens and every 5 s), or else in front of the answer to its next request (that
+answer is then sent as SSE, which Streamable HTTP clients accept). The client lists its tools again, which clears it.
+A claude-tmux session that hears nothing because it has no stream and makes no request is reconnected by the health
+monitor once its tools have been stale for 60 s (§11.4). No `/mcp` by hand.
+
 ### 8.4 Output routing (decided by core based on origin)
 
 | Turn origin | Text output goes to | Permission requests go to |
@@ -1176,6 +1187,8 @@ Incident 2026-11-15: Telegram's servers misbehaved; a restart then hung in `getM
 **MCP recovery** (`core/health.ts` `HealthMonitor`, claude-tmux `mcp.ts`). On start, `restore()` reattaches every session whose provider process is alive (`AgentProvider.inspect`), not lazily at the next message. A session is reconnected when it:
 - is still `unknown` 15 s after the gateway started (or after the session opened), or
 - lost its event-stream with no request since, for 60 s.
+- has a tool list that has been out of date for 60 s (`McpGateway.toolsStaleSince`, §8.3): it was not told, or did
+  not act on `notifications/tools/list_changed`; reconnecting makes it list its tools again.
 
 Before a reattached session's first turn, the same check runs first and the turn waits for it, so the turn has its tools. Reconnecting happens only when the runtime is idle, nothing is waiting on a human, and nobody holds the session. claude-tmux then pauses its poller and holds input. It checks the pane is idle at an empty prompt (ANSI capture: a dim suggestion counts as empty). It types `/mcp`, selects the server, then "Reconnect", each by its text with the cursor checked after every key ("Reconnect" sits between "Authenticate" and "Disable"; the cursor starts on "Authenticate"). It checks the pane again before every key. It waits for "Reconnected to uniqlaw." with the dialog closed, then checks that the gateway saw a fresh `initialize`. On anything unexpected (a turn starts, a screen doesn't match, "Failed to reconnect…", no `initialize`, the daemon stopping) it presses Esc until the pane is back at an empty prompt (clearing a typed `/mcp`), never leaving it in a menu. It presses Esc only while the `/mcp` dialog is on screen: anything else (a permission dialog, a turn) is left alone and reported as not restored. Before the session takes input again it reads what `/mcp` wrote to the transcript, so that output can't end or answer the next turn. `HealthMonitor.stop()` aborts a reconnect in progress and waits up to 8 s for it to back out; nothing is repaired while the daemon drains for a restart. If reconnecting fails, it respawns with `--resume` once per 30 min, verified the same way. After that the owner is told once. Attempts: at most one per 10 min per session; one aborted by a turn is retried after a minute. The `/mcp` detail menu has the shape of a numbered permission dialog: `parsePermissionDialog` ignores it, so it is never forwarded as an approval.
 
