@@ -1,6 +1,6 @@
 import { signal } from "@preact/signals";
 import { useEffect, useState } from "preact/hooks";
-import { api, instance, selectInstance, subscribe, type RuntimeEvent } from "./api.ts";
+import { api, hubMode, instance, selectInstance, subscribe, type RuntimeEvent } from "./api.ts";
 import type { Me } from "./main.tsx";
 import { Sessions } from "./pages/sessions.tsx";
 import { Jobs } from "./pages/jobs.tsx";
@@ -29,15 +29,19 @@ export function onEvent(fn: (ev: RuntimeEvent) => void) { listeners.add(fn); ret
 
 export function Shell({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) {
   const inst = instance.value;
-  useEffect(() => { live.value = false; return subscribe((ev) => { for (const l of listeners) l(ev); }, (v) => { live.value = v; }); }, [inst]);
-  // Identity of the shown instance (favicon, title, header, chat); re-read when the tab comes back (settings may have changed).
-  useEffect(() => { void loadIdentity(); const f = () => { if (document.visibilityState === "visible") void loadIdentity(); }; document.addEventListener("visibilitychange", f); return () => document.removeEventListener("visibilitychange", f); }, [inst]);
+  const hub = hubMode.value;
   const [others, setOthers] = useState<HubInstance[]>([]);
-  const refreshInstances = () => loadInstances().then((l) => {
+  // On the hub every page shows one instance: the picked one while it is listed, else the first online one.
+  const shown = hub ? others.find((i) => i.id === inst && i.online) : undefined;
+  const ready = !hub || !!shown;
+  useEffect(() => { live.value = false; if (!ready) return; return subscribe((ev) => { for (const l of listeners) l(ev); }, (v) => { live.value = v; }); }, [inst, ready]);
+  // Identity of the shown instance (favicon, title, header, chat); re-read when the tab comes back (settings may have changed).
+  useEffect(() => { if (!ready) return; void loadIdentity(); const f = () => { if (document.visibilityState === "visible") void loadIdentity(); }; document.addEventListener("visibilitychange", f); return () => document.removeEventListener("visibilitychange", f); }, [inst, ready]);
+  const refreshInstances = () => (hubMode.value ? loadInstances() : Promise.resolve([])).then((l) => {
     setOthers(l);
-    if (instance.value && !l.some((i) => i.id === instance.value)) selectInstance("");   // gone: back to this one
+    if (hubMode.value && !l.some((i) => i.id === instance.value && i.online)) selectInstance(l.find((i) => i.online)?.id ?? "");
   }).catch(() => {});
-  useEffect(() => { void refreshInstances(); }, []);
+  useEffect(() => { void refreshInstances(); }, [hub]);
   useEffect(() => { const f = () => { tab.value = tabFromHash(); }; addEventListener("hashchange", f); return () => removeEventListener("hashchange", f); }, []);
   const logout = async () => {
     if (!confirm(t("Sign this browser out? It will need to be paired again."))) return;
@@ -47,13 +51,13 @@ export function Shell({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) 
     <>
       <header class="top">
         <span class="brand" title={`UniQlaw v${me.version}`}><AgentFace class="sm" /><strong>{identity.value?.name ?? "UniQlaw"}</strong></span>
-        <nav>{(Object.keys(TABS) as Tab[]).map((k) => <a href={`#${k}`} class={tab.value === k ? "active" : ""} aria-current={tab.value === k ? "page" : undefined}>{t(TABS[k])}</a>)}</nav>
+        <nav>{(Object.keys(TABS) as Tab[]).filter((k) => hub ? (ready || k === "instances") : k !== "instances").map((k) => <a href={`#${k}`} class={tab.value === k ? "active" : ""} aria-current={tab.value === k ? "page" : undefined}>{t(TABS[k])}</a>)}</nav>
         <span class="spacer" />
-        {others.length > 1 && (
-          <select class="instance-pick" title={t("Instance shown by the pages")} value={inst || others.find((i) => i.kind === "self")?.id}
+        {hub && others.length > 0 && (
+          <select class="instance-pick" title={t("Instance shown by the pages")} value={inst}
             onFocus={() => void refreshInstances()}
-            onChange={(e) => { const id = (e.target as HTMLSelectElement).value; selectInstance(others.find((i) => i.id === id)?.kind === "self" ? "" : id); }}>
-            {others.map((i) => <option value={i.id} disabled={!i.online}>{i.name}{i.kind === "self" ? ` (${t("this")})` : i.kind === "remote" ? ` (${t("remote")})` : ""}{i.online ? "" : ` — ${t("offline")}`}</option>)}
+            onChange={(e) => selectInstance((e.target as HTMLSelectElement).value)}>
+            {others.map((i) => <option value={i.id} disabled={!i.online}>{i.name}{i.kind === "remote" ? ` (${t("remote")})` : ""}{i.online ? "" : ` — ${t("offline")}`}</option>)}
           </select>
         )}
         <select class="lang-pick" aria-label={t("Language")} title={t("Language")} value={langChosen() ? lang.value : ""}
@@ -66,8 +70,9 @@ export function Shell({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) 
         <span class="muted small" title={me.auth === "device" ? `device ${me.device?.id}` : undefined}>{me.auth === "device" ? me.device?.name : me.auth}</span>
         {me.auth !== "local" && <button class="ghost" onClick={logout}>{t("Sign out")}</button>}
       </header>
-      {inst && <div class="via-bar">{t("Showing {name} through this console.", { name: others.find((i) => i.id === inst)?.name ?? inst })} <a href="#instances" onClick={() => selectInstance("")}>{t("Back to this instance")}</a></div>}
-      <main key={inst}>
+      <main key={hub ? shown?.id ?? "" : ""}>
+        {(!ready || tab.value === "instances") && hub && <Instances onChange={() => void refreshInstances()} />}
+        {ready && tab.value !== "instances" && <>
         {tab.value === "sessions" && <Sessions />}
         {tab.value === "graph" && <Graph />}
         {tab.value === "office" && <Office />}
@@ -76,7 +81,7 @@ export function Shell({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) 
         {tab.value === "settings" && <Settings />}
         {tab.value === "logs" && <Logs />}
         {tab.value === "devices" && <Devices me={me} />}
-        {tab.value === "instances" && <Instances onChange={() => void refreshInstances()} />}
+        </>}
       </main>
     </>
   );

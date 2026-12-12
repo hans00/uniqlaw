@@ -1399,7 +1399,7 @@ Status: M0, M1 and M2 done (2026-12-01); M3, M4, M5 and M6 done (2026-12-02); M7
 - `console/app/theme.ts`: each preset has a light and a dark token set, set as inline custom properties on `<html>` (styles.css keeps Stone as the no-JS fallback). The browser's own choice is a partial theme in localStorage (`uq.theme`); unset fields follow the server. `--accent-fg` is picked by contrast. `scheme` (a signal) and `officePalette()` are for the canvases of M5/M6.
 - No flash on load: the last applied tokens are cached (`uq.theme.vars`) and applied by a one-line inline script in `index.html`. The page CSP stays `script-src 'self'` plus that script's sha256, computed from the built HTML (`ConsoleAsset.scriptHashes`).
 
-**M4 — Hub proxy.**
+**M4 — Hub proxy.** (Moved into `uniqlaw hub` on 2026-12-13, §21: a daemon's console now shows that daemon only. What follows is how the proxy works; it runs in the hub process.)
 - The console the browser loaded is the hub. It proxies `/i/<instanceId>/api/*` (including SSE) to other instances, so the browser holds one credential and no CORS is needed.
 - Local instances are found with `listInstances()` and authenticate to each other with a machine-local secret file (0600, under the claims dir).
 - Remote instances are added by URL and paired once (M1 flow). The hub keeps their device token server-side.
@@ -1876,13 +1876,13 @@ Remotes are `a2a:<name>`, configured by the operator with the instance's URL onl
 
 ### 20.3 Hub front door (built 2026-12-12; gRPC 2026-12-13)
 
-- `uniqlaw hub [--host H] [--port N] [--public-url URL] [--names NAME=INSTANCE,…] [--default NAME] [--grpc-port N] [--grpc-public-host H]` runs `daemon/a2a-hub.ts` as its own process. It holds no state and no core: on every request it reads the live instances (`listInstances()` → `runtime.json` `transportPorts.a2a`), so an instance that restarted on another port is found.
+- `uniqlaw hub [--host H] [--port N] [--public-url URL] [--names NAME=INSTANCE,…] [--default NAME] [--grpc-port N] [--grpc-public-host H]` runs `daemon/a2a-hub.ts` in the hub process (§21). It holds no core: on every request it reads the live instances (`listInstances()` → `runtime.json` `transportPorts.a2a`), so an instance that restarted on another port is found.
 - `/<name>/…` is forwarded to that instance's A2A server: JSON-RPC (`POST /<name>`), REST (`/<name>/rest/…`, SSE streamed through), and the card (`/<name>/.well-known/agent-card.json`), whose interfaces are rewritten to point at the hub (`<public>/<name>`, `<public>/<name>/rest`), so the instance needs no `publicUrl`. The root `/.well-known/agent-card.json` serves `--default`, if given.
 - `<name>`: from `--names` (instance id or project directory), else every local instance that serves A2A, by instance id.
 - Only `Authorization`, `Content-Type`, `Accept`, `A2A-Version`, `A2A-Extensions` and `Last-Event-ID` are forwarded (and back: `Content-Type`, `Cache-Control`, `WWW-Authenticate`, the A2A headers). Auth stays in each instance; the hub adds no identity.
 - **Beyond loopback** (`--host` not 127.x / ::1) the hub serves only instances whose card asks for a token (unsigned callers not open, §20.5): an instance that accepts unsigned callers trusts loopback, and the hub's requests come from loopback, so it would otherwise be opened to the network. Such an instance is 404 on the hub. Everything forwarded carries `Forwarded: for="<caller>"` (gRPC: `forwarded` metadata), so an instance never takes a caller through the hub for one on this machine (§20.5 `trustLocal`).
 - **gRPC** (`--grpc-port`; `transport-a2a/grpc-hub.ts`): one gRPC server for every instance. The rewritten card replaces an instance's GRPC interface with the hub's, `tenant = <name>` (left out when the hub has no gRPC port); SDK clients put the card's tenant on every request (`TenantTransportDecorator`), and the hub forwards the call to that instance's gRPC port (`runtime.json` `transportPorts["a2a-grpc"]`) with tenant cleared and the caller's `authorization` metadata as it came. Unary and server-streaming calls (send, stream, get / cancel / list tasks, resubscribe, push configs). Same rule beyond loopback: only instances that ask for a token. An unknown tenant is an error naming it.
-- **Not built**: the console hub as part of this process (the console's hub proxy, §17 M4, still runs inside a daemon).
+- Since 2026-12-13 this is an optional part of `uniqlaw hub` (§21): `--a2a` turns it on, and the paths moved under `/a2a/` (`/a2a/<name>`, `/a2a/<name>/rest`, `/a2a/<name>/.well-known/agent-card.json`) so they cannot meet the console's. The hub announces nothing on the LAN: instances advertise themselves (§20.5), so discovery sees no duplicates.
 - Fixed on the way: a remote's card URL is built by UniQlaw (`<url>/.well-known/agent-card.json`); the SDK resolver resolved it against the origin and dropped a path prefix, so `http://hub/beta` read the hub's root card.
 
 ### 20.4 Agents discover and connect (built 2026-12-12; reworked 2026-12-13, §20.5)
@@ -1948,3 +1948,17 @@ Card reads are plain GETs with an 8 s timeout, no redirects, at most 256 KiB, `h
 - `discovery.local` (default on): instances on this machine.
 - If the native module doesn't load, discovery is off, with a warning.
 - Tests: a real mDNS test runs with `UQ_TEST_LAN=1`. The other tests turn the LAN off, so an agent on the developer's network can't show up in them.
+
+## 21. The hub: one place to manage every instance (built 2026-12-13)
+
+Why: one-stop management and configuration of the agents. Each instance's own web console stays, but shows that instance only; the hub is the one place that sees all of them.
+
+- `uniqlaw hub [--host H] [--port N (default 4180)] [--public-url URL] [--a2a …]` (`daemon/hub-server.ts`). One per machine and user; state in `<XDG_STATE_HOME>/uniqlaw/hub/` (`state.db` for its devices, `hub-remotes.json` 0600, `runtime.json`). A second start while one runs refuses.
+- **Its own sign-in.** The hub is not an instance and borrows no instance's credentials. Browsers pair with it (the M1 flow, `ConsoleDevices` on the hub's own store); approved with `uniqlaw hub approve <code>` (also `deny`, `devices`, `revoke <id>`) or from a browser already signed in to the hub (Devices). The cookie is `uq_hub`, not `uq_dev`: cookies are per host, not per port, so a daemon's console on the same host must not share it. Non-browser callers on loopback (the CLI) are trusted, with the same rules as the daemon's `localTrust` (no Origin / Sec-Fetch-*, no proxy headers, loopback Host). A device of the hub is nothing to an instance, and the reverse.
+- **Instances**: those on this machine (`listInstances()`, reached with the machine hub secret, §17 M4) and remote ones paired by URL (their device token stays in the hub). The hub has no agent: `/api/hub/instances` lists only instances, every other page talks to the picked one through `/i/<id>/api/*`; any other `/api/*` on the hub is a 404 that says to pick an instance. `/api/hub/events` relays every picked instance's stream.
+- **Routes the hub keeps**: `/api/console/{me,pair,pair/poll,logout,devices}` and `/api/hub/*`. Everything else (theme, chat choices, settings …) belongs to the picked instance. `/api/console/me` carries `hub: true`, and so does the hub's 401, so the pairing screen names the right approval command.
+- **Console** (`console/app`): `hubMode` (from `/me`) switches it. On the hub: the instance picker and the Instances tab; the picked instance, else the first online one, is shown; with none, only Instances. On a daemon: no picker, no Instances tab; the Graph and Office show that instance alone, from its own `/api/events`.
+- **A2A, optional** (`--a2a`, or any of `--names`, `--default`, `--grpc-port`): the §20.3 front door on the same port under `/a2a/`, for instances whose own A2A port should stay private. The root `/.well-known/agent-card.json` is `--default`'s card. No mDNS from the hub.
+- Removed from the daemon: `/i/<id>/api/*`, `/api/hub/*` and the merged-stream bookkeeping. A daemon still accepts the hub secret (the `hub` principal), which is how the hub reaches it.
+- Tests: `daemon/test/web.test.ts` (sign-in, proxy, SSE, merged stream, remote pairing, the daemon's console no longer proxies), `daemon/test/a2a-hub.test.ts` (A2A under `/a2a/`, gRPC by tenant). Checked in a browser: hub pairing screen → `uniqlaw hub approve` → the instance shown, Graph; a daemon's console without the picker.
+

@@ -11,7 +11,6 @@ import {
   type AgentProvider, type Credential, type Logger, type PlatformAdapter, type PluginContext, type PluginDef,
   type Profile, type Scheduler, type SecretRef, type Settings, type SessionContext, type SystemPromptParts, type Transcriber, type Transport,
 } from "@uniqlaw/core";
-import { Hub } from "./hub.ts";
 import { acquireLock, claim, deriveInstanceId, listInstances, registerInstance, stateDirOf, writeRuntime } from "./instance.ts";
 import { identityFrom, startApi } from "./api.ts";
 import { NodeHub } from "./nodes.ts";
@@ -23,6 +22,7 @@ import { hostname } from "node:os";
 
 export * from "./instance.ts";
 export * from "./hub.ts";
+export * from "./hub-server.ts";
 export * from "./a2a-hub.ts";
 export * from "./identity.ts";
 export * from "./nodes.ts";
@@ -389,7 +389,7 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
       const token = settings.web.token ? await resolveSecret(settings.web.token as SecretRef) : undefined;
       const cronDir = (settings.plugins.cron as { dir?: string } | undefined)?.dir ?? ".uniqlaw/jobs";
       const api = startApi({ manager, store, instanceId, nodes, uplink: () => uplink, pairing,
-        modelProxy: (req, rest, deviceId) => mainModelProxy(req, rest, { settings, computer: nodes.nameOf(deviceId) ?? deviceId, log: log.child("model-proxy") }), hub: new Hub({ stateDir, selfId: instanceId, selfName: basename(resolve(projectDir)), version: VERSION, log: log.child("hub") }),
+        modelProxy: (req, rest, deviceId) => mainModelProxy(req, rest, { settings, computer: nodes.nameOf(deviceId) ?? deviceId, log: log.child("model-proxy") }),
         host: settings.web.host, port: settings.web.port, log: log.child("api"), version: VERSION, token, localTrust: settings.web.localTrust, restart,
         sessionForToken: (t) => gateway.sessionForToken(t),
         logFile: join(stateDir, "logs", "daemon.log"), jobsDir: resolve(projectDir, cronDir), timezone: settings.timezone,
