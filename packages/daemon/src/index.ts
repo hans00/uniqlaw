@@ -4,16 +4,15 @@ import type { CronScheduler, DreamingScheduler } from "@uniqlaw/scheduler";
 import { z } from "zod";
 import { basename, join, resolve } from "node:path";
 import {
-  BRAND_PROMPT, ChannelManager, channelPolicyWarnings, ISOLATED_SCOPE_PROMPT, McpGateway, REACTION_PROMPT, SILENT_REPLY_PROMPT, StateStore, TranscriptStore, busToolsPrompt, internalSessionPrompt, expandHome, workerSessionPrompt, workersPrompt,
+  BRAND_PROMPT, ChannelManager, channelPolicyWarnings, ISOLATED_SCOPE_PROMPT, a2aSessionKey, McpGateway, REACTION_PROMPT, SILENT_REPLY_PROMPT, StateStore, TranscriptStore, busToolsPrompt, internalSessionPrompt, expandHome, workerSessionPrompt, workersPrompt,
   createLogger, dirScopePrompt, memoryPrompt, rankCandidates, DEFAULT_DREAMING, parseSettings, settingsSchema, describeSchema, resolveEnvLayers, resolveSecret, MemoryStore, RecallHinter, RestartCoordinator, type MemoryOriginKind, type RestartKind,
   ApprovalAudit, type ApprovalJudge, type ApprovalJudgeConfig, ChannelSupervisor, withDeadline, type SupervisorOptions,
   HealthMonitor, type HealthOptions,
   type AgentProvider, type Credential, type Logger, type PlatformAdapter, type PluginContext, type PluginDef,
   type Profile, type Scheduler, type SecretRef, type Settings, type SessionContext, type SystemPromptParts, type Transcriber, type Transport,
 } from "@uniqlaw/core";
-import { Hub } from "./hub.ts";
-import { acquireLock, claim, deriveInstanceId, registerInstance, stateDirOf, writeRuntime } from "./instance.ts";
-import { startApi } from "./api.ts";
+import { acquireLock, claim, deriveInstanceId, listInstances, registerInstance, stateDirOf, writeRuntime } from "./instance.ts";
+import { identityFrom, startApi } from "./api.ts";
 import { NodeHub } from "./nodes.ts";
 import { NodeUplink, readNodeConfig, type NodeConfig } from "./node-uplink.ts";
 import { NodePairing } from "./node-pair.ts";
@@ -23,6 +22,8 @@ import { hostname } from "node:os";
 
 export * from "./instance.ts";
 export * from "./hub.ts";
+export * from "./hub-server.ts";
+export * from "./a2a-hub.ts";
 export * from "./identity.ts";
 export * from "./nodes.ts";
 export * from "./node-uplink.ts";
@@ -364,11 +365,20 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     for (const [name, t] of transports) {
       await t.start({
         runInbound: (o) => manager.runInbound(o),
+        inboundProfile: (caller) => manager.bindingProfile(a2aSessionKey(caller, "")),
+        identity: () => identityFrom(projectDir, stateDir),
+        // Same user, same machine: other instances that serve A2A (a2a_discover). The A2A server binds 127.0.0.1 by default.
+        localA2A: () => listInstances().filter((r) => r.instanceId !== instanceId && r.transportPorts?.a2a)
+          .map((r) => ({ instance: r.instanceId, url: `http://127.0.0.1:${r.transportPorts!.a2a}` })),
+        kv: { get: (k) => store.get(`transport:${name}:${k}`), set: (k, v) => store.set(`transport:${name}:${k}`, v) },
+        notify: (text) => manager.notifyOperators(text),
         profiles: () => [...profiles.values()].map((p) => ({ name: p.name, provider: p.provider,
           isolation: !!providers.get(p.provider)?.capabilities(p).isolation })),
         maxHops: settings.bus.maxHops,
       });
-      if (t.remoteAgents) manager.addRemoteAgents(t.remoteAgents());
+      // A directory's agents change as they are found; others are a fixed list.
+      if (t.directory) manager.setRemoteDirectory(t.directory());
+      else if (t.remoteAgents) manager.addRemoteAgents(t.remoteAgents());
       cleanups.push(() => t.stop());
       log.info("transport started", { name });
     }
@@ -379,7 +389,7 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
       const token = settings.web.token ? await resolveSecret(settings.web.token as SecretRef) : undefined;
       const cronDir = (settings.plugins.cron as { dir?: string } | undefined)?.dir ?? ".uniqlaw/jobs";
       const api = startApi({ manager, store, instanceId, nodes, uplink: () => uplink, pairing,
-        modelProxy: (req, rest, deviceId) => mainModelProxy(req, rest, { settings, computer: nodes.nameOf(deviceId) ?? deviceId, log: log.child("model-proxy") }), hub: new Hub({ stateDir, selfId: instanceId, selfName: basename(resolve(projectDir)), version: VERSION, log: log.child("hub") }),
+        modelProxy: (req, rest, deviceId) => mainModelProxy(req, rest, { settings, computer: nodes.nameOf(deviceId) ?? deviceId, log: log.child("model-proxy") }),
         host: settings.web.host, port: settings.web.port, log: log.child("api"), version: VERSION, token, localTrust: settings.web.localTrust, restart,
         sessionForToken: (t) => gateway.sessionForToken(t),
         logFile: join(stateDir, "logs", "daemon.log"), jobsDir: resolve(projectDir, cronDir), timezone: settings.timezone,

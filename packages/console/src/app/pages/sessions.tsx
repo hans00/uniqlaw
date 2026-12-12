@@ -108,7 +108,9 @@ function SessionDetail({ a, reload }: { a: AgentRow; reload: () => void }) {
       <dl class="facts">
         {title !== a.name && <div><dt>{t("Session")}</dt><dd class="mono">{a.name}</dd></div>}
         {replyTo && <div><dt>{t("Replies to")}</dt><dd>{replyTo}</dd></div>}
-        <div><dt>{t("Agent")}</dt><dd>{a.profile} <span class="muted">· {a.provider}</span></dd></div>
+        <div><dt>{t("Agent")}</dt><dd>{role === "channel" || role === "a2a"
+          ? <ProfilePicker a={a} busy={busy} reload={reload} />
+          : <>{a.profile} <span class="muted">· {a.provider}</span></>}</dd></div>
         <div><dt>{t("Last active")}</dt><dd title={fmtTime(a.lastActivityAt)}>{ago(a.lastActivityAt)}</dd></div>
         {a.cwd && <div><dt>{t("Directory")}</dt><dd class="mono">{a.cwd}</dd></div>}
         <div><dt>{t("Conversation")}</dt><dd>{a.providerSessionId
@@ -116,6 +118,31 @@ function SessionDetail({ a, reload }: { a: AgentRow; reload: () => void }) {
           : <span class="muted">{t("not started")}</span>}</dd></div>
       </dl>
       <SessionChat key={a.name} channelKey={a.name} profile={a.profile} busy={busy} />
+    </>
+  );
+}
+
+type Choices = { profile: string; default: string; profiles: { name: string; provider: string }[] };
+
+/** The operator's /profile for a chat or an inbound A2A conversation (docs §20): which agent profile answers it. */
+function ProfilePicker({ a, busy, reload }: { a: AgentRow; busy: boolean; reload: () => void }) {
+  const [c, setC] = useState<Choices | null>(null);
+  const [msg, setMsg] = useState("");
+  const url = `/api/sessions/${encodeURIComponent(a.name)}/profile`;
+  useEffect(() => { void api<Choices & { ok: boolean }>(url).then((r) => r.ok && setC(r)).catch(() => setC(null)); }, [url, a.profile]);
+  if (!c || c.profiles.length < 2) return <>{a.profile} <span class="muted">· {a.provider}</span></>;
+  const pick = async (name: string) => {
+    const r = await api<Choices & { ok: boolean; text?: string; error?: string }>(url, { name: name === c.default ? "reset" : name });
+    setMsg(r.ok ? "" : String(r.error ?? ""));
+    if (r.ok) { setC(r); if (r.profile !== name) setMsg(String(r.text ?? "")); reload(); }
+  };
+  return (
+    <>
+      <select value={c.profile} disabled={busy} title={busy ? t("Stop the agent to switch") : t("Which profile answers this conversation")}
+        onChange={(e) => void pick((e.target as HTMLSelectElement).value)}>
+        {c.profiles.map((p) => <option value={p.name}>{p.name} · {p.provider}{p.name === c.default ? ` (${t("default")})` : ""}</option>)}
+      </select>
+      {msg && <span class="muted small"> {msg}</span>}
     </>
   );
 }

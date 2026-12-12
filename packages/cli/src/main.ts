@@ -3,7 +3,8 @@
 import { existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { findProjectDir } from "./project.ts";
-import { deriveInstanceId, isAlive, listInstances, loadSettings, readRuntime, runForever, selfCommand, stateDirOf } from "@uniqlaw/daemon";
+import { deriveInstanceId, isAlive, listInstances, loadSettings, readRuntime, runForever, selfCommand, readHubRuntime, startHubServer, stateDirOf, VERSION } from "@uniqlaw/daemon";
+import { createLogger } from "@uniqlaw/core";
 import { resolveSecret, type SecretRef } from "@uniqlaw/core";
 import { PLATFORM_SECRETS, PLATFORMS } from "./init.ts";
 
@@ -44,7 +45,18 @@ const USAGE = `uniqlaw <command> [options]
   send     <target> <text...> [--project DIR]  post text to a chat (e.g. telegram:<chatId>); text that starts
                                                with "-": put -- before it
   trigger  <target> <prompt...> [--project DIR] make a session answer its own chat (-- as for send)
+  hub      [--host H] [--port N] [--public-url URL] [--a2a] [--names NAME=INSTANCE,…] [--default NAME] [--grpc-port N] [--grpc-public-host H]
+                                               one web console for every instance on this machine and the remote ones
+                                               paired to it (default port 4180), with its own sign-in: browsers pair,
+                                               approved with "hub approve". --a2a: also an A2A address for instances
+                                               whose own port should stay private: /a2a/<name>/… goes to that instance
+                                               (INSTANCE: instance id or project dir; default: every instance that
+                                               serves A2A, by id); beyond loopback, only instances that check callers
+  hub      approve <code> | deny <code> | devices | revoke <id>   browsers asking to sign in to the hub
+  profile  <channelKey> [<profile>|reset]      show or switch a channel's profile, as /profile does in a chat
+                                               (any channel, e.g. a2a:<caller>:<contextId>)
   pairing  [list|approve <code>|deny <code>|revoke <platform> <userId>]  DM pairing requests and paired users
+  a2a      [peers|allow <id>|block <id>|forget <id>]  A2A agents that called this one, by key (docs §20.5)
   console  [open|list|approve <code>|deny <code>|revoke <id>|rename <id> <name>]  web console: URL, paired
                                                browsers and their pairing requests
   node     pair <main-url> [--name N] [--allow-insecure] | status | unpair
@@ -64,7 +76,7 @@ const USAGE = `uniqlaw <command> [options]
   mcp-shim                                     stdio⇄HTTP MCP bridge to the gateway (env UNIQLAW_MCP_URL, UNIQLAW_TOKEN)
 `;
 
-const BOOL_FLAGS = new Set(["help", "agent", "no-agent", "slack-no-agent", "allow-insecure", "no-credential", "now", "cancel", "graceful", "dry-run", "forget", "force", "json", "yes", "no-web", "heartbeat", "allow-empty", "telegram", "discord", "slack", "line"]);
+const BOOL_FLAGS = new Set(["help", "agent", "no-agent", "slack-no-agent", "allow-insecure", "no-credential", "now", "cancel", "graceful", "dry-run", "forget", "force", "json", "yes", "no-web", "heartbeat", "allow-empty", "telegram", "discord", "slack", "line", "a2a"]);
 
 const INIT_HELP = `uniqlaw init [--project DIR] [--force]                       interactive setup wizard
 uniqlaw init --yes [options]                                   non-interactive (for scripts)
@@ -96,7 +108,7 @@ const COMMAND_FLAGS: Record<string, string[]> = {
   reload: ["reason", "now", "cancel", "from", "json", "in", "at", "graceful"],
   restart: ["reason", "now", "cancel", "from", "json", "in", "at", "graceful"],
   status: [], ls: [], send: [], trigger: [], pairing: [], console: [], workers: [],
-  worker: ["profile", "cwd", "forget", "computer"], attach: [], release: [], "mcp-shim": [],
+  worker: ["profile", "cwd", "forget", "computer"], attach: [], release: [], profile: [], a2a: [], hub: ["host", "port", "public-url", "a2a", "names", "default", "grpc-port", "grpc-public-host"], "mcp-shim": [],
   node: ["name", "allow-insecure"], computers: [],
 };
 
@@ -600,6 +612,87 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
         const r = await api(projectDir, "/api/release", { key: t.key }).catch((e) => ({ ok: false, error: String(e) }));
         console.error(r.ok ? `Released ${t.key} back to UniQlaw.` : `warning: release failed (${String(r.error)}); run \`uniqlaw release ${t.key}\` when the daemon is reachable`);
       }
+      return;
+    }
+    case "hub": {
+      const [action, arg] = pos;
+      if (action && action !== "run") {
+        const rt = readHubRuntime();
+        if (!rt) throw new Error("the hub is not running (start it with `uniqlaw hub`)");
+        const at = ["0.0.0.0", "::", "localhost"].includes(rt.host) || rt.host.startsWith("127.") || rt.host === "::1" ? "127.0.0.1" : rt.host;
+        const call = async (body?: unknown) => (await (await fetch(`http://${at.includes(":") ? `[${at}]` : at}:${rt.port}/api/console/devices`, body === undefined ? {} : {
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).json()) as Record<string, unknown>;
+        if (action === "devices") {
+          const r = await call();
+          if (!r.ok) throw new Error(String(r.error));
+          const pending = r.pending as { code: string; name: string; ip?: string }[], devices = r.devices as { id: string; name: string; lastSeenAt?: number }[];
+          for (const p of pending) console.log(`  pending  ${p.code.slice(0, 4)}-${p.code.slice(4)}  ${p.name}${p.ip ? `  from ${p.ip}` : ""}`);
+          for (const d of devices) console.log(`  paired   ${d.id}  ${d.name}`);
+          if (!pending.length && !devices.length) console.log("no browsers yet: open " + rt.url);
+          return;
+        }
+        if ((action === "approve" || action === "deny") && arg) {
+          const r = await call({ action, code: arg.replace(/[-\s]/g, "").toUpperCase() });
+          if (!r.ok) throw new Error(String(r.error));
+          console.log(action === "approve" ? "approved" : "denied");
+          return;
+        }
+        if (action === "revoke" && arg) {
+          const r = await call({ action, id: arg });
+          if (!r.ok) throw new Error("no such device");
+          console.log("revoked");
+          return;
+        }
+        throw new Error(usageFor("hub"));
+      }
+      const names = typeof flags.names === "string" ? Object.fromEntries(flags.names.split(",").filter(Boolean).map((p) => {
+        const i = p.indexOf("=");
+        if (i < 1) throw new Error(`--names: "${p}" is not NAME=INSTANCE`);
+        return [p.slice(0, i), p.slice(i + 1)];
+      })) : undefined;
+      const a2a = flags.a2a === true || names || typeof flags.default === "string" || typeof flags["grpc-port"] === "string";
+      const hub = await startHubServer({
+        ...(typeof flags.host === "string" ? { host: flags.host } : {}),
+        ...(typeof flags.port === "string" ? { port: Number(flags.port) } : {}),
+        ...(typeof flags["public-url"] === "string" ? { publicUrl: flags["public-url"] } : {}),
+        ...(a2a ? { a2a: {
+          ...(typeof flags["grpc-port"] === "string" ? { grpcPort: Number(flags["grpc-port"]) } : {}),
+          ...(typeof flags["grpc-public-host"] === "string" ? { grpcPublicHost: flags["grpc-public-host"] } : {}),
+          ...(names ? { names } : {}),
+          ...(typeof flags.default === "string" ? { defaultName: flags.default } : {}),
+        } } : {}),
+        version: VERSION,
+        log: createLogger({ stderr: true }),
+      });
+      console.log(`UniQlaw hub at ${hub.url}${a2a ? `; A2A at ${hub.url}/a2a/<name>` : ""}${hub.grpcPort ? `, gRPC on port ${hub.grpcPort}` : ""} (Ctrl-C to stop)`);
+      await new Promise<void>((res) => { for (const sig of ["SIGINT", "SIGTERM"] as const) process.once(sig, () => { hub.stop(); res(); }); });
+      return;
+    }
+    case "a2a": {
+      const [action, id] = pos;
+      if (!action || action === "peers") {
+        const r = await api(projectDir, "/api/a2a/peers");
+        if (!r.ok) throw new Error(String(r.error));
+        const peers = r.peers as { id: string; name: string; url?: string; status: string; by?: string; lastSeen: number }[];
+        if (!peers.length) { console.log("no A2A callers yet"); return; }
+        for (const p of peers) console.log(`  ${p.status.padEnd(8)} ${p.id}  ${p.name}${p.url ? `  ${p.url}` : ""}${p.by && p.by !== "operator" ? `  (${p.by})` : ""}  last ${new Date(p.lastSeen).toLocaleString()}`);
+        return;
+      }
+      if ((action === "allow" || action === "block" || action === "forget") && id) {
+        const r = await api(projectDir, "/api/a2a/peers", { id, status: action === "allow" ? "allowed" : action === "block" ? "blocked" : "forget" });
+        if (!r.ok) throw new Error(String(r.error));
+        console.log(action === "allow" ? "allowed" : action === "block" ? "blocked" : "forgotten");
+        return;
+      }
+      throw new Error("usage: uniqlaw a2a [peers] | a2a allow <id> | a2a block <id> | a2a forget <id>");
+    }
+    case "profile": {
+      const [key, name] = pos;
+      if (!key) throw new Error("usage: uniqlaw profile <channelKey> [<profile>|reset]");
+      const path = `/api/sessions/${encodeURIComponent(key)}/profile`;
+      const r = name ? await api(projectDir, path, { name }) : await api(projectDir, path);
+      if (!r.ok) throw new Error(String(r.error));
+      console.log(String(r.text));
       return;
     }
     case "release": {

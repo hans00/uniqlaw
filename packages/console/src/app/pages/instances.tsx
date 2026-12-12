@@ -1,11 +1,11 @@
-// Instances (docs §17 M4): this console is a hub for the other UniQlaw instances on this machine (found on their
-// own) and for remote ones, paired once by URL. Picking one points every page at it.
+// Instances (docs §17 M4, §21): the hub manages the UniQlaw instances on this machine (found on their own) and
+// remote ones, paired once by URL. Picking one points every page at it.
 import { useEffect, useState } from "preact/hooks";
 import { t } from "../i18n.ts";
 import { AgentFace, identityOf, type Identity } from "../identity.tsx";
 import { api, fmtTime, instance, prettyCode, selectInstance } from "../api.ts";
 
-export interface HubInstance { id: string; name: string; kind: "self" | "local" | "remote"; url?: string; projectDir?: string; version?: string; online: boolean; error?: string }
+export interface HubInstance { id: string; name: string; kind: "local" | "remote"; url?: string; projectDir?: string; version?: string; online: boolean; error?: string }
 
 export async function loadInstances(): Promise<HubInstance[]> {
   return (await api<{ instances: HubInstance[] }>("/api/hub/instances")).instances;
@@ -20,7 +20,7 @@ export function Instances({ onChange }: { onChange: () => void }) {
   const [busy, setBusy] = useState(false);
 
   const [faces, setFaces] = useState<Record<string, Identity | null>>({});
-  const baseOf = (i: HubInstance) => (i.kind === "self" ? "" : `/i/${encodeURIComponent(i.id)}`);
+  const baseOf = (i: HubInstance) => `/i/${encodeURIComponent(i.id)}`;
   const load = () => loadInstances().then((l) => {
     setList(l); onChange();
     for (const i of l) if (i.online) void identityOf(baseOf(i)).then((id) => setFaces((f) => ({ ...f, [i.id]: id })));
@@ -67,22 +67,23 @@ export function Instances({ onChange }: { onChange: () => void }) {
           <span class="spacer" />
           <button onClick={() => void load()}>{t("Refresh")}</button>
         </div>
-        <p class="muted small">{t("Pages show the instance picked here or in the header. Instances on this machine show up on their own; remote ones are added below. Requests to them go through this console, which holds their credentials.")}</p>
+        <p class="muted small">{t("Pages show the instance picked here or in the header. Instances on this machine show up on their own; remote ones are added below. Requests to them go through the hub, which holds their credentials.")}</p>
+        {list && !list.length && <p class="notice">{t("No instance yet: start one on this machine (`uniqlaw start`) or add a remote one below.")}</p>}
         {error && <p class="error">{error}</p>}
         {!list ? <p class="muted">{t("Loading…")}</p> : (
           <div class="scroll-x">
             <table>
               <thead><tr><th>{t("Name")}</th><th>{t("Where")}</th><th>{t("Version")}</th><th>{t("State")}</th><th /></tr></thead>
               <tbody>{list.map((i) => {
-                const cur = (instance.value || list.find((x) => x.kind === "self")?.id) === i.id;
+                const cur = instance.value === i.id;
                 return (
                   <tr key={i.id} class={cur ? "sel" : ""}>
                     <td><span class="who-cell"><AgentFace id={faces[i.id] ?? { name: i.name }} base={baseOf(i)} class="sm" /><span><strong>{faces[i.id]?.name ?? i.name}</strong>{faces[i.id] && faces[i.id]!.name !== i.name && <span class="muted small"> · {i.name}</span>} <span class="muted small mono">{i.id}</span></span></span></td>
-                    <td class="small">{i.kind === "self" ? t("this console") : i.kind === "local" ? <span class="mono">{i.projectDir}</span> : <span class="mono">{i.url}</span>}</td>
+                    <td class="small">{i.kind === "local" ? <span class="mono">{i.projectDir}</span> : <span class="mono">{i.url}</span>}</td>
                     <td class="small">{i.version ?? "—"}</td>
                     <td><span class={`state ${i.online ? "running" : ""}`} title={i.error}>{i.online ? t("online") : i.error ?? t("offline")}</span></td>
                     <td class="actions">
-                      <button class={cur ? "" : "primary"} disabled={cur || !i.online} onClick={() => selectInstance(i.kind === "self" ? "" : i.id)}>{cur ? t("Shown") : t("Show")}</button>
+                      <button class={cur ? "" : "primary"} disabled={cur || !i.online} onClick={() => selectInstance(i.id)}>{cur ? t("Shown") : t("Show")}</button>
                       {i.kind === "remote" && <button class="ghost" onClick={() => rename(i)}>{t("Rename")}</button>}
                       {i.kind === "remote" && <button class="ghost danger" onClick={() => remove(i)}>{t("Remove")}</button>}
                     </td>

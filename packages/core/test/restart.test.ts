@@ -212,7 +212,7 @@ test("while draining: blocking calls fail fast, an ask from a running turn still
   g1.c.request({ kind: "restart", requestedBy: "cli" });
   await until(() => g1.m.isDraining);
   expect(String(await g1.m.ask("api", "tg:2", "x", true).catch((e: unknown) => e))).toMatch(/restarting/);
-  expect(await g1.m.runInbound({ profile: "main", caller: "r", remote: "r", contextId: "c", taskId: "t1", text: "x", hop: 1 })).toMatchObject({ ok: false, text: expect.stringMatching(/restarting/) });
+  expect(await g1.m.runInbound({ caller: "r", remote: "r", contextId: "c", taskId: "t1", text: "x", hop: 1 })).toMatchObject({ ok: false, text: expect.stringMatching(/restarting/) });
   // tg:1's running turn blocks on an answer from tg:2: that ask is not held back.
   const pending = g1.m.ask("tg:1", "tg:2", "quick question", true);
   await until(() => p1.s("tg:2")?.sent.length === 1);

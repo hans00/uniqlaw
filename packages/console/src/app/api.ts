@@ -1,15 +1,18 @@
 // Same-origin JSON API client. Auth rides on the HttpOnly device cookie.
 import { signal } from "@preact/signals";
 
-/** The instance the pages show ("" = the one serving this console). Others go through the hub: /i/<id>/api/*. */
+/** True when this console is `uniqlaw hub` (docs §21): it manages instances and has no agent of its own. A daemon's
+ *  console shows that daemon only. */
+export const hubMode = signal(false);
+/** The instance the pages show, on the hub ("" on a daemon's console: itself). Requests go to /i/<id>/api/*. */
 export const instance = signal<string>((() => { try { return localStorage.getItem("uq.instance") ?? ""; } catch { return ""; } })());
 export function selectInstance(id: string) {
   instance.value = id;
   try { if (id) localStorage.setItem("uq.instance", id); else localStorage.removeItem("uq.instance"); } catch { /* private mode */ }
 }
-/** Console-level routes (this browser's pairing, the theme, the hub itself) always stay on the hub. */
-const hubOnly = (path: string) => path.startsWith("/api/console/") || path.startsWith("/api/hub/");
-export const routed = (path: string) => (instance.value && !hubOnly(path) ? `/i/${encodeURIComponent(instance.value)}${path}` : path);
+/** The hub's own routes (this browser's sign-in, its devices, the instance list); everything else is an instance's. */
+const hubOnly = (path: string) => path.startsWith("/api/hub/") || /^\/api\/console\/(me|pair|logout|devices)(\/|$)/.test(path);
+export const routed = (path: string) => (hubMode.value && instance.value && !hubOnly(path) ? `/i/${encodeURIComponent(instance.value)}${path}` : path);
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string, readonly body?: Record<string, unknown>) { super(message); }

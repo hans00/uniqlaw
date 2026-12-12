@@ -1,18 +1,21 @@
 import { render } from "preact";
 import { signal } from "@preact/signals";
-import { api, ApiError } from "./api.ts";
+import { api, ApiError, hubMode } from "./api.ts";
 import { Pair } from "./pair.tsx";
 import { Shell } from "./shell.tsx";
 import { applyLang, t } from "./i18n.ts";
 import { applyTheme, setServerTheme, type Theme } from "./theme.ts";
 
-export interface Me { auth: "admin" | "device" | "local"; device?: { id: string; name: string }; version: string; theme?: Theme }
+export interface Me { auth: "admin" | "device" | "local"; device?: { id: string; name: string }; version: string; theme?: Theme; hub?: boolean }
 
 const me = signal<Me | "loading" | "pair" | { error: string }>("loading");
 
 export async function refreshMe() {
-  try { const m = await api<Me>("/api/console/me"); setServerTheme(m.theme); me.value = m; }
-  catch (e) { me.value = e instanceof ApiError && e.status === 401 ? "pair" : { error: e instanceof Error ? e.message : String(e) }; }
+  try { const m = await api<Me>("/api/console/me"); hubMode.value = !!m.hub; setServerTheme(m.theme); me.value = m; }
+  catch (e) {
+    if (e instanceof ApiError && e.status === 401) { hubMode.value = !!e.body?.hub; me.value = "pair"; }
+    else me.value = { error: e instanceof Error ? e.message : String(e) };
+  }
 }
 
 function App() {

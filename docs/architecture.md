@@ -556,11 +556,14 @@ UniQlaw has its own long-term memory so it survives provider changes (Claude Cod
   JSON-RPC, REST, gRPC. The README's "gRPC Node-only" means "cannot run in Workers / browsers",
   not "does not work on Bun". Tested on Bun 1.3.4 with an `@grpc/grpc-js` server + `GrpcTransportFactory`
   client; both `SendMessage` and `SendStreamingMessage` work. Agent Card location: `/.well-known/agent-card.json` (confirmed in the SDK source).
-- **What is exposed**: exposed per **Agent Profile** (one Agent Card per profile, at `/<profile>/.well-known/agent-card.json`;
-  the root `/.well-known/agent-card.json` serves the first exposed profile), not per chat channel. On a remote call, the session is
-  `a2a:<profile>:<caller>:<contextId>`, where `<caller>` is the authenticated token name (URI-encoded; `anonymous` when the server
-  runs without tokens). The caller chooses the `contextId`, so it is never enough on its own: another caller reusing it gets its own
-  session. These sessions are isolated and never mixed into human conversations.
+- **What is served** (§20): the **instance** is one A2A agent, with one Agent Card at the root `/.well-known/agent-card.json`
+  (`a2a.serve: true`; name, description and skills from `a2a.card`), JSON-RPC at `/`, REST at `/rest`, gRPC with an empty tenant.
+  An inbound conversation is a **channel**, `a2a:<caller>:<contextId>`, where `<caller>` is `key.<fingerprint>` for a signed
+  caller (§20.5), the token name for a token caller, or `anonymous` for an accepted unsigned one (URI-encoded). The caller chooses the `contextId`, so it is never enough on its
+  own: another caller reusing it gets its own channel. Its profile is chosen like any chat's (`profileFor`): the conversation's
+  switch (`session-profile`, set by the operator with `uniqlaw profile <key> <name>` / `POST /api/sessions/<key>/profile`), else
+  `bindings.channels` by longest `:` prefix (`"a2a"` for every A2A conversation, `"a2a:<token name>"` for one caller), else
+  `bindings.default`. A caller can never name or switch a profile. These channels are never mixed into human conversations.
 - **Same shape inside and out**: the bus already uses Envelope (A2A-shaped) internally. A local `agent_ask` is an A2A `SendMessage`
   short-circuited in-process; when the target is remote it goes over HTTP instead. For the agent, both are used exactly the same way.
 
@@ -575,14 +578,16 @@ UniQlaw has its own long-term memory so it survives provider changes (Claude Cod
 - **Security** (what the code enforces today):
   - The A2A server binds to 127.0.0.1 by default and speaks plain HTTP / insecure gRPC (no TLS yet; put a TLS proxy in front for
     anything beyond loopback).
-  - Auth is bearer tokens (`auth.bearerTokens`), declared in the Agent Card's `securitySchemes`. Exposing on a non-loopback host
-    without tokens is refused. Missing or wrong token → 401 with `WWW-Authenticate: Bearer`. A named token may be limited to some
-    exposed profiles (`profiles`); any other profile → 403 (gRPC `PERMISSION_DENIED`). Token names are the caller identity: they
-    must be unique and must not look like the generated `token#<n>`. mTLS is not supported.
-  - **Anonymous mode** (loopback, no tokens): every local process — any user's — can call the exposed profiles, and all of them
-    are the same caller `anonymous`, so they share sessions (per `contextId`) and can read each other's tasks. The daemon logs a
-    warning at startup. Configure tokens if more than one client may connect.
-  - External agents can only reach profiles listed in `expose`.
+  - Auth (§20.5): UniQlaw agents sign each call with their own key and are answered once the operator allows them
+    (`a2a.auth.signed`, `trustLocal`); unsigned callers are `a2a.auth.unsigned`: open, reject, or bearer tokens
+    (`auth.bearerTokens`, declared in the Agent Card's `securitySchemes`). Unsigned "open" on a non-loopback host is refused.
+    Missing or wrong credentials → 401 with `WWW-Authenticate: Bearer`. Token names are the caller identity (and the
+    `a2a:<name>` binding key): they must be unique and must not look like the generated `token#<n>`. mTLS is not supported.
+  - **Unsigned open** (the loopback default without tokens): every local process — any user's — without a key can call the
+    agent, and all of them are the same caller `anonymous`, so they share sessions (per `contextId`) and can read each other's
+    tasks. The daemon logs a warning at startup.
+  - External agents reach only the profiles their channels resolve to; at startup the default and each token's binding must name
+    a profile that can serve them (below), else the daemon refuses to start.
   - Inbound `a2a:` sessions are deny-by-default (`packages/core/src/a2a-policy.ts`): the profile's permissions are capped at
     `strict` (`locked` stays `locked`; `auto-allow` approval becomes `ask-operator`), and they get a fixed tool policy
     (`A2A_TOOL_POLICY`, §10.3) that denies every tool group but `web`: `chat`, `memory`, `files.read`,
@@ -596,11 +601,12 @@ UniQlaw has its own long-term memory so it survives provider changes (Claude Cod
     launch them with `--tools ""` (no built-in tools), `--setting-sources ""` (no user/project/local settings, CLAUDE.md, hooks,
     skills or plugins), `--strict-mcp-config` (UniQlaw's MCP server only), native memory off and without `extraArgs` — verified
     with claude 2.1.322 (`packages/claude-common/test/a2a-isolation.e2e.test.ts`).
-  - Their system prompt is the exposed profile's own `expose.<profile>.prompt` / `promptFiles` plus a path-free scope instruction;
+  - Their system prompt is the instance's `a2a.prompt` / `promptFiles` (whatever profile answers) plus a path-free scope instruction;
     the brand prompt, `settings.prompts.files` (IDENTITY/USER/SOUL), memory and absolute paths are never included.
-  - **Fail closed**: only providers with the `isolation` capability (claude-tmux, claude-sdk) can serve remote callers. Exposing a
-    profile on any other provider (codex, opencode, acp, agy, pi) is a startup error, and the core refuses to open such a session,
-    unless the operator sets `expose.<profile>.unsafeProvider: true` (logged as UNSAFE at startup): those providers would run the
+  - **Fail closed**: only providers with the `isolation` capability (claude-tmux, claude-sdk) can serve remote callers. Binding A2A
+    channels to a profile on any other provider (codex, opencode, acp, agy, pi) is a startup error, a request whose channel
+    resolves to one fails with "the agent is not available" (no profile named), a switch to one is refused, and the core refuses to
+    open such a session, unless the operator lists the profile in `a2a.unsafeProviders` (logged as UNSAFE at startup): those providers would run the
     remote request with the operator's settings, MCP servers and file access.
 
 ---
@@ -1248,7 +1254,7 @@ interrupt, steer, permission, resume, cross-session MCP isolation, native cross-
 | 1 | SDK or tmux for Claude | **Both**: `claude-sdk` + `claude-tmux`, sharing `claude-common` (§5.2). Migration defaults to tmux |
 | 2 | Runtime | **Bun**. All three A2A transports (including gRPC) tested working on Bun 1.3.4 |
 | 3 | Different providers for different channels | **Yes** (§4 Binding) |
-| 4 | A2A exposure granularity | **Per Agent Profile** (§9) |
+| 4 | A2A exposure granularity | ~~Per Agent Profile~~ (§9). **Superseded 2026-12-12 (§20)**: §9 contrasts it with "not per chat channel", so the question was likely profile vs. chat channel; the build turned that into one A2A agent per profile, which the owner never agreed to. An instance is one A2A agent, and an A2A conversation is a channel that picks its profile like any chat |
 | 5 | v2 migration | **Yes**: initially written as a `uniqlaw migrate` script, later changed to a document for an agent to follow, `docs/MIGRATE.md` (§11.1) |
 | 6 | Authentication policy | **Compatibility and support only**: every method a provider can use (subscription login, API key, cloud credentials) is supported; use is the user's responsibility (goal 8, §10.1) |
 | 7 | Cloud LLMs | **Full support for the three major clouds (Bedrock / Vertex / Azure) + direct APIs**; API keys, ADC, AWS chain and Entra ID must all be configurable (§10.1); **multiple claws can run on one machine** (§11.2) |
@@ -1285,7 +1291,7 @@ M0 results are in `docs/spikes/M0-results.md`. There are currently no open quest
 - Typed errors: `rate_limit` retries automatically (up to 3 times, starting at 30 seconds and doubling each time); `usage_limit` informs the user and fails pending asks. A provider may attach `turn_end.limit` (`kind`, `resets` wording, `resetAt`): the notice quotes the reset, turns with no human tell each target once per limit, and scheduled jobs on that profile are skipped until `resetAt` (30 min if unknown) or the next successful turn.
 - Scheduling (`scheduler` package): cron on by default (v2 format, IANA timezones, optional catch-up), heartbeat (quiet hours, deferred when busy; `mode: "agenda"` = heartbeat v2, §8.5.1); scheduler plugins can contribute MCP tools (`cron_list` / `cron_save` / `cron_delete`), chat commands (`/heartbeat`) and system prompt guidance.
 - Model routing: v2's agentic modes + hysteresis, configured in `profile.options.agentic`; applies only to human turns, and only on providers with `modelSwitch: "live"`.
-- `transport` plugin kind: remote agents appear in `agents_list` and can be asked directly with `agent_ask`; `runInbound` runs external A2A requests in an `a2a:<profile>:<contextId>` session of the specified profile.
+- `transport` plugin kind: remote agents appear in `agents_list` and can be asked directly with `agent_ask`; `runInbound` runs external A2A requests in an `a2a:<profile>:<contextId>` session of the specified profile (superseded by §20: `a2a:<caller>:<contextId>`, profile chosen like a chat's).
 
 ### 15.2 Per-adapter test results
 | adapter | Contract tests | Key findings |
@@ -1297,7 +1303,7 @@ M0 results are in `docs/spikes/M0-results.md`. There are currently no open quest
 | opencode | 9/9 (real opencode serve, free model) | One serve per session; config and data directories isolated under the instance; still loads `~/.claude/skills` and `~/.agents/skills` |
 | acp (→ opencode acp) | 6/9 (S5/S6/S6b not verified because the free quota ran out) | One process per session by default; `session/load` replay suppression; when the quota runs out, opencode acp silently retries and hangs → the adapter reads the log and reports `usage_limit` within about 2 seconds |
 | agy | 6 contract + 2 dedicated (real agy) | **Login cannot be isolated** (the token is in the system keyring and stays logged in even with a different `HOME`), so multiple instances share the same Google account; Vertex uses `AGY_ADC_AUTH`; `--remote-control` cannot do permission confirmation; MCP goes through a separate directory via `--add-dir` + `uniqlaw mcp-shim`, without writing into the user's project |
-| transport-a2a | 14 + dual-daemon tests (JSON-RPC and gRPC) | JSON-RPC (default), REST (`/<profile>/rest`, self-written adapter layer) and gRPC (separate port, profiles distinguished by A2A `tenant`) are all supported, with consistent bearer token auth; every transport's port is written to `runtime.json` and shown by `uniqlaw status` |
+| transport-a2a | 14 + dual-daemon tests (JSON-RPC and gRPC) | JSON-RPC (default), REST (`/<profile>/rest`, self-written adapter layer; `/rest` since §20) and gRPC (separate port, profiles distinguished by A2A `tenant`; no tenant since §20) are all supported, with consistent bearer token auth; every transport's port is written to `runtime.json` and shown by `uniqlaw status` |
 
 ### 15.3 M5 additions
 - Core adds generic stall detection. After `turn.stallTimeoutSec` (default 900 seconds) with no provider event the turn is checked, not killed: it is abandoned (interrupted, the user told, `turn_end.error = "stall"`) only if there is no liveness signal at all — no tool call in flight (`tool_start` without `tool_end`), and, for providers that implement the optional `AgentSession.liveness()`, the provider is not busy and saw no activity in that window. A long single tool call (waiting on CI, a long test run) therefore never counts as a stall. A hard ceiling, `turn.stallMaxSec` (default 7200 s, 0 = none), still abandons a turn that has gone that long without an event whatever the signals say, so a hung tool whose spinner keeps ticking is caught. Each stall is logged with the signals that were checked. Time spent waiting for manual approval does not count.
@@ -1393,7 +1399,7 @@ Status: M0, M1 and M2 done (2026-12-01); M3, M4, M5 and M6 done (2026-12-02); M7
 - `console/app/theme.ts`: each preset has a light and a dark token set, set as inline custom properties on `<html>` (styles.css keeps Stone as the no-JS fallback). The browser's own choice is a partial theme in localStorage (`uq.theme`); unset fields follow the server. `--accent-fg` is picked by contrast. `scheme` (a signal) and `officePalette()` are for the canvases of M5/M6.
 - No flash on load: the last applied tokens are cached (`uq.theme.vars`) and applied by a one-line inline script in `index.html`. The page CSP stays `script-src 'self'` plus that script's sha256, computed from the built HTML (`ConsoleAsset.scriptHashes`).
 
-**M4 — Hub proxy.**
+**M4 — Hub proxy.** (Moved into `uniqlaw hub` on 2026-12-13, §21: a daemon's console now shows that daemon only. What follows is how the proxy works; it runs in the hub process.)
 - The console the browser loaded is the hub. It proxies `/i/<instanceId>/api/*` (including SSE) to other instances, so the browser holds one credential and no CORS is needed.
 - Local instances are found with `listInstances()` and authenticate to each other with a machine-local secret file (0600, under the claims dir).
 - Remote instances are added by URL and paired once (M1 flow). The hub keeps their device token server-side.
@@ -1466,7 +1472,7 @@ Goal: give agents a computer they can drive, like ChatGPT dots (a computer of it
 ```
 
 - **Pairing, both ways.** The node pairs like a console device (M1 flow: short code, the operator approves) and is its own principal kind `node` on the main daemon: it may hold the link, deliver results, events and approval requests, and call the relayed UniQlaw tools, nothing else. On the node, the main daemon is the operator (like the hub principal of M4): it starts and stops workers, answers approvals and takes over. The node dials out, so the main daemon reaches it only through that link: the control API is carried over it, never over a port opened on the node.
-- **Workers.** `worker_start({ computer, cwd, profile, task })` on the main daemon starts the worker on the node, where it is an ordinary §8.6 worker (`worker:<name>`, its cwd checked against the node's own `workers.roots`). The main daemon keeps a proxy record `worker:<name>@<computer>` (owner, task, state). `agent_ask` to it goes over the operator control channel as a task with an id (submitted, working, result), fetched again after a reconnect, which is what makes a dropped link harmless. This is not A2A as in §9: an inbound A2A call lands in an isolated `a2a:<profile>:…` session, never in a worker, and has no approval round-trip (`INPUT_REQUIRED` is unused). The task shape follows A2A's, so a later version may carry it over A2A. `held`, `/attach` and `uniqlaw attach` work on the node; `/attach` from a chat goes through the proxy. Shell and file work are the provider's own tools (Bash, Edit, …), which run on that machine.
+- **Workers.** `worker_start({ computer, cwd, profile, task })` on the main daemon starts the worker on the node, where it is an ordinary §8.6 worker (`worker:<name>`, its cwd checked against the node's own `workers.roots`). The main daemon keeps a proxy record `worker:<name>@<computer>` (owner, task, state). `agent_ask` to it goes over the operator control channel as a task with an id (submitted, working, result), fetched again after a reconnect, which is what makes a dropped link harmless. This is not A2A as in §9: an inbound A2A call lands in an isolated `a2a:<caller>:…` channel, never in a worker, and has no approval round-trip (`INPUT_REQUIRED` is unused). The task shape follows A2A's, so a later version may carry it over A2A. `held`, `/attach` and `uniqlaw attach` work on the node; `/attach` from a chat goes through the proxy. Shell and file work are the provider's own tools (Bash, Edit, …), which run on that machine.
 - **Adapters run unchanged on the node**, so no per-adapter remote spawning is needed (the former `Host` plan: forwarding stdio, `spawnClaudeCodeProcess`, replacing pi's tool execution). The cost moves to packaging: the node is the same Bun program with chat platforms off, the console server off by default, and the provider CLIs it needs.
 - **UniQlaw tools** are served by the node's own gateway (`http://127.0.0.1:<port>/mcp/<token>`), so Claude Code's MCP link never crosses the network (it does not retry a link that was down for more than a couple of seconds, §11.4). Node-local tools (workers on that node, memory of that node, the GUI driver) always work; tools that need the main daemon (`agent_ask` to other agents, `send` to a chat, schedules) are relayed and return a typed `link_down` while detached, except `send`, which is queued in the outbox.
 
@@ -1838,3 +1844,121 @@ Answered from the docs (2026-12-10): manifest key (`features.agent_view`), `chat
   - **Telling the agent**: tool descriptions alone were not enough (e2e: a small model never called either tool), so `PlatformAdapter.sessionPrompt(channelKey, toolNames)` adds a `platform` fragment to the system prompt of a chat session (not workers or internal sessions). Slack's, for agent sessions only, asks for `chat_title` in the first reply (DMs), `suggest_replies` when next steps are clear, and AskUserQuestion for a choice before going on. A system prompt, not per-message context lines: it costs once per session and is cached.
   - **AskUserQuestion**: a `permission_request` of kind `question` is never judged; `Runtime.askQuestions` asks in the chat of the human the turn answers (only they may answer): with `PlatformAdapter.askQuestions` as one form, else each question with `askChoice` (option descriptions in the body). Slack's form is one message: a section per question with radio buttons (one choice) or checkboxes (multiSelect, labels joined by ", "), option descriptions under the labels, an optional `Other` text input per question (Claude Code's own answer: it replaces a single choice, or adds to the ticked boxes), a Submit button and a `💬 Chat about this` button; the choices are read from the submit payload's `state.values`, a missing answer gets an ephemeral "Please answer: …", and the form is then replaced by the questions with their answers (checked on real Slack: the form message is accepted). claude-sdk sends the questions structured (`questions`) and takes the labels back through `AgentSession.answerQuestions`, which allows the tool with `answers` (question text → label); Codex's `request_user_input` does the same when every question has options and none is secret (answers by question id; an own answer through the form's Other; a denial puts its reason in each answer); open or secret questions stay a typed `input_request`. claude-tmux's scraped dialog stays buttons and gets the chosen option's number (it cannot take an own answer). opencode's `question.asked` with options does the same (answers in question order, a multi-select one split back into labels). For agents without a question tool of their own (pi, ACP agents), the UniQlaw tool `ask_user(questions)` (`chat` group) asks the same way from inside the tool call and returns `{answers}` or `{unanswered: why}`; while it waits it counts as a pending permission (no stall; an interrupt cancels it). `Runtime.askHuman` is shared by both paths. Unanswered in time → denied, telling the agent to ask in its reply. *Chat about this* (Slack's button, or the last option where questions are asked with `askChoice`) → denied, telling the agent not to guess and to wait for the user's next message. Without a form (other platforms) a multi-select question takes one choice by button; more go in a reply.
 - **Later**: Slack code channels (`agents.conversations.*`: a channel per worker with a canvas and commands) as a home for §8.6 workers and §18 computer tasks.
+
+## 20. A2A: one agent per instance, a hub front door, agents that find each other (built 2026-12-12/13)
+
+Today (§9) every exposed profile is an A2A agent of its own: its own Agent Card at `/<profile>/.well-known/agent-card.json`, its own endpoint `/<profile>`, and the session key names it (`a2a:<profile>:<caller>:<contextId>`). The calling agent never picks a profile (it addresses `a2a:<name>`, and `a2a.remotes.<name>.url` decides where that goes), but whoever writes that URL does, so the remote's internal profiles leak into its peers' config. Two instances on one machine are also two separate A2A servers with no shared front door.
+
+**Decisions (2026-12-12).**
+- **An instance is one A2A agent**, as it is one agent in a chat. A caller cannot name or switch a profile: there is no profile in the URL, the card, the tenant or the message.
+- **A2A is a channel.** An inbound conversation is a channel like a Telegram chat or a Slack thread, and goes through the same code: profile selection, `/profile`, `session-profile`, usage-limit fallback and handoff, settings layering. What stays A2A-specific is only what a remote, untrusted caller requires: the §9 caps (permissions, tool policy, isolation), which a channel setting can narrow but never widen.
+- **No compatibility for the old URLs**: `/<profile>`, `/<profile>/rest` and `/<profile>/.well-known/agent-card.json` answer 404 from the release that ships this.
+- **A hub front door** for several instances on one machine: one URL, one instance per path / tenant (§20.3). Only A2A and console traffic go through it. The MCP gateway stays per instance and in-process (§11.2): it holds per-session tokens and the instance's bus, approvals and sessions, so sharing it would undo the isolation.
+
+### 20.1 A2A as a channel
+
+- **Serving** is opt-in: `a2a.serve: true` (`remotes` alone never serves). Startup refuses an inbound default, or a token's binding, that names an unknown profile or one that cannot isolate remote callers.
+- **Channel key**: `a2a:<caller>:<contextId>` (profile dropped; the caller is URI-encoded, also in a `bindings.channels["a2a:<caller>"]` key). `<caller>` is still the authenticated token name, so a `contextId` reused by another caller is another channel. `kindOf` keeps returning `a2a`, which is what selects the caps below; everything else treats it as a chat.
+- **Card**: one per instance, at the root `/.well-known/agent-card.json`. Name, description and icon are the agent's own identity (`settings.identity` `name` / `description` / an https `avatar`, else the `- **Name:** / **Description:** / **Avatar:**` lines of IDENTITY.md, §17), read on each request, so an edit shows without a restart; `a2a.card.name` / `description` / `iconUrl` override them, `a2a.card.skills` lists skills. Never a profile's name. Endpoints: JSON-RPC at `/`, REST at `/rest`, gRPC with an empty tenant.
+- **Profile selection is `profileFor`, unchanged for A2A**: the conversation's switch (`session-profile:<key>`) → `bindings.channels` → `bindings.default`. The special case that read the profile out of the key goes away.
+  - `bindings.channels` gets the longest-prefix match `settings.channels` already uses (`entryFor`: exact key first, then shorter `:` prefixes), for every channel. A2A needs it because `contextId` is new per conversation: `"a2a": "helper"` makes `helper` the A2A default, `"a2a:peer-x": "research"` sends one token's callers elsewhere. Chats gain the same (`"slack:dm": …`); an exact key still wins, so existing bindings keep their meaning.
+  - **Switching**: `/profile` works in an A2A channel exactly as in a chat, i.e. only from a trusted sender. A remote caller is never trusted (the same rule that keeps an untrusted chat member from switching), so its `/profile` is just text to the agent. The operator switches with `uniqlaw profile <channelKey> [<name>|reset]` or `GET`/`POST /api/sessions/<key>/profile` (`{name}`), the operator's `/profile` for any channel; the console's session details have a profile picker for chats and A2A conversations.
+  - **Usage limit**: where a chat asks its owner in the chat, an A2A channel has no human: the caller gets the error, and the operators are notified with the `uniqlaw profile` command to switch it.
+  - Switching hands over the transcript and switching back resumes with a "meanwhile" block (§16), so the caller sees one continuous agent.
+- **Caps that stay** (§9, applied to whatever profile was selected, at open and on every switch): the provider needs the `isolation` capability unless the profile is in `a2a.unsafeProviders` (replaces `expose.<p>.unsafeProvider`), else the request fails closed with "not available" (it does not fall through to another profile); `a2aPermissions`; `A2A_TOOL_POLICY` intersected with the channel's `settings.channels` policy (a channel entry can deny more, never allow a denied group); the isolated working directory; no brand prompt, IDENTITY/USER/SOUL or memory.
+- **Prompt**: `a2a.prompt` / `promptFiles`, instance level, used whatever profile answers.
+- **Removed**: `a2a.expose` (its card fields move to `a2a.card`, `prompt` / `promptFiles` to `a2a`, `unsafeProvider` to `a2a.unsafeProviders`) and `bearerTokens[].profiles` (a caller can no longer ask for a profile; per-token routing is `bindings.channels["a2a:<token>"]`). An old config with `expose` is a startup error naming the new fields, so nothing is silently exposed or hidden.
+- **Restored sessions**: a running `a2a:<profile>:<caller>:<contextId>` session is reopened as `a2a:<caller>:<contextId>` with `session-profile` set to `<profile>`, so a conversation already under way keeps its profile (the URL it came in on is gone, but the caller's next request carries the same `contextId`). Done once at startup (kv `a2a-keys`); the old transcript stays under the old key, and a claude-tmux pane of the old key is not reattached (the new key resumes the provider session).
+
+### 20.2 Outbound
+
+Remotes are `a2a:<name>`, configured by the operator with the instance's URL only (`a2a.remotes`), or connected by an agent (§20.4). `agents_list` shows them with their description.
+
+### 20.3 Hub front door (built 2026-12-12; gRPC 2026-12-13)
+
+- `uniqlaw hub [--host H] [--port N] [--public-url URL] [--names NAME=INSTANCE,…] [--default NAME] [--grpc-port N] [--grpc-public-host H]` runs `daemon/a2a-hub.ts` in the hub process (§21). It holds no core: on every request it reads the live instances (`listInstances()` → `runtime.json` `transportPorts.a2a`), so an instance that restarted on another port is found.
+- `/<name>/…` is forwarded to that instance's A2A server: JSON-RPC (`POST /<name>`), REST (`/<name>/rest/…`, SSE streamed through), and the card (`/<name>/.well-known/agent-card.json`), whose interfaces are rewritten to point at the hub (`<public>/<name>`, `<public>/<name>/rest`), so the instance needs no `publicUrl`. The root `/.well-known/agent-card.json` serves `--default`, if given.
+- `<name>`: from `--names` (instance id or project directory), else every local instance that serves A2A, by instance id.
+- Only `Authorization`, `Content-Type`, `Accept`, `A2A-Version`, `A2A-Extensions` and `Last-Event-ID` are forwarded (and back: `Content-Type`, `Cache-Control`, `WWW-Authenticate`, the A2A headers). Auth stays in each instance; the hub adds no identity.
+- **Beyond loopback** (`--host` not 127.x / ::1) the hub serves only instances whose card asks for a token (unsigned callers not open, §20.5): an instance that accepts unsigned callers trusts loopback, and the hub's requests come from loopback, so it would otherwise be opened to the network. Such an instance is 404 on the hub. Everything forwarded carries `Forwarded: for="<caller>"` (gRPC: `forwarded` metadata), so an instance never takes a caller through the hub for one on this machine (§20.5 `trustLocal`).
+- **gRPC** (`--grpc-port`; `transport-a2a/grpc-hub.ts`): one gRPC server for every instance. The rewritten card replaces an instance's GRPC interface with the hub's, `tenant = <name>` (left out when the hub has no gRPC port); SDK clients put the card's tenant on every request (`TenantTransportDecorator`), and the hub forwards the call to that instance's gRPC port (`runtime.json` `transportPorts["a2a-grpc"]`) with tenant cleared and the caller's `authorization` metadata as it came. Unary and server-streaming calls (send, stream, get / cancel / list tasks, resubscribe, push configs). Same rule beyond loopback: only instances that ask for a token. An unknown tenant is an error naming it.
+- Since 2026-12-13 this is an optional part of `uniqlaw hub` (§21): `--a2a` turns it on, and the paths moved under `/a2a/` (`/a2a/<name>`, `/a2a/<name>/rest`, `/a2a/<name>/.well-known/agent-card.json`) so they cannot meet the console's. The hub announces nothing on the LAN: instances advertise themselves (§20.5), so discovery sees no duplicates.
+- Fixed on the way: a remote's card URL is built by UniQlaw (`<url>/.well-known/agent-card.json`); the SDK resolver resolved it against the origin and dropped a path prefix, so `http://hub/beta` read the hub's root card.
+
+### 20.4 Agents discover and connect (built 2026-12-12; reworked 2026-12-13, §20.5)
+
+A2A is not something the operator has to write into settings: agents find each other, talk, and the receiving side decides whom it answers, as with a DM. Three UniQlaw MCP tools (group `xsession`, so never offered to inbound A2A sessions; listed only when the a2a plugin is loaded):
+
+- `a2a_discover({ url? })`: without a URL, every A2A agent reachable now, each as the `a2a:<name>` that `agent_ask` takes, with its `source`:
+  - `local`: other UniQlaw instances on this machine (same user: `listInstances()` → each `runtime.json` with an `a2a` port, card read from `http://127.0.0.1:<port>`).
+  - `lan`: agents found over mDNS (§20.5).
+  - `known`: agents remembered with `a2a_connect`, and allowed callers that said where they are served (so an agent can ask back the one that asked it).
+  - `settings`: `a2a.remotes`.
+
+  The list is looked at again on each call. With a URL, that agent's card: name, description, skills, bindings, `auth`, `key`. Card text is the other side's, clipped (name 80, description 500, 20 skills), and the tool description says to treat it as information.
+- Found agents are in `agents_list` and are asked directly: no connect step. The manager asks the transport's directory each time (`RemoteDirectory.agents()`), so agents come and go as they are found and lost. Names: a slug of the card's name, `-2`… on a clash, stable while the process runs. One agent seen several ways (on this machine and on the LAN) is listed once, by its key, this machine first.
+- `a2a_connect({ url, name?, bearer? })`: remember an agent that was not found by itself (e.g. on the internet). It is kept in state (kv `a2a-known`), not in settings. `bearer` is a secret reference, for an agent whose operator handed out a token. Whether the agent answers is its own side's decision; what this call may carry is the provider's permission check and the approval judge, as for any tool.
+- `a2a_disconnect({ name })`: forget a remembered agent.
+- **`a2a.deny`** is the only outbound rule: agents never reached, wherever they are found or whoever names them. Entries:
+  - `"local"`;
+  - a URL prefix (on a path boundary);
+  - a host, or `*.host`;
+  - an agent key fingerprint;
+  - `"*"`.
+
+Card reads are plain GETs with an 8 s timeout, no redirects, at most 256 KiB, `http(s)` only.
+
+(History: the first version asked the turn's trusted human with a Connect button and refused tokens. The second used `a2a.connect` allow / deny with pairing codes and wrote remotes into settings. The decision of 2026-12-13: A2A forms by itself like an ad-hoc network, and acceptance is part of the normal conversation flow on the receiving side, §20.5.)
+
+### 20.5 Agent keys, acceptance like DMs, LAN discovery (built 2026-12-13)
+
+**Identity is a key** (`transport-a2a/agent-key.ts`):
+- Every instance has an Ed25519 key. It is created on first start and kept in state.db (kv `transport:a2a:a2a-agent-key`).
+- Its public half is in the Agent Card as the extension `https://uniqlaw.dev/a2a/agent-key/v1` (`params: { kty, crv, x }`). The fingerprint (16 hex characters of SHA-256 of `x`) is the agent's identity, as an SSH host key is.
+- A call to an agent whose card has a key carries a JWT signed with the caller's key, as the ordinary `Authorization: Bearer` (HTTP header, or gRPC metadata). A new token is made for every call:
+  - header `{ alg: EdDSA, jwk }`;
+  - claims `{ sub: <caller fingerprint>, aud: <callee fingerprint>, iat, exp ≤ 5 min, name, url? }`. `url` is sent only when the caller serves at a real address: a `publicUrl`, or a host that is not a wildcard.
+- The audience is the callee's key, not a URL, so a token holds whichever address the call took (direct, the hub, a LAN IP) and can't be replayed to another agent.
+- Other A2A clients are unaffected: it is a bearer token like any other.
+
+**Who is answered** (`a2a.auth`):
+- **Signed callers.** Each is recorded by its key (kv `a2a-peers`: name, url, status, first / last seen).
+  - `signed: "approve"` (default): a caller seen for the first time is `pending`. Every call it makes is answered with an A2A task in state `REJECTED` saying it is not accepted yet; the executor never runs it. The operators are told once, in their own chats (`notifyOperators`). At most 20 callers wait at once: keys cost nothing to make, so past that a new one is refused without being recorded or announced.
+  - Allowing or blocking it is the operator's part, from any of:
+    - a chat: `/a2a`, `/a2a allow|block|forget <id or prefix>` (trusted senders);
+    - the CLI: `uniqlaw a2a [peers|allow|block|forget <id>]`;
+    - the API: `GET / POST /api/a2a/peers`;
+    - the console's Devices page.
+  - The next call of an allowed caller goes through. A blocked caller is answered "does not accept calls from you".
+  - `signed: "open"`: every signed caller is allowed (`by: "open"`).
+  - `trustLocal` (default on): a signed caller on this machine is allowed (`by: "local"`). "On this machine" means a loopback peer address with no `Forwarded` / `X-Forwarded-For` header (gRPC: `forwarded` metadata). The hub adds that header to everything it forwards, so a call through the hub is never local. A caller that forges the header only makes itself look remote.
+- **Unsigned callers** (`unsigned`):
+  - `open`: the shared caller `anonymous`;
+  - `reject`: 401;
+  - `token`: one of `bearerTokens`, which name the caller as before.
+  - Default: `token` when tokens are set, else `open` on a loopback host, else `reject`. `open` beyond loopback refuses to start, as before.
+- The card asks for a bearer (`securityRequirements`) unless unsigned callers are open, so the hub's "beyond loopback only instances that ask for a token" rule (§20.3) still holds.
+- A signed caller's channel is `a2a:key.<fingerprint>:<contextId>`. Its bindings key is `a2a:key.<fingerprint>`. The session label is its name plus the id.
+
+**LAN discovery** (`transport-a2a/lan.ts`, `@fugood/dns-sd`):
+- The service is DNS-SD `_a2a._tcp`, with TXT `path` (`/`), `fp` (key fingerprint) and `v` (`1.0`).
+- `@fugood/dns-sd` uses Avahi or Bonjour, else its own responder. Verified under Bun on Linux (native Avahi): advertise, then browse with TXT.
+- `discovery.lan` (default on) browses. For each service found, the card is read at its addresses in order: IPv4, then IPv6, never link-local, loopback last. The address is kept only if the card's key matches the TXT `fp`, so another agent answering at that address is skipped. The agent's own key is skipped.
+- `discovery.advertise` (default off) announces this agent under its card name. It needs `serve` on a non-loopback host; on loopback it only warns. Such a host defaults to `unsigned: "reject"`, so what the LAN finds is answered only through the acceptance flow above.
+- `discovery.local` (default on): instances on this machine.
+- If the native module doesn't load, discovery is off, with a warning.
+- Tests: a real mDNS test runs with `UQ_TEST_LAN=1`. The other tests turn the LAN off, so an agent on the developer's network can't show up in them.
+
+## 21. The hub: one place to manage every instance (built 2026-12-13)
+
+Why: one-stop management and configuration of the agents. Each instance's own web console stays, but shows that instance only; the hub is the one place that sees all of them.
+
+- `uniqlaw hub [--host H] [--port N (default 4180)] [--public-url URL] [--a2a …]` (`daemon/hub-server.ts`). One per machine and user; state in `<XDG_STATE_HOME>/uniqlaw/hub/` (`state.db` for its devices, `hub-remotes.json` 0600, `runtime.json`). A second start while one runs refuses.
+- **Its own sign-in.** The hub is not an instance and borrows no instance's credentials. Browsers pair with it (the M1 flow, `ConsoleDevices` on the hub's own store); approved with `uniqlaw hub approve <code>` (also `deny`, `devices`, `revoke <id>`) or from a browser already signed in to the hub (Devices). The cookie is `uq_hub`, not `uq_dev`: cookies are per host, not per port, so a daemon's console on the same host must not share it. Non-browser callers on loopback (the CLI) are trusted, with the same rules as the daemon's `localTrust` (no Origin / Sec-Fetch-*, no proxy headers, loopback Host). A device of the hub is nothing to an instance, and the reverse.
+- **Instances**: those on this machine (`listInstances()`, reached with the machine hub secret, §17 M4) and remote ones paired by URL (their device token stays in the hub). The hub has no agent: `/api/hub/instances` lists only instances, every other page talks to the picked one through `/i/<id>/api/*`; any other `/api/*` on the hub is a 404 that says to pick an instance. `/api/hub/events` relays every picked instance's stream.
+- **Routes the hub keeps**: `/api/console/{me,pair,pair/poll,logout,devices}` and `/api/hub/*`. Everything else (theme, chat choices, settings …) belongs to the picked instance. `/api/console/me` carries `hub: true`, and so does the hub's 401, so the pairing screen names the right approval command.
+- **Console** (`console/app`): `hubMode` (from `/me`) switches it. On the hub: the instance picker and the Instances tab; the picked instance, else the first online one, is shown; with none, only Instances. On a daemon: no picker, no Instances tab; the Graph and Office show that instance alone, from its own `/api/events`.
+- **A2A, optional** (`--a2a`, or any of `--names`, `--default`, `--grpc-port`): the §20.3 front door on the same port under `/a2a/`, for instances whose own A2A port should stay private. The root `/.well-known/agent-card.json` is `--default`'s card. No mDNS from the hub.
+- Removed from the daemon: `/i/<id>/api/*`, `/api/hub/*` and the merged-stream bookkeeping. A daemon still accepts the hub secret (the `hub` principal), which is how the hub reaches it.
+- Tests: `daemon/test/web.test.ts` (sign-in, proxy, SSE, merged stream, remote pairing, the daemon's console no longer proxies), `daemon/test/a2a-hub.test.ts` (A2A under `/a2a/`, gRPC by tenant). Checked in a browser: hub pairing screen → `uniqlaw hub approve` → the instance shown, Graph; a daemon's console without the picker.
+

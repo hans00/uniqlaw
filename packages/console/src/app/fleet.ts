@@ -1,8 +1,9 @@
 // Every instance this console reaches, as one model for the graph and the office (docs §17 M11): who each one is
-// (identity), its sessions that have been active lately, and its live events through one merged stream
-// (/api/hub/events). An "agent" here is an instance; its sessions are what it is busy with.
+// (identity), its sessions that have been active lately, and its live events. On the hub (docs §21) that is every
+// instance it manages, through one merged stream (/api/hub/events); a daemon's console has just itself.
+// An "agent" here is an instance; its sessions are what it is busy with.
 import { useEffect, useRef, useState } from "preact/hooks";
-import { api, apiAt, type RuntimeEvent } from "./api.ts";
+import { api, apiAt, hubMode, subscribeAt, type RuntimeEvent } from "./api.ts";
 import type { Identity } from "./identity.tsx";
 import type { AgentRow } from "./labels.ts";
 
@@ -46,6 +47,7 @@ export function useFleet(onEvent: (ev: FleetEvent) => void) {
 
   useEffect(() => {
     let es: EventSource | undefined;
+    let close: (() => void) | undefined;
     let stop = false;
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
     const refresh = (id: string, ms = 400) => {
@@ -54,17 +56,28 @@ export function useFleet(onEvent: (ev: FleetEvent) => void) {
     };
     const start = async () => {
       let rows: HubRow[];
-      let self = "";
-      try { rows = (await api<{ instances: HubRow[] }>("/api/hub/instances")).instances; }
-      catch { rows = []; }
-      try { self = (await api<{ instanceId?: string }>("/api/console/me")).instanceId ?? ""; } catch { /* old daemon */ }
-      if (!rows.length) rows = [{ id: self || "self", name: "UniQlaw", kind: "self", online: true }];
+      if (hubMode.value) {
+        try { rows = (await api<{ instances: HubRow[] }>("/api/hub/instances")).instances; }
+        catch { rows = []; }
+      } else {
+        let self = "";
+        try { self = (await api<{ instanceId?: string }>("/api/console/me")).instanceId ?? ""; } catch { /* old daemon */ }
+        rows = [{ id: self || "self", name: "UniQlaw", kind: "self", online: true }];
+      }
       if (stop) return;
       const prev = new Map(ref.current.map((i) => [i.id, i]));
       put(rows.map((r) => ({ id: r.id, base: r.kind === "self" ? "" : `/i/${encodeURIComponent(r.id)}`, name: r.name, kind: r.kind, online: r.online,
         live: prev.get(r.id)?.live ?? false, identity: prev.get(r.id)?.identity ?? null, agents: prev.get(r.id)?.agents ?? [] })));
       await Promise.all(ref.current.filter((i) => i.online).map(loadOne));
-      es?.close();
+      es?.close(); close?.();
+      if (!hubMode.value) {
+        const id = ref.current[0]!.id;
+        close = subscribeAt("/api/events", (ev) => {
+          if (ev.type === "state" || ev.type === "turn_start" || ev.type === "turn_end") refresh(id);
+          cb.current({ ...ev, instance: id });
+        }, (on) => patch(id, { live: on }));
+        return;
+      }
       const ids = ref.current.filter((i) => i.online).map((i) => i.id);
       es = new EventSource(`/api/hub/events?ids=${ids.map(encodeURIComponent).join(",")}`);
       const handle = (m: MessageEvent) => {
@@ -80,7 +93,7 @@ export function useFleet(onEvent: (ev: FleetEvent) => void) {
     void start();
     const poll = setInterval(() => { for (const i of ref.current) if (i.online) void loadOne(i); }, 20_000);
     const relist = setInterval(() => void start(), 120_000);
-    return () => { stop = true; es?.close(); clearInterval(poll); clearInterval(relist); for (const t of timers.values()) clearTimeout(t); };
+    return () => { stop = true; es?.close(); close?.(); clearInterval(poll); clearInterval(relist); for (const t of timers.values()) clearTimeout(t); };
   }, []);
 
   return list;

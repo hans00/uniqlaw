@@ -34,7 +34,7 @@ async function launch(isolated: boolean, judge?: "off" | "shadow", keepState?: s
   const p = new ClaudeTmuxProvider({ claudePath: "claude", readyTimeoutMs: 2000, width: 100, height: 30, takeOverLegacy: false }, { log: silentLogger, stateDir: state });
   p.tmuxFor = () => tmux as unknown as Tmux;
   provs.push(p);
-  const spec: SessionSpec = { sessionId: isolated ? "a2a:main:alice:c" : "tg:1", cwd: "/home/op/project", instanceId: "t", env: { CLAUDE_CONFIG_DIR: state },
+  const spec: SessionSpec = { sessionId: isolated ? "a2a:alice:c" : "tg:1", cwd: "/home/op/project", instanceId: "t", env: { CLAUDE_CONFIG_DIR: state },
     profile: { name: "main", provider: "claude-tmux", options: { extraArgs: ["--add-dir", "/home/op"] },
       permissions: { ...DEFAULT_PERMISSIONS, level: "strict", approval: { ...DEFAULT_PERMISSIONS.approval,
         ...(judge ? { judge: { provider: "fake", mode: judge, allowAbove: 0.8, timeoutMs: 5000, audit: true } } : {}) } } },

@@ -107,8 +107,65 @@ export interface RemoteAgent {
   ask(o: { from: string; message: string; hop: number; signal?: AbortSignal }): Promise<{ ok: boolean; text: string }>;
 }
 
+/** What an Agent Card says about an A2A agent (a2a_discover). */
+export interface A2ACardInfo {
+  /** Where the card was read (the agent's base URL, or the card's own URL). */
+  url: string;
+  name: string;
+  description: string;
+  skills: { name: string; description: string }[];
+  /** "bearer": the card asks for a token (a UniQlaw agent's own signed one does, docs §20.5). */
+  auth: "none" | "bearer";
+  bindings: string[];
+  /** Fingerprint of the agent's key (UniQlaw agents publish one): its identity. */
+  key?: string;
+}
+
+/** An A2A agent that called this one (docs §20.5), known by its key. Unknown ones wait for the operator. */
+export interface A2APeer {
+  /** Key fingerprint. */
+  id: string;
+  /** Its name (from the call; a label), and where it says it is served, if it is. */
+  name: string;
+  url?: string;
+  status: "pending" | "allowed" | "blocked";
+  /** How the status was set: the operator, or the rule that accepted it (a2a.auth.signed "open", a local caller). */
+  by?: "operator" | "open" | "local";
+  firstSeen: number;
+  lastSeen: number;
+}
+
+/** An A2A agent this instance can reach now (a2a_discover). */
+export interface DiscoveredAgent {
+  /** `a2a:<name>`: what agent_ask takes. */
+  name: string;
+  url: string;
+  description?: string;
+  /** settings = a2a.remotes; local = an instance on this machine; lan = found over mDNS; known = remembered
+   *  (a2a_connect, or an allowed caller that said where it is served). */
+  source: "settings" | "local" | "lan" | "known";
+  key?: string;
+}
+
+/** A2A agents found and remembered by the transport (docs §20.4–20.5). Implemented by the A2A transport. */
+export interface RemoteDirectory {
+  /** Every A2A agent reachable now: a2a.remotes plus discovered and remembered ones, minus a2a.deny. */
+  agents(): RemoteAgent[];
+  /** The same as a list (refresh = look again on this machine first). */
+  list(refresh?: boolean): Promise<DiscoveredAgent[]>;
+  /** Read the Agent Card at a URL (base URL or the card's own URL). */
+  card(url: string): Promise<A2ACardInfo>;
+  /** Remember an agent at `url` (state, not settings); throws when a2a.deny names it. */
+  connect(o: { url: string; name?: string; bearer?: Record<string, string> }): Promise<RemoteAgent>;
+  /** Forget a remembered agent. */
+  disconnect(name: string): boolean;
+  /** Agents that called this one, by key. */
+  peers(): A2APeer[];
+  /** The operator's answer for a caller: allow, block, or forget it (it is asked again next time). */
+  setPeer(id: string, status: "allowed" | "blocked" | "forget"): A2APeer | undefined;
+}
+
 export interface InboundRequest {
-  profile: string;
   /** Authenticated identity (token name, or "anonymous"); part of the session key. */
   caller: string;
   /** Display label for the caller. */
@@ -117,18 +174,29 @@ export interface InboundRequest {
   taskId: string;
   text: string;
   hop: number;
-  /** The exposed profile's own system prompt (persona files are never given to remote callers). */
+  /** The instance's A2A system prompt (persona files are never given to remote callers). */
   prompt?: string;
-  /** The operator allowed this profile although its provider lacks the `isolation` capability. */
-  unsafeProvider?: boolean;
+  /** Profiles the operator allows for inbound A2A although their provider lacks the `isolation` capability. */
+  unsafeProviders?: string[];
 }
 
 export interface TransportApi {
-  /** Run an inbound request from a remote agent against a local profile. Resolves with the answer.
+  /** Run an inbound request from a remote agent. The session is the channel `a2a:<caller>:<contextId>`, and its
+   *  profile is chosen like a chat's (docs §20). Resolves with the answer.
    *  `caller` is the authenticated identity (token name, or "anonymous"); `remote` is a display label. */
   runInbound(o: InboundRequest): Promise<{ ok: boolean; text: string }>;
-  /** Profiles that may be exposed (name + provider; `isolation` = its provider can isolate remote-driven sessions). */
+  /** Profiles (name + provider; `isolation` = its provider can isolate remote-driven sessions). */
   profiles(): { name: string; provider: string; isolation?: boolean }[];
+  /** The profile a new inbound conversation from this caller starts on (bindings, as for any channel). */
+  inboundProfile(caller: string): string;
+  /** The agent's identity (settings.identity / IDENTITY.md), read on each call: the Agent Card is built from it. */
+  identity?(): { name?: string; description?: string; avatar?: string };
+  /** Other UniQlaw instances on this machine that serve A2A: base URLs. */
+  localA2A?(): { instance: string; url: string }[];
+  /** Small persistent key/value store (state.db), the transport's own keys. */
+  kv?: { get(key: string): string | undefined; set(key: string, value: string): void };
+  /** Tell the operators something (their own chats). */
+  notify?(text: string): Promise<void>;
   maxHops: number;
 }
 
@@ -136,6 +204,8 @@ export interface Transport {
   start(api: TransportApi): void | Promise<void>;
   stop(): void | Promise<void>;
   remoteAgents?(): RemoteAgent[];
+  /** Agent-driven discovery of and connection to remote agents (a2a_discover / a2a_connect). */
+  directory?(): RemoteDirectory;
   /** Actual listening ports after start() (published in runtime.json), e.g. { a2a: 41234, "a2a-grpc": 41235 }. */
   ports?(): Record<string, number>;
   /** URLs other agents reach this instance at (the console maps remote agents to the instances behind them). */

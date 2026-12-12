@@ -10,7 +10,7 @@ import { parseWhen, themeSchema, type ChannelManager, type ConsoleDevice, type L
 import { defaultJobTarget, deleteJob, isValidCron, isValidJobName, loadJobs, nextMatch, saveJob, type Job } from "@uniqlaw/scheduler";
 import { consoleAssets } from "@uniqlaw/console";
 import { avatarImage, loadIdentity, type IdentityFields } from "./identity.ts";
-import { HUB_HEADER, VIA_ID_HEADER, VIA_NAME_HEADER, isHubSecret, type Hub } from "./hub.ts";
+import { HUB_HEADER, VIA_ID_HEADER, VIA_NAME_HEADER, isHubSecret } from "./hub.ts";
 import type { NodeHub, NodeSocketData } from "./nodes.ts";
 import type { NodeUplink } from "./node-uplink.ts";
 import type { NodePairing } from "./node-pair.ts";
@@ -20,8 +20,6 @@ export interface ApiOptions {
   manager: ChannelManager;
   /** This instance's id (sent with /api/console/me; the hub keys instances by it). */
   instanceId?: string;
-  /** Console hub (docs §17 M4): proxies /i/<instanceId>/api/* to other instances. */
-  hub?: Hub;
   /** Paired computers (docs §18): their link (`/api/nodes/link`, a WebSocket) and pairing. */
   nodes?: NodeHub;
   /** This instance as a computer node: its Connect / Disconnect switch, kill switch and local approvals
@@ -73,7 +71,7 @@ export interface ApiOptions {
 }
 
 /** The agent's identity as saved now (settings.json `identity` over the identity prompt file). */
-function identityFrom(projectDir: string | undefined, stateDir: string | undefined) {
+export function identityFrom(projectDir: string | undefined, stateDir: string | undefined) {
   let raw: { identity?: IdentityFields & { file?: string }; prompts?: { files?: string[] } } = {};
   try { if (stateDir) raw = readSettingsFile(stateDir).raw as typeof raw; } catch { /* no settings file */ }
   const files = Array.isArray(raw.prompts?.files) ? raw.prompts.files : ["prompts/IDENTITY.md"];
@@ -99,7 +97,7 @@ function readTail(path: string, max = 256 * 1024): string {
   return t.length > max ? t.slice(-max) : t;
 }
 
-const PAGE_HEADERS = {
+export const PAGE_HEADERS = {
   "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   "x-frame-options": "DENY", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
 };
@@ -108,8 +106,8 @@ export function isLoopback(host: string) {
   return host === "127.0.0.1" || host === "::1" || host === "localhost" || host.startsWith("127.") || host === "::ffff:127.0.0.1" || host.startsWith("::ffff:127.");
 }
 
-/** "hub": another local instance's console, proving itself with the machine's hub secret; `via` names who it acts
- *  for there (a label, not a credential). */
+/** "hub": `uniqlaw hub` on this machine, proving itself with the machine's hub secret; `via` names who it acts for
+ *  there (a label, not a credential). A daemon's own console shows this instance only (docs §21). */
 export type Principal = { kind: "admin" } | { kind: "device"; device: ConsoleDevice } | { kind: "local" } | { kind: "hub"; via: { id: string; name: string } };
 
 /** Hostname of a Host header value ("[::1]:80" → "::1"). */
@@ -153,7 +151,7 @@ export function isLocalCaller(req: Request, peer: string | undefined) {
   return !host || isLoopback(hostnameOf(host));
 }
 
-function cookieOf(req: Request, name: string): string | undefined {
+export function cookieOf(req: Request, name: string): string | undefined {
   for (const c of (req.headers.get("cookie") ?? "").split(/;\s*/)) {
     const i = c.indexOf("=");
     if (i > 0 && c.slice(0, i) === name) { try { return decodeURIComponent(c.slice(i + 1)); } catch { return undefined; } }
@@ -166,8 +164,8 @@ function safeEqual(a: string, b: string) {
   return x.length === y.length && timingSafeEqual(x, y);
 }
 
-const isHttps = (req: Request) => new URL(req.url).protocol === "https:";
-const DEVICE_COOKIE_AGE = 400 * 24 * 3600; // browsers cap cookie lifetime at 400 days
+export const isHttps = (req: Request) => new URL(req.url).protocol === "https:";
+export const DEVICE_COOKIE_AGE = 400 * 24 * 3600; // browsers cap cookie lifetime at 400 days
 
 /** Last `n` lines of a file without reading it all. */
 export function tailFile(path: string, n: number): string[] {
@@ -222,18 +220,12 @@ export function startApi(o: ApiOptions) {
   const sseClients = new Set<ReadableStreamDefaultController<Uint8Array>>();
   const enc = new TextEncoder();
   const pictures = new Map<string, { at: number; img: { body: Uint8Array; type: string } | null }>();
-  /** Merged streams (/api/hub/events) that include this instance: its events, tagged with its id. */
-  const fleetClients = new Set<ReadableStreamDefaultController<Uint8Array>>();
   const onEvent = (ev: RuntimeEvent) => {
     const frame = enc.encode(`event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`);
     for (const c of sseClients) { try { c.enqueue(frame); } catch { sseClients.delete(c); } }
-    if (fleetClients.size) {
-      const tagged = enc.encode(`event: ${ev.type}\ndata: ${JSON.stringify({ ...ev, instance: o.instanceId ?? "self" })}\n\n`);
-      for (const c of fleetClients) { try { c.enqueue(tagged); } catch { fleetClients.delete(c); } }
-    }
   };
   manager.events.on("event", onEvent);
-  const keepAlive = setInterval(() => { for (const set of [sseClients, fleetClients]) for (const c of set) { try { c.enqueue(enc.encode(": ping\n\n")); } catch { set.delete(c); } } }, 20_000);
+  const keepAlive = setInterval(() => { for (const c of sseClients) { try { c.enqueue(enc.encode(": ping\n\n")); } catch { sseClients.delete(c); } } }, 20_000);
 
   /** Who asked for a restart. Naming a session (it gets the notice turn, routed to its chat) needs proof: web.token
    *  was presented, or the session's own gateway token (0600 in .uniqlaw/gateway.json, which the CLI reads). Any
@@ -272,7 +264,7 @@ export function startApi(o: ApiOptions) {
         const path = url.pathname;
         try {
           // The app shell is public (it holds no data; without a device it shows the pairing screen).
-          if ((req.method === "GET" || req.method === "HEAD") && !path.startsWith("/api/") && !path.startsWith("/i/")) {
+          if ((req.method === "GET" || req.method === "HEAD") && !path.startsWith("/api/")) {
             // Admin login: /?token=<web.token> sets the cookie.
             const qt = url.searchParams.get("token");
             if (path === "/" && o.token && qt && safeEqual(qt, o.token)) {
@@ -284,8 +276,7 @@ export function startApi(o: ApiOptions) {
               "cache-control": asset.immutable ? "public, max-age=31536000, immutable" : "no-store", ...PAGE_HEADERS,
               ...(asset.scriptHashes?.length ? { "content-security-policy": PAGE_HEADERS["content-security-policy"].replace("script-src 'self'", `script-src 'self' ${asset.scriptHashes.join(" ")}`) } : {}) } });
           }
-          const proxied = path.match(/^\/i\/([\w-]{1,64})(\/api\/.*)$/);
-          if (!path.startsWith("/api/") && !proxied) return json({ ok: false, error: "not found" }, 404);
+          if (!path.startsWith("/api/")) return json({ ok: false, error: "not found" }, 404);
           const refused = crossSiteRefusal(req);
           if (refused) return json({ ok: false, error: refused }, 403);
           // ── computer nodes (docs §18): pairing is open like the console's; the link needs a node token, checked
@@ -325,14 +316,6 @@ export function startApi(o: ApiOptions) {
               return json({ ok: true, status: "approved", device: r.device, token: r.token, ...(computer ? { computer } : {}) });
             }
             return json({ ok: false, error: "not found" }, 404);
-          }
-          if (proxied) {
-            const who = identify(req);
-            if (!who) return json({ ok: false, error: "unauthorized", pair: true }, 401);
-            if (!o.hub) return json({ ok: false, error: "the console hub is not available in this daemon" }, 404);
-            if (who.kind === "hub") return json({ ok: false, error: "a hub does not proxy for another hub" }, 403);
-            const via = who.kind === "device" ? { id: who.device.id, name: who.device.name } : { id: who.kind, name: who.kind === "admin" ? "Console (admin)" : "Console (local)" };
-            return o.hub.proxy(req, proxied[1]!, `${proxied[2]}${url.search}`, via);
           }
 
           // Pairing a new browser: the only routes open without credentials.
@@ -477,7 +460,7 @@ export function startApi(o: ApiOptions) {
             req.signal.addEventListener("abort", () => { sseClients.delete(ctl); try { ctl.close(); } catch {} });
             return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" } });
           }
-          const m = path.match(/^\/api\/sessions\/([^/]+)\/(transcript|stop|reset|send|choices)$/);
+          const m = path.match(/^\/api\/sessions\/([^/]+)\/(transcript|stop|reset|send|choices|profile)$/);
           if (m) {
             const key = decodeURIComponent(m[1]!);
             if (SYSTEM_SESSIONS.has(key)) return json({ ok: false, error: "not a session you can open" }, 404);
@@ -499,6 +482,13 @@ export function startApi(o: ApiOptions) {
               return json({ ok: true });
             }
             if (req.method === "GET" && m[2] === "choices") return json({ ok: true, choices: manager.console.openChoices(key) });
+            // The operator's /profile for any channel, inbound A2A included (docs §20): GET shows, POST {name|"reset"} switches.
+            if (m[2] === "profile" && (req.method === "GET" || req.method === "POST")) {
+              const b = req.method === "POST" ? (await req.json().catch(() => ({}))) as { name?: string } : {};
+              if (req.method === "POST" && (typeof b.name !== "string" || !b.name.trim())) return json({ ok: false, error: "name is required" }, 400);
+              const text = await manager.profileCommand(key, b.name?.trim());
+              return json({ ok: true, text, ...manager.profileChoices(key) });
+            }
             if (req.method === "POST" && m[2] === "reset") {
               if (!store.getSession(key) && !manager.runtimes.has(key)) return json({ ok: false, error: "unknown session" }, 404);
               await manager.runtime(key).reset();
@@ -540,90 +530,6 @@ export function startApi(o: ApiOptions) {
           // ── console devices ──
           if (req.method === "GET" && path === "/api/console/me") {
             return json({ ok: true, auth: who.kind, ...(who.kind === "device" ? { device: who.device } : {}), version: o.version, theme: themeFrom(o.stateDir), ...(o.instanceId ? { instanceId: o.instanceId } : {}) });
-          }
-          // ── console hub (docs §17 M4) ──
-          if (path.startsWith("/api/hub/")) {
-            if (!o.hub) return json({ ok: false, error: "the console hub is not available in this daemon" }, 404);
-            if (who.kind === "hub") return json({ ok: false, error: "a hub does not manage another hub" }, 403);
-            if (req.method === "GET" && path === "/api/hub/instances") return json({ ok: true, instances: await o.hub.instances() });
-            // Every instance's live events in one stream (docs §17 M11), each tagged with `instance`, so the graph and
-            // the office can show all of them without a connection per instance (browsers allow ~6 per host).
-            // `link` events say when an instance's stream comes and goes.
-            if (req.method === "GET" && path === "/api/hub/events") {
-              const ids = (url.searchParams.get("ids") ?? "").split(",").map((x) => x.trim()).filter(Boolean).slice(0, 32);
-              const hub = o.hub;
-              const abort = new AbortController();
-              req.signal.addEventListener("abort", () => abort.abort());
-              let ctl!: ReadableStreamDefaultController<Uint8Array>;
-              const send = (type: string, data: unknown) => { try { ctl.enqueue(enc.encode(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`)); } catch { abort.abort(); } };
-              const relay = async (id: string) => {
-                while (!abort.signal.aborted) {
-                  try {
-                    const up = await hub.forward(id, "/api/events", { method: "GET", headers: { accept: "text/event-stream" }, signal: abort.signal });
-                    if (!up.ok || !up.body) throw new Error(`HTTP ${up.status}`);
-                    send("link", { instance: id, live: true });
-                    const reader = up.body.pipeThrough(new TextDecoderStream()).getReader();
-                    let buf = "";
-                    for (;;) {
-                      const { value, done } = await reader.read();
-                      if (done) break;
-                      buf += value;
-                      let cut: number;
-                      while ((cut = buf.indexOf("\n\n")) >= 0) {
-                        const frame = buf.slice(0, cut); buf = buf.slice(cut + 2);
-                        const type = frame.match(/^event: (.+)$/m)?.[1];
-                        const data = frame.match(/^data: (.*)$/m)?.[1];
-                        if (!type || !data || type === "hello") continue;
-                        try { send(type, { ...JSON.parse(data), instance: id }); } catch { /* not JSON */ }
-                      }
-                    }
-                  } catch { /* unreachable or dropped: retry below */ }
-                  if (abort.signal.aborted) break;
-                  send("link", { instance: id, live: false });
-                  await Bun.sleep(3000);
-                }
-              };
-              const stream = new ReadableStream<Uint8Array>({
-                start(c) {
-                  ctl = c;
-                  c.enqueue(enc.encode(`event: hello\ndata: ${JSON.stringify({ at: Date.now() })}\n\n`));
-                  for (const id of ids) {
-                    if (id === o.instanceId || id === "self") { fleetClients.add(c); send("link", { instance: id, live: true }); }
-                    else void relay(id);
-                  }
-                },
-                cancel() { fleetClients.delete(ctl); abort.abort(); },
-              });
-              abort.signal.addEventListener("abort", () => { fleetClients.delete(ctl); try { ctl.close(); } catch {} });
-              return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" } });
-            }
-            if (req.method === "POST" && path === "/api/hub/remotes") {
-              const b = (await req.json()) as { url?: string; name?: string };
-              if (typeof b.url !== "string") return json({ ok: false, error: "url is required" }, 400);
-              try { return json({ ok: true, ...await o.hub.startPairing(b.url, typeof b.name === "string" ? b.name : undefined) }); }
-              catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 502); }
-            }
-            if (req.method === "POST" && path === "/api/hub/remotes/poll") {
-              const b = (await req.json()) as { requestId?: string };
-              if (typeof b.requestId !== "string") return json({ ok: false, error: "requestId is required" }, 400);
-              try {
-                const r = await o.hub.pollPairing(b.requestId);
-                if (r.status === "approved") log.info("remote instance added to the hub", { by: approver(who), id: r.instance?.id });
-                return json({ ok: true, ...r });
-              } catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 502); }
-            }
-            const rm = path.match(/^\/api\/hub\/remotes\/([\w-]{1,64})(\/rename)?$/);
-            if (rm && req.method === "DELETE" && !rm[2]) {
-              if (!await o.hub.removeRemote(rm[1]!)) return json({ ok: false, error: "no such remote" }, 404);
-              log.info("remote instance removed from the hub", { by: approver(who), id: rm[1] });
-              return json({ ok: true });
-            }
-            if (rm && req.method === "POST" && rm[2]) {
-              const b = (await req.json()) as { name?: string };
-              if (typeof b.name !== "string" || !o.hub.renameRemote(rm[1]!, b.name)) return json({ ok: false, error: "no such remote, or an empty name" }, 400);
-              return json({ ok: true });
-            }
-            return json({ ok: false, error: "not found" }, 404);
           }
           // The server-wide default theme (docs §17 M3): only web.theme is written, so it needs no etag or confirm.
           if (req.method === "PUT" && path === "/api/console/theme") {
@@ -785,6 +691,16 @@ export function startApi(o: ApiOptions) {
               return json({ ok: true, ...(b.action === "approve" ? { user: await manager.pairing.approve(b.code) } : { request: manager.pairing.deny(b.code) }) });
             } catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 404); }
           }
+          // A2A callers by key (docs §20.5): list, and the operator's allow / block / forget.
+          if (req.method === "GET" && path === "/api/a2a/peers") return json({ ok: true, peers: manager.a2aPeers() });
+          if (req.method === "POST" && path === "/api/a2a/peers") {
+            const b = (await req.json()) as { id?: string; status?: string };
+            if (!b.id || !["allowed", "blocked", "forget"].includes(String(b.status))) return json({ ok: false, error: "id and status (allowed|blocked|forget) are required" }, 400);
+            try {
+              const p = manager.a2aSetPeer(b.id, b.status as "allowed" | "blocked" | "forget");
+              return p ? json({ ok: true, peer: p }) : json({ ok: false, error: `no A2A caller "${b.id}"` }, 404);
+            } catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 400); }
+          }
           if (req.method === "GET" && path === "/api/workers") {
             return json({ ok: true, workers: manager.listAgents().filter((a) => a.kind === "worker") });
           }
@@ -826,8 +742,8 @@ export function startApi(o: ApiOptions) {
     stop: () => {
       manager.events.off("event", onEvent);
       clearInterval(keepAlive);
-      for (const c of [...sseClients, ...fleetClients]) { try { c.close(); } catch {} }
-      sseClients.clear(); fleetClients.clear();
+      for (const c of sseClients) { try { c.close(); } catch {} }
+      sseClients.clear();
       server.stop(true);
     },
   };
