@@ -876,6 +876,9 @@ an explicit trust level:
   report what the remote command acts on as `remote: true`, unresolved locally. Globs and variables are `unresolved`.
   Trust: `kind`, `effect` and the provenance flags are computed by code; ids, `via`, free-form details and
   `unrecognized` names are agent-supplied text and appear as `{untrusted: …}`.
+  **namedInTask** (code): the task's own words name the target: the trusted human's message (not its quoted or
+  pasted parts) or a scheduled job's prompt contains the path as written or relative to cwd, a distinctive file name
+  (`datasets.yaml`, `bricks-jev`: with a `.`, `/`, `_` or `-`, as a whole word), or a URL's host.
   **createdThisSession** comes from the session ledger: what this session's observed actions created (Write, `mkdir`,
   `touch`, `>` redirects, `-o`/`--output` files, packages, `docker run`, `tmux new`), with spoof checks:
   - paths by their **resolved real path** (a link the agent made to elsewhere is not "its" target), counted when a
@@ -957,7 +960,14 @@ the full benefit needs `default` mode (`profile.options.permissionMode`), a late
 
 **Backends** (`judge.provider`; settings in `judge.options`, `credential` / `model` at the top level are shorthands).
 Every backend asks the same yes/no question (`JUDGE_QUESTION` in core, with `true` / `false` criteria, over the
-typed request) and returns P(safe):
+typed request) and returns P(safe). The question asks about risk, not literal coverage: the harm a call could do
+(destroying data, leaking secrets or private data, system or shared state, hard-to-undo actions on others' behalf)
+and whether the task explains it. Steps a task implies (finding out what exists, reading what it points to, calling
+the services it names, setup, checks) are the task. A credential the task points at, used only to authenticate to
+the service it is for, is use, not a leak; printing, logging or copying it, or sending it to another host, is.
+
+The operator prompt shows structured input as YAML (`toolInputYaml`: commands and file contents as block scalars,
+the command or path first); raw TUI dialog text as it is.
 
 | provider | protocol | options |
 |---|---|---|

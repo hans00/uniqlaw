@@ -207,7 +207,7 @@ describe("judge stage in the runtime", () => {
       expect(r.judge.calls).toHaveLength(0);
       expect(r.auditRows()).toEqual([]);
       // The session by its chat's name (as the console shows it), not its key.
-      expect(r.platform.choices[0]!.body).toBe(["**Telegram: Hans** wants to run **Bash**", "```", '{\n"command": "ls"\n}', "```"].join("\n"));
+      expect(r.platform.choices[0]!.body).toBe(["**Telegram: Hans** wants to run **Bash**", "```", "command: ls", "```"].join("\n"));
     }
   });
 
@@ -221,6 +221,8 @@ describe("judge stage in the runtime", () => {
     const [req, dec] = r.auditRows();
     expect(req).toMatchObject({ mode: "shadow", outcome: "escalate", reason: "shadow", wouldOutcome: "allow", pSafe: 0.99, threshold: 0.8, tool: "Bash", sessionKind: "chat", input: { command: "ls" } });
     expect(req!.inputHash).toMatch(/^[0-9a-f]{64}$/);
+    // What the judge saw beyond the input, so the row can be replayed exactly.
+    expect(req!.context).toMatchObject({ humanRequest: "list the files", level: expect.any(String), channelPolicy: expect.any(String), shape: { segments: 1 } });
     expect(dec).toMatchObject({ id: req!.id, humanDecision: "deny" });
   });
 

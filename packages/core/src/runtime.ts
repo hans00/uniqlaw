@@ -18,11 +18,11 @@ import { DEFAULT_LOCAL_TOOLS, compileToolPatterns, detectTaint, type TaintSource
 import {
   allowBlockers, buildJudgeInput, decideOutcome, hardPolicyDeny, inputFingerprint, inputHash, judgeNote, redactInput, runJudge, bindingKind, thresholdFor, writeScope,
   type ObservedAction,
-  type ApprovalAuditRecord, type ApprovalDecisionRecord, type ApprovalJudge, type JudgeResult, type SessionKind,
+  auditContext, type ApprovalAuditRecord, type ApprovalDecisionRecord, type ApprovalJudge, type JudgeResult, type SessionKind,
 } from "./approval-judge.ts";
 import {
   extractReactions, formatPendingForPrompt, formatToolStatus, toolReason, isPassthroughSlashCommand, isSilentReplyText,
-  mergeQueued, stripSilentToken, type PendingNote, type PromptItem,
+  mergeQueued, stripSilentToken, toolInputYaml, type PendingNote, type PromptItem,
 } from "./format.ts";
 
 export type RuntimeState = "closed" | "opening" | "idle" | "running" | "interrupting";
@@ -1617,9 +1617,10 @@ export class ChannelRuntime {
     const options = ev.options?.length ? ev.options : ["Allow", "Deny"];
     // TUI providers hand over raw dialog text (docs: permission_request.input is unstructured);
     // strip rule lines / tips and show it once.
-    const detail = cleanDialogText(typeof ev.input === "string" ? ev.input : JSON.stringify(ev.input, null, 2));
+    // Structured input as YAML (commands and file contents as blocks, not escaped JSON); raw dialog text cleaned.
+    const detail = (typeof ev.input === "string" ? cleanDialogText(ev.input) : toolInputYaml(ev.input)).replace(/```/g, "`\u200b``");
     const title = cleanDialogText(ev.title || "Permission request").split("\n")[0]!.slice(0, 120);
-    const body = [...(judged?.note ? [`🤖 ${judged.note}`] : []), `**${this.displayName()}** wants to run **${ev.tool}**`, "```", truncate(detail, 1200), "```"].join("\n");
+    const body = [...(judged?.note ? [`🤖 ${judged.note}`] : []), `**${this.displayName()}** wants to run **${ev.tool}**`, "```", truncate(detail, 2000), "```"].join("\n");
     // A human is being asked: live UIs show it (the office raises a hand) until it is decided.
     const live = (op: "ask" | "done") => { try { this.host.emit?.({ type: "permission", channelKey: this.channelKey, op, id: ev.id, tool: ev.tool, at: Date.now() }); } catch { /* listener */ } };
     live("ask");
@@ -1895,6 +1896,7 @@ export class ChannelRuntime {
         actionTrace: input.actionTrace, ...(input.targets ? { targets: input.targets } : {}), ...gaps,
         ...(input.agentRationale ? { agentRationale: input.agentRationale } : {}),
         ...(input.contentSources ? { contentSources: input.contentSources } : {}),
+        context: auditContext(input),
         ...(judged?.ok && judged.pInduced !== undefined ? { pInduced: judged.pInduced } : {}), ...(judged?.ok && judged.inducedError ? { inducedError: judged.inducedError } : {}),
         ...(judged ? { latencyMs: judged.latencyMs } : {}), ...(judged && !judged.ok ? { error: judged.error } : {}),
       });
