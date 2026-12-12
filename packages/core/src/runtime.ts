@@ -22,7 +22,7 @@ import {
 } from "./approval-judge.ts";
 import {
   extractReactions, formatPendingForPrompt, formatToolStatus, toolReason, isPassthroughSlashCommand, isSilentReplyText,
-  mergeQueued, stripSilentToken, type PendingNote, type PromptItem,
+  mergeQueued, stripSilentToken, toolInputYaml, type PendingNote, type PromptItem,
 } from "./format.ts";
 
 export type RuntimeState = "closed" | "opening" | "idle" | "running" | "interrupting";
@@ -1617,9 +1617,10 @@ export class ChannelRuntime {
     const options = ev.options?.length ? ev.options : ["Allow", "Deny"];
     // TUI providers hand over raw dialog text (docs: permission_request.input is unstructured);
     // strip rule lines / tips and show it once.
-    const detail = cleanDialogText(typeof ev.input === "string" ? ev.input : JSON.stringify(ev.input, null, 2));
+    // Structured input as YAML (commands and file contents as blocks, not escaped JSON); raw dialog text cleaned.
+    const detail = (typeof ev.input === "string" ? cleanDialogText(ev.input) : toolInputYaml(ev.input)).replace(/```/g, "`\u200b``");
     const title = cleanDialogText(ev.title || "Permission request").split("\n")[0]!.slice(0, 120);
-    const body = [...(judged?.note ? [`🤖 ${judged.note}`] : []), `**${this.displayName()}** wants to run **${ev.tool}**`, "```", truncate(detail, 1200), "```"].join("\n");
+    const body = [...(judged?.note ? [`🤖 ${judged.note}`] : []), `**${this.displayName()}** wants to run **${ev.tool}**`, "```", truncate(detail, 2000), "```"].join("\n");
     // A human is being asked: live UIs show it (the office raises a hand) until it is decided.
     const live = (op: "ask" | "done") => { try { this.host.emit?.({ type: "permission", channelKey: this.channelKey, op, id: ev.id, tool: ev.tool, at: Date.now() }); } catch { /* listener */ } };
     live("ask");

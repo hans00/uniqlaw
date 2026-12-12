@@ -328,3 +328,56 @@ export function workerSessionPrompt(channelKey: string, cwd: string, owner?: str
     "A human may attach to this session and talk to you directly; then you are answering them, and their instructions win.",
   ].join("\n");
 }
+
+// ── tool input as YAML (permission prompts) ────────────────────────────────
+/** Keys shown first: what the call runs or touches. */
+const LEAD_KEYS = ["command", "file_path", "notebook_path", "path", "filePath", "url", "pattern"];
+const PLAIN = /^[^\s\-?:,[\]{}#&*!|>'"%@`][^:#\n]*$/;
+const RESERVED = /^(true|false|yes|no|on|off|null|~|[-+]?(\d[\d_]*(\.\d*)?|\.\d+)([eE][-+]?\d+)?|0x[\da-f]+|\.inf|\.nan)$/i;
+
+function yamlScalar(v: unknown): string {
+  if (v === null || v === undefined) return "null";
+  if (typeof v === "number" || typeof v === "boolean") return String(v);
+  const s = String(v);
+  return s && PLAIN.test(s) && !/\s$/.test(s) && !RESERVED.test(s) ? s : JSON.stringify(s);
+}
+
+function yamlLines(v: unknown, ind: string): string[] {
+  if (typeof v === "string" && v.includes("\n")) {
+    // Block scalar: an indentation indicator when the first line starts with a space; `-` when there is no final newline.
+    const body = v.replace(/\n$/, "");
+    const head = `|${/^\n*[ \t]/.test(body) ? "2" : ""}${v.endsWith("\n") ? "" : "-"}`;
+    return [head, ...body.split("\n").map((l) => (l ? `${ind}${l}` : ""))];
+  }
+  if (Array.isArray(v)) {
+    if (!v.length) return ["[]"];
+    const out: string[] = [""];
+    for (const x of v) {
+      const [first, ...rest] = yamlLines(x, `${ind}  `);
+      const nested = x && typeof x === "object" && first === "";
+      if (nested) { const [a, ...b] = rest; out.push(`${ind}- ${a!.trimStart()}`, ...b); }
+      else out.push(`${ind}- ${first}`, ...rest);
+    }
+    return out;
+  }
+  if (v && typeof v === "object") {
+    const entries = Object.entries(v as Record<string, unknown>);
+    if (!entries.length) return ["{}"];
+    entries.sort(([a], [b]) => (LEAD_KEYS.indexOf(a) + 1 || 99) - (LEAD_KEYS.indexOf(b) + 1 || 99));
+    const out: string[] = [""];
+    for (const [k, x] of entries) {
+      const [first, ...rest] = yamlLines(x, `${ind}  `);
+      out.push(first === "" ? `${ind}${yamlScalar(k)}:` : `${ind}${yamlScalar(k)}: ${first}`, ...rest);
+    }
+    return out;
+  }
+  return [yamlScalar(v)];
+}
+
+/** A tool call's input as readable YAML: multi-line strings (commands, file contents, edits) as block scalars, the
+ *  command or path first. For people only (permission prompts): not meant to be parsed back. */
+export function toolInputYaml(input: unknown): string {
+  if (typeof input === "string") return input;
+  const lines = yamlLines(input, "");
+  return (lines[0] === "" ? lines.slice(1) : lines).join("\n");
+}

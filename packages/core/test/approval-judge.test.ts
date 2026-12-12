@@ -207,7 +207,7 @@ describe("judge stage in the runtime", () => {
       expect(r.judge.calls).toHaveLength(0);
       expect(r.auditRows()).toEqual([]);
       // The session by its chat's name (as the console shows it), not its key.
-      expect(r.platform.choices[0]!.body).toBe(["**Telegram: Hans** wants to run **Bash**", "```", '{\n"command": "ls"\n}', "```"].join("\n"));
+      expect(r.platform.choices[0]!.body).toBe(["**Telegram: Hans** wants to run **Bash**", "```", "command: ls", "```"].join("\n"));
     }
   });
 
