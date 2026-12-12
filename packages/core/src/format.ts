@@ -306,7 +306,7 @@ export function busToolsPrompt(toolNames: string[]): string {
     ...(toolNames.includes("agents_list") ? ["- `agents_list`: discover other agent sessions you can reach."] : []),
     ...(toolNames.includes("agent_ask") ? ["- `agent_ask`: ask another session something; its answer comes back to YOU (no human sees it)."] : []),
     ...(toolNames.includes("agent_trigger") ? ["- `agent_trigger`: make another session answer ITS OWN human on its own chat."] : []),
-    ...(toolNames.includes("a2a_discover") ? ["- `a2a_discover` / `a2a_connect`: find A2A agents (on this machine, or at a URL) and connect to one, then `agent_ask` it as `a2a:<name>`."] : []),
+    ...(toolNames.includes("a2a_discover") ? ["- `a2a_discover`: the A2A agents you can `agent_ask` as `a2a:<name>` (found on this machine and the LAN by themselves); `a2a_connect` remembers one at a URL."] : []),
     ...(toolNames.includes("notify") ? ["- `notify`: send text you wrote to a chat target (a human sees it verbatim)."] : []),
     ...(toolNames.includes("send_file") ? ["- `send_file`: post a local file (image, audio, voice note, video, document) to your chat or another chat target. Use it instead of calling a chat platform's API."] : []),
     ...(toolNames.includes("suggest_replies") ? ["- `suggest_replies`: offer the human a few next steps as buttons under your reply (where the chat supports it)."] : []),

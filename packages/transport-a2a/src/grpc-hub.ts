@@ -8,7 +8,7 @@ import type { A2ARequestHandler } from "@a2a-js/sdk/server";
 /** Where a hub name goes now: the instance's gRPC `host:port`, or undefined (unknown, or not served here). */
 export type GrpcRoute = (name: string) => Promise<string | undefined>;
 
-type Ctx = { user?: { authorization?: string } };
+type Ctx = { user?: { authorization?: string; peer?: string } };
 type AnyClient = Record<string, (params: unknown, opts?: unknown) => unknown>;
 
 /** A minimal card for an instance's gRPC endpoint: what the SDK client needs to talk to it. */
@@ -33,8 +33,9 @@ export async function startGrpcHub(o: { host: string; port: number; route: GrpcR
     let c = clients.get(url);
     if (!c) { c = factory.createFromAgentCard(directCard(url) as never) as unknown as Promise<AnyClient>; clients.set(url, c); c.catch(() => clients.delete(url)); }
     const auth = ctx?.user?.authorization;
-    // The instance ignores the tenant: it names the hub's route, not a profile.
-    return { client: await c, params: { ...params, tenant: "" }, opts: auth ? { serviceParameters: { authorization: auth } } : {} };
+    // The instance ignores the tenant: it names the hub's route, not a profile. `forwarded` tells it the call is not
+    // from this machine although it arrives from loopback (docs §20.5: trustLocal).
+    return { client: await c, params: { ...params, tenant: "" }, opts: { serviceParameters: { forwarded: `for="${ctx?.user?.peer ?? "unknown"}"`, ...(auth ? { authorization: auth } : {}) } } };
   };
   const unary = (server: string, client = server) => (async (params: { tenant?: string }, ctx: Ctx) => {
     const p = await pick(params, ctx);
@@ -67,7 +68,7 @@ export async function startGrpcHub(o: { host: string; port: number; route: GrpcR
     // Not an identity: the caller's header, carried to the instance that checks it.
     userBuilder: async (call) => {
       const raw = call.metadata.get("authorization")[0];
-      return { isAuthenticated: false, userName: "", ...(raw === undefined ? {} : { authorization: String(raw) }) } as never;
+      return { isAuthenticated: false, userName: "", peer: call.getPeer?.() ?? "unknown", ...(raw === undefined ? {} : { authorization: String(raw) }) } as never;
     },
   }) as never);
   const port = await new Promise<number>((res, rej) =>

@@ -86,7 +86,7 @@ export async function startA2AHub(o: A2AHubOptions = {}): Promise<{ port: number
   /** Whether an instance may be reached through this hub (beyond loopback: only with tokens). */
   const allowed = async (name: string, target: string) => !open || !!(await cardOf(name, target));
 
-  const handle = async (req: Request): Promise<Response> => {
+  const handle = async (req: Request, from: string): Promise<Response> => {
     const url = new URL(req.url);
     const r = routes();
     if (req.method === "GET" && url.pathname === "/.well-known/agent-card.json") {
@@ -106,6 +106,8 @@ export async function startA2AHub(o: A2AHubOptions = {}): Promise<{ port: number
     if (!(await allowed(name, target))) return new Response("not found", { status: 404 });
     const headers = new Headers();
     for (const h of FORWARD_REQUEST) { const v = req.headers.get(h); if (v !== null) headers.set(h, v); }
+    // The instance sees the hub's loopback address: this says the caller is not on this machine (docs §20.5 trustLocal).
+    headers.set("forwarded", `for="${from}"`);
     let res: Response;
     try {
       res = await fetcher(`${target}${rest}${url.search}`, {
@@ -127,7 +129,7 @@ export async function startA2AHub(o: A2AHubOptions = {}): Promise<{ port: number
     return h.includes(":") && !h.startsWith("[") ? `[${h}]` : h;
   };
 
-  server = Bun.serve({ hostname: host, port: o.port ?? 0, idleTimeout: 255, fetch: handle });
+  server = Bun.serve({ hostname: host, port: o.port ?? 0, idleTimeout: 255, fetch: (req, srv) => handle(req, srv.requestIP(req)?.address ?? "unknown") });
   if (o.grpcPort !== undefined) {
     try {
       grpc = await startGrpcHub({ host, port: o.grpcPort, route: async (name) => {

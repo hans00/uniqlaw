@@ -779,7 +779,7 @@ export function startApi(o: ApiOptions) {
           const dh = path.match(/^\/api\/dreams\/history\/(MEMORY-[\w-]+\.md)$/);
           if (req.method === "GET" && dh && o.memoryDir) return json({ ok: true, name: dh[1], text: readTail(join(o.memoryDir, ".history", dh[1]!)) });
           if (req.method === "GET" && path === "/api/pairing") {
-            return json({ ok: true, pending: manager.pairing.pending(), paired: manager.pairing.paired(), a2a: manager.a2aPairingPending() });
+            return json({ ok: true, pending: manager.pairing.pending(), paired: manager.pairing.paired() });
           }
           if (req.method === "POST" && path === "/api/pairing") {
             const b = (await req.json()) as { action?: "approve" | "deny" | "revoke"; code?: string; platform?: string; userId?: string };
@@ -789,9 +789,18 @@ export function startApi(o: ApiOptions) {
             }
             if (!b.code || (b.action !== "approve" && b.action !== "deny")) return json({ ok: false, error: "action (approve|deny|revoke) and code are required" }, 400);
             try {
-              if (manager.a2aPairingHas(b.code)) return json({ ok: true, a2a: await manager.a2aPairingAnswer(b.action, b.code) });
               return json({ ok: true, ...(b.action === "approve" ? { user: await manager.pairing.approve(b.code) } : { request: manager.pairing.deny(b.code) }) });
             } catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 404); }
+          }
+          // A2A callers by key (docs §20.5): list, and the operator's allow / block / forget.
+          if (req.method === "GET" && path === "/api/a2a/peers") return json({ ok: true, peers: manager.a2aPeers() });
+          if (req.method === "POST" && path === "/api/a2a/peers") {
+            const b = (await req.json()) as { id?: string; status?: string };
+            if (!b.id || !["allowed", "blocked", "forget"].includes(String(b.status))) return json({ ok: false, error: "id and status (allowed|blocked|forget) are required" }, 400);
+            try {
+              const p = manager.a2aSetPeer(b.id, b.status as "allowed" | "blocked" | "forget");
+              return p ? json({ ok: true, peer: p }) : json({ ok: false, error: `no A2A caller "${b.id}"` }, 404);
+            } catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 400); }
           }
           if (req.method === "GET" && path === "/api/workers") {
             return json({ ok: true, workers: manager.listAgents().filter((a) => a.kind === "worker") });

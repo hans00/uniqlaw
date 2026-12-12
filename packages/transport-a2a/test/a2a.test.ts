@@ -65,9 +65,16 @@ test("bearer auth is enforced and identifies the caller", async () => {
   expect(calls[0]!.remote).toBe("beta");
 });
 
-test("non-loopback exposure without tokens is refused", async () => {
-  const t = new A2ATransport(a2aConfigSchema.parse({ host: "0.0.0.0", serve: true }), silentLogger);
-  await expect(t.start(fakeApi(() => ({ ok: true, text: "" })).api)).rejects.toThrow(/bearerTokens is required/);
+test("beyond loopback unsigned callers are refused by default, and accepting them (unsigned: open) refuses to start", async () => {
+  const open = new A2ATransport(a2aConfigSchema.parse({ host: "0.0.0.0", serve: true, auth: { unsigned: "open" } }), silentLogger);
+  await expect(open.start(fakeApi(() => ({ ok: true, text: "" })).api)).rejects.toThrow(/unsigned "open" is refused on a non-loopback host/);
+  const t = new A2ATransport(a2aConfigSchema.parse({ host: "0.0.0.0", serve: true, discovery: { lan: false } }), silentLogger);
+  await t.start(fakeApi(() => ({ ok: true, text: "" })).api);
+  try {
+    const card = await (await fetch(`http://127.0.0.1:${t.port}/.well-known/agent-card.json`)).json() as { securityRequirements: unknown[] };
+    expect(card.securityRequirements).toHaveLength(1);
+    expect((await rpc(`http://127.0.0.1:${t.port}`, "SendMessage", msg("hi"))).status).toBe(401);
+  } finally { t.stop(); }
 });
 
 test("SendMessage → runInbound (caller, text, hop, ids; no profile) → completed task with artifact; GetTask afterwards", async () => {

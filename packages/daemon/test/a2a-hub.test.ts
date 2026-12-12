@@ -13,7 +13,8 @@ async function instance(id: string, cfg: Record<string, unknown> = {}) {
   const api: TransportApi = { runInbound: async (o) => { calls.push(o.text); return { ok: true, text: `${id}: ${o.text}` }; },
     profiles: () => [{ name: "main", provider: "fake", isolation: true }], inboundProfile: () => "main", maxHops: 4,
     identity: () => ({ name: `Agent ${id}` }) };
-  const t = new A2ATransport(a2aConfigSchema.parse({ serve: true, transports: ["JSONRPC", "HTTP+JSON", "GRPC"], ...cfg }), silentLogger);
+  // Routing is what is tested here: signed callers (through the hub, never "local") are accepted.
+  const t = new A2ATransport(a2aConfigSchema.parse({ serve: true, transports: ["JSONRPC", "HTTP+JSON", "GRPC"], discovery: { lan: false }, ...cfg, auth: { signed: "open", ...(cfg.auth as object ?? {}) } }), silentLogger);
   await t.start(api);
   stops.push(() => t.stop());
   const info = { pid: process.pid, instanceId: id, projectDir: `/p/${id}`, transportPorts: t.ports?.() ?? {}, version: "test" } as unknown as RuntimeInfo;
@@ -97,7 +98,7 @@ test("invalid names are refused", async () => {
 
 test("gRPC through the hub: the card's GRPC interface is the hub's with tenant = name; the tenant routes; auth stays with the instance", async () => {
   const a = await instance("alpha");
-  const b = await instance("beta", { auth: { bearerTokens: [{ name: "peer", token: { env: "UQ_HUB_TOKEN" } }] } });
+  const b = await instance("beta", { auth: { signed: "approve", bearerTokens: [{ name: "peer", token: { env: "UQ_HUB_TOKEN" } }] } });
   const h = await hub([a.info, b.info], { grpcPort: 0, grpcPublicHost: "127.0.0.1" });
   expect(h.grpcPort).toBeGreaterThan(0);
   const card = await (await fetch(`${h.url}/alpha/.well-known/agent-card.json`)).json() as { supportedInterfaces: { url: string; protocolBinding: string; tenant: string }[] };

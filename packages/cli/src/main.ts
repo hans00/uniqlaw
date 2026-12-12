@@ -53,6 +53,7 @@ const USAGE = `uniqlaw <command> [options]
   profile  <channelKey> [<profile>|reset]      show or switch a channel's profile, as /profile does in a chat
                                                (any channel, e.g. a2a:<caller>:<contextId>)
   pairing  [list|approve <code>|deny <code>|revoke <platform> <userId>]  DM pairing requests and paired users
+  a2a      [peers|allow <id>|block <id>|forget <id>]  A2A agents that called this one, by key (docs §20.5)
   console  [open|list|approve <code>|deny <code>|revoke <id>|rename <id> <name>]  web console: URL, paired
                                                browsers and their pairing requests
   node     pair <main-url> [--name N] [--allow-insecure] | status | unpair
@@ -104,7 +105,7 @@ const COMMAND_FLAGS: Record<string, string[]> = {
   reload: ["reason", "now", "cancel", "from", "json", "in", "at", "graceful"],
   restart: ["reason", "now", "cancel", "from", "json", "in", "at", "graceful"],
   status: [], ls: [], send: [], trigger: [], pairing: [], console: [], workers: [],
-  worker: ["profile", "cwd", "forget", "computer"], attach: [], release: [], profile: [], hub: ["host", "port", "public-url", "names", "default", "grpc-port", "grpc-public-host"], "mcp-shim": [],
+  worker: ["profile", "cwd", "forget", "computer"], attach: [], release: [], profile: [], a2a: [], hub: ["host", "port", "public-url", "names", "default", "grpc-port", "grpc-public-host"], "mcp-shim": [],
   node: ["name", "allow-insecure"], computers: [],
 };
 
@@ -436,15 +437,12 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
         for (const p of pending) console.log(`  ${p.code.slice(0, 4)}-${p.code.slice(4)}  ${p.platform}  ${p.userId}  ${p.name}${p.username ? ` (@${p.username})` : ""}  expires ${new Date(p.expiresAt).toLocaleTimeString()}`);
         console.log(paired.length ? "paired users:" : "no paired users");
         for (const u of paired) console.log(`  ${u.platform}  ${u.userId}  ${u.name}`);
-        const a2a = (r.a2a ?? []) as { pretty: string; from: string; cardName: string; url: string }[];
-        if (a2a.length) console.log("A2A connection requests:");
-        for (const q of a2a) console.log(`  ${q.pretty}  ${q.from} → ${q.cardName}  ${q.url}`);
         return;
       }
       if ((action === "approve" || action === "deny") && a) {
         const r = await api(projectDir, "/api/pairing", { action, code: a });
         if (!r.ok) throw new Error(String(r.error));
-        console.log(typeof r.a2a === "string" ? r.a2a : action === "approve" ? "approved" : "denied");
+        console.log(action === "approve" ? "approved" : "denied");
         return;
       }
       if (action === "revoke" && a && b) {
@@ -632,6 +630,24 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
       console.log(`A2A hub at ${hub.url}${hub.grpcPort ? `, gRPC on port ${hub.grpcPort}` : ""} (Ctrl-C to stop)`);
       await new Promise<void>((res) => { for (const sig of ["SIGINT", "SIGTERM"] as const) process.once(sig, () => { hub.stop(); res(); }); });
       return;
+    }
+    case "a2a": {
+      const [action, id] = pos;
+      if (!action || action === "peers") {
+        const r = await api(projectDir, "/api/a2a/peers");
+        if (!r.ok) throw new Error(String(r.error));
+        const peers = r.peers as { id: string; name: string; url?: string; status: string; by?: string; lastSeen: number }[];
+        if (!peers.length) { console.log("no A2A callers yet"); return; }
+        for (const p of peers) console.log(`  ${p.status.padEnd(8)} ${p.id}  ${p.name}${p.url ? `  ${p.url}` : ""}${p.by && p.by !== "operator" ? `  (${p.by})` : ""}  last ${new Date(p.lastSeen).toLocaleString()}`);
+        return;
+      }
+      if ((action === "allow" || action === "block" || action === "forget") && id) {
+        const r = await api(projectDir, "/api/a2a/peers", { id, status: action === "allow" ? "allowed" : action === "block" ? "blocked" : "forget" });
+        if (!r.ok) throw new Error(String(r.error));
+        console.log(action === "allow" ? "allowed" : action === "block" ? "blocked" : "forgotten");
+        return;
+      }
+      throw new Error("usage: uniqlaw a2a [peers] | a2a allow <id> | a2a block <id> | a2a forget <id>");
     }
     case "profile": {
       const [key, name] = pos;

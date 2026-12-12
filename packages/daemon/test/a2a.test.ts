@@ -16,7 +16,7 @@ function project(token: string, a2a: Record<string, unknown>, extra: Record<stri
   mkdirSync(join(dir, ".uniqlaw"), { recursive: true });
   writeFileSync(join(dir, ".uniqlaw", "settings.json"), JSON.stringify({
     profiles: { main: { provider: "fake" } }, queue: { debounceMs: 0 },
-    plugins: { fake: { module: join(FIX, "fake-provider.ts") }, tg: { module: join(FIX, "fake-platform.ts"), token }, a2a }, ...extra,
+    plugins: { fake: { module: join(FIX, "fake-provider.ts") }, tg: { module: join(FIX, "fake-platform.ts"), token }, a2a: { discovery: { lan: false }, ...a2a } }, ...extra,
   }));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
@@ -99,13 +99,14 @@ test("A2A conversations land on bindings.channels[\"a2a\"], and the operator swi
   expect(a.manager.profileFor(key).name).toBe("main"); // same conversation (contextId), still on the switched profile
 });
 
-test("an agent discovers another instance on this machine (card from its identity), connects without approval, and asks it", async () => {
+test("an agent finds another instance on this machine by itself (card from its identity) and asks it, signed and accepted as local", async () => {
   const dirA = project("tok-da", { serve: true }, { identity: { name: "Alpha Claw", description: "Knows everything about alpha." } });
-  await start(dirA);
+  const a = await start(dirA);
   const b = await start(project("tok-db", {}));
-  const found = await b.manager.a2aDiscover() as { localAgents: { name: string; description: string; url: string }[] };
-  const alpha = found.localAgents.find((x) => x.name === "Alpha Claw")!;
-  expect(alpha.description).toBe("Knows everything about alpha.");
-  expect(await b.manager.a2aConnect("global", alpha.url)).toEqual({ name: "a2a:alpha-claw", description: "Knows everything about alpha." });
+  const found = await b.manager.a2aDiscover() as { agents: { name: string; description: string; source: string }[] };
+  expect(found.agents.find((x) => x.name === "a2a:alpha-claw")).toMatchObject({ description: "Knows everything about alpha.", source: "local" });
+  expect(b.manager.listAgents().map((x) => x.name)).toContain("a2a:alpha-claw");
   expect((await b.manager.ask("global", "a2a:alpha-claw", "hello alpha", true)).result).toEqual({ ok: true, text: "echo: hello alpha" });
+  // A recorded B by its key: allowed because it is on this machine; it survives in A's state.
+  expect(a.manager.a2aPeers()).toEqual([expect.objectContaining({ status: "allowed", by: "local" })]);
 });

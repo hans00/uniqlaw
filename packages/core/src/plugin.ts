@@ -114,25 +114,55 @@ export interface A2ACardInfo {
   name: string;
   description: string;
   skills: { name: string; description: string }[];
-  /** "bearer": the card asks for a token, which only the operator can configure (a2a.remotes.<name>.bearer). */
+  /** "bearer": the card asks for a token (a UniQlaw agent's own signed one does, docs §20.5). */
   auth: "none" | "bearer";
   bindings: string[];
+  /** Fingerprint of the agent's key (UniQlaw agents publish one): its identity. */
+  key?: string;
 }
 
-/** A2A agents an agent can find and connect to by itself (docs §20.4). Implemented by the A2A transport. */
+/** An A2A agent that called this one (docs §20.5), known by its key. Unknown ones wait for the operator. */
+export interface A2APeer {
+  /** Key fingerprint. */
+  id: string;
+  /** Its name (from the call; a label), and where it says it is served, if it is. */
+  name: string;
+  url?: string;
+  status: "pending" | "allowed" | "blocked";
+  /** How the status was set: the operator, or the rule that accepted it (a2a.auth.signed "open", a local caller). */
+  by?: "operator" | "open" | "local";
+  firstSeen: number;
+  lastSeen: number;
+}
+
+/** An A2A agent this instance can reach now (a2a_discover). */
+export interface DiscoveredAgent {
+  /** `a2a:<name>`: what agent_ask takes. */
+  name: string;
+  url: string;
+  description?: string;
+  /** settings = a2a.remotes; local = an instance on this machine; lan = found over mDNS; known = remembered
+   *  (a2a_connect, or an allowed caller that said where it is served). */
+  source: "settings" | "local" | "lan" | "known";
+  key?: string;
+}
+
+/** A2A agents found and remembered by the transport (docs §20.4–20.5). Implemented by the A2A transport. */
 export interface RemoteDirectory {
-  /** Other UniQlaw instances on this machine that serve A2A (same user), with their cards. */
-  localAgents(): Promise<(A2ACardInfo & { instance: string })[]>;
-  /** Remote agents known now (a2a.remotes). */
-  connected(): { name: string; url: string; description?: string }[];
+  /** Every A2A agent reachable now: a2a.remotes plus discovered and remembered ones, minus a2a.deny. */
+  agents(): RemoteAgent[];
+  /** The same as a list (refresh = look again on this machine first). */
+  list(refresh?: boolean): Promise<DiscoveredAgent[]>;
   /** Read the Agent Card at a URL (base URL or the card's own URL). */
   card(url: string): Promise<A2ACardInfo>;
-  /** a2a.connect for a URL, like DM access: deny, allow, or pair (ask the operators with a code). */
-  access(url: string): Promise<"allow" | "deny" | "pair">;
-  /** Add (or update) a remote reached at `url`, saved in settings like any remote; returns it. */
+  /** Remember an agent at `url` (state, not settings); throws when a2a.deny names it. */
   connect(o: { url: string; name?: string; bearer?: Record<string, string> }): Promise<RemoteAgent>;
-  /** Remove a remote (from settings too). */
+  /** Forget a remembered agent. */
   disconnect(name: string): boolean;
+  /** Agents that called this one, by key. */
+  peers(): A2APeer[];
+  /** The operator's answer for a caller: allow, block, or forget it (it is asked again next time). */
+  setPeer(id: string, status: "allowed" | "blocked" | "forget"): A2APeer | undefined;
 }
 
 export interface InboundRequest {
@@ -163,8 +193,10 @@ export interface TransportApi {
   identity?(): { name?: string; description?: string; avatar?: string };
   /** Other UniQlaw instances on this machine that serve A2A: base URLs. */
   localA2A?(): { instance: string; url: string }[];
-  /** Save a remote in settings.json (`plugins.<transport>.remotes.<name>`; undefined removes it), without a reload. */
-  saveRemote?(name: string, cfg: Record<string, unknown> | undefined): void;
+  /** Small persistent key/value store (state.db), the transport's own keys. */
+  kv?: { get(key: string): string | undefined; set(key: string, value: string): void };
+  /** Tell the operators something (their own chats). */
+  notify?(text: string): Promise<void>;
   maxHops: number;
 }
 

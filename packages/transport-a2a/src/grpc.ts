@@ -4,9 +4,13 @@
 import type { DefaultRequestHandler } from "@a2a-js/sdk/server";
 
 export interface GrpcAuth {
-  /** Returns the caller name for a valid bearer token, ok: false if invalid; tokens empty = open. */
-  check(authorization: string | undefined): { ok: boolean; name?: string };
+  /** Who calls: ok false = unauthenticated; refused = answered "not accepted" (docs §20.5). `peer` is the remote
+   *  address; `forwarded` = it came through the hub. */
+  check(authorization: string | undefined, peer: string | undefined, forwarded: boolean): { ok: boolean; name?: string; label?: string; refused?: string };
 }
+
+/** grpc-js peer ("ipv4:127.0.0.1:5555", "ipv6:[::1]:5555") → address. */
+const peerAddress = (peer: string | undefined) => peer?.replace(/^ipv[46]:/, "").replace(/^\[(.*)\]:\d+$/, "$1").replace(/:\d+$/, "");
 
 export async function startGrpcServer(o: { host: string; port: number; handler: () => DefaultRequestHandler; auth: GrpcAuth }): Promise<{ port: number; stop: () => void }> {
   const grpc = await import("@grpc/grpc-js");
@@ -17,14 +21,14 @@ export async function startGrpcServer(o: { host: string; port: number; handler: 
     requestHandler: new Proxy({}, { get: (_, k) => k === "then" ? undefined : (...a: unknown[]) => (o.handler() as unknown as Record<string | symbol, (...x: unknown[]) => unknown>)[k]!(...a) }) as never,
     userBuilder: async (call) => {
       const raw = call.metadata.get("authorization")[0];
-      const r = o.auth.check(raw === undefined ? undefined : String(raw));
+      const r = o.auth.check(raw === undefined ? undefined : String(raw), peerAddress(call.getPeer?.()), call.metadata.get("forwarded").length > 0);
       if (!r.ok) {
         const err = new Error("unauthorized") as Error & { code: number };
         err.code = grpc.status.UNAUTHENTICATED;
         throw err;
       }
       return r.name
-        ? { isAuthenticated: true, userName: r.name }
+        ? { isAuthenticated: true, userName: r.name, ...(r.label ? { label: r.label } : {}), ...(r.refused ? { refused: r.refused } : {}) }
         : { isAuthenticated: false, userName: "" };
     },
   }) as never);

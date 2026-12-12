@@ -204,56 +204,44 @@ test("A2A sessions from before docs §20 move to their channel key once, keeping
 });
 
 function fakeDirectory() {
-  const connected: string[] = [];
-  const asked: { url: string; bearer?: Record<string, string> }[] = [];
+  const agent = (name: string) => ({ name, ask: async (o: { message: string }) => ({ ok: true, text: `${name}: ${o.message}` }) });
+  let found = [agent("a2a:peer")];
+  const peers: import("../src/index.ts").A2APeer[] = [{ id: "0123456789abcdef", name: "Stranger", status: "pending", firstSeen: 1, lastSeen: 2 }];
   const dir: import("../src/index.ts").RemoteDirectory = {
-    localAgents: async () => [{ instance: "peer", url: "http://127.0.0.1:1/local", name: "Peer", description: "", skills: [], auth: "none", bindings: ["JSONRPC"] }],
-    connected: () => connected.map((n) => ({ name: n, url: "u" })),
+    agents: () => found,
+    list: async () => found.map((a) => ({ name: a.name, url: "http://x", source: "local" as const })),
     card: async (url) => ({ url, name: "Far", description: "far away", skills: [], auth: "none", bindings: ["JSONRPC"] }),
-    access: async (url) => (url.includes("/local") ? "allow" : url.includes("bad") ? "deny" : "pair"),
-    connect: async ({ url, name, bearer }) => {
-      asked.push({ url, ...(bearer ? { bearer } : {}) });
-      const n = `a2a:${name ?? "far"}`; connected.push(n); return { name: n, ask: async () => ({ ok: true, text: "pong" }) };
-    },
-    disconnect: (n) => { const i = connected.indexOf(n); if (i < 0) return false; connected.splice(i, 1); return true; },
+    connect: async ({ url, name }) => { if (url.includes("bad")) throw new Error("a2a.deny names it"); const a = agent(`a2a:${name ?? "far"}`); found = [...found, a]; return a; },
+    disconnect: (n) => { const had = found.some((a) => a.name === n); found = found.filter((a) => a.name !== n); return had; },
+    peers: () => peers,
+    setPeer: (id, status) => { const p = peers.find((x) => x.id === id); if (p && status !== "forget") p.status = status; return p; },
   };
-  return Object.assign(dir, { asked });
+  return Object.assign(dir, { lose: (n: string) => { found = found.filter((a) => a.name !== n); } });
 }
 
-test("a2a_connect: like DM access — allowed URLs connect, denied never, others wait for an operator's pairing code", async () => {
+test("A2A agents found by the directory are listed and asked as they come and go; a2a_connect remembers one; /a2a answers callers", async () => {
   const { mgr, platform } = setup(() => {});
   const d = fakeDirectory();
   mgr.setRemoteDirectory(d);
-  // Allowed (a2a.connect.allow, e.g. "local"): at once, from any session.
-  expect(await mgr.a2aConnect("cron:x", "http://127.0.0.1:1/local", "peer")).toEqual({ name: "a2a:peer" });
-  // Denied.
-  await expect(mgr.a2aConnect("global", "https://bad.example")).rejects.toThrow(/does not allow/);
-  // Neither: a pairing request; the operators get the code.
-  const r = await mgr.a2aConnect("global", "https://far.example", undefined, { env: "FAR_TOKEN" }) as { pending: string };
-  expect(r.pending).toMatch(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
-  expect(platform.sent.at(-1)!.text).toContain(`/pair approve ${r.pending}`);
-  expect(platform.sent.at(-1)!.text).toContain("Far");
-  // Asking again gives the same code.
-  expect(((await mgr.a2aConnect("global", "https://far.example")) as { pending: string }).pending).toBe(r.pending);
-  expect(mgr.listAgents().map((a) => a.name)).not.toContain("a2a:far");
-  // Approved: connected with what the agent asked for, and the agent is told.
-  expect(mgr.a2aPairingPending()).toHaveLength(1);
-  expect(await mgr.a2aPairingAnswer("approve", r.pending.toLowerCase())).toMatch(/Connected/);
-  expect(d.asked.at(-1)).toEqual({ url: "https://far.example", bearer: { env: "FAR_TOKEN" } });
+  expect(mgr.listAgents().map((a) => a.name)).toContain("a2a:peer");
+  expect((await mgr.ask("global", "a2a:peer", "ping", true)).result).toEqual({ ok: true, text: "a2a:peer: ping" });
+  d.lose("a2a:peer");
+  expect(mgr.listAgents().map((a) => a.name)).not.toContain("a2a:peer");
+  // Remembered by URL (no approval: whether it answers is the other side's call); a2a.deny refuses.
+  expect(await mgr.a2aConnect("global", "https://far.example")).toEqual({ name: "a2a:far" });
   expect(mgr.listAgents().map((a) => a.name)).toContain("a2a:far");
-  expect((await mgr.ask("global", "a2a:far", "ping", true)).result).toEqual({ ok: true, text: "pong" });
-  expect(store.drainPending("global").map((p) => p.payload).join()).toContain("approved");
-  // Denied by the operator.
-  const r2 = await mgr.a2aConnect("global", "https://far2.example", "far2") as { pending: string };
-  expect(mgr.a2aPairingHas(r2.pending)).toBe(true);
-  expect(await mgr.a2aPairingAnswer("deny", r2.pending)).toMatch(/Declined/);
-  expect(store.drainPending("global").map((p) => p.payload).join()).toContain("declined");
-  await expect(mgr.a2aPairingAnswer("approve", r2.pending)).rejects.toThrow(/unknown or expired/);
-  // Disconnect.
+  await expect(mgr.a2aConnect("global", "https://bad.example")).rejects.toThrow(/deny/);
   expect(mgr.a2aDisconnect("global", "far")).toEqual({ disconnected: "a2a:far" });
-  expect(mgr.listAgents().map((a) => a.name)).not.toContain("a2a:far");
-  expect(() => mgr.a2aDisconnect("global", "a2a:nope")).toThrow(/unknown A2A remote/);
-  expect(await mgr.a2aDiscover()).toMatchObject({ localAgents: [{ name: "Peer" }], connected: [{ name: "a2a:peer" }] });
+  expect(() => mgr.a2aDisconnect("global", "a2a:nope")).toThrow(/not a remembered agent/);
+  expect(await mgr.a2aDiscover()).toEqual({ agents: [] });
+  // The operator answers a caller from a chat.
+  await mgr.handleInbound(inbound("/a2a"));
+  expect(platform.sent.at(-1)!.text).toContain("⏳ 0123456789abcdef  Stranger");
+  await mgr.handleInbound(inbound("/a2a allow 01234567"));
+  expect(platform.sent.at(-1)!.text).toContain("Allowed Stranger");
+  expect(mgr.a2aPeers()[0]!.status).toBe("allowed");
+  await mgr.handleInbound({ ...inbound("/a2a block 0123456789abcdef"), trusted: false });
+  expect(mgr.a2aPeers()[0]!.status).toBe("allowed"); // not from an untrusted sender
 });
 
 test("inbound A2A sessions run deny-by-default: at most strict, no shell/write tools, no auto-allow", async () => {
