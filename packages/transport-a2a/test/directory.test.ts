@@ -140,6 +140,14 @@ test("a2a_connect remembers an agent in state (not settings); a2a.deny keeps one
   expect(again.directory().disconnect("a2a:locked")).toBe(true);
   expect(again.remoteAgents().map((r) => r.name)).toEqual(["a2a:alpha"]);
   expect(again.directory().disconnect("a2a:nope")).toBe(false);
+  // Remembered with a token and also found on this machine: the discovered entry keeps the saved token.
+  // (strict: callers on this machine are not trusted for being here, so only the token gets in.)
+  const strict = await start({ serve: true, card: { name: "Strict" }, auth: { trustLocal: false, bearerTokens: [{ env: "UQ_DIR_TOKEN" }] } });
+  const st2 = stateOf();
+  await (await start({}, apiOf({ kv: st2.kv }))).directory().connect({ url: strict.baseUrl, bearer: { env: "UQ_DIR_TOKEN" } });
+  const both = await start({}, apiOf({ kv: st2.kv, localA2A: () => [{ instance: "s", url: strict.baseUrl }] }));
+  expect((await both.directory().list(true)).find((a) => a.url === strict.baseUrl)?.source).toBe("local");
+  expect(await ask(both.remoteAgents().find((r) => r.name === "a2a:strict")!, "again")).toEqual({ ok: true, text: "hi again" });
 
   const deny = async (deny: string[], url: string) => (await start({ deny }, apiOf({ kv: stateOf().kv }))).directory().connect({ url }).then(() => "ok", (e: Error) => e.message);
   expect(await deny(["local"], open.baseUrl)).toBe("ok"); // localA2A doesn't list it here

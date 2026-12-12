@@ -511,7 +511,9 @@ export class A2ATransport implements Transport {
       const id = f.key ?? originOf(f.url);
       if (seen.has(id) || seen.has(originOf(f.url)) || this.denied(f.url, f.key)) continue;
       seen.add(id); seen.add(originOf(f.url));
-      out.push(f);
+      // Found again (here or on the LAN) after a2a_connect remembered it with a token: keep that token.
+      const saved = f.bearer ? undefined : known.find((k) => k.bearer && ((f.key && k.key === f.key) || originOf(k.url) === originOf(f.url)));
+      out.push(saved ? { ...f, bearer: saved.bearer } : f);
     }
     return out;
   }

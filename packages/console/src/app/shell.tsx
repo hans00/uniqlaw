@@ -20,6 +20,8 @@ type Tab = keyof typeof TABS;
 const tabFromHash = (): Tab => { const h = location.hash.slice(1).split("/")[0]!; return h in TABS ? h as Tab : "sessions"; };
 
 export const tab = signal<Tab>(tabFromHash());
+/** Pages about the hub itself (its instances, its sign-ins): open on the hub even with no instance to show. */
+const HUB_OWN = new Set<Tab>(["instances", "devices"]);
 export const live = signal(false);
 /** A session another page asked the Sessions page to open. */
 export const openSession = signal<string | null>(null);
@@ -51,7 +53,7 @@ export function Shell({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) 
     <>
       <header class="top">
         <span class="brand" title={`UniQlaw v${me.version}`}><AgentFace class="sm" /><strong>{identity.value?.name ?? "UniQlaw"}</strong></span>
-        <nav>{(Object.keys(TABS) as Tab[]).filter((k) => hub ? (ready || k === "instances") : k !== "instances").map((k) => <a href={`#${k}`} class={tab.value === k ? "active" : ""} aria-current={tab.value === k ? "page" : undefined}>{t(TABS[k])}</a>)}</nav>
+        <nav>{(Object.keys(TABS) as Tab[]).filter((k) => hub ? (ready || HUB_OWN.has(k)) : k !== "instances").map((k) => <a href={`#${k}`} class={tab.value === k ? "active" : ""} aria-current={tab.value === k ? "page" : undefined}>{t(TABS[k])}</a>)}</nav>
         <span class="spacer" />
         {hub && others.length > 0 && (
           <select class="instance-pick" title={t("Instance shown by the pages")} value={inst}
@@ -71,7 +73,8 @@ export function Shell({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) 
         {me.auth !== "local" && <button class="ghost" onClick={logout}>{t("Sign out")}</button>}
       </header>
       <main key={hub ? shown?.id ?? "" : ""}>
-        {(!ready || tab.value === "instances") && hub && <Instances onChange={() => void refreshInstances()} />}
+        {hub && (tab.value === "instances" || (!ready && !HUB_OWN.has(tab.value))) && <Instances onChange={() => void refreshInstances()} />}
+        {hub && !ready && tab.value === "devices" && <Devices me={me} />}
         {ready && tab.value !== "instances" && <>
         {tab.value === "sessions" && <Sessions />}
         {tab.value === "graph" && <Graph />}
