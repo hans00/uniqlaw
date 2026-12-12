@@ -27,8 +27,8 @@ export const TOOL_GROUPS: Record<ToolGroup, ToolGroupDef> = {
   bash: { mcp: [], claude: ["Bash", "Monitor", "PowerShell", "TaskStop", "TaskOutput", "BashOutput", "KillShell", "KillBash"] },
   // Sub-agents and skills (they run with the same tool set as the session).
   agents: { mcp: [], claude: ["Task", "Agent", "Workflow", "Skill"] },
-  // Scheduling: UniQlaw cron plus Claude Code's own schedulers / remote agents.
-  cron: { mcp: ["cron_list", "cron_save", "cron_delete"], claude: ["CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger"] },
+  // Scheduling: UniQlaw cron and the heartbeat agenda, plus Claude Code's own schedulers / remote agents.
+  cron: { mcp: ["cron_list", "cron_save", "cron_delete", "agenda_add", "agenda_update", "agenda_done", "agenda_list", "heartbeat_next"], claude: ["CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger"] },
   worker: { mcp: ["worker_start", "worker_stop"], claude: [] },
   // Talking to other sessions (ListAgents / SendMessage are always disallowed by claude-common).
   xsession: { mcp: ["agents_list", "agent_ask", "agent_trigger", "task_status"], claude: ["SendToProject", "SendToProjectContext", "ListAgents", "SendMessage"] },

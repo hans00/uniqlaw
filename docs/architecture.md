@@ -431,6 +431,20 @@ The system prompt of an `origin=peer` turn injects "reply once and stop".
 - **model** (heartbeat's `model`, job's `model:`): applies only to that one scheduled turn. Requires the provider to support live model switching (`modelSwitch: "live"`); before the next turn without a model starts, the original model is restored (if the profile has no model and uses only the provider default, it cannot be restored and a warning is logged). For providers without live model switching (agy, some ACP), use `profile` instead.
 - **Cross-session**: every session (including internal ones) has its own MCP Gateway token, so heartbeat / cron can `agent_ask` other sessions, `agent_trigger` a DM / group session to talk to its person with its own context, or `notify` any chat target directly.
 
+### 8.5.1 Heartbeat v2: the agenda (`plugins.heartbeat.mode: "agenda"`)
+
+Design: [`docs/design/heartbeat-v2.md`](design/heartbeat-v2.md). Off by default: `mode: "legacy"` keeps the fixed-interval heartbeat above, with no new tools, commands or prompt text.
+
+- **Agenda file** `heartbeat/AGENDA.md` (`file`): one `## <id> · <what>` block per item with `look`, `run`, `done-when`, `from`, `log` (last 5) and `looked` (written by UniQlaw). Hand edits are kept; unknown lines survive rewrites; an item with a problem (unreadable `look` / `looked`, duplicate id) is logged and listed, never fired. `looked` is the exact delivery instant; a look changed by hand invalidates it. Writes are serialized, re-read first and atomic.
+- **look**: a time (`2026-12-18 09:00`; tools also take `now` / `in 3d`), `every <n>m|h|d|w`, `<time> then every <n>…`, `after-reply` (the human's next message in that chat), `after-reply or <time>`. **Fire-once**: a one-shot time is delivered once, then the item is *dormant* until its look changes; cadences come back at `looked + every`; after-reply re-arms on the next human message after `looked`. No re-firing, no back-off.
+- **run**: the session that added the item (default) or `heartbeat`. Anything else, an inbound A2A session, an ephemeral session, or `after-reply` without a chat is rejected with a hint, never rewritten.
+- **Beats**: every minute, due items are grouped by run target; each target gets one beat (origin `scheduler`, job `agenda`, raw input marked as not from the user). Deferred while the target is busy, has queued input, is driven by a human (`/attach`), within `minDelay` of its last beat, or (chats) within `idleWindow` of the last human or agent message. A skipped fire leaves items due. A target that is gone or lost the agenda tools falls back to the heartbeat session with a note. Gates: `excludeWindows`, `/heartbeat pause`, `maxBeatsPerDay` (all sessions), the usage limit (`fireScheduled`).
+- **Heartbeat session pacing**: it ends each beat with `heartbeat_next { delaySeconds, reason, noop }`, clamped to `[minDelay, maxDelay]` (`maxDelay` defaults to `interval`). A beat that ends without it doubles the last delay up to `maxDelay` (logged). Its beats also list dormant items (count + up to 10 ids) and the noop streak; `templateFile` / `prompt` become standing instructions.
+- **Outreach information** (never a rule): the manager records per chat when a human last wrote, when the agent last posted, and its recent *outreach*: posts from turns whose origins are all non-human and include an agenda / heartbeat beat, including `notify` / `agent_trigger` such a turn made. Chat beats show the last outreach, how many of the last 3 went unanswered, and items closed there in the last 7 days with their reason.
+- **Tools** are in the `cron` group (admin), so a chat restricted from it can't plant items into the unrestricted heartbeat session. Agenda beats get the same judge trust as cron jobs (`scheduledTask`).
+- **`/heartbeat`** (trusted senders): `list` (with due / waiting / dormant), `pause [30m|2h|1d]`, `resume`, `drop <id>`.
+- **Settings** (`plugins.heartbeat`): `mode` (`legacy`), `file` (`heartbeat/AGENDA.md`), `minDelay` (5 min), `maxDelay` (= `interval`), `idleWindow` (10 min), `maxBeatsPerDay` (24); `target`, `replyTo`, `profile`, `model`, `excludeWindows` as before (profile/model apply to heartbeat-session beats; chat beats run on the chat's own).
+
 ### 8.6 Workers: directing other coding agents on the same machine
 
 Any session can use `worker_start` to open a coding agent (Claude Code, Codex, OpenCode…, i.e. some profile) in a given directory and hand work to it. After that it communicates with it through ordinary `agent_ask`. A human can take it over from a chat or a terminal.
@@ -960,7 +974,7 @@ core resolves it into `SessionSpec.toolPolicy` when the chat's session opens. On
 | `files.write` ⚠ | — | `Write`, `Edit`, `NotebookEdit`, worktrees |
 | `bash` ⚠ | — | `Bash`, `Monitor`, `PowerShell`, `TaskStop` (anything that runs code) |
 | `agents` | — | `Task`/`Agent`, `Workflow`, `Skill` (sub-agents get the session's own tool set) |
-| `cron` ⚠ | `cron_list`, `cron_save`, `cron_delete` | `CronCreate/Delete/List`, `ScheduleWakeup`, `RemoteTrigger` |
+| `cron` ⚠ | `cron_list`, `cron_save`, `cron_delete`; heartbeat agenda mode: `agenda_add`, `agenda_update`, `agenda_done`, `agenda_list`, `heartbeat_next` | `CronCreate/Delete/List`, `ScheduleWakeup`, `RemoteTrigger` |
 | `worker` ⚠ | `worker_start`, `worker_stop` | — |
 | `xsession` ⚠ | `agents_list`, `agent_ask`, `agent_trigger`, `task_status` | `SendToProject` (`ListAgents` / `SendMessage` are always off) |
 | `notify` | `notify` (and `send_file` to other chats) | `PushNotification`, `Artifact*`, `DesignSync` |
@@ -1246,7 +1260,7 @@ M0 results are in `docs/spikes/M0-results.md`. There are currently no open quest
 - `unsolicited_turn.source = "external"`: input that arrived through a provider-native channel (the Claude messaging socket). Core sends that turn (or the remainder of the turn) to the operator only, with a warning; claude-tmux emits it when it detects `<cross-session-message>`. This is the mitigation for the §5.2 messaging socket risk (the risk itself remains, see §5.2).
 - Steer race: the origin of a steer within 3 seconds before turn end is carried over to the new turn the adapter falls back to opening, so the reply still goes to the person who steered.
 - Typed errors: `rate_limit` retries automatically (up to 3 times, starting at 30 seconds and doubling each time); `usage_limit` informs the user and fails pending asks. A provider may attach `turn_end.limit` (`kind`, `resets` wording, `resetAt`): the notice quotes the reset, turns with no human tell each target once per limit, and scheduled jobs on that profile are skipped until `resetAt` (30 min if unknown) or the next successful turn.
-- Scheduling (`scheduler` package): cron on by default (v2 format, IANA timezones, optional catch-up), heartbeat (quiet hours, deferred when busy); scheduler plugins can contribute MCP tools (`cron_list` / `cron_save` / `cron_delete`).
+- Scheduling (`scheduler` package): cron on by default (v2 format, IANA timezones, optional catch-up), heartbeat (quiet hours, deferred when busy; `mode: "agenda"` = heartbeat v2, §8.5.1); scheduler plugins can contribute MCP tools (`cron_list` / `cron_save` / `cron_delete`), chat commands (`/heartbeat`) and system prompt guidance.
 - Model routing: v2's agentic modes + hysteresis, configured in `profile.options.agentic`; applies only to human turns, and only on providers with `modelSwitch: "live"`.
 - `transport` plugin kind: remote agents appear in `agents_list` and can be asked directly with `agent_ask`; `runInbound` runs external A2A requests in an `a2a:<profile>:<contextId>` session of the specified profile.
 

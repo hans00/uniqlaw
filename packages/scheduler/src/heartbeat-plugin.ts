@@ -4,7 +4,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { z } from "zod";
 import { definePlugin, type Logger, type Scheduler, type SchedulerApi } from "@uniqlaw/core";
-import { minutesOfDay } from "./time.ts";
+import { inExcludeWindow } from "./exclude.ts";
+import { AgendaScheduler, agendaConfigShape } from "./agenda-scheduler.ts";
+
+export { inExcludeWindow };
 
 export const DEFAULT_HEARTBEAT_TEMPLATE = "Review pending tasks, reminders, and anything your human asked you to follow up on. If something needs attention, text them about it — casually, like a real person would. Short, natural, the way you'd message a friend. No formal updates, no bullet points, no \"just checking in.\" Your message shows up in their chat out of nowhere, so it should read like you genuinely thought of something and hit send. If nothing needs attention, reply `HEARTBEAT_OK`. Don't force it.";
 
@@ -26,23 +29,14 @@ export const heartbeatConfigSchema = z.object({
   /** Run heartbeat turns on this model (live model switch; use `profile` for spawn-only providers). */
   model: z.string().optional(),
   excludeWindows: z.array(window).default([]),
+  // Heartbeat v2 (docs/design/heartbeat-v2.md): mode "agenda" turns on the agenda; "legacy" (default) is the above.
+  ...agendaConfigShape,
 }).passthrough(); // tolerate migrated keys (v2Enabled)
-
-export function inExcludeWindow(now: Date, windows: { start: string; end: string }[], tz: string): boolean {
-  const cur = minutesOfDay(now, tz);
-  for (const w of windows) {
-    const [sh, sm] = w.start.split(":").map(Number); const [eh, em] = w.end.split(":").map(Number);
-    const s = sh! * 60 + sm!, e = eh! * 60 + em!;
-    if (s === e) continue;
-    if (s < e ? cur >= s && cur < e : cur >= s || cur < e) return true;
-  }
-  return false;
-}
 
 export class HeartbeatScheduler implements Scheduler {
   private timer?: ReturnType<typeof setInterval>;
   private api?: SchedulerApi;
-  constructor(private cfg: z.infer<typeof heartbeatConfigSchema>, private projectDir: string, private tz: string, private log: Logger, private now: () => Date = () => new Date()) {}
+  constructor(private cfg: Pick<z.infer<typeof heartbeatConfigSchema>, "interval" | "prompt" | "templateFile" | "target" | "excludeWindows" | "replyTo" | "profile" | "model">, private projectDir: string, private tz: string, private log: Logger, private now: () => Date = () => new Date()) {}
 
   start(api: SchedulerApi) {
     this.api = api;
@@ -75,5 +69,10 @@ export class HeartbeatScheduler implements Scheduler {
 
 export default definePlugin({
   kind: "scheduler", name: "heartbeat", configSchema: heartbeatConfigSchema,
-  create: (ctx, cfg) => new HeartbeatScheduler(cfg, ctx.projectDir, ctx.timezone, ctx.log),
+  create: (ctx, cfg) => cfg.mode === "agenda"
+    ? new AgendaScheduler({ target: cfg.target, file: cfg.file, minDelay: cfg.minDelay, maxDelay: cfg.maxDelay ?? cfg.interval,
+        idleWindow: cfg.idleWindow, maxBeatsPerDay: cfg.maxBeatsPerDay, excludeWindows: cfg.excludeWindows, prompt: cfg.prompt, templateFile: cfg.templateFile,
+        ...(cfg.replyTo ? { replyTo: cfg.replyTo } : {}), ...(cfg.profile ? { profile: cfg.profile } : {}), ...(cfg.model ? { model: cfg.model } : {}) },
+      ctx.projectDir, ctx.timezone, ctx.log)
+    : new HeartbeatScheduler(cfg, ctx.projectDir, ctx.timezone, ctx.log),
 });

@@ -3,7 +3,7 @@
 import type { AgentProvider, AgentQuestion, PaneInspection, Profile, TurnInput, UsageLimit } from "./provider.ts";
 import type { ChannelHealth } from "./channel-supervisor.ts";
 import { insideRoots, type HealthMonitor, type SessionHealth } from "./health.ts";
-import type { InboundRequest, RemoteAgent, ScheduledFire, Transcriber } from "./plugin.ts";
+import type { ChatCommand, InboundRequest, RemoteAgent, ScheduledFire, SessionInfo, Transcriber } from "./plugin.ts";
 import type { ChoiceRequest, InboundMessage, OutboundFile, PlatformAdapter, Target } from "./platform.ts";
 import type { Origin } from "./origin.ts";
 import type { GroupMode } from "./config.ts";
@@ -12,7 +12,8 @@ import { PairingService } from "./pairing.ts";
 import { ConsoleDevices, prettyConsoleCode } from "./console-devices.ts";
 import { CONSOLE_PLATFORM, ConsolePlatform } from "./console-platform.ts";
 import { ATTACH_CHAT_PREFIX, COMPUTER_CHAT_PREFIX, MAIN_AGENT_PREFIX, COMPUTER_NAME, UPLINK_PLATFORM, splitComputerWorker, type ComputerLink } from "./computers.ts";
-import { resolveToolPolicy, type ToolPolicy } from "./channel-policy.ts";
+import { mcpToolAllowed, resolveToolPolicy, type ToolPolicy } from "./channel-policy.ts";
+import { BEAT_JOBS, ChatActivity, type ChatActivityInfo } from "./chat-activity.ts";
 import { A2A_TOOL_POLICY, a2aPermissions, a2aSessionDir, a2aSessionKey, isA2ASession } from "./a2a-policy.ts";
 import { formatTimestamp, isPassthroughSlashCommand, renderReplyLine, renderSourceLine } from "./format.ts";
 import { EventEmitter } from "node:events";
@@ -30,6 +31,8 @@ export interface ManagerDeps extends Omit<RuntimeHost, "onTaskResult" | "onUsage
   transcriber?: Transcriber;
   /** Parent of the inbound A2A session directories (default: the system temp dir). Tests point it elsewhere. */
   a2aSessionsBase?: string;
+  /** Chat commands plugins add (e.g. /heartbeat); trusted senders only. */
+  chatCommands?: ChatCommand[];
 }
 
 export interface AgentInfo {
@@ -122,6 +125,14 @@ export class ChannelManager {
   private a2aPrompt = new Map<string, string>();
   private a2aUnsafe = new Set<string>();
   private waiters = new Map<string, TaskWaiter>();
+  /** Per-chat activity: last human / agent message, recent outreach (heartbeat v2). */
+  private activity!: ChatActivity;
+  /** agent_trigger tasks a beat started: what the triggered chat posts is outreach. */
+  private beatTasks = new Set<string>();
+  /** Chat a beat's reply is delivered to (replyTo / deliverTo) → the session running that beat. */
+  private beatDelivery = new Map<string, string>();
+  /** Sessions plugins run with complete({ discard }): gone after one turn. */
+  private ephemeral = new Set<string>();
   /** Usage-limit fallback offers waiting for the owner, per chat: the failed turns to re-send after a switch. */
   private pendingSwitch = new Map<string, { failed: FailedTurn[]; until: number }>();
   /** Profiles at their usage limit: until when, Claude's reset wording, and which targets were told already. */
@@ -144,6 +155,7 @@ export class ChannelManager {
   private channelHealthFn?: () => ChannelHealth[];
 
   constructor(private readonly deps: ManagerDeps) {
+    this.activity = new ChatActivity(deps.store);
     this.host = {
       ...deps,
       beforeFirstTurn: (k) => this.healthMonitor?.beforeFirstTurn(k) ?? Promise.resolve(),
@@ -544,7 +556,16 @@ export class ChannelManager {
     // Outgoing messages are counted for the console (a "message" event); everything else passes through untouched.
     let w = this.counted.get(p);
     if (!w) {
-      const emit = (t: Target) => { try { this.events.emit("event", { type: "message", dir: "out", platform: name, chat: `${t.platform}:${t.chatId}`, at: Date.now() } satisfies RuntimeEvent); } catch { /* listeners */ } };
+      const emit = (t: Target) => {
+        try { this.events.emit("event", { type: "message", dir: "out", platform: name, chat: `${t.platform}:${t.chatId}`, at: Date.now() } satisfies RuntimeEvent); } catch { /* listeners */ }
+        if (name !== CONSOLE_PLATFORM && name !== UPLINK_PLATFORM) {
+          try {
+            const key = p.channelKeyForTarget(t);
+            const via = this.beatDelivery.get(key);
+            this.activity.noteAgent(key, Date.now(), this.causedByBeat(key) || (via !== undefined && this.causedByBeat(via)));
+          } catch { /* best effort */ }
+        }
+      };
       w = new Proxy(p, { get: (target, key, recv) => {
         const v = Reflect.get(target, key, recv);
         // A computer's chat (docs §18.6d): its prompts are asked at the computer and of the operators at once.
@@ -607,6 +628,8 @@ export class ChannelManager {
 
   async handleInbound(msg: InboundMessage): Promise<void> {
     this.events.emit("event", { type: "message", dir: "in", platform: msg.platform, chat: msg.channelKey, at: Date.now() } satisfies RuntimeEvent);
+    // Before any command / not-addressed return: group chatter counts as activity too (heartbeat v2 idleWindow).
+    this.activity.noteHuman(msg.channelKey, msg.receivedAt || Date.now());
     if (msg.platform !== CONSOLE_PLATFORM) {
       try {
         this.deps.store.noteChat({ channelKey: msg.channelKey, platform: msg.platform, chatId: msg.replyTarget.chatId, dm: !msg.multiparty,
@@ -651,6 +674,12 @@ export class ChannelManager {
           await reply((await rt.setModel(arg.trim())) ? `Model → ${arg.trim()}` : "This provider can't switch models live.");
           return;
       }
+    }
+    const pc = this.deps.chatCommands?.length ? msg.text.trim().match(/^\/([a-z][\w-]*)(?:@\S+)?(?:\s+([\s\S]+))?$/i) : null;
+    const plug = pc && this.deps.chatCommands!.find((c) => c.name === pc[1]!.toLowerCase());
+    if (plug && msg.trusted) {
+      await reply(await plug.run(pc![2]?.trim() ?? "", { channelKey: sessionKey }).catch((e) => `⚠️ ${e instanceof Error ? e.message : String(e)}`));
+      return;
     }
     const prof = msg.text.trim().match(/^\/profile(?:@\S+)?(?:\s+(\S+))?\s*$/i);
     if (prof && msg.trusted) { await reply(await this.profileCommand(sessionKey, prof[1])); return; }
@@ -1113,6 +1142,7 @@ export class ChannelManager {
     const deliverTo = replyTo ?? rt.lastTarget() ?? this.targetForChannel(target);
     if (!deliverTo) throw new Error(`"${target}" has no chat to answer on; pass replyTo`);
     const taskId = crypto.randomUUID();
+    if (this.causedByBeat(from)) this.beatTasks.add(taskId);
     this.deps.store.createTask({ taskId, fromSession: from, toSession: target, mode: "trigger", request: prompt });
     fan.commit();
     this.waiters.set(taskId, this.asyncWaiter("trigger", from, target, taskId, { hop: hop - 1, rounds: 0, chain }, fan.release));
@@ -1141,6 +1171,7 @@ export class ChannelManager {
     if (!platform || !target) throw new Error(`cannot resolve target "${targetStr}" (expected e.g. telegram:<chatId>)`);
     await platform.send(target, text);
     const owner = platform.channelKeyForTarget(target);
+    if (this.causedByBeat(from)) this.activity.noteAgent(owner, Date.now(), true);
     if (owner !== from) this.deps.store.pushPending(owner, "notify-echo", { label: `sent on your behalf by ${from}`, text });
     this.bus(from, owner, "notify");
     return { target: targetStr, owner };
@@ -1220,17 +1251,17 @@ export class ChannelManager {
   get transcript(): TranscriptStore | undefined { return this.deps.transcript; }
 
   /** Scheduled turn (cron / heartbeat). deliverTo is a target string like "telegram:<chatId>", or "none". */
-  async fireScheduled(o: ScheduledFire) {
+  async fireScheduled(o: ScheduledFire): Promise<boolean> {
     if (this.workerMeta(o.channelKey) && this.heldBy(o.channelKey)) {
       this.deps.log.warn("scheduled job skipped: a human is driving this worker", { job: o.job, key: o.channelKey, by: this.heldBy(o.channelKey) });
-      return;
+      return false;
     }
     const profile = o.profile && this.deps.profiles.has(o.profile) ? o.profile : this.profileFor(o.channelKey).name;
     const limit = this.activeUsageLimit(profile);
     if (limit) {
       this.deps.log.warn("scheduled job skipped: its profile is at the usage limit", { job: o.job, key: o.channelKey, profile,
         until: new Date(limit.until).toISOString(), ...(limit.resets ? { resets: limit.resets } : {}) });
-      return;
+      return false;
     }
     const silent = o.deliverTo?.trim().toLowerCase() === "none";
     const deliverTo = o.deliverTo && !silent ? this.parseTargetString(o.deliverTo) : undefined;
@@ -1241,7 +1272,35 @@ export class ChannelManager {
       item: { text: o.text, receivedAt: Date.now(), sourceLine: o.sourceLine, raw: o.raw },
       attachments: [],
     });
+    if (BEAT_JOBS.has(o.job) && o.deliverTo && o.deliverTo !== "none" && o.deliverTo !== o.channelKey) this.beatDelivery.set(o.deliverTo, o.channelKey);
+    return true;
   }
+
+  // ── heartbeat v2: what the agenda scheduler may know ─────────────────────
+
+  /** A post in this session's chat now was caused by a beat: every origin of its turn is non-human and one is an
+   *  agenda / heartbeat beat, or an agent_trigger a beat started. */
+  causedByBeat(channelKey: string): boolean {
+    const origins = this.runtimes.get(channelKey)?.inflightOrigins() ?? [];
+    if (!origins.length || origins.some((o) => o.kind === "human")) return false;
+    return origins.some((o) => (o.kind === "scheduler" && BEAT_JOBS.has(o.job)) || (o.kind === "peer" && this.beatTasks.has(o.taskId)));
+  }
+
+  chatActivity(channelKey: string): ChatActivityInfo { return this.activity.get(channelKey); }
+
+  sessionInfo(channelKey: string): SessionInfo {
+    const k = this.kindOf(channelKey);
+    const kind = k === "remote" ? "internal" : k; // kindOf never says remote for a session key
+    const rt = this.runtimes.get(channelKey);
+    // A chat whose platform is no longer loaded looks "internal" to kindOf: the chat directory still knows it.
+    const lostChat = kind === "internal" && !!this.deps.store.getChat(channelKey);
+    const exists = kind === "a2a" ? !!rt
+      : kind === "worker" ? !!this.workerMeta(channelKey)
+      : !lostChat;
+    return { kind: lostChat ? "chat" : kind, exists, queued: rt?.queueLength ?? 0, held: !!this.heldBy(channelKey), ephemeral: this.ephemeral.has(channelKey) };
+  }
+
+  toolAllowed(channelKey: string, tool: string): boolean { return mcpToolAllowed(this.toolPolicy(channelKey), tool); }
 
   /** Run one turn in an internal session and return its final reply (no chat sees it). Used by plugins that
    *  need a model's answer, e.g. the dreaming sweep. fresh: start a new provider session first, so earlier
@@ -1249,6 +1308,7 @@ export class ChannelManager {
    *  session and forget it, so nothing of it stays open or is reattached after a restart. */
   async complete(o: { channelKey: string; text: string; job: string; profile?: string; model?: string; timeoutMs?: number; fresh?: boolean; discard?: boolean }): Promise<{ ok: boolean; text: string }> {
     if (this.kindOf(o.channelKey) !== "internal") throw new Error(`complete() runs in internal sessions only, not ${o.channelKey}`);
+    if (o.discard) this.ephemeral.add(o.channelKey);
     if (this.isBusy(o.channelKey)) return { ok: false, text: `${o.channelKey} is busy` };
     if (this.draining) return { ok: false, text: "UniQlaw is restarting" };
     if (o.profile) await this.pinProfile(o.channelKey, o.profile, o.job);

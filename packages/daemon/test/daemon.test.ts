@@ -126,3 +126,45 @@ test("a profile whose approval judge can't be built still boots (its requests go
   const d = await start(dir);
   expect(d.manager.profileFor("tg:100").permissions.approval.judge!.provider).toBe("no-such-judge");
 });
+
+test("heartbeat agenda mode: tools, prompt guidance and /heartbeat are wired; legacy (default) adds none", async () => {
+  const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+  const { StreamableHTTPClientTransport } = await import("@modelcontextprotocol/sdk/client/streamableHttp.js");
+  const { readFileSync } = await import("node:fs");
+  const msg = (text: string, id: string) => ({ platform: "tg", channelKey: "tg:100", replyTarget: { platform: "tg", chatId: "100" }, ref: { platform: "tg", chatId: "100", messageId: id },
+    sender: { id: "7", name: "Hans" }, trusted: true, multiparty: false, text, attachments: [], receivedAt: Date.now() });
+
+  // legacy (default): no agenda tools, no guidance
+  const legacy = project("bot-token-hb-legacy");
+  await start(legacy);
+  lastSpecs.length = 0;
+  instances.at(-1)!.sink!.message(msg("hi", "1"));
+  for (let i = 0; i < 100 && !lastSpecs.length; i++) await Bun.sleep(10);
+  const ls = lastSpecs.at(-1) as { mcp: { toolNames: string[] }; systemPrompt: { fragments: { id: string }[] } };
+  expect(ls.mcp.toolNames).not.toContain("agenda_add");
+  expect(ls.systemPrompt.fragments.map((f) => f.id)).not.toContain("plugin:heartbeat");
+
+  const dir = project("bot-token-hb-agenda");
+  const sp = join(dir, ".uniqlaw", "settings.json");
+  const s = JSON.parse(readFileSync(sp, "utf8"));
+  s.plugins.heartbeat = { mode: "agenda" };
+  writeFileSync(sp, JSON.stringify(s));
+  await start(dir);
+  const plat = instances.at(-1)!;
+  lastSpecs.length = 0;
+  plat.sink!.message(msg("hi", "1"));
+  for (let i = 0; i < 100 && !lastSpecs.length; i++) await Bun.sleep(10);
+  const spec = lastSpecs.at(-1) as { mcp: { url: string; toolNames: string[] }; systemPrompt: { fragments: { id: string; text: string }[] } };
+  expect(spec.mcp.toolNames).toEqual(expect.arrayContaining(["agenda_add", "agenda_update", "agenda_done", "agenda_list", "heartbeat_next"]));
+  expect(spec.systemPrompt.fragments.find((f) => f.id === "plugin:heartbeat")!.text).toContain("run: self");
+  const c = new Client({ name: "t", version: "0" });
+  await c.connect(new StreamableHTTPClientTransport(new URL(spec.mcp.url)));
+  const r = await c.callTool({ name: "agenda_add", arguments: { what: "Ask how the interview went", look: "in 2d" } }) as { content: { text: string }[] };
+  expect(JSON.parse(r.content[0]!.text)).toMatchObject({ id: "a1", run: "tg:100" });
+  expect(readFileSync(join(dir, "heartbeat", "AGENDA.md"), "utf8")).toContain("## a1 · Ask how the interview went");
+  await c.close();
+  const before = plat.sent.length;
+  plat.sink!.message(msg("/heartbeat list", "2"));
+  for (let i = 0; i < 100 && plat.sent.length === before; i++) await Bun.sleep(10);
+  expect(plat.sent.at(-1)!.text).toContain("a1 · Ask how the interview went");
+});
