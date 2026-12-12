@@ -1872,14 +1872,15 @@ Today (§9) every exposed profile is an A2A agent of its own: its own Agent Card
 
 Remotes are `a2a:<name>`, configured by the operator with the instance's URL only (`a2a.remotes`), or connected by an agent (§20.4). `agents_list` shows them with their description.
 
-### 20.3 Hub front door (built 2026-12-12: A2A over JSON-RPC and REST)
+### 20.3 Hub front door (built 2026-12-12; gRPC 2026-12-13)
 
-- `uniqlaw hub [--host H] [--port N] [--public-url URL] [--names NAME=INSTANCE,…] [--default NAME]` runs `daemon/a2a-hub.ts` as its own process. It holds no state and no core: on every request it reads the live instances (`listInstances()` → `runtime.json` `transportPorts.a2a`), so an instance that restarted on another port is found.
+- `uniqlaw hub [--host H] [--port N] [--public-url URL] [--names NAME=INSTANCE,…] [--default NAME] [--grpc-port N] [--grpc-public-host H]` runs `daemon/a2a-hub.ts` as its own process. It holds no state and no core: on every request it reads the live instances (`listInstances()` → `runtime.json` `transportPorts.a2a`), so an instance that restarted on another port is found.
 - `/<name>/…` is forwarded to that instance's A2A server: JSON-RPC (`POST /<name>`), REST (`/<name>/rest/…`, SSE streamed through), and the card (`/<name>/.well-known/agent-card.json`), whose interfaces are rewritten to point at the hub (`<public>/<name>`, `<public>/<name>/rest`), so the instance needs no `publicUrl`. The root `/.well-known/agent-card.json` serves `--default`, if given.
 - `<name>`: from `--names` (instance id or project directory), else every local instance that serves A2A, by instance id.
 - Only `Authorization`, `Content-Type`, `Accept`, `A2A-Version`, `A2A-Extensions` and `Last-Event-ID` are forwarded (and back: `Content-Type`, `Cache-Control`, `WWW-Authenticate`, the A2A headers). Auth stays in each instance; the hub adds no identity.
 - **Beyond loopback** (`--host` not 127.x / ::1) the hub serves only instances whose card asks for a token: an instance in anonymous mode trusts loopback (§9), and the hub's requests come from loopback, so it would otherwise be opened to the network. Such an instance is 404 on the hub.
-- **Not built**: gRPC through the hub (the rewritten card leaves the GRPC interface out; routing on `tenant = <name>` needs a gRPC proxy), and the console hub as part of this process (the console's hub proxy, §17 M4, still runs inside a daemon).
+- **gRPC** (`--grpc-port`; `transport-a2a/grpc-hub.ts`): one gRPC server for every instance. The rewritten card replaces an instance's GRPC interface with the hub's, `tenant = <name>` (left out when the hub has no gRPC port); SDK clients put the card's tenant on every request (`TenantTransportDecorator`), and the hub forwards the call to that instance's gRPC port (`runtime.json` `transportPorts["a2a-grpc"]`) with tenant cleared and the caller's `authorization` metadata as it came. Unary and server-streaming calls (send, stream, get / cancel / list tasks, resubscribe, push configs). Same rule beyond loopback: only instances that ask for a token. An unknown tenant is an error naming it.
+- **Not built**: the console hub as part of this process (the console's hub proxy, §17 M4, still runs inside a daemon).
 - Fixed on the way: a remote's card URL is built by UniQlaw (`<url>/.well-known/agent-card.json`); the SDK resolver resolved it against the origin and dropped a path prefix, so `http://hub/beta` read the hub's root card.
 
 ### 20.4 Agents discover and connect (built 2026-12-12)

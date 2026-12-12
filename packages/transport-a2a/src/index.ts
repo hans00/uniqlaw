@@ -10,6 +10,7 @@ import {
 } from "@a2a-js/sdk/server";
 import { ClientFactory, DefaultAgentCardResolver, JsonRpcTransportFactory, RestTransportFactory, type TransportFactory } from "@a2a-js/sdk/client";
 import { handleRest } from "./rest.ts";
+export { startGrpcHub, type GrpcRoute } from "./grpc-hub.ts";
 import { startGrpcServer } from "./grpc.ts";
 import { definePlugin, resolveSecret, type A2ACardInfo, type Logger, type RemoteAgent, type RemoteDirectory, type SecretRef, type Transport, type TransportApi } from "@uniqlaw/core";
 

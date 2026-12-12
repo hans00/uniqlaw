@@ -103,3 +103,23 @@ test("a2a.connect works like DM access: deny wins, then allow (local, URL prefix
   expect(await access({ deny: ["local"] }, peer.baseUrl)).toBe("deny");
   expect(await access({ allow: ["*"], deny: ["bad.example"] }, "https://bad.example")).toBe("deny");
 });
+
+test("gRPC hub: a request's tenant picks the route; an unknown tenant is refused", async () => {
+  const { startGrpcHub } = await import("../src/index.ts");
+  const peer = await start({ serve: true, transports: ["JSONRPC", "GRPC"] }, apiOf());
+  const hub = await startGrpcHub({ host: "127.0.0.1", port: 0, route: async (n) => (n === "peer" ? `127.0.0.1:${peer.grpcPort}` : undefined) });
+  stops.push(() => hub.stop());
+  const { ClientFactory } = await import("@a2a-js/sdk/client");
+  const { GrpcTransportFactory } = await import("@a2a-js/sdk/client/grpc");
+  const factory = new ClientFactory({ transports: [new GrpcTransportFactory()] } as never);
+  const cardFor = (tenant: string) => ({ name: "x", description: "", version: "1", capabilities: { streaming: true }, skills: [], defaultInputModes: [], defaultOutputModes: [],
+    supportedInterfaces: [{ url: `127.0.0.1:${hub.port}`, protocolBinding: "GRPC", tenant, protocolVersion: "1.0" }] });
+  const msg = { tenant: "", message: { messageId: "m", contextId: "", taskId: "", role: 1, metadata: undefined, extensions: [], referenceTaskIds: [],
+    parts: [{ content: { $case: "text", value: "ping" }, metadata: undefined, filename: "", mediaType: "text/plain" }] },
+    configuration: { acceptedOutputModes: ["text/plain"], taskPushNotificationConfig: undefined, returnImmediately: false }, metadata: undefined };
+  const ok = await (await factory.createFromAgentCard(cardFor("peer") as never)).sendMessage(msg as never);
+  expect(JSON.stringify(ok)).toContain("hi ping");
+  const nobody = await factory.createFromAgentCard(cardFor("nobody") as never);
+  const err = await nobody.sendMessage(msg as never).then(() => "no error", (e: Error) => e.message);
+  expect(err).toMatch(/unknown A2A agent/);
+});

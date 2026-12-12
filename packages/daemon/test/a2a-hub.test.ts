@@ -16,28 +16,28 @@ async function instance(id: string, cfg: Record<string, unknown> = {}) {
   const t = new A2ATransport(a2aConfigSchema.parse({ serve: true, transports: ["JSONRPC", "HTTP+JSON", "GRPC"], ...cfg }), silentLogger);
   await t.start(api);
   stops.push(() => t.stop());
-  const info = { pid: process.pid, instanceId: id, projectDir: `/p/${id}`, transportPorts: { a2a: t.port! }, version: "test" } as unknown as RuntimeInfo;
+  const info = { pid: process.pid, instanceId: id, projectDir: `/p/${id}`, transportPorts: t.ports?.() ?? {}, version: "test" } as unknown as RuntimeInfo;
   return { t, calls, info };
 }
 
-function hub(list: RuntimeInfo[], o: Parameters<typeof startA2AHub>[0] = {}) {
-  const h = startA2AHub({ list: () => list, ...o });
+async function hub(list: RuntimeInfo[], o: Parameters<typeof startA2AHub>[0] = {}) {
+  const h = await startA2AHub({ list: () => list, ...o });
   stops.push(() => h.stop());
   return h;
 }
 
 /** UniQlaw's own A2A client, reaching `url` with one binding. */
-async function client(url: string, binding: "JSONRPC" | "HTTP+JSON") {
-  const c = new A2ATransport(a2aConfigSchema.parse({ remotes: { x: { url, preferredTransports: [binding] } } }), silentLogger);
+async function client(url: string, binding: "JSONRPC" | "HTTP+JSON" | "GRPC", bearer?: Record<string, string>) {
+  const c = new A2ATransport(a2aConfigSchema.parse({ remotes: { x: { url, preferredTransports: [binding], ...(bearer ? { bearer } : {}) } } }), silentLogger);
   await c.start({ runInbound: async () => ({ ok: false, text: "" }), profiles: () => [], inboundProfile: () => "main", maxHops: 4 });
   stops.push(() => c.stop());
   return c.remoteAgents()[0] as unknown as { ask(o: { from: string; message: string; hop: number }): Promise<{ ok: boolean; text: string }>; protocol(): Promise<string> };
 }
 
-test("each instance is /<name>/ on the hub: its card points back through the hub (no gRPC), JSON-RPC and REST reach it", async () => {
+test("each instance is /<name>/ on the hub: its card points back through the hub (no gRPC unless the hub proxies it), JSON-RPC and REST reach it", async () => {
   const a = await instance("alpha");
   const b = await instance("beta");
-  const h = hub([a.info, b.info], { names: { alpha: "alpha", beta: "/p/beta" }, defaultName: "alpha" });
+  const h = await hub([a.info, b.info], { names: { alpha: "alpha", beta: "/p/beta" }, defaultName: "alpha" });
   const card = await (await fetch(`${h.url}/alpha/.well-known/agent-card.json`)).json() as { name: string; supportedInterfaces: { url: string; protocolBinding: string }[] };
   expect(card.name).toBe("Agent alpha");
   expect(card.supportedInterfaces).toEqual([
@@ -66,7 +66,7 @@ test("each instance is /<name>/ on the hub: its card points back through the hub
 
 test("without --names every local instance that serves A2A is reachable by its instance id", async () => {
   const a = await instance("i-1");
-  const h = hub([a.info, { ...a.info, instanceId: "no-a2a", transportPorts: {} } as RuntimeInfo]);
+  const h = await hub([a.info, { ...a.info, instanceId: "no-a2a", transportPorts: {} } as RuntimeInfo]);
   expect((await fetch(`${h.url}/i-1/.well-known/agent-card.json`)).status).toBe(200);
   expect((await fetch(`${h.url}/no-a2a/.well-known/agent-card.json`)).status).toBe(404);
   expect((await fetch(`${h.url}/.well-known/agent-card.json`)).status).toBe(404); // no default
@@ -75,7 +75,7 @@ test("without --names every local instance that serves A2A is reachable by its i
 test("beyond loopback the hub serves only instances with tokens; auth stays with the instance", async () => {
   const anon = await instance("anon");
   const locked = await instance("locked", { auth: { bearerTokens: [{ name: "peer", token: { env: "UQ_HUB_TOKEN" } }] } });
-  const h = hub([anon.info, locked.info], { host: "0.0.0.0" });
+  const h = await hub([anon.info, locked.info], { host: "0.0.0.0" });
   const local = h.url.replace("0.0.0.0", "127.0.0.1");
   const rpc = (name: string, headers: Record<string, string> = {}) => fetch(`${local}/${name}`, { method: "POST",
     headers: { "content-type": "application/json", "A2A-Version": "1.0", ...headers },
@@ -91,6 +91,25 @@ test("beyond loopback the hub serves only instances with tokens; auth stays with
   expect(locked.calls).toEqual(["x"]);
 });
 
-test("invalid names are refused", () => {
-  expect(() => startA2AHub({ names: { "a/b": "x" }, list: () => [] })).toThrow(/not a valid name/);
+test("invalid names are refused", async () => {
+  await expect(startA2AHub({ names: { "a/b": "x" }, list: () => [] })).rejects.toThrow(/not a valid name/);
+});
+
+test("gRPC through the hub: the card's GRPC interface is the hub's with tenant = name; the tenant routes; auth stays with the instance", async () => {
+  const a = await instance("alpha");
+  const b = await instance("beta", { auth: { bearerTokens: [{ name: "peer", token: { env: "UQ_HUB_TOKEN" } }] } });
+  const h = await hub([a.info, b.info], { grpcPort: 0, grpcPublicHost: "127.0.0.1" });
+  expect(h.grpcPort).toBeGreaterThan(0);
+  const card = await (await fetch(`${h.url}/alpha/.well-known/agent-card.json`)).json() as { supportedInterfaces: { url: string; protocolBinding: string; tenant: string }[] };
+  expect(card.supportedInterfaces.find((i) => i.protocolBinding === "GRPC")).toMatchObject({ url: `127.0.0.1:${h.grpcPort}`, tenant: "alpha" });
+
+  // UniQlaw's own remote, preferring gRPC: it reads the hub's card and takes the tenant from its GRPC interface.
+  const viaGrpc = await client(`${h.url}/alpha`, "GRPC");
+  expect(await viaGrpc.ask({ from: "tg:1", message: "grpc alpha", hop: 1 })).toEqual({ ok: true, text: "alpha: grpc alpha" });
+  expect(await viaGrpc.protocol()).toBe("GRPC");
+  expect(a.calls).toEqual(["grpc alpha"]);
+  expect((await (await client(`${h.url}/beta`, "GRPC")).ask({ from: "tg:1", message: "no token", hop: 1 })).ok).toBe(false);
+  const withToken = await client(`${h.url}/beta`, "GRPC", { env: "UQ_HUB_TOKEN" });
+  expect(await withToken.ask({ from: "tg:1", message: "with token", hop: 1 })).toEqual({ ok: true, text: "beta: with token" });
+  expect(b.calls).toEqual(["with token"]);
 });

@@ -2,13 +2,15 @@
 // runs it as its own process. Each instance stays a separate A2A server with its own tokens, sessions and MCP
 // gateway; the hub only forwards JSON-RPC and REST under `/<name>/…` to that instance's A2A port (looked up in its
 // runtime.json on every request, so a restarted instance with a new port is found) and rewrites the instance's
-// Agent Card so its URLs point back through the hub.
+// Agent Card so its URLs point back through the hub. With `grpcPort`, gRPC too: one gRPC server for every instance,
+// the request's `tenant` naming it (the rewritten card's GRPC interface carries `tenant = <name>`).
 //
 // It adds no identity: `Authorization` is forwarded and checked by the instance. Beyond loopback it serves only
 // instances whose card asks for a token, so an instance running in anonymous mode (loopback trust, docs §9) is never
 // opened to the network by the hub.
 import { resolve } from "node:path";
 import type { Logger } from "@uniqlaw/core";
+import { startGrpcHub } from "@uniqlaw/transport-a2a";
 import { listInstances, type RuntimeInfo } from "./instance.ts";
 import { isLoopback } from "./api.ts";
 
@@ -21,6 +23,10 @@ export interface A2AHubOptions {
   names?: Record<string, string>;
   /** The instance whose card the hub serves at its own root `/.well-known/agent-card.json`. */
   defaultName?: string;
+  /** Also proxy gRPC on this port (0 = any free port); off when unset. */
+  grpcPort?: number;
+  /** Host in the card's GRPC URL (default: `host`, or publicUrl's host). */
+  grpcPublicHost?: string;
   log?: Logger;
   /** Tests: the instances to route to. */
   list?: () => RuntimeInfo[];
@@ -31,25 +37,27 @@ const FORWARD_REQUEST = ["authorization", "content-type", "accept", "a2a-version
 const FORWARD_RESPONSE = ["content-type", "cache-control", "www-authenticate", "a2a-version", "a2a-extensions"];
 const NAME = /^[A-Za-z0-9][\w.-]{0,63}$/;
 
-export function startA2AHub(o: A2AHubOptions = {}): { port: number; url: string; stop(): void } {
+export async function startA2AHub(o: A2AHubOptions = {}): Promise<{ port: number; url: string; grpcPort?: number; stop(): void }> {
   const host = o.host ?? "127.0.0.1";
   const open = !isLoopback(host);
   const list = o.list ?? listInstances;
   const fetcher = o.fetcher ?? fetch;
   for (const n of Object.keys(o.names ?? {})) if (!NAME.test(n)) throw new Error(`hub: "${n}" is not a valid name (letters, digits, . _ -)`);
 
-  /** name → the instance's A2A base URL, now. */
-  const routes = (): Map<string, string> => {
+  /** name → the instance serving A2A, now. */
+  const instances = (): Map<string, RuntimeInfo> => {
     const live = list().filter((r) => r.transportPorts?.a2a);
-    const url = (r: RuntimeInfo) => `http://127.0.0.1:${r.transportPorts!.a2a}`;
-    if (!o.names) return new Map(live.map((r) => [r.instanceId, url(r)]));
-    const out = new Map<string, string>();
+    if (!o.names) return new Map(live.map((r) => [r.instanceId, r]));
+    const out = new Map<string, RuntimeInfo>();
     for (const [name, ref] of Object.entries(o.names)) {
       const r = live.find((x) => x.instanceId === ref || resolve(x.projectDir) === resolve(ref));
-      if (r) out.set(name, url(r));
+      if (r) out.set(name, r);
     }
     return out;
   };
+  /** name → the instance's A2A base URL, now. */
+  const routes = () => new Map([...instances()].map(([n, r]) => [n, `http://127.0.0.1:${r.transportPorts!.a2a}`]));
+  let grpc: { port: number; stop(): void } | undefined;
 
   let server: ReturnType<typeof Bun.serve>;
   const base = () => (o.publicUrl ?? `http://${host.includes(":") ? `[${host}]` : host}:${server.port}`).replace(/\/+$/, "");
@@ -66,9 +74,12 @@ export function startA2AHub(o: A2AHubOptions = {}): { port: number; url: string;
     if (open && !tokens) return undefined;
     const pub = `${base()}/${encodeURIComponent(name)}`;
     const ifaces = (Array.isArray(card.supportedInterfaces) ? card.supportedInterfaces : []) as Record<string, unknown>[];
-    // gRPC is not proxied: its interface is left out rather than pointing past the hub.
-    card.supportedInterfaces = ifaces.filter((i) => i.protocolBinding === "JSONRPC" || i.protocolBinding === "HTTP+JSON")
+    // An instance's own GRPC interface points past the hub: replaced by the hub's (tenant = name), or left out.
+    const out = ifaces.filter((i) => i.protocolBinding === "JSONRPC" || i.protocolBinding === "HTTP+JSON")
       .map((i) => ({ ...i, url: i.protocolBinding === "JSONRPC" ? pub : `${pub}/rest`, tenant: "" }));
+    const g = ifaces.find((i) => i.protocolBinding === "GRPC");
+    if (g && grpc) out.push({ ...g, url: `${grpcHost()}:${grpc.port}`, tenant: name });
+    card.supportedInterfaces = out;
     return card;
   };
 
@@ -111,7 +122,24 @@ export function startA2AHub(o: A2AHubOptions = {}): { port: number; url: string;
     return new Response(res.body, { status: res.status, headers: out });
   };
 
+  const grpcHost = () => {
+    const h = o.grpcPublicHost ?? (o.publicUrl ? new URL(o.publicUrl).hostname : host);
+    return h.includes(":") && !h.startsWith("[") ? `[${h}]` : h;
+  };
+
   server = Bun.serve({ hostname: host, port: o.port ?? 0, idleTimeout: 255, fetch: handle });
-  o.log?.info("a2a hub listening", { url: base(), open, names: o.names ? Object.keys(o.names) : "all local instances" });
-  return { port: server.port!, url: base(), stop: () => server.stop(true) };
+  if (o.grpcPort !== undefined) {
+    try {
+      grpc = await startGrpcHub({ host, port: o.grpcPort, route: async (name) => {
+        const r = instances().get(name);
+        const g = r?.transportPorts?.["a2a-grpc"];
+        if (!r || !g) return undefined;
+        // Same rule as HTTP: beyond loopback only instances that ask for a token.
+        if (open && !(await allowed(name, `http://127.0.0.1:${r.transportPorts!.a2a}`))) return undefined;
+        return `127.0.0.1:${g}`;
+      } });
+    } catch (e) { server.stop(true); throw e; }
+  }
+  o.log?.info("a2a hub listening", { url: base(), grpcPort: grpc?.port, open, names: o.names ? Object.keys(o.names) : "all local instances" });
+  return { port: server.port!, url: base(), ...(grpc ? { grpcPort: grpc.port } : {}), stop: () => { server.stop(true); grpc?.stop(); } };
 }
