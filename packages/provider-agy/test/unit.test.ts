@@ -2,28 +2,17 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_PERMISSIONS, silentLogger, type AgentEvent } from "@uniqlaw/core";
-import { AgySession, credentialEnv, errorCodeFromStderr, permissionArgs, toAgyRule } from "../src/index.ts";
+import { DEFAULT_PERMISSIONS, parseRules, silentLogger, type AgentEvent } from "@uniqlaw/core";
+import { AgySession, credentialEnv, errorCodeFromStderr, permissionArgs } from "../src/index.ts";
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 
-test("tool names → agy permission rules", () => {
-  expect(toAgyRule("Bash")).toBe("command(*)");
-  expect(toAgyRule("Bash(git status)")).toBe("command(git status)");
-  expect(toAgyRule("Read")).toBe("read_file(*)");
-  expect(toAgyRule("Edit")).toBe("write_file(*)");
-  expect(toAgyRule("url(example.com)")).toBe("url(example.com)");
-  expect(toAgyRule("Task")).toBeUndefined();
-});
-
-test("PermissionPolicy → --settings + flags", () => {
-  const p = permissionArgs({ ...DEFAULT_PERMISSIONS, allowTools: ["Bash(ls)", "Task"], denyTools: ["WebFetch"] });
-  expect(p.settings.permissions.allow).toEqual(["mcp(uniqlaw/*)", "command(ls)"]);
-  expect(p.settings.permissions.deny).toEqual(["url(*)"]);
-  expect(p.unmapped).toEqual(["Task"]);
+test("permissions → --settings + flags: UniQlaw's MCP server allowed, no skip flag even under `allow *`, locked = plan", () => {
+  const p = permissionArgs(DEFAULT_PERMISSIONS);
+  expect(p.settings.permissions).toEqual({ allow: ["mcp(uniqlaw/*)"] });
   expect(p.flags).toEqual([]);
-  expect(permissionArgs({ ...DEFAULT_PERMISSIONS, approval: { mode: "auto-allow", timeoutSec: 1 } }).flags).toContain("--dangerously-skip-permissions");
+  expect(permissionArgs({ ...DEFAULT_PERMISSIONS, rules: [...DEFAULT_PERMISSIONS.rules, ...parseRules([{ rule: "*", action: "allow" }])] }).flags).toEqual([]);
   expect(permissionArgs({ ...DEFAULT_PERMISSIONS, level: "locked" }).flags).toEqual(["--mode", "plan"]);
 });
 

@@ -196,7 +196,7 @@ export class McpGateway {
   addRoute(prefix: string, fn: (req: Request, rest: string) => Promise<Response>) { this.routes.push([prefix, fn]); }
 
   /** Tools a session may see and call: all of them, minus what its tool policy leaves out (settings.channels for a
-   *  chat, the fixed A2A_TOOL_POLICY for an inbound A2A session; see ChannelManager.toolPolicy). */
+   *  chat; for an inbound A2A session its entry over the read-only A2A default; see ChannelManager.toolPolicy). */
   toolNames(channelKey?: string) {
     const all = [...GATEWAY_TOOL_NAMES, ...this.extra.map((t) => t.name)];
     if (channelKey === undefined) return all;

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
+import { parseRules,
   DEFAULT_PERMISSIONS, SessionLedger, allowBlockers, analyzeShell, buildJudgeInput, describeTargets, hardPolicyDeny, redactString, requestDialect,
   type PermissionPolicy, type ShellDialect,
 } from "../src/index.ts";
@@ -13,7 +13,7 @@ const cleanups: (() => void)[] = [];
 afterEach(() => { for (const c of cleanups.splice(0).reverse()) c(); });
 const tmp = (p: string) => { const d = mkdtempSync(join(tmpdir(), p)); cleanups.push(() => rmSync(d, { recursive: true, force: true })); return d; };
 const git = (cwd: string, ...args: string[]) => { const r = Bun.spawnSync(["git", "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false", "-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, stdout: "pipe", stderr: "pipe" }); if (r.exitCode !== 0) throw new Error(r.stderr.toString()); };
-const RM: PermissionPolicy = { ...DEFAULT_PERMISSIONS, denyTools: ["Bash(rm:*)"] };
+const RM: PermissionPolicy = { ...DEFAULT_PERMISSIONS, rules: parseRules(["Bash(rm:*)"].map((rule) => ({ rule, action: "deny" as const }))) };
 const deny = (command: string, dialect?: ShellDialect) => hardPolicyDeny({ tool: "Bash", input: { command }, structured: true, policy: RM, cwd: "/w", ...(dialect ? { dialect } : {}) });
 const blockers = (command: string, dialect?: ShellDialect) => allowBlockers({ tool: "Bash", input: { command }, structured: true, altered: false, policy: RM, ...(dialect ? { dialect } : {}) });
 /** With a Bash deny rule: denied outright (normalized) or never judge-allowed (unresolvable). */
@@ -25,7 +25,7 @@ describe("1. everyday shell syntax can't get around a Bash(rm:*) deny", () => {
       "case $x in a) rm x;; esac", "function f { rm x; }", "f() { rm x; }", "time -p rm x", "sh <<< 'rm -rf x'", "bash <<'EOF'\nrm -rf x\nEOF",
       "{r,}m -rf x", "ssh host rm -rf x", "ssh -p 22 board 'cd /data && rm -rf old'", "docker exec c rm -rf x", "kubectl exec -n ns pod -- rm -rf x",
       "podman exec -it c rm x", "docker run --rm img sh -c 'rm -rf /b'", "bwrap --ro-bind / / bash -c 'rm x'", "firejail --quiet rm x", "sandbox-exec -p '(version 1)' rm x"]) {
-      expect(deny(c), c).toBe("denyTools: Bash(rm:*)");
+      expect(deny(c), c).toBe("rule: deny Bash(rm:*)");
     }
     // Loop and case headers run nothing themselves (no "for" / "case" command).
     expect(analyzeShell("for f in *.o; do rm $f; done").commands).toEqual([["rm", "$f"]]);
@@ -86,13 +86,13 @@ describe("2. shell dialects", () => {
     expect(shape("bash -c 'ls'", "zsh")).toMatchObject({ dialect: "zsh", dialectSwitches: ["bash -c"] });
     expect(shape("sh -c 'ls'", "bash").dialectSwitches).toEqual([]); // POSIX to POSIX is no switch
     expect(shape("fish -c 'ls'", "bash")).toMatchObject({ dialectSwitches: ["fish -c"] });
-    expect(allowBlockers({ tool: "Bash", input: { command: "fish -c 'ls'" }, structured: true, altered: false, policy: { ...DEFAULT_PERMISSIONS, denyTools: ["Bash(rm:*)"] }, dialect: "bash" })).toContain("unresolvable-command");
+    expect(allowBlockers({ tool: "Bash", input: { command: "fish -c 'ls'" }, structured: true, altered: false, policy: { ...DEFAULT_PERMISSIONS, rules: parseRules(["Bash(rm:*)"].map((rule) => ({ rule, action: "deny" as const }))) }, dialect: "bash" })).toContain("unresolvable-command");
     expect(shape("docker run --rm img zsh -c 'ls'", "bash").dialectSwitches).toEqual(["zsh -c"]);
     expect(shape("ls", "fish")).toMatchObject({ dialect: "fish", parsed: false });
     // codex argv: quoted back faithfully, the inner bash -lc string analysed.
     const argv = buildJudgeInput({ tool: "Bash", input: { command: ["bash", "-lc", "cd 'a b' && rm -rf out"] }, policy: DEFAULT_PERMISSIONS, cwd: "/w", sessionKind: "chat", dialect: "argv" });
     expect(argv.shape).toMatchObject({ dialect: "argv", segments: 2, wrappers: ["bash -c"] });
-    expect(hardPolicyDeny({ tool: "Bash", input: { command: ["bash", "-lc", "cd 'a b' && rm -rf out"] }, structured: true, policy: RM, cwd: "/w", dialect: "argv" })).toBe("denyTools: Bash(rm:*)");
+    expect(hardPolicyDeny({ tool: "Bash", input: { command: ["bash", "-lc", "cd 'a b' && rm -rf out"] }, structured: true, policy: RM, cwd: "/w", dialect: "argv" })).toBe("rule: deny Bash(rm:*)");
     // An argv element is one word: "a; rm -rf x" passed to echo is text, not a second command.
     expect(hardPolicyDeny({ tool: "Bash", input: { command: ["echo", "a; rm -rf x"] }, structured: true, policy: RM, cwd: "/w", dialect: "argv" })).toBeUndefined();
   });

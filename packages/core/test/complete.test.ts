@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ChannelManager, StateStore, parseSettings, silentLogger, type Profile } from "../src/index.ts";
+import { DEFAULT_PERMISSIONS, ChannelManager, StateStore, parseSettings, silentLogger, type Profile } from "../src/index.ts";
 import { CAPS, FakePlatform, FakeProvider, type Script } from "./fakes.ts";
 
 let dir: string;
@@ -17,7 +17,7 @@ function setup(script: Script) {
   const s = parseSettings({ profiles: { main: { provider: "fake" }, cheap: { provider: "fake", model: "small" } }, output: { toolStatus: false }, queue: { debounceMs: 0 } });
   const provider = new FakeProvider(script, CAPS);
   const platform = new FakePlatform();
-  const prof = (name: string, model?: string): Profile => ({ name, provider: "fake", ...(model ? { model } : {}), permissions: s.profiles.main!.permissions, options: {} });
+  const prof = (name: string, model?: string): Profile => ({ name, provider: "fake", ...(model ? { model } : {}), permissions: DEFAULT_PERMISSIONS, options: {} });
   mgr = new ChannelManager({
     log: silentLogger, settings: s, store, projectDir: dir, instanceId: "test",
     providers: new Map([["fake", provider]]), platforms: new Map([["tg", platform]]),

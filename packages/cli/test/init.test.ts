@@ -47,7 +47,8 @@ describe("--yes mode", () => {
     const d = tmp();
     const a = answersFromFlags({ provider: "pi", credential: "openai-api-key" }, ["pi"]);
     const r = writeSettings(d, a);
-    expect(r.created.sort()).toEqual(["prompts/IDENTITY.md", "prompts/SOUL.md", "prompts/USER.md"]);
+    expect(r.created.sort()).toEqual([".uniqlaw/permissions.json", "prompts/IDENTITY.md", "prompts/SOUL.md", "prompts/USER.md"]);
+    expect(JSON.parse(readFileSync(join(d, ".uniqlaw", "permissions.json"), "utf8"))).toMatchObject({ level: "moderate" });
     expect(read(d).credentials.main).toEqual({ kind: "openai-api-key", key: { env: "OPENAI_API_KEY" } });
     expect(() => writeSettings(d, a)).toThrow(/already exists/);
     writeFileSync(join(d, "prompts", "IDENTITY.md"), "mine");

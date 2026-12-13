@@ -11,10 +11,11 @@ const E2E = process.env.UNIQLAW_E2E === "1";
 const cleanups: (() => unknown)[] = [];
 afterAll(async () => { for (const c of cleanups.splice(0).reverse()) await c(); });
 
-function project(settings: Record<string, unknown>) {
+function project(settings: Record<string, unknown>, permissions?: Record<string, unknown>) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "uq-nodes-e2e-")));
   mkdirSync(join(dir, ".uniqlaw"), { recursive: true });
   writeFileSync(join(dir, ".uniqlaw", "settings.json"), JSON.stringify(settings));
+  if (permissions) writeFileSync(join(dir, ".uniqlaw", "permissions.json"), JSON.stringify(permissions));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -27,9 +28,9 @@ test.skipIf(!E2E)("codex runs as a worker on a paired computer and works in that
   const req = await (await fetch(`${base}/api/nodes/pair`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "e2e-box" }) })).json() as { requestId: string; code: string; pollToken: string };
   main.manager.nodeDevices.approve(req.code, "test");
   const p = await (await fetch(`${base}/api/nodes/pair/poll`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ requestId: req.requestId, pollToken: req.pollToken }) })).json() as { token: string; computer: string };
-  // The node: codex with this machine's own login (no credential configured), auto-allow so no human is needed.
+  // The node: codex with this machine's own login (no credential configured), `allow *` so no human is needed.
   const nodeDir = project({ bindings: { default: "coder" }, profiles: { coder: { provider: "codex", model: process.env.CODEX_MODEL ?? "gpt-6-luna", options: { effort: "low" },
-    permissions: { approval: { mode: "auto-allow" } } } }, queue: { debounceMs: 0 }, web: { enabled: false } });
+  } }, queue: { debounceMs: 0 }, web: { enabled: false } }, { rules: [{ rule: "*", action: "allow" }] });
   writeNodeConfig(join(nodeDir, ".uniqlaw"), { main: base, token: p.token, computer: p.computer });
   const node: Daemon = await startDaemon(nodeDir);
   cleanups.push(() => node.stop());
@@ -67,7 +68,7 @@ test.skipIf(!E2E || !process.env.ANTHROPIC_API_KEY)("claude on a computer runs o
   cleanups.push(() => rmSync(home, { recursive: true, force: true }));
   const nodeDir = project({ bindings: { default: "claude" }, profiles: { claude: { provider: "claude-sdk", model: process.env.CLAUDE_MODEL ?? "haiku",
     credential: "main:anthropic", env: { HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude") },
-    permissions: { approval: { mode: "auto-allow" } } } }, queue: { debounceMs: 0 }, web: { enabled: false } });
+  } }, queue: { debounceMs: 0 }, web: { enabled: false } }, { rules: [{ rule: "*", action: "allow" }] });
   writeNodeConfig(join(nodeDir, ".uniqlaw"), { main: base, token: p.token, computer: p.computer });
   const node: Daemon = await startDaemon(nodeDir);
   cleanups.push(() => node.stop());

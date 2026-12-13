@@ -1,6 +1,7 @@
 // One UniQlaw session = one `opencode serve` + one opencode session. Maps raw SSE
 // events onto AgentEvent and tracks turns (busy → first idle; stale idles dropped).
 import { dialectOfShell, type AgentEvent, type AgentQuestion, type AgentSession, type Logger, type PermissionDecision, type ProviderCapabilities, type TurnInput, type Usage } from "@uniqlaw/core";
+import { resolve } from "node:path";
 import { AsyncQueue } from "./queue.ts";
 import type { OpencodeServer, RawEvent } from "./server.ts";
 import { errorCode, parseModel } from "./mapping.ts";
@@ -15,6 +16,9 @@ export const OPENCODE_CAPABILITIES: ProviderCapabilities = {
   denyEndsTurn: false,    // rejected permission = tool error, turn continues
   modelSwitch: "live",    // model is per message
   permissionCallback: true,
+  // SessionSpec.toolPolicy becomes session permission rules (mapping.ts permissionRules).
+  toolPolicy: true,
+  pathRules: "tools",
   mcp: "per-process",     // MCP is instance-wide → one serve per session
   nativeTools: false,
   attachments: ["image", "file"],
@@ -22,6 +26,13 @@ export const OPENCODE_CAPABILITIES: ProviderCapabilities = {
 };
 
 const NO_BUSY_TIMEOUT_MS = 90_000;
+
+/** opencode permission ids that ask with paths (relative to the worktree). */
+const PATH_PERMISSIONS = new Set(["read", "edit", "list"]);
+/** opencode's own permission / tool ids with "_" (not an MCP server's `<server>_<tool>`). */
+const BUILTIN_IDS = new Set(["external_directory", "doom_loop", "apply_patch", "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"]);
+/** An MCP server name as opencode writes it in tool ids. */
+const mcpIdPart = (s: string) => s.replace(/[^A-Za-z0-9_-]/g, "_");
 
 export class OpencodeSession implements AgentSession {
   readonly capabilities = OPENCODE_CAPABILITIES;
@@ -50,11 +61,34 @@ export class OpencodeSession implements AgentSession {
   private usageByMsg = new Map<string, Usage>();
   private lastInterruptedEndAt = 0;
 
-  constructor(private server: OpencodeServer, private log: Logger, private o: { model?: string; system?: string }) {
+  constructor(private server: OpencodeServer, private log: Logger, private o: { model?: string; system?: string; worktree?: string }) {
     server.on((e) => this.onRaw(e));
   }
 
   emit(ev: AgentEvent) { this.events.push(ev); }
+
+  /** A permission request in terms core's gate reads (docs §10.5): a file tool's paths absolute (opencode asks with
+   *  them relative to the worktree), an MCP tool (`<server>_<tool>`) as `mcp__<server>__<tool>`. */
+  private async permissionInput(tool: string, patterns: string[], metadata: Record<string, unknown> | undefined): Promise<{ name: string; input: unknown }> {
+    if (PATH_PERMISSIONS.has(tool) && this.o.worktree) {
+      // metadata.filepath is apply_patch's file list as one string: the paths are here.
+      const { filepath: _f, ...meta } = metadata ?? {};
+      return { name: tool, input: { filePath: patterns.map((x) => resolve(this.o.worktree!, x)), metadata: meta } };
+    }
+    if (tool.includes("_") && !BUILTIN_IDS.has(tool)) {
+      const servers = await this.mcpServers();
+      const srv = ["uniqlaw", ...servers].sort((a, b) => b.length - a.length).find((x) => tool.startsWith(`${mcpIdPart(x)}_`));
+      if (srv) return { name: `mcp__${srv}__${tool.slice(mcpIdPart(srv).length + 1)}`, input: { patterns, metadata } };
+    }
+    return { name: tool, input: { patterns, metadata } };
+  }
+
+  private mcpNames?: Promise<string[]>;
+  /** The MCP servers opencode knows (GET /mcp), once per session. */
+  private mcpServers(): Promise<string[]> {
+    this.mcpNames ??= this.server.api<Record<string, unknown>>("GET", "/mcp").then((r) => Object.keys(r ?? {})).catch(() => []);
+    return this.mcpNames;
+  }
 
   // ── input ────────────────────────────────────────────────────────────────
 
@@ -245,9 +279,10 @@ export class OpencodeSession implements AgentSession {
         const id = p.id;
         if (!id || this.permsSeen.has(id)) break;
         this.permsSeen.add(id);
-        const tool = p.permission ?? p.action ?? "tool";
+        const tool: string = p.permission ?? p.action ?? "tool";
         const patterns: string[] = p.patterns ?? p.resources ?? [];
-        this.emit({ type: "permission_request", id, tool, input: { patterns, metadata: p.metadata }, title: `${tool} ${patterns.join(" ")}`.trim() });
+        const title = `${tool} ${patterns.join(" ")}`.trim();
+        void this.permissionInput(tool, patterns, p.metadata).then(({ name, input }) => this.emit({ type: "permission_request", id, tool: name, input, title }));
         break;
       }
       case "question.asked": {

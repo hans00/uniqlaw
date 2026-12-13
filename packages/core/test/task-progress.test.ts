@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { ChannelManager, McpGateway, StateStore, parseSettings, silentLogger, type Profile } from "../src/index.ts";
+import { DEFAULT_PERMISSIONS, ChannelManager, McpGateway, StateStore, parseSettings, silentLogger, type Profile } from "../src/index.ts";
 import { CAPS, FakePlatform, FakeProvider, type Script } from "./fakes.ts";
 
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -35,7 +35,7 @@ function setup(queueMode: "queue" | "steer" = "queue") {
     }
   };
   const provider = new FakeProvider(script, CAPS);
-  const profile: Profile = { name: "main", provider: "fake", permissions: settings.profiles.main!.permissions, options: {} };
+  const profile: Profile = { name: "main", provider: "fake", permissions: DEFAULT_PERMISSIONS, options: {} };
   let mgr!: ChannelManager;
   const gw = new McpGateway(() => mgr, silentLogger);
   gw.start("127.0.0.1", 0);

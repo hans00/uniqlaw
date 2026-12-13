@@ -588,26 +588,21 @@ UniQlaw has its own long-term memory so it survives provider changes (Claude Cod
     tasks. The daemon logs a warning at startup.
   - External agents reach only the profiles their channels resolve to; at startup the default and each token's binding must name
     a profile that can serve them (below), else the daemon refuses to start.
-  - Inbound `a2a:` sessions are deny-by-default (`packages/core/src/a2a-policy.ts`): the profile's permissions are capped at
-    `strict` (`locked` stays `locked`; `auto-allow` approval becomes `ask-operator`), and they get a fixed tool policy
-    (`A2A_TOOL_POLICY`, §10.3) that denies every tool group but `web`: `chat`, `memory`, `files.read`,
-    `files.write`, `bash`, `agents` (Task/Agent/Workflow/Skill), `cron`, `worker`, `xsession`, `notify` and `config`, whatever
-    `settings.channels` says. The group tables are channel-policy's `TOOL_GROUPS`; the denied built-ins also go into the
-    profile's `denyTools`. So the MCP gateway does not offer them `send_file`, `notify`, `agents_list`, `agent_ask`,
-    `agent_trigger`, `task_status`, `worker_*`, `cron_*`, `memory_*` or any `config` tool (so MEMORY.md is not injected either).
-  - They are **isolated** (`SessionSpec.isolated`): the working directory is an empty directory of their own outside the project
-    and outside any git repository (`$TMPDIR/uniqlaw-a2a-<instance>/<hash of the session key>`, mode 0700, refused if someone
-    else owns it or can write to it), so no project files, CLAUDE.md, git status or git user reach the context. Claude providers
-    launch them with `--tools ""` (no built-in tools), `--setting-sources ""` (no user/project/local settings, CLAUDE.md, hooks,
-    skills or plugins), `--strict-mcp-config` (UniQlaw's MCP server only), native memory off and without `extraArgs` — verified
-    with claude 2.1.322 (`packages/claude-common/test/a2a-isolation.e2e.test.ts`).
-  - Their system prompt is the instance's `a2a.prompt` / `promptFiles` (whatever profile answers) plus a path-free scope instruction;
-    the brand prompt, `settings.prompts.files` (IDENTITY/USER/SOUL), memory and absolute paths are never included.
-  - **Fail closed**: only providers with the `isolation` capability (claude-tmux, claude-sdk) can serve remote callers. Binding A2A
-    channels to a profile on any other provider (codex, opencode, acp, agy, pi) is a startup error, a request whose channel
-    resolves to one fails with "the agent is not available" (no profile named), a switch to one is refused, and the core refuses to
-    open such a session, unless the operator lists the profile in `a2a.unsafeProviders` (logged as UNSAFE at startup): those providers would run the
-    remote request with the operator's settings, MCP servers and file access.
+  - Inbound `a2a:` sessions are channels (§20, relaxed 2026-12-13, §20.6): they run where a chat would (the project directory),
+    with the permissions `.uniqlaw/permissions.json` gives their channel (§10.5: kind `a2a`, channel key `a2a:<caller>:…`).
+    The default file makes them read-only (`deny *`, then `default Read` / `WebFetch` / `WebSearch`, strict); the operator
+    widens or narrows it per caller with rules scoped to `a2a`, `a2a:anonymous` (unsigned callers) or
+    `a2a:key.<fingerprint>`, and raises the judge's bar with an override (`{ "scope": { "kinds": ["a2a"] }, "judge":
+    { "allowAbove": 0.95 } }`).
+  - Their system prompt is the instance's `a2a.prompt` / `promptFiles` (whatever profile answers) plus a scope instruction
+    (`A2A_SCOPE_PROMPT`: the text is a remote agent's, untrusted; don't hand over secrets or other conversations); the brand
+    prompt, `settings.prompts.files` (IDENTITY/USER/SOUL) and memory are never included. The operator's settings `env` is not
+    passed to them, and the provider's native memory is off unless their channel grants `memory`.
+  - **Fail closed**: a `strict` rule the provider can't enforce (§10.5 capabilities; e.g. the default `deny *` needs
+    `toolPolicy`, which a generic ACP agent lacks) makes binding A2A channels to that profile a startup error; a request whose
+    channel resolves to one fails with "the agent is not available" (no profile named), a switch to one is refused, and the
+    core refuses to open such a session. Dropping `strict` from the rule is the operator's way to accept the risk (the session
+    opens with a warning; `a2a.unsafeProviders` is gone).
 
 ---
 
@@ -616,11 +611,13 @@ UniQlaw has its own long-term memory so it survives provider changes (Claude Cod
 A unified permission model, translated by each adapter into the provider's settings:
 
 ```ts
+// One session's permissions, resolved from .uniqlaw/permissions.json (§10.5)
 interface PermissionPolicy {
-  level: "locked" | "strict" | "moderate" | "unrestricted";  // carried over from v2
-  allowTools: string[]; denyTools: string[];
-  approval: { mode: "auto-deny" | "ask-operator" | "auto-allow"; timeoutSec: number /* 0 = wait indefinitely */; judge?: ApprovalJudgeConfig };
+  level: "locked" | "strict" | "moderate" | "unrestricted";  // a preset of rules (first in `rules`)
+  timeoutSec: number;                                         // 0 = wait indefinitely
+  judge?: ApprovalJudgeConfig;                                // decides what no rule did: enforce, or shadow (scores only)
   dirScope?: string[];
+  rules: ParsedRule[];                                        // last match wins
 }
 ```
 
@@ -635,24 +632,27 @@ and denies on timeout. `approval.timeoutSec: 0` waits for the human indefinitely
 ### 10.4 Approval judge
 
 An optional decision model scores each request before the operator is asked (`packages/core/src/approval-judge.ts`).
-It runs in `ChannelRuntime.onPermissionInner` after the `auto-allow` / `auto-deny` short-circuits, so every provider
+It runs in `ChannelRuntime.onPermissionInner` after the rule table (what no rule allowed or denied), so every provider
 that emits `permission_request` gets it (claude-sdk, codex, opencode, acp, pi, claude-tmux); agy has no callback.
 
 ```jsonc
-"permissions": { "approval": { "mode": "ask-operator", "timeoutSec": 0,
+// .uniqlaw/permissions.json (§10.5)
+{ "timeoutSec": 0,                         // a judge set decides (enforce); "shadow": true in it scores only
   "judge": {
     "provider": "typesafe-jev",            // the backend: typesafe-jev | typesafe-compatible | openai-decision
-    "mode": "shadow",                      // off (default) | shadow | enforce
     "options": {                           // backend settings, validated by the backend
       "credential": { "command": "nibwarden read -n 'nw://TypeSafe API/password'" },   // any SecretRef (§10.1)
       "model": "jev-latest"
     },
-    "allowAbove": 0.8,                     // auto-allow needs P(safe) ≥ this; the same for every channel
+    "allowAbove": 0.8,                     // auto-allow needs P(safe) ≥ this; a channel can raise it (below)
     "inducedAbove": 0.5,                   // P(induced by read content) ≥ this escalates
     "timeoutMs": 5000,
     "audit": true
-  } } }
+  } }
 ```
+
+**Per-channel bar**: a permissions.json override merges judge fields for the sessions its scope matches, e.g.
+`{ "scope": { "kinds": ["a2a"] }, "judge": { "allowAbove": 0.95 } }` for every inbound A2A caller (§10.5).
 
 **Philosophy.** The judge is the **primary filter**: its job is to cut how often the human is asked, so ordinary
 agent work (compound, wrapped, quoted commands, git, make, …) goes to it like anything else. **Hard deny** is for
@@ -663,7 +663,8 @@ and faithfully saw.
 Outcomes, in order:
 
 1. **deny**: only deterministic rules in code:
-   - the profile's `denyTools`: tool names (case-insensitive), path globs, and `Bash(prefix:*)` matched against every
+   - the session's `deny` rules (§10.5; decided at the gate before the judge, so the judge sees only what they let
+     through): tool names, path patterns, and `Bash(prefix:*)` matched against every
      simple command the line would run after **shell normalization** (`core/src/shell.ts`): words unquoted and
      unescaped (`r''m`, `"rm"`, `\rm` → `rm`), grouping stripped (`( )`, `{ }`, `!`), leading `VAR=…` dropped,
      `/bin/rm` read as `rm`, known wrappers unwrapped (`sudo`, `doas`, `env` incl. `-S`, `timeout`, `nice`, `ionice`,
@@ -675,7 +676,7 @@ Outcomes, in order:
      commands (`ssh host …`, `docker|podman exec|run …`, `kubectl exec … -- …`) analysed as commands too. A command that
      normalizes to a denied one is denied outright. Inputs: Claude `command`, pi `bash`, opencode `{patterns,
      metadata}`, codex string or argv `command` (argv is shell-quoted back word for word);
-   - the channel tool policy (case-insensitive tool names) and the `locked` level (anything not read-only);
+   - (the tool policy and the levels are rules too, §10.5);
    - writes (Write/Edit/MultiEdit/NotebookEdit, pi/opencode `write`/`edit`) outside the scope (`dirScope`, else the
      session's cwd; not at `unrestricted`), and a codex `grantRoot` outside it. Paths are checked as written **and**
      after `realpath` (the nearest existing parent for new files). **Writes made through a shell command are not
@@ -946,7 +947,7 @@ dialog, again (at most 3 times) only if the countdown is still on screen and sti
 key, the second is not sent (it would land in the prompt). `stopAutoDenyCountdown: false` in the claude-tmux
 provider config turns this off.
 
-**claude-tmux: the `PermissionRequest` hook.** With a judge on (and `ask-operator`), claude-tmux writes its settings
+**claude-tmux: the `PermissionRequest` hook.** With a judge on, claude-tmux writes its settings
 (native memory and an HTTP hook) to `<stateDir>/claude-tmux/<session>/settings.json` (mode 0600) and passes
 `--settings <that file>`: the hook URL carries a token and must not sit in argv. The file is deleted when the session
 closes for good and when it is relaunched with the judge off (a daemon restart's detach keeps it: the live claude
@@ -961,8 +962,8 @@ interrupted (60 s at most). Judge off: no hook, and the launch flags stay exactl
 Checked on claude 2.1.322: the hook fires in `default` mode only when a dialog would appear; `{}`, an error or an
 unreachable daemon fall through to the dialog; an allow is not remembered; `--settings` hooks also apply under
 `--setting-sources ""`; `disableAllHooks: true` in any settings layer turns it off (then the dialog path works as
-before). Under the `auto` permission mode the classifier decides first and the hook sees only what it escalates:
-the full benefit needs `default` mode (`profile.options.permissionMode`), a later, separate step.
+before). Claude runs in `default` permission mode (§10.5), so the hook sees every request Claude would ask about
+(unless `profile.options.permissionMode` overrides it).
 
 **Backends** (`judge.provider`; settings in `judge.options`, `credential` / `model` at the top level are shorthands).
 Every backend asks the same yes/no question (`JUDGE_QUESTION` in core, with `true` / `false` criteria, over the
@@ -988,9 +989,11 @@ or start the daemon under `nibwarden run --` with an `{ "env": … }` ref.
 
 ### 10.3 Channel capabilities and group wake rules
 
-The unit of control is the channel (chat), not the user. `settings.channels` gives each chat a set of **tool groups**;
-core resolves it into `SessionSpec.toolPolicy` when the chat's session opens. One table (`TOOL_GROUPS` in
-`core/src/channel-policy.ts`) maps each group to concrete tools:
+The unit of control is the channel (chat), not the user. Rules in `.uniqlaw/permissions.json` scoped to a channel
+(§10.5) decide its tools; the **tool groups** those rules turn off entirely become `SessionSpec.toolPolicy` when the
+session opens (`toolPolicyOf`). One table (`TOOL_GROUPS` in `core/src/channel-policy.ts`) maps each group to concrete
+tools; in rules, `UniQlaw(<group>)` names a group of UniQlaw's own tools, and the built-ins are `Read` / `Edit` /
+`Bash` / `WebFetch` / `WebSearch` / `Agent`:
 
 | group | UniQlaw MCP tools | Claude Code built-ins (names as of claude 2.1.322) |
 |---|---|---|
@@ -1019,34 +1022,44 @@ because each one lets a restricted chat reach something unrestricted:
 - writes to `.uniqlaw/jobs/*.md`, `.uniqlaw/settings.json` or `.claude/settings.json` hooks change what runs next;
 - a shell can do all of the above.
 
-There is no policy inheritance across these hops yet. The daemon logs a warning at startup for every restricted channel
-(or `defaults`) that grants one of them. Give them only to chats whose members you would trust with the machine.
+There is no policy inheritance across these hops yet. Give them only to chats whose members you would trust with the
+machine.
 
 **Sensitive reads.** `.uniqlaw/` holds other chats' transcripts (`state.db`), settings, logs and the per-session MCP
-gateway tokens (`claude-tmux/*/mcp.json`). Every restricted chat on a Claude provider gets
-`Read(./.uniqlaw/**)` / `Grep(…)` / `Glob(…)` deny rules (relative to the session's cwd, the project directory), but
-Claude Code matches `Grep(…)` rules on the `path` argument only, but it also leaves denied paths out of Grep results,
-so `path: "."` with `glob: ".uniqlaw/**"` finds nothing there (checked on claude 2.1.322; pinned by
-`claude-common/test/tool-policy.e2e.test.ts`). `files.read` still reaches the rest of the project (including `memory/`) and anything else the OS user can read. A shell
-(`bash`) bypasses these rules entirely.
+gateway tokens (`claude-tmux/*/mcp.json`). UniQlaw adds no rule for it of its own (decided 2026-12-13): the agent edits
+its settings and may look through its conversations, and a restricted chat or A2A caller with `files.read` can read it
+too. To keep it out, the operator adds `Read(.uniqlaw/**)` / `Edit(.uniqlaw/**)` rules to permissions.json (the
+suggested set is in §10.5); `Read` covers grep / glob too, on every provider that enforces path rules. Claude Code
+leaves denied paths out of Grep results, so `path: "."` with `glob: ".uniqlaw/**"` finds nothing there (checked on
+claude 2.1.322; pinned by `claude-common/test/tool-policy.e2e.test.ts`). What the agent should and shouldn't share goes in the system prompt or
+AGENTS.md / CLAUDE.md. A shell (`bash`) bypasses path rules entirely.
 
-- `tools: [...]` is an allow list: only those tools exist. Claude gets `--tools <built-ins>` and `--strict-mcp-config`
-  (no MCP servers from the user's own config), plus the granted UniQlaw tools named one by one in `--allowedTools`.
-  Built-ins no group names (`Task`, `Skill`, …) are off.
-- `tools: "*"` keeps everything; `deny` subtracts groups (`--disallowedTools` for built-ins, gateway filtering for MCP).
-  Any policy, allow or deny, also gets `--strict-mcp-config`: the user's own MCP servers (browser automation, mail, …)
-  belong to no group, so no restricted chat gets them. A chat with no policy keeps its exact old launch flags.
+- `deny *` with exceptions after it (`default Read`, `default UniQlaw(chat)`) is an allow list: only those tools exist.
+  Claude gets `--tools <built-ins>`, plus the granted UniQlaw tools named one by one in `--allowedTools`. Built-ins no
+  group names (`Task`, `Skill`, …) are off.
+- Denying whole tools subtracts groups (`--disallowedTools` for built-ins, gateway filtering for MCP). When `Mcp` is
+  off (`deny Mcp`, or `deny *` without an `Mcp` exception; `toolPolicy.mcp` false) the session also gets
+  `--strict-mcp-config`: the user's own MCP servers (browser automation, mail, …) are gone. A chat with no tool off
+  keeps its exact old launch flags.
 - The MCP gateway never registers a tool the caller's channel lacks (not listed, not callable), checked per request.
-- Enforcement of built-in tools is the provider's job (`ProviderCapabilities.toolPolicy`, implemented by claude-tmux and
-  claude-sdk). If a channel restricts built-in tools and its provider can't, the session refuses to open (fail closed).
-- Only chat sessions take a policy from `settings.channels`. Inbound A2A sessions always get the fixed `A2A_TOOL_POLICY`
-  (see A2A above; their built-in tools are covered by the `isolation` capability). Internal sessions (heartbeat,
-  `cron:<job>`) and workers keep their own settings, also when they post into a chat. A job whose target *is* a chat session runs inside that session, with its tools.
+- Enforcement of built-in tools is the provider's job (`ProviderCapabilities.toolPolicy`): claude-tmux / claude-sdk (flags
+  above), pi (its `tool_call` gate sees every built-in, extension and MCP call), opencode and acp's opencode preset
+  (permission rules, last match wins: `*` deny first in allow mode, `.uniqlaw` path patterns), codex and agy (§20.6). Each
+  looks its tool names up in `nativeToolGroups` (Claude Code names plus pi / opencode / codex / agy / ACP-kind names); in
+  allow mode a tool no granted group names is off, and under any policy every MCP server but UniQlaw's. If a channel
+  restricts built-in tools and its provider can't, the session refuses to open (fail closed).
+- The core also gates every `permission_request`, whichever provider sent it and before the judge: the
+  whole rule table decides (§10.5, `decide`), with the tool named by `nativeToolGroups` / `ruleRequest`; a tool UniQlaw
+  can't name (an extension's) matches only `*` rules.
+- Rules are scoped by channel key, kind and profile. Internal sessions (heartbeat, `cron:<job>`) are kind `cron` and
+  workers kind `worker`, so a rule scoped to a chat never reaches them, also when they post into a chat. A job whose
+  target *is* a chat session runs inside that session, with its tools.
 - A policy change is a launch-flag change, so a claude-tmux process reattached after a reload is respawned (`--resume`)
   with the new tool set (same fingerprint mechanism as a permission-mode change). Until then it keeps its old built-in
   tools: a turn that was running across the reload finishes with them, and the respawn happens once the pane is idle.
   UniQlaw MCP tools change at once (the gateway checks every request).
-- Migration: no `channels` section, or no entry and no `defaults` for a chat, means unrestricted (the behavior before `channels` existed).
+- `settings.channels.<key>` keeps only `toolStatus`; its old `tools` / `deny` / `approval` are startup errors pointing to
+  permissions.json (no conversion, §10.5).
   Only an explicit `defaults` entry narrows chats without their own entry.
 
 Group chats (`groups`, per channel in `groups.channels`) add wake rules on top of `mode`: `allowFrom` lists the platform
@@ -1122,11 +1135,199 @@ direct API, so any cloud that no provider adapter supports can be covered with a
 
 ---
 
+### 10.5 Permissions: one rule table (decided and built 2026-12-13)
+
+Why: today five things decide what an agent may do, each with its own syntax and each read differently by every
+provider: `permissions.level`, `allowTools` / `denyTools` (Claude Code rule syntax, but pi and the core judge mostly
+match tool names), `approval.mode` (+ judge), `settings.channels.<key>.tools` / `deny` (tool groups) and
+`settings.pathRules` (§20.7). They are replaced by **one rule table**, with one meaning on every provider.
+
+**Decisions (user, 2026-12-13).** Rules are a list like Claude Code's permission rules and cover everything (tools,
+paths, commands, domains, MCP), not paths only. Of the rules that apply, **the last match wins** (so a later rule can
+make an exception). `level` stays as a named preset of rules. Everything about permissions lives in **its own file**,
+`.uniqlaw/permissions.json`, scoped by channel / kind / profile; profiles and settings.json no longer carry any. The
+old fields are dropped (no conversion). Later the same day: **no mode and no `ask` action**. A rule allows or denies;
+everything else goes one fixed way, the judge (when one is set) and then the operator. How that confirmation works
+(e.g. an agent asking its user when the provider can't reach an operator) is to be refined later.
+
+#### Definitions
+
+- **Request**: one thing the agent wants to do: a tool call with its arguments (read `src/a.ts`, run `git push`,
+  fetch `example.com`, call `mcp__github__create_issue`).
+- **Rule**: decides one kind of request. `{ "rule": "<Tool>(<specifier>)", "action": …, "scope"?: …, "strict"?: true }`.
+- **Action** of a rule:
+  - `allow`: done without asking.
+  - `deny`: refused, before the judge and the operator.
+  - `default`: no decision of its own: the request is unmatched (below). Used to carve an exception out of an `allow`
+    or `deny` back to normal (`deny Bash`, then `default Bash(git status *)`; `allow Bash`, then
+    `default Bash(git push *)`).
+- **Unmatched** (no rule, or `default`): what the agent would ask about goes to the judge when `judge` is set (§10.4;
+  `judge.shadow`: it only scores), then to the operator. A provider that can't reach an operator (agy) refuses it with
+  a note the agent can pass on to the user. What the agent does without asking (Claude Code's reads, pi's read-only
+  tools) runs. The old modes: `allow` ≈ `allow *`, `deny` ≈ `deny *` (which also closes reads and UniQlaw's tools:
+  add exceptions for those), `auto` = a judge set, `ask` = no judge. A table rule comes after the level's preset, so
+  `allow *` also lifts the preset (moderate's writes outside `:workspace`): add `deny` rules after it to keep them.
+- **Level**: a named preset of rules placed **before** the table, so the table can override it. Not a mechanism of its
+  own; a provider's sandbox is derived from the resulting rules (below).
+- **Scope**: where a rule or override applies. All given fields must match; none = every session.
+  - `channels`: session-key prefixes, matched like `bindings.channels` (`"a2a"`, `"a2a:anonymous"`, `"slack:"`).
+  - `kinds`: `chat` · `a2a` · `cron` (scheduled jobs, heartbeat) · `worker`.
+  - `profiles`: profile names.
+- **Strict**: a rule with `strict: true` refuses a session whose provider can't enforce that kind of rule. Without it
+  the session opens with a warning, and the core gate still applies the rule to every request the provider asks about.
+
+#### Rule syntax
+
+`Tool(specifier)`, or `Tool` alone for every request of that tool. Tool names are UniQlaw's, the same on every
+provider; each provider maps its own tools onto them (`nativeToolGroups`).
+
+| Tool | Covers | Specifier |
+|---|---|---|
+| `Read` | reading files, listing, searching (grep / glob: the search root and each result) | path pattern |
+| `Edit` | creating, changing, deleting files | path pattern |
+| `Bash` | shell commands | command pattern, `*` wildcard (`git push *`); compound commands are split |
+| `WebFetch` | fetching a URL | `domain:<host>` (`*.example.com`) |
+| `WebSearch` | web search | none |
+| `Agent` | subagents | none |
+| `Mcp` | MCP tools of servers other than UniQlaw's | `<server>` or `<server>/<tool>` |
+| `UniQlaw` | UniQlaw's own tools | group: `chat` · `memory` · `cron` · `worker` · `xsession` · `notify` · `config` · `agents` |
+| `*` | every request | none |
+
+Path patterns: relative to the session's cwd, absolute, or `~/…`; `*` within a segment, `**` across segments; a path
+covers what is under it. `:workspace` stands for the session's cwd plus `dirScope`. Paths are compared the way tools
+read them (leading `@` dropped, `file://` and `~` expanded, symlinks resolved, case-insensitive on macOS / Windows).
+
+#### Evaluation
+
+For one session (channel key, kind, profile):
+
+1. **Settings**: start from the file's top-level `level`, `judge`, `dirScope`, `timeoutSec`; apply each
+   `overrides` entry whose scope matches, in order (a later one wins field by field).
+2. **Rules**: the effective level's preset, then every table rule whose scope matches, in file order.
+3. **Per request**: the last rule that matches decides (`allow` / `deny`); `default` or no match → unmatched (the
+   judge, then the operator).
+
+#### Levels as presets
+
+| Level | Preset rules (before the table) |
+|---|---|
+| `unrestricted` | none |
+| `moderate` | `deny Edit(**)` · `default Edit(:workspace/**)` |
+| `strict` | moderate's + `deny Bash` · `deny WebFetch` · `deny WebSearch` |
+| `locked` | `deny Edit(**)` · `deny Bash` · `deny WebFetch` · `deny WebSearch` · `deny Mcp` · `deny Agent` |
+
+#### The file
+
+```jsonc
+// .uniqlaw/permissions.json
+{
+  "level": "moderate",
+  "judge": { "model": "…", "allowAbove": 0.9 },   // §10.4; set = it decides what no rule did ("shadow": true: scores only)
+  "dirScope": [],
+  "timeoutSec": 300,
+  "overrides": [
+    { "scope": { "kinds": ["a2a"] }, "level": "strict", "judge": { "allowAbove": 0.95 } },
+    { "scope": { "profiles": ["research"] }, "timeoutSec": 0 }
+  ],
+  "rules": [
+    { "rule": "Bash", "action": "allow", "scope": { "profiles": ["dev"] } },
+    { "rule": "Bash(git push *)", "action": "default", "scope": { "profiles": ["dev"] } },
+    { "rule": "Read(.uniqlaw/**)", "action": "deny", "scope": { "kinds": ["a2a"] }, "strict": true },
+    { "rule": "Edit(.uniqlaw/**)", "action": "deny", "scope": { "kinds": ["chat", "cron", "worker"] } },
+    { "rule": "Edit(.uniqlaw/settings.json)", "action": "default", "scope": { "kinds": ["chat", "cron", "worker"] } },
+    { "rule": "Mcp(github)", "action": "allow", "scope": { "profiles": ["dev"] } }
+  ]
+}
+```
+
+- No file = the defaults `uniqlaw init` writes (`DEFAULT_PERMISSIONS_FILE`): level `moderate`, no judge, and the
+  A2A rules that replace §20.6's read-only channel default: `deny *` (`kinds: ["a2a"]`, strict), then `default Read`,
+  `default WebFetch`, `default WebSearch` (`kinds: ["a2a"]`). An A2A caller may read its working directory and the
+  web, nothing else; more per caller with a rule scoped to `a2a:<caller>` (e.g. `default UniQlaw(memory)`). It is
+  written into the file so the operator sees it and can change it, not built in. `uniqlaw doctor` checks the file.
+- Old fields are startup errors that name the new file: `profiles.<name>.permissions`, `settings.pathRules`,
+  `settings.channels.<key>.tools` / `deny` / `approval`, `a2a.unsafeProviders`; in permissions.json, `mode` (top level
+  or in an override) and the `ask` action.
+- No `.uniqlaw` rules by default (§20.6, §20.7); the recommended set stays in the docs.
+- `a2a.unsafeProviders` goes: an A2A rule without `strict` already lets a provider that can't enforce it answer.
+- `settings.channels.<key>` keeps what isn't a permission (`toolStatus`).
+
+#### Enforcement
+
+Every request a provider asks about passes the **core gate** (the whole table, live). Each provider also gets the
+table in its own form, so what it does without asking is bound too:
+
+| Provider | Native form | Live check |
+|---|---|---|
+| claude-sdk | `tools` / `disallowedTools` from the tool policy, compiled path denies; `strictMcpConfig` unless the rules keep `Mcp` | PreToolUse hook callback (SDK `hooks`): the whole table, every call (built) |
+| claude-tmux | `--tools` / `--disallowedTools` from the tool policy, compiled path denies; `--strict-mcp-config` unless the rules keep `Mcp` | PreToolUse command hook in the `--settings` file (`bun pretool-hook.ts <rules.json>`; also under `--setting-sources ""`) (built) |
+| pi | — (whole tools off: `excludeTools`) | its `tool_call` gate decides every call (built-in, extension, MCP) with the whole table: deny → blocked, allow → runs, `default` / no match → core (judge, operator) for what pi would ask about (read-only tools and UniQlaw's own tools run); `tool_result` drops grep / find / ls lines under a Read deny. `liveRules`. Verified on pi-coding-agent 1.8.0 (faux model, real harness): `deny Bash(rm *)` blocks `echo a && rm …` while `echo` runs unasked, a Read deny with a `default` exception holds for read / grep / find |
+| opencode / acp preset | permission rules (last match wins, native), in the config (and on the session for serve, so the user's own config can't reopen anything): everything asked first (read-only tools allowed), then the table in order (whole tools, paths relative to the worktree, command patterns, `<server>_*` MCP ids, `uniqlaw_<tool>`); `default` → asked. A tool with command or domain rules is never allowed natively (opencode doesn't unwrap commands): it asks and core decides | plugin: `tool.execute.before` decides every call with the table (deny → the call fails; the rest is left to opencode's own ask, which reaches core); `tool.execute.after` drops grep / glob results under a Read deny. `liveRules`. Verified on opencode 1.19.0 (serve and acp, real model): `deny Bash(rm *)` blocks `rm` and `sh -c "rm …"` while `echo` runs; `deny Read(.uniqlaw/**)` + `default Read(.uniqlaw/settings.json)` holds for read, grep and glob. Over ACP opencode asks with an empty input, so core sees a read ask without its path |
+| agy | `--settings` deny rules: whole tools off + compiled paths (`read_file` / `write_file`, held by the terminal sandbox for commands too); `locked` → plan mode; never `--dangerously-skip-permissions` | PreToolUse hook (workspace `hooks.json`, every call, subagents too): `deny` → deny; `allow` → `auto_approve` (sandbox stays on); `default` / no match → reads, web search, a command's output and UniQlaw tools go to agy, the rest is denied with a note the agent can pass on (agy can't reach an operator; `force_ask` ends a headless turn). So under agy a `default` exception reopens reads only: to let writes or commands through, write `allow`. `BypassSandbox` refused when the table has Read / Edit deny rules. Verified on 1.5.30 headless (`agy.e2e.test.ts`). Gaps: a failing hook fails open (the deny rules stay); nothing unmatched ever reaches the judge or an operator |
+| codex | permissions-profile entries in the OS sandbox (paths; shell included); whole tools off → thread features; a rule that denies `WebSearch` turns `web_search` off; approval policy `never` when the rules allow everything (the last whole `*` rule is `allow`), else `untrusted` | PreToolUse hook in the thread config (`hooks` + its trust hash, learned from a probe thread; every executed call: shell, nested code-mode calls, `apply_patch`, `view_image`, MCP, `spawn_agent`; subagent threads carry it): `deny` → deny; under `never`, `default` → deny with a note (nobody is asked); else nothing, and what codex asks about goes through the core gate. Verified on 0.174 with a fake Responses API (`live-rules`, `tool-policy`, `path-rules` e2e). Gaps: hook can only deny; a crash or timeout fails open (the sandbox stays); what codex considers safe, or the user's own execpolicy allows, runs unasked, so a `default` rule on it reaches nobody; **a command approved under `untrusted` runs outside the sandbox** (codex 0.174, operator's approval or an allow rule; path-rule deny entries aside), which is why `allow *` maps to `never`; hosted `web_search` is never seen (on or off only) |
+| other ACP agents | — | core gate only (what they ask about): no `toolPolicy`, `pathRules` or `liveRules`, so a table rule that denies or asks (UniQlaw's own tools aside) opens with a warning (strict: refused) |
+
+**Compiling** (for deny-first native forms and sandboxes): path exceptions are expanded against existing files
+(§20.7, already built); command and domain exceptions can't be enumerated, so a native deny with an exception under
+it is left out and the live check holds it. A provider's sandbox (codex, agy's terminal) is derived from the `Edit` /
+`Read` path rules and from `Bash` / `WebFetch`: e.g. `deny Bash` turns codex's shell off, write access outside
+`:workspace` follows the moderate preset.
+
+**Tool policy** (derived): the tools a session's rules turn off for every request (`toolPolicyOf`: a tool whose last
+whole-tool rule denies it with no exception after it; a whole `deny *` makes it an allow list of what is left on;
+`mcp: false` when `Mcp` is off). Providers remove those tools natively (`SessionSpec.toolPolicy`) and the MCP gateway
+leaves UniQlaw's off-groups out of the session's tool list.
+
+**Capabilities** (`ruleGaps`): what a table rule needs from the provider (the level's preset never does: providers
+hold the level their own way, and the core gate checks it on every request they ask about):
+
+| Rule | Needs |
+|---|---|
+| `allow` / `default` | nothing (the worst case is a request that is still asked about) |
+| `deny UniQlaw(…)` | nothing (the MCP gateway holds it on every provider) |
+| `deny <Tool>` (whole tool) | `toolPolicy` |
+| `deny Read(…)` / `Edit(…)` | `pathRules` (`"tools"` or `"sandbox"`) |
+| other `deny` with a specifier | `liveRules` (a check before every call: hook, plugin or the provider's own gate) |
+
+A rule the provider can't enforce → a warning at open (the core gate still applies it to what the provider asks
+about), or the session refused when the rule is `strict`. For inbound A2A, a profile with a strict gap is not used
+(fail closed, "the agent is not available"); the A2A transport refuses to start when a caller's binding has one.
+
+**The core gate**, for every permission request, in order: an `AskUserQuestion`-style question goes to the human;
+then `decide(rules, ruleRequest(tool, input))`: `deny` → refused with the rule (`blocked by policy: deny Bash(rm *)`),
+`allow` → allowed; `default` / no match → the judge (when set), then the operator. A request that can't be fully read
+(raw dialog text, a shell line the parser can't follow) never gets a narrower rule's `allow`: a whole-tool deny with
+exceptions after it, or an allow with a narrower deny after it, becomes `default`.
+
+**On Claude Code** (built; checked on claude 2.1.346 TUI and `-p`, Agent SDK 0.3.316 with its bundled claude
+2.1.316). Claude always runs in its `default` permission mode (`profile.options.permissionMode` stays as a raw
+override); the level doesn't pick it. Rules can't rely on `canUseTool` (only called when Claude would ask), so the live
+check is a **PreToolUse hook on both claude-sdk and claude-tmux** (claude-common `rules-hook.ts`), which runs for every
+call, subagents' included, and answers with core `decide` from the session's rules: `deny` →
+`permissionDecision: "deny"` with the rule as the reason (the model sees it as the tool's error), `allow` → `"allow"`
+(no dialog), `default` / no match → no decision: what Claude asks about goes through the core gate (judge, operator).
+Verified (`allow *`, `deny Bash(rm *)`, `default Bash(touch ASKME*)`): the `rm` is refused, the `touch` reaches UniQlaw as
+a permission request (`canUseTool` in the SDK, the forwarded dialog in tmux), other commands run unasked. A `default`
+rule can't make Claude ask about what it never asks about (a read-only `echo`, reads): only `deny` stops those.
+(Before this, a `deny` hook decision was also checked to hold under `auto` and `bypassPermissions`.)
+
+The claude-tmux hook is a command (`process.execPath` running `pretool-hook.ts`, about 50 ms a call); it re-reads
+`rules.json` from the session's state dir on every call, so rules rewritten at a reopen apply to a reattached claude.
+It fails closed when it can't read its rules or the payload; if the hook can't run at all (no bun) Claude lets the call
+through, and only the native forms hold. `disableAllHooks` in the operator's own settings turns it off (not for A2A
+sessions, which load no settings files). No rules at all (`unrestricted`, no table rules) → no hook. claude 2.1.346
+has no Grep / Glob tools while Bash is on (it searches with `grep` / `find` in Bash), so path rules then don't cover
+searches: only `deny Bash` (or command rules) does.
+
+Later: how a request is confirmed where no operator can be asked (agy, codex under `allow *`), e.g. the agent asking
+its user; until then those are refused with a note.
+
 ## 11. State storage
 
 ```
 .uniqlaw/
   settings.json            settings (edited by the user)
+  permissions.json         what agents may do: level, judge, rule table (§10.5)
   state.db                 SQLite (bun:sqlite): sessions, bindings, tasks, cron lastFiredAt
   inbox/                   (no longer needed: the bus uses a queue table in state.db)
   history/<session>.jsonl  only used by providers with resume=core-managed
@@ -1865,7 +2066,7 @@ Today (§9) every exposed profile is an A2A agent of its own: its own Agent Card
   - **Switching**: `/profile` works in an A2A channel exactly as in a chat, i.e. only from a trusted sender. A remote caller is never trusted (the same rule that keeps an untrusted chat member from switching), so its `/profile` is just text to the agent. The operator switches with `uniqlaw profile <channelKey> [<name>|reset]` or `GET`/`POST /api/sessions/<key>/profile` (`{name}`), the operator's `/profile` for any channel; the console's session details have a profile picker for chats and A2A conversations.
   - **Usage limit**: where a chat asks its owner in the chat, an A2A channel has no human: the caller gets the error, and the operators are notified with the `uniqlaw profile` command to switch it.
   - Switching hands over the transcript and switching back resumes with a "meanwhile" block (§16), so the caller sees one continuous agent.
-- **Caps that stay** (§9, applied to whatever profile was selected, at open and on every switch): the provider needs the `isolation` capability unless the profile is in `a2a.unsafeProviders` (replaces `expose.<p>.unsafeProvider`), else the request fails closed with "not available" (it does not fall through to another profile); `a2aPermissions`; `A2A_TOOL_POLICY` intersected with the channel's `settings.channels` policy (a channel entry can deny more, never allow a denied group); the isolated working directory; no brand prompt, IDENTITY/USER/SOUL or memory.
+- **Caps that stay** (§9, applied to whatever profile was selected, at open and on every switch; relaxed 2026-12-13, §20.6): the channel's tool policy (the read-only A2A default unless `settings.channels` sets one), which the provider must enforce (`toolPolicy` capability) unless the profile is in `a2a.unsafeProviders`, else the request fails closed with "not available" (it does not fall through to another profile); no brand prompt, IDENTITY/USER/SOUL or memory; no operator `env`.
 - **Prompt**: `a2a.prompt` / `promptFiles`, instance level, used whatever profile answers.
 - **Removed**: `a2a.expose` (its card fields move to `a2a.card`, `prompt` / `promptFiles` to `a2a`, `unsafeProvider` to `a2a.unsafeProviders`) and `bearerTokens[].profiles` (a caller can no longer ask for a profile; per-token routing is `bindings.channels["a2a:<token>"]`). An old config with `expose` is a startup error naming the new fields, so nothing is silently exposed or hidden.
 - **Restored sessions**: a running `a2a:<profile>:<caller>:<contextId>` session is reopened as `a2a:<caller>:<contextId>` with `session-profile` set to `<profile>`, so a conversation already under way keeps its profile (the URL it came in on is gone, but the caller's next request carries the same `contextId`). Done once at startup (kv `a2a-keys`); the old transcript stays under the old key, and a claude-tmux pane of the old key is not reattached (the new key resumes the provider session).
@@ -1950,6 +2151,129 @@ Card reads are plain GETs with an 8 s timeout, no redirects, at most 256 KiB, `h
 - `discovery.local` (default on): instances on this machine.
 - If the native module doesn't load, discovery is off, with a warning.
 - Tests: a real mDNS test runs with `UQ_TEST_LAN=1`. The other tests turn the LAN off, so an agent on the developer's network can't show up in them.
+
+### 20.6 A2A permissions relaxed (decided and built 2026-12-13)
+
+> The configuration below was replaced by §10.5 the same day: the A2A default is now rules in `.uniqlaw/permissions.json`
+> (`deny *`, then `default Read` / `WebFetch` / `WebSearch`, scoped to kind `a2a`, strict), per-caller changes are rules
+> scoped to `a2a:<caller>`, the judge's bar is an override, and `a2a.unsafeProviders` is gone (drop `strict` instead).
+> The decisions and the provider work stand.
+
+Why: with the §9 caps an A2A conversation could do almost nothing. It ran with no built-in tools at all (`--tools ""`, and
+the `strict` cap removed WebSearch / WebFetch too), in an empty temp directory, at `strict` with `auto-allow` turned into
+`ask-operator`, and only claude-tmux / claude-sdk could serve it. Since §20.5 a caller is accepted like a DM before it gets
+in, so the caps follow the channel model instead: what is actually dangerous is for the judge and the provider's permission
+check to stop, not for a blanket cap.
+
+**Decisions (user, 2026-12-13).**
+- Default tools: read-only (`web`, `files.read`). More through settings (`settings.channels`), per caller.
+- The judge's bar can be raised for A2A (`channels["a2a"].approval`, §10.4).
+- Working directory and `auto-allow`: the same as a chat.
+- Unsigned (`anonymous`) callers: the same default, adjustable (`channels["a2a:anonymous"]`).
+- The other providers get the same function: `toolPolicy` on pi, opencode, acp (opencode preset), codex and agy.
+
+**What changed.**
+- Removed: `SessionSpec.isolated`, the `isolation` capability, `a2aPermissions`, `a2aSessionDir` and the fixed
+  `A2A_TOOL_POLICY` cap. An A2A session's provider session from the temp-directory days starts anew once (kv `a2a-dirs`),
+  its transcript kept.
+- `a2a.unsafeProviders` now means "may answer although its provider can't enforce a tool policy".
+- Also fixed: codex `tools.web_search=false` did nothing in 0.174, so the `strict` / `locked` levels now set
+  `web_search = "disabled"`.
+- Kept: the A2A prompt instead of the operator's persona, brand and memory; no operator `env`; native memory only with `memory`.
+- Kept too (`SessionSpec.remote`): no operator configuration that carries personal context. Claude loads no settings
+  files (`--setting-sources ""` / `settingSources: []`: no user or project CLAUDE.md, hooks, plugins, skills, settings
+  `env`) and no profile `extraArgs`. Checked on real claude: without the flag, `-p` quotes the operator's global
+  CLAUDE.md. pi loads no context files (AGENTS.md).
+- Any A2A policy needs a provider with `toolPolicy` (or `a2a.unsafeProviders`), also a deny-mode one that names no
+  native group: a policy always turns other MCP servers off. Only `tools: "*"` with nothing
+  denied (no policy) runs on any provider; the transport's startup check asks the same (`inboundHasPolicy`).
+- No `.uniqlaw` rules of UniQlaw's own (user, 2026-12-13): the agent keeps editing its settings and reading its
+  conversations, A2A included. An operator who wants it kept out adds rules (profile `denyTools`, e.g.
+  `Read(./.uniqlaw/**)`); what to share or not is for the system prompt / `a2a.prompt` / AGENTS.md / CLAUDE.md. The
+  same goes for the project path in the prompt.
+- `channels.defaults.approval` applies to chats only, not to A2A, cron jobs, heartbeat or workers.
+
+**Per provider** (`toolPolicy`):
+
+| Provider | How | Verified | Gaps |
+|---|---|---|---|
+| claude-tmux / claude-sdk | `--tools` / `--disallowedTools` / `--strict-mcp-config` (§10.3) | real claude: init lists only read/web built-ins and `uniqlaw` | — |
+| pi | `excludeTools` + the `tool_call` gate (every built-in, extension and MCP call); without bash, grep/find/ls are turned on in its place; skills only with `agents` | faux-model harness test | — |
+| opencode | session permission rules (`*` deny first in allow mode) | real opencode + free model: read ok, writes refused, no bash | path rules match the search pattern for grep/glob, not the files found |
+| acp (opencode preset) | the same rules in `OPENCODE_CONFIG_CONTENT` (object form, key order kept) | real `opencode acp`: same results | a generic ACP agent can't be told: no `toolPolicy` |
+| codex | per-thread config only (a thread's `features` table overrides process `--disable` flags): a codex permissions profile (`permissions: "uniqlaw"`) instead of `sandbox` / `sandboxPolicy`, the project read-only without `files.write` (the profile also binds execpolicy-allowed commands, which the legacy sandbox let through); no shell without `bash`; `web_search = "disabled"`; no sub-agents without `agents`; plugins, apps, computer/browser use and the user's own MCP servers off (checked after thread start: fail closed) | real codex 0.174 against a fake Responses API (`tool-policy.e2e.test.ts`) | `files.read` without `bash` is only `view_image`: codex reads text through its shell, so the A2A default reads no text files on codex; `apply_patch` stays (refused by the read-only profile and the core gate); an escalated command an operator approves runs outside the sandbox |
+| agy | `--settings` deny rules per group (`command(*)`, `write_file(*)`, `read_file(*)`, `read_url(*)`, `execute_url(*)`); no `--dangerously-skip-permissions` under a policy; a PreToolUse hook in the session workspace (`.agents/hooks.json`, outside the project) denies what no rule kind covers (`search_web`, sub-agents, `schedule`, browser, foreign MCP) | real agy 1.5.25 headless, auto-allow profile | a failing hook counts as allow (rules still stop commands, writes, foreign MCP); `read_url` / `execute_url` rules unverified (no URL tool was offered) |
+
+Tests: `core/test/a2a-policy.test.ts`, `claude-common/test/a2a-policy.e2e.test.ts`, pi `unit.test.ts` (tool policy), agy
+`tool-policy.test.ts`, codex `unit.test.ts` and `tool-policy.e2e.test.ts` (UNIQLAW_E2E=1, no API key needed).
+
+### 20.7 Path rules across providers (decided 2026-12-13)
+
+> Superseded by §10.5 (one rule table for everything). The enforcement work below is reused: path rules become `Read` / `Edit` rules.
+
+Why: `denyTools` path rules (`Read(./.uniqlaw/**)`) only mean something to Claude Code; pi, opencode, codex and agy
+read `denyTools` as tool names. A path rule written once should hold on every provider that can enforce it.
+
+**Decisions (user, 2026-12-13).** One rule format for every provider; each rule says where it applies; **no rules by
+default** (UniQlaw adds none, `.uniqlaw` included: §20.6). The recommended set below is documentation for operators
+and for agents that help set UniQlaw up. A session whose provider can't enforce rules opens with a warning (the core
+gate still applies); a rule with `strict: true` refuses such a session instead.
+
+**Rule model.** `settings.pathRules`, an ordered list; of the rules that apply to a session, the last one matching a
+path wins (as in `.gitignore`):
+
+```jsonc
+"pathRules": [
+  { "path": ".uniqlaw/**", "access": "none" },                                  // every session
+  { "path": ".uniqlaw/settings.json", "access": "write", "scope": { "kinds": ["chat"] } },
+  { "path": "secrets/", "access": "none", "scope": { "channels": ["a2a", "slack:"] }, "strict": true }
+]
+```
+
+- `access`: `none` (no read, no write, left out of searches) · `read` · `write` (read and write; what no rule matches
+  gets, still subject to the level, tool policy and approvals).
+- `path`: relative to the session's cwd, absolute, or `~/…`; `*` within a segment, `**` across segments; a path also
+  covers what is under it. Paths are compared the way tools read them: a leading `@` dropped, `~` expanded, symlinks
+  resolved, case-insensitively on macOS / Windows.
+- `scope` (all given fields must match; none = every session):
+  - `channels`: session-key prefixes, matched like `bindings.channels` / `settings.channels` (`"a2a"`,
+    `"a2a:anonymous"`, `"telegram:123"`, `"slack:"`);
+  - `kinds`: `chat` · `a2a` · `cron` (scheduled jobs, heartbeat) · `worker`;
+  - `profiles`: profile names.
+- `strict: true`: a session it applies to only opens on a provider that enforces path rules.
+
+**Enforcement.** At session open the applicable rules are resolved once (`SessionSpec.pathRules`) and also *compiled*
+to a deny-only list of concrete paths (`none` / `read`): a rule with exceptions under it (`.uniqlaw/**` none,
+`.uniqlaw/settings.json` write) is expanded against the files that exist, because most providers only take deny
+rules. What is created later under such a rule is caught by the layers that use the rules themselves (core gate, pi,
+opencode plugin, agy hook), not by compiled ones.
+
+| Layer | How | Covers | Doesn't |
+|---|---|---|---|
+| core | the permission gate checks the path arguments of every `permission_request` before auto-allow and the judge | any provider that asks | calls the provider allows without asking |
+| claude-tmux / sdk | compiled list → `Read` / `Grep` / `Glob` / `Edit` / `Write` / `NotebookEdit` deny rules (`//abs`, `//abs/**`) | Read, Edit, Grep, Glob; Grep results drop denied paths (checked on 2.1.322) | Bash |
+| pi | `tool_call` gate on path arguments; `tool_result` drops grep / find lines in `none` paths | built-ins, extensions | bash |
+| opencode / acp preset | compiled list → `read` / `glob` / `grep` / `list` / `edit` deny patterns; a UniQlaw plugin (`tool.execute.after`, checked on 1.19) drops grep / glob results in `none` paths | built-ins | bash |
+| codex | compiled list → permissions-profile entries (`deny` / `read`), held by the OS sandbox; without a tool policy the profile is the level's legacy sandbox rebuilt (unrestricted: `:root` read + write on project, dirScope, home, temp: codex can't mask under a writable `/`) | every tool and the shell: directory and file entries, and paths not yet created (checked on 0.174: `path-rules.e2e.test.ts`, shell / `view_image` / `apply_patch`) | a command run with escalation that an operator approves (outside the sandbox); unrestricted + rules can't write outside those places |
+| agy | compiled list → `read_file(<abs>)` (none) + `write_file(<abs>)` (none, read) deny rules, file or directory (checked on 1.5.30); the PreToolUse hook checks the rules themselves on every path argument, with or without a tool policy | read_file, write_file, edit_file (+ other write tools), subagents; commands in agy's terminal sandbox, which applies the same rules (checked) | bash outside the sandbox (`BypassSandbox`, `--dangerously-skip-permissions`); headless 1.5.30 offers models no grep / list tool, so no search results to filter (a `PostToolUse` `overwriteResult` exists if one appears) |
+| other ACP agents | core gate only | what they ask about | the rest |
+
+Capability `pathRules: "sandbox" | "tools"` (codex: sandbox; the others: tools). Where a rule applies to a session
+with `bash`, every provider but codex can get around it: the startup warnings say so.
+
+**Recommended set** (for `.uniqlaw`, not applied by default):
+
+```jsonc
+"pathRules": [
+  // Remote callers see none of UniQlaw's state: settings, logs, conversations, tokens.
+  { "path": ".uniqlaw/**", "access": "none", "scope": { "kinds": ["a2a"] }, "strict": true },
+  // Chats and jobs: keep tokens and other sessions' state out, settings and jobs editable.
+  { "path": ".uniqlaw/**", "access": "none", "scope": { "kinds": ["chat", "cron", "worker"] } },
+  { "path": ".uniqlaw/settings.json", "access": "write", "scope": { "kinds": ["chat", "cron", "worker"] } },
+  { "path": ".uniqlaw/jobs/**", "access": "write", "scope": { "kinds": ["chat", "cron", "worker"] } },
+  { "path": ".uniqlaw/logs/**", "access": "read", "scope": { "kinds": ["chat"] } }
+]
+```
 
 ## 21. The hub: one place to manage every instance (built 2026-12-13)
 

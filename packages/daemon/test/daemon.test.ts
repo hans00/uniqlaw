@@ -117,14 +117,20 @@ test("cron is on by default and its MCP tools manage job files", async () => {
   await c.close();
 });
 
-test("a profile whose approval judge can't be built still boots (its requests go to the operator)", async () => {
+test("an approval judge that can't be built still boots (its requests go to the operator)", async () => {
+  const dir = project();
+  writeFileSync(join(dir, ".uniqlaw", "permissions.json"), JSON.stringify({ judge: { provider: "no-such-judge" } }));
+  const d = await start(dir);
+  expect(d.manager.permissionsFor("tg:100").judge).toMatchObject({ provider: "no-such-judge", mode: "enforce" });
+});
+
+test("settings with the old permission fields are refused with a pointer to permissions.json", async () => {
   const dir = project();
   const p = join(dir, ".uniqlaw", "settings.json");
   const s = JSON.parse(await Bun.file(p).text());
-  s.profiles.main.permissions = { approval: { judge: { provider: "no-such-judge", mode: "enforce" } } };
+  s.profiles.main.permissions = { level: "strict" };
   writeFileSync(p, JSON.stringify(s));
-  const d = await start(dir);
-  expect(d.manager.profileFor("tg:100").permissions.approval.judge!.provider).toBe("no-such-judge");
+  await expect(start(dir)).rejects.toThrow(/permissions\.json/);
 });
 
 test("heartbeat agenda mode: tools, prompt guidance and /heartbeat are wired; legacy (default) adds none", async () => {

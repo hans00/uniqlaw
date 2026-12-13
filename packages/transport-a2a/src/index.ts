@@ -42,9 +42,9 @@ const a2aConfigObject = z.object({
    *  IDENTITY/USER/SOUL…) are never used for them. `promptFiles` are relative to the project and appended. */
   prompt: z.string().optional(),
   promptFiles: z.array(z.string()).default([]),
-  /** Profiles allowed to answer remote callers although their provider can't isolate them (only claude-tmux and
-   *  claude-sdk can): remote callers then run with the operator's settings, MCP servers and file access. */
-  unsafeProviders: z.array(z.string()).default([]),
+  /** Removed: a profile whose provider can't enforce A2A's rules answers when those rules aren't `strict`
+   *  (.uniqlaw/permissions.json, docs §10.5). */
+  unsafeProviders: z.unknown().optional().refine((v) => v === undefined, { message: "a2a.unsafeProviders was removed: drop \"strict\" from the A2A rules in .uniqlaw/permissions.json instead (docs §10.5)" }),
   /** Who may call this agent (docs §20.5). UniQlaw agents sign each call with their own key; other A2A clients don't. */
   auth: z.object({
     /** Callers that sign with an agent key. approve: a caller seen for the first time is recorded and answered "not
@@ -103,7 +103,7 @@ const a2aConfigObject = z.object({
 export const a2aConfigSchema = z.preprocess((raw, ctx) => {
   if (raw && typeof raw === "object" && "expose" in raw) {
     ctx.addIssue({ code: "custom", path: ["expose"], input: raw,
-      message: "a2a.expose was removed: the instance is one A2A agent now. Set a2a.serve: true; the Agent Card is a2a.card {name, description, skills}; the prompt is a2a.prompt / promptFiles; unsafeProvider is a2a.unsafeProviders; which profile answers is bindings.channels[\"a2a\"] (else bindings.default)" });
+      message: "a2a.expose was removed: the instance is one A2A agent now. Set a2a.serve: true; the Agent Card is a2a.card {name, description, skills}; the prompt is a2a.prompt / promptFiles; unsafeProvider is a non-strict A2A rule in .uniqlaw/permissions.json; which profile answers is bindings.channels[\"a2a\"] (else bindings.default)" });
     return z.NEVER;
   }
   return raw;
@@ -121,7 +121,7 @@ class UniqlawExecutor implements AgentExecutor {
   private contexts = new Map<string, string>(); // taskId → contextId
   private canceled = new Set<string>();
   constructor(private api: () => TransportApi, private log: Logger,
-    private opts: { prompt?: string; unsafeProviders: string[] }) {}
+    private opts: { prompt?: string }) {}
 
   async execute(ctx: RequestContext, bus: ExecutionEventBus): Promise<void> {
     const { taskId, contextId } = ctx;
@@ -146,7 +146,7 @@ class UniqlawExecutor implements AgentExecutor {
     let r: { ok: boolean; text: string };
     try {
       r = await this.api().runInbound({ caller, remote, contextId, taskId, text: partsText(ctx.userMessage.parts as AnyPart[]), hop,
-        ...(this.opts.prompt ? { prompt: this.opts.prompt } : {}), unsafeProviders: this.opts.unsafeProviders });
+        ...(this.opts.prompt ? { prompt: this.opts.prompt } : {}) });
     } catch (e) {
       r = { ok: false, text: e instanceof Error ? e.message : String(e) };
     }
@@ -691,17 +691,14 @@ export class A2ATransport implements Transport {
     }
     if (this.unsigned === "token" && !this.tokens.length) throw new Error("a2a: auth.unsigned \"token\" needs auth.bearerTokens");
     const known = new Map(api.profiles().map((p) => [p.name, p]));
-    for (const name of this.cfg.unsafeProviders) {
-      if (!known.has(name)) throw new Error(`a2a.unsafeProviders: unknown profile "${name}"`);
-      this.log.warn("UNSAFE: this profile may answer remote callers although its provider cannot isolate them — they run with the operator's settings, MCP servers and file access", { profile: name, provider: known.get(name)!.provider });
-    }
     // The profiles a new conversation starts on (bindings): refuse to start on one that would fail every request.
     for (const caller of [...new Set(["anonymous", ...this.tokens.map((t) => t.name)])]) {
       const name = api.inboundProfile(caller);
       const p = known.get(name);
       if (!p) throw new Error(`a2a: inbound conversations${caller === "anonymous" ? "" : ` from "${caller}"`} are bound to unknown profile "${name}"`);
-      if (!p.isolation && !this.cfg.unsafeProviders.includes(name)) {
-        throw new Error(`a2a: inbound conversations${caller === "anonymous" ? "" : ` from "${caller}"`} are bound to profile "${name}", whose provider "${p.provider}" cannot isolate remote callers (no separate working directory, settings or MCP servers); bind them to a claude-tmux / claude-sdk profile with bindings.channels["a2a"], or add "${name}" to a2a.unsafeProviders to accept the risk`);
+      const gaps = api.inboundStrictGaps?.(caller) ?? [];
+      if (gaps.length) {
+        throw new Error(`a2a: inbound conversations${caller === "anonymous" ? "" : ` from "${caller}"`} are bound to profile "${name}", whose provider "${p.provider}" can't enforce their strict permission rules (${gaps.join(", ")}); bind them to another profile with bindings.channels["a2a"], or drop "strict" from those rules in .uniqlaw/permissions.json to accept the risk`);
       }
     }
     if (this.unsigned === "open") {
@@ -730,7 +727,7 @@ export class A2ATransport implements Transport {
     // caller find nothing, so they answer "task not found" and task ids don't leak.
     const prompt = [this.cfg.prompt ?? "", ...this.cfg.promptFiles.map((f) => readFileSync(resolve(this.projectDir, f), "utf8"))].map((t) => t.trim()).filter(Boolean).join("\n\n");
     const handler = new DefaultRequestHandler(card as never, new InMemoryTaskStore(callerOf), new UniqlawExecutor(() => this.api!, this.log.child("inbound"),
-      { ...(prompt ? { prompt } : {}), unsafeProviders: this.cfg.unsafeProviders }));
+      { ...(prompt ? { prompt } : {}) }));
     this.served = { card, handler, rpc: new JsonRpcTransportHandler(handler) };
     grpcHandler = handler;
     if (this.cfg.discovery.advertise) {

@@ -10,6 +10,6 @@ const provider = new OpencodeProvider({ opencodePath: "opencode", startTimeoutMs
 });
 
 runProviderContract(provider, {
-  model: process.env.OPENCODE_MODEL ?? "opencode/glm-5.3-flash-free",
-  altModel: process.env.OPENCODE_MODEL_ALT ?? "opencode/flint-40b-free",
+  model: process.env.OPENCODE_MODEL ?? "opencode/deepseek-v4.1-flash-free",
+  altModel: process.env.OPENCODE_MODEL_ALT ?? "opencode/flint-v1.1-free",
 });

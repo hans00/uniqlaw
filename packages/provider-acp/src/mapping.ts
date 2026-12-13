@@ -62,7 +62,7 @@ export interface AcpProfileOptions {
   userData?: boolean;
 }
 
-export function capabilitiesFor(o: { steer: boolean; modelSwitch: "live" | "spawn"; shareProcess: boolean }): ProviderCapabilities {
+export function capabilitiesFor(o: { steer: boolean; modelSwitch: "live" | "spawn"; shareProcess: boolean; toolPolicy?: boolean }): ProviderCapabilities {
   return {
     streaming: "token",
     interrupt: true,
@@ -76,6 +76,11 @@ export function capabilitiesFor(o: { steer: boolean; modelSwitch: "live" | "spaw
     nativeTools: false,
     attachments: ["image", "file", "audio"],
     slashCommands: true,
+    // The opencode preset gets what the opencode provider gets (docs §10.5): the rule table as opencode permission
+    // rules, and its rules plugin deciding every tool call live. A generic ACP agent has no way to be told: only
+    // what it asks about passes core's gate, so a table rule it would need to enforce is a warning (or, strict, a
+    // refusal) at open.
+    ...(o.toolPolicy ? { toolPolicy: true, pathRules: "tools" as const, liveRules: true } : {}),
   };
 }
 

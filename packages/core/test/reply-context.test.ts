@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
+import { DEFAULT_PERMISSIONS,
   ChannelManager, REPLY_QUOTE_MAX, StateStore, formatPromptBody, mergeQueued, parseSettings, renderReplyLine, replySnippet, silentLogger,
   type InboundMessage, type Origin, type Profile,
 } from "../src/index.ts";
@@ -68,7 +68,7 @@ test("manager: replyTo becomes the context line and replyToMessageId on the orig
     origins.push(mgr.runtimes.get("tg:1")!.inflightInputs()[0]?.origin);
     s.emit({ type: "turn_end", turnId: s.turnId(), reason: "done" });
   });
-  const profile: Profile = { name: "main", provider: "fake", permissions: settings.profiles.main!.permissions, options: {} };
+  const profile: Profile = { name: "main", provider: "fake", permissions: DEFAULT_PERMISSIONS, options: {} };
   mgr = new ChannelManager({ log: silentLogger, settings, store, projectDir: dir, instanceId: "t", providers: new Map([["fake", provider]]),
     platforms: new Map([["tg", new FakePlatform()]]), profiles: new Map([["main", profile]]), gatewayFor: () => undefined,
     systemPrompt: async () => ({ fragments: [] }), providerEnv: async () => ({}) });

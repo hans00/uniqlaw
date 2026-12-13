@@ -12,7 +12,7 @@ mkdirSync(work, { recursive: true });
 const provider = new CodexProvider(configSchema.parse({ effort: "low" }), { log: createLogger({ file: `${work}/isolation.log`, level: "debug" }) });
 const spec = (id: string) => ({ sessionId: `${id}-${Date.now().toString(36)}`, cwd: work, instanceId: "iso", env: {}, systemPrompt: { fragments: [] },
   profile: { name: "p", provider: "codex", model: process.env.CODEX_MODEL ?? "gpt-6-luna",
-    permissions: { ...DEFAULT_PERMISSIONS, approval: { mode: "auto-allow" as const, timeoutSec: 5 } }, options: {} } });
+    permissions: { ...DEFAULT_PERMISSIONS, timeoutSec: 5 }, options: {} } });
 
 async function turn(s: AgentSession, text: string) {
   const it = s.events[Symbol.asyncIterator]();

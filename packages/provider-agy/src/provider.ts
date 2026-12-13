@@ -1,7 +1,7 @@
 import { join, resolve } from "node:path";
 import type { AgentProvider, AgentSession, Logger, Profile, ProviderCapabilities, SessionSpec } from "@uniqlaw/core";
 import { resolveCredential } from "@uniqlaw/credentials";
-import { AGY_CAPABILITIES, credentialEnv, permissionArgs } from "./mapping.ts";
+import { AGY_CAPABILITIES, credentialEnv, hookPolicy, permissionArgs } from "./mapping.ts";
 import { AgySession } from "./session.ts";
 
 export interface AgyProviderConfig {
@@ -12,6 +12,11 @@ export interface AgyProviderConfig {
   extraArgs: string[];
   /** Run agy with an isolated HOME (config, MCP schema cache, conversations) per instance. */
   isolateHome: boolean;
+}
+
+/** PreToolUse hook that applies the session's permission rules to every tool call, run with the current bun. */
+export function policyHookCommand(): string[] {
+  return [process.execPath, resolve(import.meta.dir, "policy-hook.ts")];
 }
 
 /** Default shim: this monorepo's CLI entry, run with the current bun. */
@@ -31,8 +36,10 @@ export class AgyProvider implements AgentProvider {
     const home = this.cfg.isolateHome ? join(this.deps.stateDir, "agy-home", spec.instanceId) : undefined;
     const ce = credentialEnv(cred, home);
     for (const w of ce.warnings) this.deps.log.warn(w);
-    const perm = permissionArgs(spec.profile.permissions);
-    if (perm.unmapped.length) this.deps.log.warn("tools without an agy permission rule (ignored)", { tools: perm.unmapped });
+    // Permission rules (docs §10.5): whole tools turned off and compiled paths → --settings deny rules; the hook
+    // applies the whole table to every tool call.
+    const perm = permissionArgs(spec.profile.permissions, spec.toolPolicy, spec.pathRules);
+    const hook = hookPolicy(spec.profile.permissions, spec.cwd, spec.pathRules);
     const slug = spec.sessionId.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 80);
     const fragments = spec.systemPrompt.fragments.map((f) => f.text).join("\n\n");
     if (fragments) this.deps.log.debug("agy: system prompt fragments are sent with the first turn of each process");
@@ -47,6 +54,7 @@ export class AgyProvider implements AgentProvider {
       conversationId: spec.providerSessionId,
       workspaceDir: join(this.deps.stateDir, "agy-workspaces", spec.instanceId, slug),
       mcp: spec.mcp ? { url: spec.mcp.url, token: spec.mcp.token, shimCommand: this.cfg.shimCommand ?? defaultShimCommand() } : undefined,
+      policyHook: { command: policyHookCommand(), policy: hook },
       settings: perm.settings,
       flags: perm.flags,
       extraArgs: this.cfg.extraArgs,

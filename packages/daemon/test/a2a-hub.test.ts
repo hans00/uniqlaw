@@ -14,7 +14,7 @@ process.env.UQ_HUB_TOKEN = "hub-secret";
 async function instance(id: string, cfg: Record<string, unknown> = {}) {
   const calls: string[] = [];
   const api: TransportApi = { runInbound: async (o) => { calls.push(o.text); return { ok: true, text: `${id}: ${o.text}` }; },
-    profiles: () => [{ name: "main", provider: "fake", isolation: true }], inboundProfile: () => "main", maxHops: 4,
+    profiles: () => [{ name: "main", provider: "fake", toolPolicy: true }], inboundProfile: () => "main", maxHops: 4,
     identity: () => ({ name: `Agent ${id}` }) };
   // Routing is what is tested here: signed callers (through the hub, never "local") are accepted.
   const t = new A2ATransport(a2aConfigSchema.parse({ serve: true, transports: ["JSONRPC", "HTTP+JSON", "GRPC"], discovery: { lan: false }, ...cfg, auth: { signed: "open", ...(cfg.auth as object ?? {}) } }), silentLogger);

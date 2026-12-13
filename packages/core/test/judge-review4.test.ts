@@ -4,7 +4,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
+import { approvalJudgeSchema, parseRules,
   ApprovalAudit, ChannelManager, DEFAULT_PERMISSIONS, SessionLedger, StateStore, allowBlockers, analyzeShell, buildJudgeInput, compileToolPatterns, decideOutcome,
   DEFAULT_LOCAL_TOOLS, describeTargets, detectTaint, hardPolicyDeny, judgeNote, parseSettings, redactString, runJudge, silentLogger,
   type ApprovalJudge, type ApprovalJudgeConfig, type InboundMessage, type JudgeInput, type JudgeVerdict, type PermissionPolicy, type Profile, type ShellDialect,
@@ -17,7 +17,7 @@ const tmp = (p: string) => { const d = mkdtempSync(join(tmpdir(), p)); cleanups.
 const until = async (cond: () => boolean, ms = 3000) => { const end = Date.now() + ms; while (!cond()) { if (Date.now() > end) throw new Error("timeout"); await Bun.sleep(5); } };
 const git = (cwd: string, ...args: string[]) => { const r = Bun.spawnSync(["git", "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false", "-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, stdout: "pipe", stderr: "pipe" }); if (r.exitCode !== 0) throw new Error(r.stderr.toString()); };
 
-const RM: PermissionPolicy = { ...DEFAULT_PERMISSIONS, denyTools: ["Bash(rm:*)"] };
+const RM: PermissionPolicy = { ...DEFAULT_PERMISSIONS, rules: parseRules(["Bash(rm:*)"].map((rule) => ({ rule, action: "deny" as const }))) };
 const deny = (command: string, dialect?: ShellDialect) => hardPolicyDeny({ tool: "Bash", input: { command }, structured: true, policy: RM, cwd: "/w", ...(dialect ? { dialect } : {}) });
 const blockers = (command: string, dialect?: ShellDialect) => allowBlockers({ tool: "Bash", input: { command }, structured: true, altered: false, policy: RM, ...(dialect ? { dialect } : {}) });
 const unresolvable = (command: string, dialect?: ShellDialect) => blockers(command, dialect).includes("unresolvable-command");
@@ -25,7 +25,7 @@ const unresolvable = (command: string, dialect?: ShellDialect) => blockers(comma
 describe("1. deny dodges: normalized and denied, or failed closed", () => {
   test("zsh precommand modifiers and `repeat N` are unwrapped: rm is denied", () => {
     for (const c of ["noglob rm -rf x", "nocorrect rm x", "- rm x", "builtin rm x", "command rm x", "exec rm x", "repeat 3 rm x", "repeat 2 noglob rm x"]) {
-      expect(deny(c, "zsh"), c).toBe("denyTools: Bash(rm:*)");
+      expect(deny(c, "zsh"), c).toBe("rule: deny Bash(rm:*)");
     }
   });
 
@@ -44,7 +44,7 @@ describe("1. deny dodges: normalized and denied, or failed closed", () => {
       "git rebase --exec='rm x' main", "git bisect run rm x", "rsync -e 'rm -rf x' a h:b", "parallel 'rm {}' ::: a b", "sudo -s 'rm -rf x'",
       "systemd-run --user rm x", "pkexec rm x", "setpriv --reuid 1000 rm x", "script -q -c 'rm -rf x' /dev/null", "script -q /dev/null -c 'rm x'", "run0 rm x",
       "ip netns exec ns1 rm x", "sg wheel -c 'rm x'", "sched +1 rm x"]) {
-      expect(deny(c), c).toBe("denyTools: Bash(rm:*)");
+      expect(deny(c), c).toBe("rule: deny Bash(rm:*)");
     }
   });
 
@@ -108,8 +108,8 @@ describe("1. deny dodges: normalized and denied, or failed closed", () => {
       ["lua5.4 -e 'x'", /inline lua5\.4/], ["pypy3.10 x.py", /runs a script file/], ["bash5.2 x.sh", /runs a script file/]] as const) {
       expect(analyzeShell(c).unresolvableReasons.join(" | "), c).toMatch(why);
     }
-    expect(deny("bash5.2 -c 'rm x'")).toBe("denyTools: Bash(rm:*)");
-    expect(deny("ksh93 -c 'rm x'")).toBe("denyTools: Bash(rm:*)");
+    expect(deny("bash5.2 -c 'rm x'")).toBe("rule: deny Bash(rm:*)");
+    expect(deny("ksh93 -c 'rm x'")).toBe("rule: deny Bash(rm:*)");
   });
 
   test("a script's own arguments are not interpreter options: `node x.cjs eval '…'` runs a file, php -r / bun eval stay inline", () => {
@@ -151,8 +151,7 @@ describe("1. deny dodges: normalized and denied, or failed closed", () => {
 
 // ── runtime harness (as in judge-taint.test.ts) ─────────────────────────────
 
-const judgeCfg = (o: Record<string, unknown> = {}): ApprovalJudgeConfig => parseSettings({ profiles: { main: { provider: "fake",
-  permissions: { approval: { judge: { provider: "fake", mode: "enforce", ...o } } } } } }).profiles.main!.permissions.approval.judge!;
+const judgeCfg = (o: Record<string, unknown> = {}): ApprovalJudgeConfig => approvalJudgeSchema.parse({ provider: "fake", mode: "enforce", ...o }) as ApprovalJudgeConfig;
 class FakeJudge implements ApprovalJudge {
   readonly name = "Jev"; calls: JudgeInput[] = [];
   constructor(private v: JudgeVerdict = { pSafe: 0.85 }) {}
@@ -165,7 +164,7 @@ function setup(script: Script, o: { judge?: Record<string, unknown>; verdict?: J
   const settings = parseSettings({ profiles: { main: { provider: "fake" } }, output: { toolStatus: false }, queue: { debounceMs: 0 } });
   const provider = new FakeProvider(script, CAPS);
   const platform = new FakePlatform();
-  const profile: Profile = { name: "main", provider: "fake", options: {}, permissions: { ...DEFAULT_PERMISSIONS, approval: { mode: "ask-operator", timeoutSec: 5, judge: judgeCfg(o.judge) } } };
+  const profile: Profile = { name: "main", provider: "fake", options: {}, permissions: { ...DEFAULT_PERMISSIONS, timeoutSec: 5, judge: judgeCfg(o.judge) } };
   const judge = new FakeJudge(o.verdict);
   const mgr = new ChannelManager({ log: silentLogger, settings, store, projectDir: dir, instanceId: "t",
     providers: new Map([["fake", provider]]), platforms: new Map([["tg", platform]]), profiles: new Map([["main", profile]]),

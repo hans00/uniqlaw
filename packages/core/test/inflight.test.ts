@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ChannelManager, StateStore, parseSettings, silentLogger, type Profile } from "../src/index.ts";
+import { DEFAULT_PERMISSIONS, ChannelManager, StateStore, parseSettings, silentLogger, type Profile } from "../src/index.ts";
 import { CAPS, FakePlatform, FakeProvider, FakeSession } from "./fakes.ts";
 
 let dir: string;
@@ -17,7 +17,7 @@ const until = async (cond: () => boolean, ms = 2000) => { const end = Date.now()
 class DetachableSession extends FakeSession { detached = false; detach() { this.detached = true; } }
 function manager(provider: FakeProvider, platform: FakePlatform) {
   const s = parseSettings({ profiles: { main: { provider: "fake" } }, queue: { debounceMs: 0 }, backgroundNotify: { mode: "off" } });
-  const prof: Profile = { name: "main", provider: "fake", permissions: s.profiles.main!.permissions, options: {} };
+  const prof: Profile = { name: "main", provider: "fake", permissions: DEFAULT_PERMISSIONS, options: {} };
   return new ChannelManager({
     log: silentLogger, settings: s, store, projectDir: dir, instanceId: "test",
     providers: new Map([["fake", provider]]), platforms: new Map([["tg", platform]]), profiles: new Map([["main", prof]]),

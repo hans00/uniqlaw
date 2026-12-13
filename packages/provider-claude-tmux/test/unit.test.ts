@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { findLegacySessions, killLegacySessions, looksActivelyBusy, isReady, parsePermissionDialog, slug } from "../src/index.ts";
 
 describe("legacy takeover", () => {
@@ -53,6 +55,14 @@ describe("pane heuristics", () => {
     expect(d.kind).toBe("permission");
     expect(d.options.length).toBe(3);
     expect(d.options[1]).toContain("from this project");
+  });
+  test("dialog raised by a PreToolUse hook's `ask` (claude 2.1.346 auto mode; UniQlaw's rules hook no longer asks, a user hook can) is a permission dialog", () => {
+    const pane = readFileSync(join(import.meta.dir, "fixtures", "permission-dialog-hook-ask-2.1.346.txt"), "utf8");
+    const d = parsePermissionDialog(pane)!;
+    expect(d.kind).toBe("permission");
+    expect(d.options).toEqual(["Yes", "No"]);
+    expect(d.question).toContain("echo ASKME-2");
+    expect(d.question).toContain("Hook PreToolUse:Bash requires confirmation");
   });
   test("slug", () => {
     expect(slug("telegram:-1001234")).toBe("telegram-1001234");

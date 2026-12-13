@@ -39,14 +39,22 @@ beforeAll(async () => {
   writeFileSync(join(dir, ".uniqlaw", "settings.json"), JSON.stringify({
     instance: { id: ID },
     profiles: {
-      main: { provider: "claude-tmux", model: "haiku", permissions: { level: "moderate", approval: { mode: "auto-deny" } } },
-      coder: { provider: "claude-tmux", model: "haiku", permissions: { level: "unrestricted" } },
-      sdk: { provider: "claude-sdk", model: "haiku", permissions: { level: "unrestricted", approval: { mode: "auto-allow" } } },
+      main: { provider: "claude-tmux", model: "haiku" },
+      coder: { provider: "claude-tmux", model: "haiku" },
+      sdk: { provider: "claude-sdk", model: "haiku" },
     },
     workers: { roots: [repo], profiles: ["coder", "sdk"] },
     queue: { debounceMs: 0 },
     plugins: { telegram: { token: api.token, allowedUserIds: [String(USER)], apiBase: api.apiBase, pollSeconds: 1 } },
   }));
+  writeFileSync(join(dir, ".uniqlaw", "permissions.json"), JSON.stringify({ level: "moderate",
+    overrides: [{ scope: { profiles: ["coder", "sdk"] }, level: "unrestricted" }],
+    rules: [
+      // main only delegates; the sdk worker runs unattended; the coder worker's prompts go to the human.
+      { rule: "Bash", action: "deny", scope: { profiles: ["main"] } },
+      { rule: "Edit", action: "deny", scope: { profiles: ["main"] } },
+      { rule: "*", action: "allow", scope: { profiles: ["sdk"] } },
+    ] }));
   daemon = await startDaemon(dir);
 });
 

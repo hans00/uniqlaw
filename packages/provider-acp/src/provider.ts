@@ -44,6 +44,7 @@ export class AcpProvider implements AgentProvider {
       steer: o.steer === "concurrent-prompt",
       modelSwitch: o.modelSwitch ?? (this.preset() === "opencode" ? "live" : "spawn"),
       shareProcess: this.cfg.shareProcess,
+      toolPolicy: this.preset() === "opencode",
     });
   }
 

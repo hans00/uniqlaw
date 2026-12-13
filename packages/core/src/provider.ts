@@ -2,6 +2,7 @@
 // claude-sdk, codex, opencode, acp, agy, pi — implements AgentProvider.
 import type { Credential } from "./credentials.ts";
 import type { PermissionPolicy } from "./permissions.ts";
+import type { SessionPathRules } from "./path-rules.ts";
 import type { ToolPolicy } from "./channel-policy.ts";
 
 export interface ProviderCapabilities {
@@ -29,13 +30,18 @@ export interface ProviderCapabilities {
   nativeTools: boolean;
   attachments: ("image" | "file" | "audio")[];
   slashCommands: boolean;
-  /** Enforces SessionSpec.toolPolicy on its own (native) tools. Without it, core refuses to open a session whose
-   *  channel policy restricts native tools (fail closed); MCP tools are filtered by the gateway either way. */
+  /** Enforces SessionSpec.toolPolicy (whole tools the permission rules turn off) on its own (native) tools (see
+   *  nativeToolAllowed): the groups of TOOL_GROUPS / nativeToolGroups, in allow mode no tool no granted group names
+   *  (its extensions'), and without `policy.mcp` no MCP server but UniQlaw's. MCP tools are filtered by the gateway
+   *  either way. A table rule a provider can't enforce (permissions-file.ts ruleGaps) is a warning at open, or a
+   *  refusal when the rule is `strict` (docs §10.5). */
   toolPolicy?: boolean;
-  /** Honors SessionSpec.isolated and enforces PermissionPolicy.denyTools exactly (tool names and path rules) on its
-   *  own tools. Without it, core refuses inbound A2A sessions on this provider (fail closed) unless the operator
-   *  opted in with `a2a.unsafeProviders`. */
-  isolation?: boolean;
+  /** Enforces SessionSpec.pathRules (Read / Edit rules): "sandbox" also holds for its shell (codex), "tools" for its
+   *  own file tools only. */
+  pathRules?: "sandbox" | "tools";
+  /** Checks every tool call against SessionSpec.profile.permissions.rules live, before it runs (a hook or the
+   *  provider's own gate): command, domain and MCP rules. */
+  liveRules?: boolean;
 }
 
 /** Named agent configuration (provider + model + prompt + permissions). */
@@ -45,6 +51,8 @@ export interface Profile {
   model?: string;
   credential?: string;
   credentialResolved?: Credential;
+  /** In SessionSpec.profile: this session's permissions (permissions.json resolved for its channel, kind and
+   *  profile). Elsewhere: the profile's baseline (a chat with no channel-scoped rules). */
   permissions: PermissionPolicy;
   /** Provider-specific options, validated by the provider plugin. */
   options: Record<string, unknown>;
@@ -90,14 +98,10 @@ export interface SessionSpec {
   cwd: string;
   profile: Profile;
   systemPrompt: SystemPromptParts;
-  /** Channel capabilities (settings.channels). Absent = unrestricted. `mcp.toolNames` is already filtered; the
-   *  provider removes the native tools of the policy (see claudeToolLists) and, in allow mode, any MCP server
-   *  other than UniQlaw's. */
+  /** The tools the permission rules turn off entirely (rules.ts toolPolicyOf). Absent = none. `mcp.toolNames` is
+   *  already filtered; the provider removes the native tools of the policy (see claudeToolLists) and, unless
+   *  `mcp`, any MCP server other than UniQlaw's. `profile.permissions` holds this session's rules and mode. */
   toolPolicy?: ToolPolicy;
-  /** A remote party drives this session (inbound A2A). The provider loads nothing of the operator's own: no user /
-   *  project settings, CLAUDE.md, hooks, skills or plugins, no MCP server but UniQlaw's, no native memory. `cwd` is
-   *  an empty directory outside the project. Only honored by providers with the `isolation` capability. */
-  isolated?: boolean;
   /** MCP Gateway endpoint for this session (identity = token). `permissionHookUrl`: where a provider with
    *  permission hooks (Claude Code `PermissionRequest`) posts a request for the approval judge (docs §10.4). */
   mcp?: { url: string; token: string; toolNames: string[]; permissionHookUrl?: string };
@@ -111,6 +115,13 @@ export interface SessionSpec {
   /** false: UniQlaw memory is in use; disable the provider's own memory features if it has any
    *  (Claude Code auto-memory / auto-dream). Undefined/true: leave them as configured. */
   nativeMemory?: boolean;
+  /** An inbound A2A conversation (a remote agent drives it). The provider loads none of the operator's own
+   *  configuration that carries personal context or could undo the tool policy: Claude's settings files (CLAUDE.md,
+   *  hooks, plugins, skills, settings `env`) and the profile's extra CLI args; pi's context files (AGENTS.md). */
+  remote?: boolean;
+  /** The Read / Edit rules of this session, resolved and compiled (docs §10.5). Absent = no rule closes a path. A
+   *  provider with the `pathRules` capability enforces them on its own tools. */
+  pathRules?: SessionPathRules;
 }
 
 /** One multiple-choice question an agent asks its human (Claude Code's AskUserQuestion). */

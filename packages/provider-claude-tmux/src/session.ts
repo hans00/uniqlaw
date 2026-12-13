@@ -36,7 +36,9 @@ export const CLAUDE_TMUX_CAPABILITIES: ProviderCapabilities = {
   attachments: ["image", "file"],
   slashCommands: true,
   toolPolicy: true,
-  isolation: true,
+  pathRules: "tools",
+  // A PreToolUse command hook (claude-common rules-hook.ts) checks every tool call against the rules.
+  liveRules: true,
 };
 
 export interface Timings {

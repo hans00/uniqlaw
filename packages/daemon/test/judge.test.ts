@@ -1,11 +1,10 @@
-// Approval judge providers the daemon can build (permissions.approval.judge.provider).
+// Approval judge providers the daemon can build (permissions.json judge.provider).
 import { expect, test } from "bun:test";
-import { parseSettings } from "@uniqlaw/core";
+import { parsePermissionsFile, resolvePermissions } from "@uniqlaw/core";
 import { JUDGE_PROVIDERS, judgeOptions } from "../src/index.ts";
 
 const cfg = (judge: Record<string, unknown>) =>
-  parseSettings({ profiles: { main: { provider: "x", permissions: { approval: { judge: { provider: "typesafe-jev", mode: "shadow", ...judge } } } } } })
-    .profiles.main!.permissions.approval.judge!;
+  resolvePermissions(parsePermissionsFile({ judge: { provider: "typesafe-jev", shadow: true, ...judge } }), { channelKey: "", kind: "chat", profile: "main" }).judge!;
 
 test("typesafe-jev needs a credential; the key is resolved on first use, not at startup", async () => {
   await expect(JUDGE_PROVIDERS["typesafe-jev"]!(cfg({}))).rejects.toThrow(/credential/);

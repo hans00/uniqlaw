@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
+import { DEFAULT_PERMISSIONS,
   ChannelManager, DEFAULT_RECALL_HINTS, DICTIONARY_NAME_SHARE, MemoryStore, NAME_SHARE, RECALL_HINT_HEADER, RecallHinter, StateStore, isCommonCjk, isDictionaryWord, messageTokens, segmentCjk, parseSettings, silentLogger,
   type InboundMessage, type Origin, type Profile, type RecallHintOptions,
 } from "../src/index.ts";
@@ -293,7 +293,7 @@ describe("in a turn", () => {
     const settings = parseSettings({ profiles: { main: { provider: "fake" } }, queue: { debounceMs: 0 }, timezone: "UTC" });
     const seen: string[] = [];
     const provider = new FakeProvider((input, s) => { seen.push(input.text); s.emit({ type: "turn_end", turnId: s.turnId(), reason: "done" }); });
-    const profile: Profile = { name: "main", provider: "fake", permissions: settings.profiles.main!.permissions, options: {} };
+    const profile: Profile = { name: "main", provider: "fake", permissions: DEFAULT_PERMISSIONS, options: {} };
     const mgr = new ChannelManager({ log: silentLogger, settings, store, projectDir: root, instanceId: "t", providers: new Map([["fake", provider]]),
       platforms: new Map([["tg", new FakePlatform()]]), profiles: new Map([["main", profile]]),
       gatewayFor: (k) => ({ url: "http://x", token: "t", toolNames: k === "tg:9" ? ["notify"] : ["memory_search", "memory_get"] }),
@@ -334,7 +334,7 @@ test("a message steered into a running turn gets its hint; a failed steer leaves
     sent.push(input.text);
     finish = () => s.emit({ type: "turn_end", turnId: s.turnId(), reason: "done" });
   });
-  const profile: Profile = { name: "main", provider: "fake", permissions: settings.profiles.main!.permissions, options: {} };
+  const profile: Profile = { name: "main", provider: "fake", permissions: DEFAULT_PERMISSIONS, options: {} };
   const mgr = new ChannelManager({ log: silentLogger, settings, store, projectDir: root, instanceId: "t", providers: new Map([["fake", provider]]),
     platforms: new Map([["tg", new FakePlatform()]]), profiles: new Map([["main", profile]]),
     gatewayFor: () => ({ url: "http://x", token: "t", toolNames: ["memory_search"] }), systemPrompt: async () => ({ fragments: [] }), providerEnv: async () => ({}),

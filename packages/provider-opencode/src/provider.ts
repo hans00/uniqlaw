@@ -5,7 +5,7 @@ import type { AgentProvider, AgentSession, Logger, Profile, ProviderCapabilities
 import { resolveCredential } from "@uniqlaw/credentials";
 import { OpencodeServer } from "./server.ts";
 import { OPENCODE_CAPABILITIES, OpencodeSession } from "./session.ts";
-import { configContent, homeFor, permissionRules, serveEnv } from "./mapping.ts";
+import { configContent, homeFor, serveEnv, sessionPermissionRules, worktreeOf } from "./mapping.ts";
 
 export interface OpencodeProviderConfig {
   opencodePath: string;
@@ -39,8 +39,8 @@ export class OpencodeProvider implements AgentProvider {
     const server = new OpencodeServer({ bin: this.cfg.opencodePath, cwd: spec.cwd, env, log, startTimeoutMs: this.cfg.startTimeoutMs });
     await server.start();
     const system = spec.systemPrompt.fragments.map((f) => f.text).join("\n\n") || undefined;
-    const session = new OpencodeSession(server, log, { model, system });
-    const permission = permissionRules(spec.profile.permissions);
+    const session = new OpencodeSession(server, log, { model, system, worktree: worktreeOf(spec.cwd) });
+    const permission = sessionPermissionRules(spec);
     try {
       let id: string | undefined;
       if (spec.providerSessionId) {

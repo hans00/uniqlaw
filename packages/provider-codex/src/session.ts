@@ -22,6 +22,13 @@ export const CODEX_CAPABILITIES: ProviderCapabilities = {
   nativeTools: false,
   attachments: ["image", "audio"],
   slashCommands: false,
+  // SessionSpec.toolPolicy → thread features, MCP overrides and a permissions profile (mapping.ts policyFor/threadConfig).
+  toolPolicy: true,
+  // SessionSpec.pathRules → permissions-profile entries held by the OS sandbox, shell included (mapping.ts withPathRules).
+  pathRules: "sandbox",
+  // profile.permissions.rules → a PreToolUse hook in the thread config, run before every tool call codex executes
+  // (mapping.ts codexHookDecision; web_search runs on the model's side and is turned off when a rule denies it).
+  liveRules: true,
 };
 
 export interface CodexSessionInit {
@@ -88,7 +95,7 @@ export class CodexSession implements AgentSession {
         model: this.model ?? null,
         effort: (this.o.effort as ReasoningEffort | undefined) ?? null,
         approvalPolicy: this.o.policy.approvalPolicy,
-        sandboxPolicy: this.o.policy.sandboxPolicy,
+        ...(this.o.policy.profile ? { permissions: this.o.policy.profile.id } : { sandboxPolicy: this.o.policy.sandboxPolicy }),
       });
       if (!this.activeTurnId) this.activeTurnId = r.turn.id;
     } catch (e) {

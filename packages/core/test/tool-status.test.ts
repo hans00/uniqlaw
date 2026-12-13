@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ChannelManager, StateStore, parseSettings, silentLogger, type AgentEvent, type InboundMessage, type MsgRef } from "../src/index.ts";
+import { DEFAULT_PERMISSIONS, ChannelManager, StateStore, parseSettings, silentLogger, type AgentEvent, type InboundMessage, type MsgRef } from "../src/index.ts";
 import { FakePlatform, FakeProvider, type FakeSession, type Script } from "./fakes.ts";
 
 let dir: string;
@@ -36,7 +36,7 @@ function setup(script: Script, o: { settings?: Record<string, unknown>; platform
   const platform = o.platform ?? new FakePlatform();
   const mgr = new ChannelManager({ log: silentLogger, settings: s, store, projectDir: dir, instanceId: "t",
     providers: new Map([["fake", provider]]), platforms: new Map([["tg", platform]]),
-    profiles: new Map([["main", { name: "main", provider: "fake", permissions: s.profiles.main!.permissions, options: {} }]]),
+    profiles: new Map([["main", { name: "main", provider: "fake", permissions: DEFAULT_PERMISSIONS, options: {} }]]),
     gatewayFor: () => undefined, systemPrompt: async () => ({ fragments: [] }), providerEnv: async () => ({}) });
   managers.push(mgr);
   return { mgr, provider, platform };
