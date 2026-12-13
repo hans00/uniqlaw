@@ -1,6 +1,5 @@
 // PermissionPolicy → pi tool exclusion + per-call gate decisions (docs §10).
-import { resolve } from "node:path";
-import { isProtectedPath, nativeToolAllowed, type PermissionPolicy, type ToolPolicy } from "@uniqlaw/core";
+import { nativeToolAllowed, type PermissionPolicy, type ToolPolicy } from "@uniqlaw/core";
 
 /** pi built-in tools that never modify anything (bash_output only reads a background job's log and status). */
 export const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls", "bash_output"]);
@@ -60,40 +59,9 @@ export function policyExcludedTools(policy: ToolPolicy | undefined): string[] {
   return PI_BUILTIN_TOOLS.filter((t) => !nativeToolAllowed(policy, t));
 }
 
-/** Why the channel's tool policy refuses this call, else undefined: a tool it doesn't grant, or any path argument
- *  inside UniQlaw's state directory (<cwd>/.uniqlaw: transcripts, tokens, settings) under any policy. */
-export function policyBlock(policy: ToolPolicy | undefined, tool: string, input: unknown, cwd: string): string | undefined {
+/** Why the channel's tool policy refuses this call, else undefined: a tool it doesn't grant. */
+export function policyBlock(policy: ToolPolicy | undefined, tool: string): string | undefined {
   if (!policy) return undefined;
   if (!nativeToolAllowed(policy, tool)) return `${tool} is not allowed in this conversation`;
-  if (input && typeof input === "object") {
-    for (const k of ["path", "file_path", "cwd", "dir", "directory"]) {
-      const v = (input as Record<string, unknown>)[k];
-      if (typeof v === "string" && v && isProtectedPath(v, cwd)) return `${v} is UniQlaw's own state and can't be read or changed here`;
-    }
-  }
   return undefined;
-}
-
-/** Before a grep under a policy: with no glob of its own, skip `.uniqlaw` dirs during traversal (pi searches hidden
- *  files). Mutates the tool_call input in place, as pi expects; the result filter below covers a grep with a glob. */
-export function policyPatchInput(policy: ToolPolicy | undefined, tool: string, input: unknown): void {
-  if (!policy || tool !== "grep" || !input || typeof input !== "object") return;
-  const o = input as Record<string, unknown>;
-  if (o.glob === undefined || o.glob === "") o.glob = "!.uniqlaw";
-}
-
-/** A recursive grep/find rooted above `<cwd>/.uniqlaw` would list or quote UniQlaw's state: drop every result line
- *  whose path is inside it. Returns the filtered text, or undefined when nothing was removed. */
-export function policyFilterResult(policy: ToolPolicy | undefined, tool: string, input: unknown, text: string, cwd: string): string | undefined {
-  if (!policy || (tool !== "grep" && tool !== "find")) return undefined;
-  const root = input && typeof input === "object" && typeof (input as Record<string, unknown>).path === "string"
-    ? (input as Record<string, string>).path! : ".";
-  const base = resolve(cwd, root);
-  const lines = text.split("\n");
-  const kept = lines.filter((line) => {
-    // grep: `path:12: text` (match) or `path-12- text` (context); find: the path alone.
-    const p = tool === "grep" ? /^(.*?)(?::\d+: |-\d+- )/.exec(line)?.[1] : line.trim();
-    return !p || !isProtectedPath(resolve(base, p), cwd);
-  });
-  return kept.length === lines.length ? undefined : kept.join("\n");
 }

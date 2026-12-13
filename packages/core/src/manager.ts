@@ -568,8 +568,8 @@ export class ChannelManager {
    *  policy restricts none of them, or the operator listed the profile in a2a.unsafeProviders. */
   private a2aProfileUsable(channelKey: string, profile: Profile): boolean {
     if (this.a2aUnsafe.has(profile.name)) return true;
-    // Any policy needs a provider that enforces it: even one that names no native group still keeps .uniqlaw
-    // unreadable and every MCP server but UniQlaw's off. No policy at all (tools "*", nothing denied): any provider.
+    // Any policy needs a provider that enforces it: even one that names no native group still turns every MCP
+    // server but UniQlaw's off. No policy at all (tools "*", nothing denied): any provider.
     if (!this.toolPolicy(channelKey)) return true;
     return !!this.deps.providers.get(profile.provider)?.capabilities(profile).toolPolicy;
   }

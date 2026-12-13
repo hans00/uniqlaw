@@ -34,7 +34,7 @@ describe("permissions", () => {
     const kept = a[a.indexOf("--tools") + 1].split(",");
     expect(kept).toEqual(expect.arrayContaining(["TaskCreate", "WebSearch", "WebFetch", "Read", "Grep", "Glob"]));
     expect(kept).not.toContain("Bash");
-    expect(a[a.indexOf("--disallowedTools") + 1]).toContain("Read(./.uniqlaw/**)");
+    expect(a[a.indexOf("--disallowedTools") + 1]).not.toContain(".uniqlaw"); // no path rules of UniQlaw's own
     expect(a).toContain("--strict-mcp-config");
     const empty = buildPermissionArgs(DEFAULT_PERMISSIONS, { toolPolicy: { mode: "allow", groups: ["memory"] } });
     expect(empty[empty.indexOf("--tools") + 1]).toBe("ToolSearch"); // no built-in tools but the MCP tool loader
@@ -44,7 +44,7 @@ describe("permissions", () => {
     const d = buildPermissionArgs(DEFAULT_PERMISSIONS, { toolPolicy: { mode: "deny", groups: ["bash", "web", "cron"] } });
     expect(d).not.toContain("--tools");
     expect(d).toContain("--strict-mcp-config"); // the user's own MCP servers belong to no group: deny mode drops them too
-    expect(d[d.indexOf("--disallowedTools") + 1].split(" ")).toEqual(expect.arrayContaining(["Bash", "Monitor", "WebSearch", "WebFetch", "SendMessage", "Read(./.uniqlaw/**)"]));
+    expect(d[d.indexOf("--disallowedTools") + 1].split(" ")).toEqual(expect.arrayContaining(["Bash", "Monitor", "WebSearch", "WebFetch", "SendMessage"]));
   });
   test("channel tool policy: every policy is strict about MCP servers; no policy keeps the exact old args", () => {
     for (const toolPolicy of [{ mode: "deny", groups: ["web", "notify"] }, { mode: "deny", groups: ["memory"] }, { mode: "allow", groups: ["memory"] }] as ToolPolicy[]) {
@@ -69,12 +69,14 @@ describe("permissions", () => {
     // Deny mode never drops it: plugin MCP tools no group names are still served by the gateway.
     expect(denied(allMcp)).not.toContain("ToolSearch");
   });
-  test("A2A default policy (allow web + files.read): those tools only, strict MCP, no .uniqlaw reads", () => {
+  test("A2A default policy (allow web + files.read): those tools only, strict MCP; .uniqlaw rules only from the operator", () => {
     const p = buildPermissionArgs(DEFAULT_PERMISSIONS, { toolPolicy: A2A_DEFAULT_TOOL_POLICY });
     expect(p[p.indexOf("--tools") + 1]!.split(",").sort()).toEqual(["Glob", "Grep", "LSP", "NotebookRead", "Read", "WebFetch", "WebSearch"]);
     expect(p.filter((x) => x === "--strict-mcp-config")).toHaveLength(1);
     expect(p).not.toContain("--setting-sources");
-    expect(p[p.indexOf("--disallowedTools") + 1]!.split(" ")).toEqual(expect.arrayContaining(["Read(./.uniqlaw/**)"]));
+    expect(p[p.indexOf("--disallowedTools") + 1]!).not.toContain(".uniqlaw");
+    const own = buildPermissionArgs({ ...DEFAULT_PERMISSIONS, denyTools: ["Read(./.uniqlaw/**)"] }, { toolPolicy: A2A_DEFAULT_TOOL_POLICY });
+    expect(own[own.indexOf("--disallowedTools") + 1]!.split(" ")).toContain("Read(./.uniqlaw/**)");
   });
 });
 

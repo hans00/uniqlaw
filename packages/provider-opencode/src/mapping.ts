@@ -80,11 +80,6 @@ export function permissionRules(p: PermissionPolicy, mcpServerName = "uniqlaw", 
       const ext = rules.findLast((x) => x.permission === "external_directory");
       if (ext) rules.push(ext);
     }
-    // UniQlaw's state (transcripts, tokens, settings) is never read or listed under a policy. opencode matches these
-    // patterns against the path relative to the worktree (the git root, else "/"), and "*" spans "/".
-    for (const id of [...OPENCODE_GROUP_PERMISSIONS["files.read"]!, "edit"]) {
-      for (const pat of [".uniqlaw", ".uniqlaw/*", "*/.uniqlaw", "*/.uniqlaw/*"]) rules.push(r(id, "deny", pat));
-    }
   }
   // UniQlaw bus tools never need approval (they are the agent's own control plane).
   rules.push(r(`${mcpServerName}_*`, "allow"));

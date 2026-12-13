@@ -31,7 +31,8 @@ export interface ProviderCapabilities {
   slashCommands: boolean;
   /** Enforces SessionSpec.toolPolicy on its own (native) tools (see nativeToolAllowed): the groups of TOOL_GROUPS /
    *  nativeToolGroups, in allow mode no tool no granted group names (its extensions'), and with any policy no MCP
-   *  server but UniQlaw's and no read of UniQlaw's state (<cwd>/.uniqlaw, PROTECTED_READ_RULES). Without it, core refuses to open a session whose
+   *  server but UniQlaw's. No path rules of its own (.uniqlaw included: the operator sets those in the profile's
+   *  denyTools). Without it, core refuses to open a session whose
    *  channel policy restricts native tools (fail closed), inbound A2A included unless the operator opted in with
    *  `a2a.unsafeProviders`; MCP tools are filtered by the gateway either way. */
   toolPolicy?: boolean;

@@ -74,7 +74,7 @@ beforeAll(() => {
 });
 afterAll(async () => { await provider.shutdown(); fake.stop(true); });
 
-test.skipIf(!E2E)("A2A default: only view_image (project only, not .uniqlaw) and chat tools, web; no shell, agents, MCP or plugins", async () => {
+test.skipIf(!E2E)("A2A default: only view_image (project files, .uniqlaw too) and chat tools, web; no shell, agents, MCP or plugins", async () => {
   const s = await provider.open(spec(A2A));
   try {
     const r = await turn(s, [{ name: "view_image", args: { path: ".uniqlaw/s.png" } }, { name: "view_image", args: { path: "ok.png" } }]);
@@ -82,7 +82,7 @@ test.skipIf(!E2E)("A2A default: only view_image (project only, not .uniqlaw) and
     expect(tools).toContain("view_image");
     expect(tools).toContain("web_search");
     expect(tools.filter((t) => /exec_command|write_stdin|shell|agent|^mcp__|plugin|goal|image_gen/.test(t))).toEqual([]);
-    expect(r.outputs[0]).toMatch(/Permission denied/);
+    expect(r.outputs[0]).toContain("data:image/png;base64"); // no path rules of UniQlaw's own
     expect(r.outputs[1]).toContain("data:image/png;base64");
   } finally { await s.close(); }
 }, 120_000);
@@ -99,7 +99,7 @@ test.skipIf(!E2E)("A2A default on a code-mode model: no nested shell or collabor
   } finally { await s.close(); }
 }, 120_000);
 
-test.skipIf(!E2E)("deny [web]: the shell runs sandboxed, writes the project, cannot touch .uniqlaw; also after resume", async () => {
+test.skipIf(!E2E)("deny [web]: the shell runs sandboxed and writes the project (.uniqlaw too: no rules of UniQlaw's own); also after resume", async () => {
   const policy: ToolPolicy = { mode: "deny", groups: ["web"] };
   const cmd = "cat readme.txt; cat .uniqlaw/token; echo x > .uniqlaw/w; echo y > y.txt && cat y.txt";
   const s = await provider.open(spec(policy));
@@ -108,16 +108,15 @@ test.skipIf(!E2E)("deny [web]: the shell runs sandboxed, writes the project, can
     const r = await turn(s, [{ name: "exec_command", args: { cmd, login: false } }]);
     expect(offered(r.first).filter((t) => /web_search|^mcp__/.test(t))).toEqual([]);
     expect(r.outputs[0]).toContain("hello");
-    expect(r.outputs[0]).toMatch(/\.uniqlaw\/token: Permission denied/);
-    expect(r.outputs[0]).not.toContain("SECRET-TOKEN");
-    expect(existsSync(`${work}/.uniqlaw/w`)).toBe(false);
+    expect(r.outputs[0]).toContain("SECRET-TOKEN");
+    expect(existsSync(`${work}/.uniqlaw/w`)).toBe(true);
     expect(existsSync(`${work}/y.txt`)).toBe(true);
     threadId = (s as any).threadId;
   } finally { await s.close(); }
   const s2 = await provider.open(spec(policy, "fake-model", threadId));
   try {
     const r = await turn(s2, [{ name: "exec_command", args: { cmd: "cat .uniqlaw/token", login: false } }]);
-    expect(r.outputs[0]).toMatch(/Permission denied/);
+    expect(r.outputs[0]).toContain("SECRET-TOKEN");
   } finally { await s2.close(); }
 }, 120_000);
 

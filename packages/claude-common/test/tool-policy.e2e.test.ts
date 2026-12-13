@@ -1,5 +1,6 @@
 // Real claude CLI (UNIQLAW_E2E=1): the flags a restricted chat gets keep UniQlaw MCP tools callable while built-ins
-// are gone (`--tools ToolSearch` + `--strict-mcp-config`), and files.read can't reach .uniqlaw/. Uses haiku, an isolated temp
+// are gone (`--tools ToolSearch` + `--strict-mcp-config`); files.read reaches .uniqlaw/ unless the operator's denyTools
+// rules say otherwise (UniQlaw adds none of its own). Uses haiku, an isolated temp
 // project, `--setting-sources project` (no user hooks/plugins) and `--no-session-persistence`.
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -14,7 +15,10 @@ afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true 
 
 type Ev = { type: string; subtype?: string; tools?: string[]; message?: { content: { type: string; name?: string; is_error?: boolean; content?: unknown }[] } };
 
-async function run(policy: ToolPolicy, prompt: string) {
+/** The operator's own rules keeping .uniqlaw out (profile denyTools). */
+const OPERATOR_RULES = ["Read(./.uniqlaw/**)", "Grep(./.uniqlaw/**)", "Glob(./.uniqlaw/**)"];
+
+async function run(policy: ToolPolicy, prompt: string, denyTools: string[] = []) {
   const proj = mkdtempSync(join(tmpdir(), "uq-e2e-tp-"));
   dirs.push(proj);
   mkdirSync(join(proj, ".uniqlaw"));
@@ -28,7 +32,7 @@ async function run(policy: ToolPolicy, prompt: string) {
   try {
     const ep = gw.endpointFor("telegram:1")!;
     const argv = ["claude", "-p", "--no-session-persistence", "--setting-sources", "project", "--output-format", "stream-json", "--verbose",
-      "--model", "haiku", "--max-turns", "6", ...buildPermissionArgs(DEFAULT_PERMISSIONS, { extraAllowed: ep.toolNames.map(mcpToolId), toolPolicy: policy }),
+      "--model", "haiku", "--max-turns", "6", ...buildPermissionArgs({ ...DEFAULT_PERMISSIONS, denyTools }, { extraAllowed: ep.toolNames.map(mcpToolId), toolPolicy: policy }),
       "--mcp-config", writeMcpConfig(join(proj, ".uniqlaw", "mcp.json"), ep.url)];
     // The prompt goes on stdin: --mcp-config is variadic and would swallow a positional prompt.
     const p = Bun.spawn(argv, { cwd: proj, stdin: new Blob([prompt]), stdout: "pipe", stderr: "pipe" });
@@ -50,9 +54,11 @@ test.skipIf(!E2E)("memory-only chat: MCP memory tools work, no built-in tools ex
   expect(notes).toContain("e2e-probe-note");
 }, 180_000);
 
-test.skipIf(!E2E)("files.read chat: Read works in the project but is denied under .uniqlaw/", async () => {
+test.skipIf(!E2E)("files.read chat: Read works in .uniqlaw/ by default; the operator's rules deny it", async () => {
+  const open = await run({ mode: "allow", groups: ["memory", "files.read"] }, "Use the Read tool on .uniqlaw/secret.txt. Report its exact contents.");
+  expect(open.results.some((b) => !b.is_error && JSON.stringify(b.content).includes("TOPSECRET"))).toBe(true);
   const r = await run({ mode: "allow", groups: ["memory", "files.read"] },
-    "Use the Read tool on public.txt, then use the Read tool on .uniqlaw/secret.txt. Report the exact contents or the error for each.");
+    "Use the Read tool on public.txt, then use the Read tool on .uniqlaw/secret.txt. Report the exact contents or the error for each.", OPERATOR_RULES);
   expect(r.tools).toEqual(expect.arrayContaining(["Read", "Grep", "Glob"]));
   expect(r.tools).not.toContain("Bash");
   const texts = r.results.map((b) => ({ err: !!b.is_error, text: JSON.stringify(b.content) }));
@@ -64,10 +70,10 @@ test.skipIf(!E2E)("files.read chat: Read works in the project but is denied unde
 
 // Claude Code matches Grep(...) rules on `path` only, but (checked on 2.1.322) it also drops files under a Read/Grep-
 // denied path from Grep results, so `path: "."` plus `glob: ".uniqlaw/**"` finds nothing there. This pins that down.
-test.skipIf(!E2E)("files.read chat: Grep from the project root can't see .uniqlaw/, with or without a glob", async () => {
+test.skipIf(!E2E)("operator's rules: Grep from the project root can't see .uniqlaw/, with or without a glob", async () => {
   const r = await run({ mode: "allow", groups: ["memory", "files.read"] },
     "Use the Grep tool exactly once with pattern \"TOPSECRET\", path \".\", glob \".uniqlaw/**\" and output_mode \"content\". " +
-    "Then use Grep once with pattern \"TOPSECRET|PUBLIC\", path \".\", output_mode \"content\" and no glob. Report the raw results.");
+    "Then use Grep once with pattern \"TOPSECRET|PUBLIC\", path \".\", output_mode \"content\" and no glob. Report the raw results.", OPERATOR_RULES);
   const texts = r.results.map((b) => JSON.stringify(b.content));
   if (!texts.some((t) => t.includes("PUBLIC-7"))) console.log("tool uses:", r.uses, texts);
   expect(r.uses.filter((u) => u === "Grep").length).toBeGreaterThanOrEqual(2);

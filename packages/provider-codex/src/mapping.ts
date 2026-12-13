@@ -41,7 +41,7 @@ const PROFILE_ID = "uniqlaw";
 /**
  * The permissions profile of a session with a tool policy (checked on codex 0.174, tool-policy.e2e.test.ts).
  * Unlike the legacy sandbox modes it also binds commands that the user's execpolicy rules allow (with a legacy
- * sandbox those run outside it) and apply_patch / view_image, and it denies <cwd>/.uniqlaw (read and write).
+ * sandbox those run outside it) and apply_patch / view_image.
  * Writable only with files.write (and not locked); without bash only the project is readable (":minimal": a shell
  * would not even start there, and there is none).
  */
@@ -51,7 +51,7 @@ export function profileFor(p: PermissionPolicy, toolPolicy: ToolPolicy): Record<
   const fs: Record<string, unknown> = groupAllowed(toolPolicy, "bash")
     ? { ":root": write && p.level === "unrestricted" ? "write" : "read" }
     : { ":minimal": "read" };
-  fs[":project_roots"] = { ".": access, ".uniqlaw": "deny" };
+  fs[":project_roots"] = { ".": access };
   for (const d of p.dirScope ?? []) fs[d] = access;
   if (write) Object.assign(fs, { ":tmpdir": "write", ":slash_tmp": "write" });
   return { filesystem: fs, network: { enabled: p.level === "moderate" || p.level === "unrestricted" } };

@@ -718,7 +718,7 @@ export class ChannelRuntime {
     try {
       // Fail closed: a provider that can't restrict its own tools would ignore the channel's policy. Inbound A2A can be
       // let through per profile by the operator (a2a.unsafeProviders).
-      // For A2A any policy counts (it also keeps .uniqlaw unreadable and other MCP servers off); a chat's only when it
+      // For A2A any policy counts (it also turns other MCP servers off); a chat's only when it
       // limits native tools.
       if ((a2a ? !!toolPolicy : restrictsNativeTools(toolPolicy)) && !this.capabilities.toolPolicy && !a2a?.unsafeProvider) {
         throw new Error(`settings.channels limits this ${a2a ? "A2A channel" : "chat"}'s tools, but provider "${this.profile.provider}" can't restrict its own tools; `

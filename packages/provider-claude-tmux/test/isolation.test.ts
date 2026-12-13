@@ -56,7 +56,7 @@ test("A2A default policy: read-only built-in tools, --strict-mcp-config, no .uni
   expect(argv).toContain("--strict-mcp-config");
   expect(argv).toContain("--mcp-config");
   expect(flag("--setting-sources")).toBe("");
-  expect(flag("--disallowedTools")!.split(" ")).toEqual(expect.arrayContaining(["Read(./.uniqlaw/**)"]));
+  expect(flag("--disallowedTools") ?? "").not.toContain(".uniqlaw");
   expect(flag("--settings")).toBe('{"autoMemoryEnabled":false,"autoDreamEnabled":false}');
   expect(argv).not.toContain("--add-dir");
   expect(prompt).toContain("PUBLIC PROMPT");

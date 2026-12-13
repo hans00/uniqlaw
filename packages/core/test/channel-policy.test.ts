@@ -72,14 +72,13 @@ test("no channels config = unrestricted (upgrade keeps current behavior); only a
   // deny bash/cron also removes every code-running and scheduling built-in (names as of claude 2.1.322)
   const denied = claudeToolLists(p).disallowed;
   for (const t of ["Bash", "Monitor", "PowerShell", "TaskStop", "CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger"]) expect(denied).toContain(t);
-  expect(denied).toContain("Read(./.uniqlaw/**)");
   expect(claudeToolLists({ mode: "deny", groups: ["agents", "notify", "xsession"] }).disallowed).toEqual(expect.arrayContaining(["Task", "Agent", "Workflow", "Skill", "PushNotification", "SendToProject"]));
   expect(restrictsNativeTools({ mode: "deny", groups: ["memory", "worker"] })).toBe(false);
   expect(restrictsNativeTools({ mode: "deny", groups: ["cron"] })).toBe(true); // CronCreate & co. are built-ins
   const a = claudeToolLists({ mode: "allow", groups: ["chat", "files.read"] });
   expect(a.tools).toEqual(expect.arrayContaining(["TaskCreate", "Read", "Grep", "Glob"]));
   expect(a.tools).not.toContain("Bash");
-  expect(a.disallowed).toEqual(["Read(./.uniqlaw/**)", "Grep(./.uniqlaw/**)", "Glob(./.uniqlaw/**)"]);
+  expect(a.disallowed).toEqual([]); // no path rules of UniQlaw's own (.uniqlaw: the operator's denyTools)
   expect(() => parseSettings({ channels: { "tg:1": { tools: ["shell"] } } })).toThrow(/channels/);
 });
 

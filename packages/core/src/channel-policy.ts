@@ -3,9 +3,6 @@
 // that declare `toolPolicy` translate SessionSpec.toolPolicy into their own flags (claude-common for Claude Code).
 import type { ChannelPolicyConfig, Settings } from "./config.ts";
 import { TOOL_GROUP_NAMES } from "./config.ts";
-import { existsSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 export type ToolGroup = (typeof TOOL_GROUP_NAMES)[number];
 
@@ -45,12 +42,6 @@ export const TOOL_GROUPS: Record<ToolGroup, ToolGroupDef> = {
  *  session, a worker, another chat's session, or files such as .uniqlaw/jobs, .uniqlaw/settings.json and
  *  .claude/settings.json hooks): granting one is effectively granting full access. */
 export const ADMIN_TOOL_GROUPS: readonly ToolGroup[] = ["bash", "files.write", "cron", "worker", "xsession"];
-
-/** Files a restricted chat may not read even with files.read (UniQlaw state: transcripts, state.db, gateway
- *  tokens in claude-tmux mcp.json files, settings). Paths are relative to the session's cwd (the project dir).
- *  Grep rules match its `path` only, but Claude Code also drops denied paths from Grep results, so
- *  `path: "."` + `glob: ".uniqlaw/**"` finds nothing there (checked on 2.1.322; see tool-policy.e2e.test.ts). */
-export const PROTECTED_READ_RULES = ["Read(./.uniqlaw/**)", "Grep(./.uniqlaw/**)", "Glob(./.uniqlaw/**)"];
 
 /** Groups whose tools are the provider's own (enforced by the provider, not the gateway). */
 const NATIVE_GROUPS = (Object.keys(TOOL_GROUPS) as ToolGroup[]).filter((g) => TOOL_GROUPS[g].claude.length > 0 && g !== "chat" && g !== "xsession");
@@ -96,7 +87,7 @@ export function resolveToolPolicy(channels: Settings["channels"], channelKey: st
 }
 
 /** Tool groups an inbound A2A session gets when no settings.channels entry names it: reading only (the web, and the
- *  files of its working directory but UniQlaw's own state). Re-exported by a2a-policy.ts. */
+ *  files of its working directory). Re-exported by a2a-policy.ts. */
 export const A2A_DEFAULT_GROUPS: readonly ToolGroup[] = ["web", "files.read"];
 
 /** policyOf with explicit defaults (inbound A2A: its own default instead of channels.defaults). */
@@ -166,39 +157,6 @@ export function nativeToolAllowed(policy: ToolPolicy | undefined, tool: string):
   return policy.mode === "allow" ? groups.some((g) => policy.groups.includes(g)) : !groups.some((g) => policy.groups.includes(g));
 }
 
-/** The real path of `p`, through symlinks, for a path that may not exist yet (its nearest existing ancestor is
- *  resolved and the rest appended). */
-function realPathish(p: string): string {
-  let head = p;
-  const tail: string[] = [];
-  while (!existsSync(head)) {
-    const up = dirname(head);
-    if (up === head) return p;
-    tail.unshift(basename(head));
-    head = up;
-  }
-  try { return join(realpathSync(head), ...tail); } catch { return p; }
-}
-
-/** macOS and Windows file systems are case-insensitive by default: `.UNIQLAW` is the same directory there. */
-const CASE_INSENSITIVE_FS = process.platform === "darwin" || process.platform === "win32";
-
-/** Is a path (as a tool was given it, relative to cwd or absolute) inside UniQlaw's protected state (<cwd>/.uniqlaw)?
- *  Providers that enforce toolPolicy refuse reads of it, as PROTECTED_READ_RULES does for Claude Code. The path is
- *  read the way agents' tools read it: a leading `@` (pi's file mention) dropped, `~` expanded, symlinks followed,
- *  and compared case-insensitively where the file system is. */
-export function isProtectedPath(path: string, cwd: string): boolean {
-  let p = path.trim().replace(/^@/, "");
-  if (p === "~" || p.startsWith("~/") || p.startsWith("~\\")) p = join(homedir(), p.slice(1));
-  const fold = (x: string) => CASE_INSENSITIVE_FS ? x.toLowerCase() : x;
-  const root = fold(realPathish(resolve(cwd)));
-  const target = fold(realPathish(resolve(cwd, p)));
-  const rel = relative(root, target);
-  if (rel.startsWith("..") || isAbsolute(rel)) return false;
-  const name = fold(".uniqlaw");
-  return rel === name || rel.startsWith(`${name}/`) || rel.startsWith(`${name}\\`);
-}
-
 export function groupAllowed(policy: ToolPolicy | undefined, group: ToolGroup): boolean {
   if (!policy) return true;
   return policy.mode === "allow" ? policy.groups.includes(group) : !policy.groups.includes(group);
@@ -210,8 +168,8 @@ export function restrictsNativeTools(policy: ToolPolicy | undefined): boolean {
   return policy.mode === "allow" || policy.groups.some((g) => NATIVE_GROUPS.includes(g));
 }
 
-/** Claude Code flags for a policy: the built-in tools to keep (allow mode → `--tools`) and to disallow. Any
- *  restricted chat also loses read access to UniQlaw's state directory. */
+/** Claude Code flags for a policy: the built-in tools to keep (allow mode → `--tools`) and to disallow. UniQlaw adds
+ *  no path rules of its own (e.g. for .uniqlaw): those are the operator's, in the profile's denyTools. */
 export function claudeToolLists(policy: ToolPolicy): { tools?: string[]; disallowed: string[] } {
   const names = new Set(policy.groups.flatMap((g) => TOOL_GROUPS[g].claude));
   // ToolSearch loads deferred MCP tools, and it can only load what the gateway lists (already filtered by the policy).
@@ -220,7 +178,7 @@ export function claudeToolLists(policy: ToolPolicy): { tools?: string[]; disallo
   // Allow mode: unnamed plugin tools are off, so keep it only while a group with UniQlaw MCP tools is granted.
   if (policy.mode === "deny") names.delete("ToolSearch");
   else if (policy.groups.some((g) => TOOL_GROUPS[g].mcp.length > 0)) names.add("ToolSearch");
-  return policy.mode === "allow" ? { tools: [...names], disallowed: [...PROTECTED_READ_RULES] } : { disallowed: [...names, ...PROTECTED_READ_RULES] };
+  return policy.mode === "allow" ? { tools: [...names], disallowed: [] } : { disallowed: [...names] };
 }
 
 /** Config-load warnings: restricted chats that are granted admin-level groups, and bare ids in the global

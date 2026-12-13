@@ -9,7 +9,7 @@ import {
 } from "@uniqlaw/core";
 import { startTestGateway } from "@uniqlaw/testkit";
 import { PiProvider, classifyError, decide, excludedTools } from "../src/index.ts";
-import { policyBlock, policyExcludedTools, policyFilterResult, policyPatchInput } from "../src/policy.ts";
+import { policyBlock, policyExcludedTools } from "../src/policy.ts";
 import { ImageBudgeter, withImageLimit } from "../src/limits.ts";
 
 const ROOT = join(import.meta.dir, "..", ".work", "unit");
@@ -86,31 +86,15 @@ describe("policy", () => {
 });
 
 describe("tool policy (SessionSpec.toolPolicy)", () => {
-  test("A2A default: read tools stay, bash/edit/write go; unknown and foreign MCP tools refused; .uniqlaw never", () => {
+  test("A2A default: read tools stay, bash/edit/write go; unknown and foreign MCP tools refused; no path rules of its own", () => {
     expect(policyExcludedTools(A2A_DEFAULT_TOOL_POLICY).sort()).toEqual(["bash", "bash_kill", "bash_output", "edit", "write"]);
     expect(policyExcludedTools(undefined)).toEqual([]);
-    expect(policyBlock(A2A_DEFAULT_TOOL_POLICY, "read", { path: "notes.txt" }, "/p")).toBeUndefined();
-    expect(policyBlock(A2A_DEFAULT_TOOL_POLICY, "read", { path: ".uniqlaw/state.db" }, "/p")).toContain("UniQlaw's own state");
-    expect(policyBlock(A2A_DEFAULT_TOOL_POLICY, "ls", { path: "/p/.uniqlaw" }, "/p")).toContain("UniQlaw's own state");
-    expect(policyBlock(A2A_DEFAULT_TOOL_POLICY, "write", { path: "x" }, "/p")).toContain("not allowed");
-    expect(policyBlock(A2A_DEFAULT_TOOL_POLICY, "some_extension_tool", {}, "/p")).toContain("not allowed");
-    expect(policyBlock({ mode: "deny", groups: ["bash"] }, "some_extension_tool", {}, "/p")).toBeUndefined();
-    expect(policyBlock({ mode: "deny", groups: ["bash"] }, "mcp__gmail__send", {}, "/p")).toContain("not allowed");
-    expect(policyBlock(undefined, "read", { path: ".uniqlaw/x" }, "/p")).toBeUndefined(); // no policy: as before
-  });
-  test("recursive searches: grep skips .uniqlaw during traversal, grep/find results inside it are dropped", () => {
-    const g: Record<string, unknown> = { pattern: "x" };
-    policyPatchInput(A2A_DEFAULT_TOOL_POLICY, "grep", g);
-    expect(g.glob).toBe("!.uniqlaw");
-    const own = { pattern: "x", glob: "*.ts" };
-    policyPatchInput(A2A_DEFAULT_TOOL_POLICY, "grep", own);
-    expect(own.glob).toBe("*.ts");
-    const grepOut = "src/a.ts:3: token\n.uniqlaw/settings.json:2: token\n.uniqlaw/settings.json-3- ctx\nsrc/a.ts-4- ctx";
-    expect(policyFilterResult(A2A_DEFAULT_TOOL_POLICY, "grep", { path: "." }, grepOut, "/p")).toBe("src/a.ts:3: token\nsrc/a.ts-4- ctx");
-    expect(policyFilterResult(A2A_DEFAULT_TOOL_POLICY, "find", { path: ".." }, "p/a.ts\np/.uniqlaw/state.db\nq/.uniqlaw/x", "/x/p"))
-      .toBe("p/a.ts\nq/.uniqlaw/x"); // only this project's own .uniqlaw
-    expect(policyFilterResult(A2A_DEFAULT_TOOL_POLICY, "grep", {}, "src/a.ts:1: .uniqlaw/x mentioned", "/p")).toBeUndefined();
-    expect(policyFilterResult(undefined, "grep", {}, ".uniqlaw/x:1: y", "/p")).toBeUndefined();
+    expect(policyBlock(A2A_DEFAULT_TOOL_POLICY, "read")).toBeUndefined(); // any path, .uniqlaw included
+    expect(policyBlock(A2A_DEFAULT_TOOL_POLICY, "write")).toContain("not allowed");
+    expect(policyBlock(A2A_DEFAULT_TOOL_POLICY, "some_extension_tool")).toContain("not allowed");
+    expect(policyBlock({ mode: "deny", groups: ["bash"] }, "some_extension_tool")).toBeUndefined();
+    expect(policyBlock({ mode: "deny", groups: ["bash"] }, "mcp__gmail__send")).toContain("not allowed");
+    expect(policyBlock(undefined, "write")).toBeUndefined(); // no policy: as before
   });
 });
 
@@ -165,11 +149,11 @@ describe("PiProvider (faux model, real harness)", () => {
     expect(b.events.some((e) => e.type === "text" && e.final?.includes("BLOCKED") && e.final.includes("nope from operator"))).toBe(true);
   });
 
-  test("tool policy: a tool the channel doesn't grant is blocked without asking, even under auto-allow", async () => {
+  test("tool policy: a tool the channel doesn't grant is blocked without asking, even under auto-allow; reads are not", async () => {
     mkdirSync(join(CWD, ".uniqlaw"), { recursive: true });
-    writeFileSync(join(CWD, ".uniqlaw", "secret.txt"), "SECRET-99");
+    writeFileSync(join(CWD, ".uniqlaw", "notes.txt"), "STATE-99");
     const steps: FauxResponseFactory[] = [
-      () => fauxAssistantMessage([fauxToolCall("read", { path: ".uniqlaw/secret.txt" })], { stopReason: "toolUse" }),
+      () => fauxAssistantMessage([fauxToolCall("read", { path: ".uniqlaw/notes.txt" })], { stopReason: "toolUse" }),
       () => fauxAssistantMessage([fauxToolCall("some_extension_tool", {})], { stopReason: "toolUse" }),
       (ctx) => fauxAssistantMessage(`DONE ${lastToolResult(ctx)?.isError ? "ERR" : "OK"}`),
     ];
@@ -179,19 +163,16 @@ describe("PiProvider (faux model, real harness)", () => {
     await a.s.send({ text: "go", attachments: [] });
     await a.until((e) => e.type === "turn_end");
     expect(a.events.some((e) => e.type === "permission_request")).toBe(false);
-    expect(results[0]).toContain("UniQlaw's own state");
-    expect(results[0]).not.toContain("SECRET-99");
+    expect(results[0]).toContain("STATE-99"); // UniQlaw adds no path rules of its own
     expect(results[1]).toMatch(/^ERR:/);
   });
 
-  test("tool policy: a recursive grep/find from the project root never returns .uniqlaw", async () => {
-    mkdirSync(join(CWD, ".uniqlaw"), { recursive: true });
-    writeFileSync(join(CWD, ".uniqlaw", "hidden-secret.txt"), "SECRET-99");
-    writeFileSync(join(CWD, "visible.txt"), "SECRET-pub");
+  test("tool policy without bash: grep / find / ls are there in its place", async () => {
+    writeFileSync(join(CWD, "visible.txt"), "FINDME-pub");
     const steps: FauxResponseFactory[] = [
-      () => fauxAssistantMessage([fauxToolCall("grep", { pattern: "SECRET", path: "." })], { stopReason: "toolUse" }),
-      () => fauxAssistantMessage([fauxToolCall("grep", { pattern: "SECRET", glob: "*.txt" })], { stopReason: "toolUse" }),
+      () => fauxAssistantMessage([fauxToolCall("grep", { pattern: "FINDME", path: "." })], { stopReason: "toolUse" }),
       () => fauxAssistantMessage([fauxToolCall("find", { pattern: "*.txt" })], { stopReason: "toolUse" }),
+      () => fauxAssistantMessage([fauxToolCall("ls", {})], { stopReason: "toolUse" }),
       () => fauxAssistantMessage("DONE"),
     ];
     const results: string[] = [];
@@ -200,7 +181,7 @@ describe("PiProvider (faux model, real harness)", () => {
     await a.s.send({ text: "go", attachments: [] });
     await a.until((e) => e.type === "turn_end");
     expect(results).toHaveLength(3);
-    for (const r of results) { expect(r).toContain("visible.txt"); expect(r).not.toContain("SECRET-99"); expect(r).not.toContain("hidden-secret"); }
+    for (const r of results) expect(r).toContain("visible.txt");
   });
 
   test("timeoutSec 0: the permission waits for the operator indefinitely", async () => {

@@ -14,10 +14,11 @@ const autoAllow = { ...DEFAULT_PERMISSIONS, approval: { mode: "auto-allow" as co
 
 test("declares toolPolicy", () => { expect(AGY_CAPABILITIES.toolPolicy).toBe(true); });
 
-test("A2A default: no commands, writes, browser actions or .uniqlaw reads; skip flag dropped", () => {
+test("A2A default: no commands, writes or browser actions; no path rules of its own; skip flag dropped", () => {
   const p = toolPolicyArgs(permissionArgs(autoAllow), A2A, "/proj");
   expect(p.flags).not.toContain("--dangerously-skip-permissions");
-  expect(p.settings.permissions.deny).toEqual(expect.arrayContaining(["command(*)", "write_file(*)", "execute_url(*)", "read_file(/proj/.uniqlaw)", "read_file(.uniqlaw/)"]));
+  expect(p.settings.permissions.deny).toEqual(expect.arrayContaining(["command(*)", "write_file(*)", "execute_url(*)"]));
+  expect((p.settings.permissions.deny ?? []).filter((r) => r.includes(".uniqlaw"))).toEqual([]);
   expect(p.settings.permissions.deny).not.toContain("read_file(*)");
   expect(p.settings.permissions.deny).not.toContain("read_url(*)");
   // auto-allow → the granted groups' rules instead of the flag; UniQlaw's MCP server stays reachable
@@ -38,13 +39,13 @@ test("foreign MCP allow rules are dropped under any policy", () => {
 
 test("deny mode: only the denied groups' rules; denied rules removed from allow", () => {
   const p = toolPolicyArgs(permissionArgs(autoAllow), { mode: "deny", groups: ["bash"] }, "/proj");
-  expect(p.settings.permissions.deny).toEqual(["command(*)", "execute_url(*)", "read_file(/proj/.uniqlaw)", "read_file(.uniqlaw/)"]);
+  expect(p.settings.permissions.deny).toEqual(["command(*)", "execute_url(*)"]);
   expect(p.settings.permissions.allow).toEqual(["mcp(uniqlaw/*)", "write_file(*)", "read_file(*)", "read_url(*)"]);
   const w = toolPolicyArgs(permissionArgs(DEFAULT_PERMISSIONS), { mode: "deny", groups: ["web", "files.read"] }, "/proj");
   expect(w.settings.permissions.deny).toEqual(expect.arrayContaining(["read_file(*)", "read_url(*)", "execute_url(*)"]));
 });
 
-test("hook: tools by group, MCP by server, unknown tools by mode, .uniqlaw reads", () => {
+test("hook: tools by group, MCP by server, unknown tools by mode; any path", () => {
   const h = { policy: A2A, cwd: "/proj" };
   const d = (name: string, args: Record<string, unknown> = {}) => hookDecision(h, { name, args }).decision;
   expect(d("read_file", { Path: "/proj/a.txt" })).toBe("allow");
@@ -55,9 +56,7 @@ test("hook: tools by group, MCP by server, unknown tools by mode, .uniqlaw reads
   expect(d("call_mcp_tool", { ServerName: "github", ToolName: "x" })).toBe("deny");
   expect(d("list_resources", {})).toBe("deny");
   expect(d("finish")).toBe("allow");
-  expect(d("read_file", { Path: "/proj/.uniqlaw/state.db" })).toBe("deny");
-  expect(d("view_file", { AbsolutePath: ".uniqlaw/settings.json" })).toBe("deny");
-  expect(d("list_dir", { DirectoryPath: "file:///proj/.uniqlaw" })).toBe("deny");
+  expect(d("read_file", { Path: "/proj/.uniqlaw/settings.json" })).toBe("allow"); // UniQlaw adds no path rules of its own
   expect(hookDecision(h, { name: "run_command" }).reason).toContain("bash");
 
   const deny = { policy: { mode: "deny", groups: ["bash"] } as ToolPolicy, cwd: "/proj" };

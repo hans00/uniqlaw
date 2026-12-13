@@ -152,11 +152,11 @@ describe("turn tracking", () => {
 describe("tool policy → permission rules", () => {
   const last = (rules: { permission: string; pattern: string; action: string }[], permission: string, pattern = "*") =>
     rules.filter((r) => (r.permission === permission || r.permission === "*") && (r.pattern === pattern || r.pattern === "*")).at(-1)?.action;
-  test("A2A default (allow web + files.read): reads allowed, everything else denied, .uniqlaw never, uniqlaw MCP kept", () => {
+  test("A2A default (allow web + files.read): reads allowed (.uniqlaw too), everything else denied, uniqlaw MCP kept", () => {
     const rules = permissionRules({ ...DEFAULT_PERMISSIONS, level: "unrestricted", approval: { mode: "auto-allow", timeoutSec: 1 } }, "uniqlaw", { mode: "allow", groups: ["web", "files.read"] });
     expect(rules[0]).toEqual({ permission: "*", pattern: "*", action: "deny" });
     expect(last(rules, "read")).toBe("allow");
-    expect(last(rules, "read", "*/.uniqlaw/*")).toBe("deny");
+    expect(rules.some((r) => r.pattern.includes(".uniqlaw"))).toBe(false); // no path rules of UniQlaw's own
     for (const p of ["bash", "edit", "task", "skill", "gmail_send"]) expect(last(rules, p)).toBe("deny");
     expect(rules.at(-1)).toEqual({ permission: "uniqlaw_*", pattern: "*", action: "allow" });
   });
@@ -175,7 +175,7 @@ describe("tool policy → permission rules", () => {
     expect(last(rules, "gmail_send")).toBe("deny");
     const cfg = permissionConfig(rules);
     expect(cfg.bash).toBe("deny");
-    expect((cfg.edit as Record<string, string>)["*"]).toBe("deny");
+    expect(cfg.edit).toBe("deny");
   });
   test("config form keeps the order across ids: external_directory comes after *_* in deny mode", () => {
     const cfg = permissionConfig(permissionRules(DEFAULT_PERMISSIONS, "uniqlaw", { mode: "deny", groups: ["bash"] }));
@@ -187,7 +187,7 @@ describe("tool policy → permission rules", () => {
   test("config form keeps rule order and patterns", () => {
     const cfg = permissionConfig(permissionRules(DEFAULT_PERMISSIONS, "uniqlaw", { mode: "allow", groups: ["files.read"] }));
     expect(Object.keys(cfg)[0]).toBe("*");
-    expect((cfg.read as Record<string, string>)["*/.uniqlaw/*"]).toBe("deny");
+    expect(cfg.read).toBe("allow");
     expect(cfg.bash).toBe("deny");
     expect(permissionConfig(permissionRules(DEFAULT_PERMISSIONS)).bash).toBe("ask"); // no policy: as before
   });

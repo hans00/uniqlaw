@@ -1025,12 +1025,14 @@ There is no policy inheritance across these hops yet. The daemon logs a warning 
 (or `defaults`) that grants one of them. Give them only to chats whose members you would trust with the machine.
 
 **Sensitive reads.** `.uniqlaw/` holds other chats' transcripts (`state.db`), settings, logs and the per-session MCP
-gateway tokens (`claude-tmux/*/mcp.json`). Every restricted chat on a Claude provider gets
-`Read(./.uniqlaw/**)` / `Grep(…)` / `Glob(…)` deny rules (relative to the session's cwd, the project directory), but
-Claude Code matches `Grep(…)` rules on the `path` argument only, but it also leaves denied paths out of Grep results,
-so `path: "."` with `glob: ".uniqlaw/**"` finds nothing there (checked on claude 2.1.322; pinned by
-`claude-common/test/tool-policy.e2e.test.ts`). `files.read` still reaches the rest of the project (including `memory/`) and anything else the OS user can read. A shell
-(`bash`) bypasses these rules entirely.
+gateway tokens (`claude-tmux/*/mcp.json`). UniQlaw adds no rule for it of its own (decided 2026-12-13): the agent edits
+its settings and may look through its conversations, and a restricted chat or A2A caller with `files.read` can read it
+too. To keep it out, the operator adds rules to the profile's `denyTools`, e.g. `Read(./.uniqlaw/**)`,
+`Grep(./.uniqlaw/**)`, `Glob(./.uniqlaw/**)` (relative to the session's cwd). Claude Code matches `Grep(…)` rules on
+the `path` argument only, but it also leaves denied paths out of Grep results, so `path: "."` with
+`glob: ".uniqlaw/**"` finds nothing there (checked on claude 2.1.322; pinned by
+`claude-common/test/tool-policy.e2e.test.ts`). What the agent should and shouldn't share goes in the system prompt or
+AGENTS.md / CLAUDE.md. A shell (`bash`) bypasses path rules entirely.
 
 - `tools: [...]` is an allow list: only those tools exist. Claude gets `--tools <built-ins>` and `--strict-mcp-config`
   (no MCP servers from the user's own config), plus the granted UniQlaw tools named one by one in `--allowedTools`.
@@ -1988,10 +1990,12 @@ check to stop, not for a blanket cap.
   `env`) and no profile `extraArgs`. Checked on real claude: without the flag, `-p` quotes the operator's global
   CLAUDE.md. pi loads no context files (AGENTS.md).
 - Any A2A policy needs a provider with `toolPolicy` (or `a2a.unsafeProviders`), also a deny-mode one that names no
-  native group: a policy always keeps `.uniqlaw` unreadable and other MCP servers off. Only `tools: "*"` with nothing
+  native group: a policy always turns other MCP servers off. Only `tools: "*"` with nothing
   denied (no policy) runs on any provider; the transport's startup check asks the same (`inboundHasPolicy`).
-- `.uniqlaw` paths are compared the way tools read them: a leading `@` dropped, `~` expanded, symlinks followed,
-  case-insensitively on macOS / Windows.
+- No `.uniqlaw` rules of UniQlaw's own (user, 2026-12-13): the agent keeps editing its settings and reading its
+  conversations, A2A included. An operator who wants it kept out adds rules (profile `denyTools`, e.g.
+  `Read(./.uniqlaw/**)`); what to share or not is for the system prompt / `a2a.prompt` / AGENTS.md / CLAUDE.md. The
+  same goes for the project path in the prompt.
 - `channels.defaults.approval` applies to chats only, not to A2A, cron jobs, heartbeat or workers.
 
 **Per provider** (`toolPolicy`):
@@ -1999,11 +2003,11 @@ check to stop, not for a blanket cap.
 | Provider | How | Verified | Gaps |
 |---|---|---|---|
 | claude-tmux / claude-sdk | `--tools` / `--disallowedTools` / `--strict-mcp-config` (§10.3) | real claude: init lists only read/web built-ins and `uniqlaw` | — |
-| pi | `excludeTools` + the `tool_call` gate (every built-in, extension and MCP call); path arguments into `.uniqlaw` refused; a recursive grep skips `.uniqlaw` (`!.uniqlaw` glob) and grep/find result lines inside it are dropped (`tool_result`); without bash, grep/find/ls are turned on in its place; skills only with `agents` | faux-model harness test | — |
-| opencode | session permission rules (`*` deny first in allow mode; `.uniqlaw` patterns, matched against the path relative to the worktree, `/` outside git) | real opencode + free model: read ok, `.uniqlaw` read and writes refused, no bash | ⚠️ a grep from `.` returns `.uniqlaw` contents (permission patterns match the search pattern, not the files found; opencode's grep searches hidden files) — open, see review follow-up |
+| pi | `excludeTools` + the `tool_call` gate (every built-in, extension and MCP call); without bash, grep/find/ls are turned on in its place; skills only with `agents` | faux-model harness test | — |
+| opencode | session permission rules (`*` deny first in allow mode) | real opencode + free model: read ok, writes refused, no bash | path rules match the search pattern for grep/glob, not the files found |
 | acp (opencode preset) | the same rules in `OPENCODE_CONFIG_CONTENT` (object form, key order kept) | real `opencode acp`: same results | a generic ACP agent can't be told: no `toolPolicy` |
-| codex | per-thread config only (a thread's `features` table overrides process `--disable` flags): a codex permissions profile (`permissions: "uniqlaw"`) instead of `sandbox` / `sandboxPolicy`, with `.uniqlaw` denied and the project read-only without `files.write` (the profile also binds execpolicy-allowed commands, which the legacy sandbox let through); no shell without `bash`; `web_search = "disabled"`; no sub-agents without `agents`; plugins, apps, computer/browser use and the user's own MCP servers off (checked after thread start: fail closed) | real codex 0.174 against a fake Responses API (`tool-policy.e2e.test.ts`) | `files.read` without `bash` is only `view_image`: codex reads text through its shell, so the A2A default reads no text files on codex; `apply_patch` stays (refused by the read-only profile and the core gate); an escalated command an operator approves runs outside the sandbox |
-| agy | `--settings` deny rules per group (`command(*)`, `write_file(*)`, `read_file(*)`, `read_url(*)`, `execute_url(*)`, `.uniqlaw` directory rules); no `--dangerously-skip-permissions` under a policy; a PreToolUse hook in the session workspace (`.agents/hooks.json`, outside the project) denies what no rule kind covers (`search_web`, sub-agents, `schedule`, browser, foreign MCP) | real agy 1.5.25 headless, auto-allow profile | a failing hook counts as allow (rules still stop commands, writes, `.uniqlaw`, foreign MCP); `read_url` / `execute_url` rules unverified (no URL tool was offered) |
+| codex | per-thread config only (a thread's `features` table overrides process `--disable` flags): a codex permissions profile (`permissions: "uniqlaw"`) instead of `sandbox` / `sandboxPolicy`, the project read-only without `files.write` (the profile also binds execpolicy-allowed commands, which the legacy sandbox let through); no shell without `bash`; `web_search = "disabled"`; no sub-agents without `agents`; plugins, apps, computer/browser use and the user's own MCP servers off (checked after thread start: fail closed) | real codex 0.174 against a fake Responses API (`tool-policy.e2e.test.ts`) | `files.read` without `bash` is only `view_image`: codex reads text through its shell, so the A2A default reads no text files on codex; `apply_patch` stays (refused by the read-only profile and the core gate); an escalated command an operator approves runs outside the sandbox |
+| agy | `--settings` deny rules per group (`command(*)`, `write_file(*)`, `read_file(*)`, `read_url(*)`, `execute_url(*)`); no `--dangerously-skip-permissions` under a policy; a PreToolUse hook in the session workspace (`.agents/hooks.json`, outside the project) denies what no rule kind covers (`search_web`, sub-agents, `schedule`, browser, foreign MCP) | real agy 1.5.25 headless, auto-allow profile | a failing hook counts as allow (rules still stop commands, writes, foreign MCP); `read_url` / `execute_url` rules unverified (no URL tool was offered) |
 
 Tests: `core/test/a2a-policy.test.ts`, `claude-common/test/a2a-policy.e2e.test.ts`, pi `unit.test.ts` (tool policy), agy
 `tool-policy.test.ts`, codex `unit.test.ts` and `tool-policy.e2e.test.ts` (UNIQLAW_E2E=1, no API key needed).

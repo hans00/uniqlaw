@@ -2,11 +2,11 @@
 // default tool policy the operator can widen per caller (settings.channels), fail closed on providers that can't
 // enforce a tool policy, the instance's A2A prompt only, and a judge bar a channel can raise.
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  A2A_DEFAULT_TOOL_POLICY, ChannelManager, StateStore, TOOL_GROUPS, a2aToolPolicy, channelJudgeBar, isProtectedPath, mcpToolAllowed,
+  A2A_DEFAULT_TOOL_POLICY, ChannelManager, StateStore, TOOL_GROUPS, a2aToolPolicy, channelJudgeBar, mcpToolAllowed,
   nativeToolAllowed, nativeToolGroups, parseSettings, silentLogger, toolPolicyDenies, type SessionContext,
 } from "../src/index.ts";
 import { CAPS, FakePlatform, FakeProvider, type Script } from "./fakes.ts";
@@ -59,7 +59,7 @@ test("a2a.unsafeProviders (operator opt-in) opens it anyway", async () => {
 test("only a channel with no policy at all needs no enforcing provider; a deny-mode one naming no native group still does", async () => {
   const open = setup(false, { channels: { a2a: { tools: "*" } } });
   expect(await open.mgr.runInbound(req())).toEqual({ ok: true, text: "ok: hi" });
-  // deny: ["memory"] names no native tool, but the policy still keeps .uniqlaw unreadable and other MCP servers off.
+  // deny: ["memory"] names no native tool, but the policy still turns other MCP servers off.
   const denyMode = setup(false, { channels: { a2a: { tools: "*", deny: ["memory"] } } });
   expect(await denyMode.mgr.runInbound(req())).toEqual({ ok: false, text: "the agent is not available" });
   const rt = denyMode.mgr.runtime("a2a:alice:c2");
@@ -141,29 +141,6 @@ test("native tool names of every provider map to groups; unknown and foreign MCP
   expect(toolPolicyDenies(p, "WebFetch")).toBe(false);
   expect(toolPolicyDenies(p, "mcp__gmail__send")).toBe(true);
   expect(toolPolicyDenies(p, "SomethingNew")).toBe(false);
-});
-
-test("protected paths: <cwd>/.uniqlaw, relative or absolute", () => {
-  expect(isProtectedPath(".uniqlaw/state.db", "/p")).toBe(true);
-  expect(isProtectedPath("/p/.uniqlaw", "/p")).toBe(true);
-  expect(isProtectedPath("sub/../.uniqlaw/x", "/p")).toBe(true);
-  expect(isProtectedPath("/p/.uniqlawx", "/p")).toBe(false);
-  expect(isProtectedPath("/other/.uniqlaw/x", "/p")).toBe(false);
-});
-
-test("protected paths are read as the tools read them: @ mention, ~, symlinks, case on case-insensitive file systems", () => {
-  const d = mkdtempSync(join(tmpdir(), "uq-prot-"));
-  try {
-    mkdirSync(join(d, ".uniqlaw"));
-    symlinkSync(join(d, ".uniqlaw"), join(d, "innocent"));
-    expect(isProtectedPath("@.uniqlaw/state.db", d)).toBe(true);
-    expect(isProtectedPath("innocent/state.db", d)).toBe(true);
-    expect(isProtectedPath("innocent", d)).toBe(true);
-    expect(isProtectedPath("other/x", d)).toBe(false);
-    const home = homedir();
-    expect(isProtectedPath("~/proj/.uniqlaw/settings.json", join(home, "proj"))).toBe(true);
-    expect(isProtectedPath(".UNIQLAW/x", d)).toBe(process.platform === "darwin" || process.platform === "win32");
-  } finally { rmSync(d, { recursive: true, force: true }); }
 });
 
 test("a permission request for a tool the channel doesn't grant is refused before auto-allow, whatever the provider calls it", async () => {

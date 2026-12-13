@@ -26,7 +26,7 @@ test("tool policy: the A2A default (web + files.read) gets no shell, sub-agents,
   expect(CODEX_CAPABILITIES.toolPolicy).toBe(true);
   const policy = policyFor({ ...DEFAULT_PERMISSIONS, approval: { mode: "auto-allow", timeoutSec: 1 } }, "/w", A2A);
   expect(policy.profile).toEqual({ id: "uniqlaw", config: {
-    filesystem: { ":minimal": "read", ":project_roots": { ".": "read", ".uniqlaw": "deny" } }, network: { enabled: true } } });
+    filesystem: { ":minimal": "read", ":project_roots": { ".": "read" } }, network: { enabled: true } } });
   const c = threadConfig({ url: "http://x/mcp/t" }, "moderate", { toolPolicy: A2A, policy, userMcpServers: ["rea", "node_repl", "uniqlaw"] }) as any;
   expect(c.features).toMatchObject({ memories: false, shell_tool: false, multi_agent: false, multi_agent_v2: { disable_native_tools: true },
     plugins: false, apps: false, tool_suggest: false, computer_use: false, browser_use: false, image_generation: false, goals: false });
@@ -46,19 +46,19 @@ test("tool policy: deny mode turns off only the denied groups' tools (and every 
   expect(c.features).toMatchObject({ view_image: false, plugins: false, apps: false });
   expect(c.mcp_servers).toEqual({ rea: { enabled: false } });
   expect(c.web_search).toBe("disabled");
-  // bash + files.write: the whole disk readable, the project, dirScope and tmp writable, .uniqlaw never.
-  expect(policy.profile!.config.filesystem).toEqual({ ":root": "read", ":project_roots": { ".": "write", ".uniqlaw": "deny" }, "/data": "write", ":tmpdir": "write", ":slash_tmp": "write" });
+  // bash + files.write: the whole disk readable, the project, dirScope and tmp writable.
+  expect(policy.profile!.config.filesystem).toEqual({ ":root": "read", ":project_roots": { ".": "write" }, "/data": "write", ":tmpdir": "write", ":slash_tmp": "write" });
 });
 
 test("tool policy: bash without files.write is a read-only shell; level still decides network and locked never writes", () => {
   const tp = { mode: "allow" as const, groups: ["bash" as const, "files.read" as const] };
   expect(policyFor({ ...DEFAULT_PERMISSIONS, level: "strict" }, "/w", tp).profile!.config).toEqual({
-    filesystem: { ":root": "read", ":project_roots": { ".": "read", ".uniqlaw": "deny" } }, network: { enabled: false } });
+    filesystem: { ":root": "read", ":project_roots": { ".": "read" } }, network: { enabled: false } });
   const c = threadConfig(undefined, "moderate", { toolPolicy: tp }) as any;
   expect(c.features.shell_tool).toBeUndefined();
   expect(c.web_search).toBe("disabled");
   const all = { mode: "allow" as const, groups: ["bash" as const, "files.write" as const] };
-  expect((policyFor({ ...DEFAULT_PERMISSIONS, level: "locked" }, "/w", all).profile!.config.filesystem as any)[":project_roots"]).toEqual({ ".": "read", ".uniqlaw": "deny" });
+  expect((policyFor({ ...DEFAULT_PERMISSIONS, level: "locked" }, "/w", all).profile!.config.filesystem as any)[":project_roots"]).toEqual({ ".": "read" });
   expect((policyFor({ ...DEFAULT_PERMISSIONS, level: "unrestricted" }, "/w", all).profile!.config.filesystem as any)[":root"]).toBe("write");
   // No policy: the legacy sandbox, no profile, no extra features.
   expect(policyFor(DEFAULT_PERMISSIONS, "/w").profile).toBeUndefined();

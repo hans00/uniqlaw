@@ -1,5 +1,5 @@
 // Pure mapping helpers for the agy adapter (unit-tested).
-import { groupAllowed, isProtectedPath, type PermissionPolicy, type ProviderCapabilities, type ToolGroup, type ToolPolicy } from "@uniqlaw/core";
+import { groupAllowed, type PermissionPolicy, type ProviderCapabilities, type ToolGroup, type ToolPolicy } from "@uniqlaw/core";
 import type { ResolvedCredential } from "@uniqlaw/credentials";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -67,7 +67,7 @@ export function permissionArgs(p: PermissionPolicy): PermissionArgs {
 // ── Tool policy (SessionSpec.toolPolicy) ─────────────────────────────────────
 // Checked on agy 1.5.25 with headless runs: deny rules beat allow rules (`mcp(*)` deny also blocks an
 // `mcp(uniqlaw/*)` allow) and hold under --dangerously-skip-permissions and in subagents; file rules match a
-// directory (`.uniqlaw/` relative to a workspace root, or an absolute dir) but not `dir/**`; `search_web`,
+// directory (`dir/` relative to a workspace root, or an absolute dir) but not `dir/**`; `search_web`,
 // subagents and other tools have no rule kind, so a workspace `.agents/hooks.json` PreToolUse hook (also
 // verified, its "allow" keeps the rules) denies them by name. An action without a rule that would need a
 // prompt is auto-denied and ends the headless turn, so the hook denies foreign MCP servers softly first.
@@ -110,17 +110,7 @@ export function hookDecision(h: AgyHookPolicy, call: { name?: string; args?: Rec
   if (!groups) return h.policy.mode === "deny" ? { decision: "allow" } : deny(`${name} is not in a granted tool group`);
   const off = groups.filter((g) => !groupAllowed(h.policy, g));
   if (off.length) return deny(`${name} needs ${off.join(", ")}`);
-  if (groups.includes("files.read") && pathArgs(args).some((p) => isProtectedPath(p, h.cwd))) return deny("UniQlaw's state (.uniqlaw) is not readable");
   return { decision: "allow" };
-}
-
-function pathArgs(args: Record<string, unknown>): string[] {
-  const out: string[] = [];
-  for (const [k, v] of Object.entries(args)) {
-    if (typeof v !== "string" || !/path|file|dir|uri/i.test(k)) continue;
-    out.push(v.startsWith("file://") ? decodeURIComponent(v.slice("file://".length)) : v);
-  }
-  return out;
 }
 
 /** Rule kinds each group stands for (agy 1.5.25: read_url / execute_url are the URL kinds). */
@@ -128,7 +118,7 @@ const GROUP_RULES: Partial<Record<ToolGroup, string[]>> = {
   bash: ["command(*)"], "files.write": ["write_file(*)"], "files.read": ["read_file(*)"], web: ["read_url(*)"],
 };
 
-/** Narrow profile-derived args to a tool policy: deny rules for every denied group (and `.uniqlaw` reads), no MCP
+/** Narrow profile-derived args to a tool policy: deny rules for every denied group, no MCP
  *  server but UniQlaw's, and no --dangerously-skip-permissions (it would approve MCP servers we cannot list for a
  *  deny rule); an auto-allow profile gets allow rules for the granted groups instead. */
 export function toolPolicyArgs(base: PermissionArgs, policy: ToolPolicy, cwd: string): PermissionArgs & { hook: AgyHookPolicy } {
@@ -143,7 +133,6 @@ export function toolPolicyArgs(base: PermissionArgs, policy: ToolPolicy, cwd: st
   // execute_url = acting on a page (browser): needs web and bash, like the browser tools.
   (groupAllowed(policy, "web") && groupAllowed(policy, "bash") ? (skip ? allow : undefined) : deny)?.add("execute_url(*)");
   const abs = resolve(cwd);
-  deny.add(`read_file(${join(abs, ".uniqlaw")})`).add("read_file(.uniqlaw/)");
   for (const r of deny) allow.delete(r);
   return { settings: { permissions: { allow: [...allow], deny: [...deny] } }, flags, unmapped: base.unmapped, hook: { policy, cwd: abs } };
 }
