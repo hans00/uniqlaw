@@ -166,6 +166,24 @@ describe("tool policy → permission rules", () => {
     expect(rules.some((r) => r.permission === "*_*" && r.action === "deny")).toBe(true);
     expect(rules.filter((r) => r.permission === "external_directory").at(-1)!.action).toBe("ask");
   });
+  test("the profile's denyTools still win under unrestricted auto-allow; allowTools can't reopen what the policy closes", () => {
+    const perms = { ...DEFAULT_PERMISSIONS, level: "unrestricted" as const, approval: { mode: "auto-allow" as const, timeoutSec: 1 }, denyTools: ["Bash"], allowTools: ["Edit", "gmail_send"] };
+    const rules = permissionRules(perms, "uniqlaw", { mode: "allow", groups: ["bash", "files.read"] });
+    expect(last(rules, "bash")).toBe("deny");
+    expect(last(rules, "read")).toBe("allow");
+    expect(last(rules, "edit")).toBe("deny");
+    expect(last(rules, "gmail_send")).toBe("deny");
+    const cfg = permissionConfig(rules);
+    expect(cfg.bash).toBe("deny");
+    expect((cfg.edit as Record<string, string>)["*"]).toBe("deny");
+  });
+  test("config form keeps the order across ids: external_directory comes after *_* in deny mode", () => {
+    const cfg = permissionConfig(permissionRules(DEFAULT_PERMISSIONS, "uniqlaw", { mode: "deny", groups: ["bash"] }));
+    const keys = Object.keys(cfg);
+    expect(cfg.external_directory).toBe("ask");
+    expect(keys.indexOf("external_directory")).toBeGreaterThan(keys.indexOf("*_*"));
+    expect(keys.at(-1)).toBe("uniqlaw_*");
+  });
   test("config form keeps rule order and patterns", () => {
     const cfg = permissionConfig(permissionRules(DEFAULT_PERMISSIONS, "uniqlaw", { mode: "allow", groups: ["files.read"] }));
     expect(Object.keys(cfg)[0]).toBe("*");

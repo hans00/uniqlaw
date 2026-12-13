@@ -1,4 +1,5 @@
 // PermissionPolicy → pi tool exclusion + per-call gate decisions (docs §10).
+import { resolve } from "node:path";
 import { isProtectedPath, nativeToolAllowed, type PermissionPolicy, type ToolPolicy } from "@uniqlaw/core";
 
 /** pi built-in tools that never modify anything (bash_output only reads a background job's log and status). */
@@ -71,4 +72,28 @@ export function policyBlock(policy: ToolPolicy | undefined, tool: string, input:
     }
   }
   return undefined;
+}
+
+/** Before a grep under a policy: with no glob of its own, skip `.uniqlaw` dirs during traversal (pi searches hidden
+ *  files). Mutates the tool_call input in place, as pi expects; the result filter below covers a grep with a glob. */
+export function policyPatchInput(policy: ToolPolicy | undefined, tool: string, input: unknown): void {
+  if (!policy || tool !== "grep" || !input || typeof input !== "object") return;
+  const o = input as Record<string, unknown>;
+  if (o.glob === undefined || o.glob === "") o.glob = "!.uniqlaw";
+}
+
+/** A recursive grep/find rooted above `<cwd>/.uniqlaw` would list or quote UniQlaw's state: drop every result line
+ *  whose path is inside it. Returns the filtered text, or undefined when nothing was removed. */
+export function policyFilterResult(policy: ToolPolicy | undefined, tool: string, input: unknown, text: string, cwd: string): string | undefined {
+  if (!policy || (tool !== "grep" && tool !== "find")) return undefined;
+  const root = input && typeof input === "object" && typeof (input as Record<string, unknown>).path === "string"
+    ? (input as Record<string, string>).path! : ".";
+  const base = resolve(cwd, root);
+  const lines = text.split("\n");
+  const kept = lines.filter((line) => {
+    // grep: `path:12: text` (match) or `path-12- text` (context); find: the path alone.
+    const p = tool === "grep" ? /^(.*?)(?::\d+: |-\d+- )/.exec(line)?.[1] : line.trim();
+    return !p || !isProtectedPath(resolve(base, p), cwd);
+  });
+  return kept.length === lines.length ? undefined : kept.join("\n");
 }

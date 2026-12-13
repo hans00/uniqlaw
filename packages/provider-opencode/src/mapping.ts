@@ -31,12 +31,13 @@ export function permissionRules(p: PermissionPolicy, mcpServerName = "uniqlaw", 
   const r = (permission: string, action: PermissionRule["action"], pattern = "*"): PermissionRule => ({ permission, pattern, action });
   const rules: PermissionRule[] = [];
   const granted = (Object.keys(OPENCODE_GROUP_PERMISSIONS) as ToolGroup[]).filter((g) => groupAllowed(policy, g));
-  if (policy?.mode === "allow") {
-    // Allow mode: nothing but the granted groups' tools (no other MCP server, no plugin tool); the granted ones start
-    // allowed, as opencode's own defaults are, and the level rules below can still make them ask.
+  // Allow mode: nothing but the granted groups' tools (no other MCP server, no plugin tool); the granted ones start
+  // allowed, as opencode's own defaults are, and the level rules below can still make them ask.
+  const allowModeBase = () => {
     rules.push(r("*", "deny"));
     for (const g of granted) for (const id of OPENCODE_GROUP_PERMISSIONS[g]!) rules.push(r(id, "allow"));
-  }
+  };
+  if (policy?.mode === "allow") allowModeBase();
   const allowAll = p.level === "unrestricted" && p.approval.mode === "auto-allow";
   switch (p.level) {
     case "locked":
@@ -52,18 +53,23 @@ export function permissionRules(p: PermissionPolicy, mcpServerName = "uniqlaw", 
       rules.push(...(allowAll ? [r("*", "allow")] : [r("bash", "ask"), r("edit", "ask"), r("webfetch", "ask")]));
       break;
   }
+  // An unrestricted auto-allow profile allowed "*" just above: restate allow mode's "nothing else" right after it,
+  // before the profile's own allow/deny lists, so its denyTools still win.
+  if (policy?.mode === "allow" && allowAll) allowModeBase();
   if (p.level !== "unrestricted" || !allowAll) {
     // Leaving the project dir needs approval (or is denied when locked).
     rules.push(r("external_directory", p.level === "locked" ? "deny" : "ask"));
   }
-  for (const t of p.allowTools) rules.push(r(toOpencodePermission(t), "allow"));
+  // The profile's allowTools can't reopen what the channel policy closes: under a policy only ids of granted groups
+  // (and, in deny mode, ids no group names) are re-allowed.
+  const policyPermits = (id: string) => {
+    if (!policy) return true;
+    const g = (Object.entries(OPENCODE_GROUP_PERMISSIONS) as [ToolGroup, string[]][]).find(([, ids]) => ids.includes(id))?.[0];
+    return g ? granted.includes(g) : policy.mode === "deny";
+  };
+  for (const t of p.allowTools) { const id = toOpencodePermission(t); if (policyPermits(id)) rules.push(r(id, "allow")); }
   for (const t of p.denyTools) rules.push(r(toOpencodePermission(t), "deny"));
   if (policy) {
-    // An unrestricted auto-allow profile allowed "*" above: restate allow mode's "nothing else" after it.
-    if (policy.mode === "allow" && allowAll) {
-      rules.push(r("*", "deny"));
-      for (const g of granted) for (const id of OPENCODE_GROUP_PERMISSIONS[g]!) rules.push(r(id, "allow"));
-    }
     for (const [g, ids] of Object.entries(OPENCODE_GROUP_PERMISSIONS) as [ToolGroup, string[]][]) {
       if (!granted.includes(g)) for (const id of ids) rules.push(r(id, "deny"));
     }
@@ -71,7 +77,7 @@ export function permissionRules(p: PermissionPolicy, mcpServerName = "uniqlaw", 
     // at the end lets UniQlaw's back in. Built-in ids with "_" are re-stated after it.
     if (policy.mode === "deny") {
       rules.push(r("*_*", "deny"));
-      const ext = rules.find((x) => x.permission === "external_directory");
+      const ext = rules.findLast((x) => x.permission === "external_directory");
       if (ext) rules.push(ext);
     }
     // UniQlaw's state (transcripts, tokens, settings) is never read or listed under a policy. opencode matches these
@@ -135,20 +141,27 @@ export function serveEnv(spec: SessionSpec, cred: ResolvedCredential | undefined
   return env;
 }
 
-/** Rules → opencode's config form ({ id: action } or { id: { pattern: action } }), in rule order: opencode keeps the
- *  config's key order and matches last-wins, so "*" (first in allow mode) stays first and later rules win. A later
- *  rule for an id that has one already overwrites it in place, which is the same rule set. */
+const globRe = (g: string) => new RegExp(`^${g.split("*").map((x) => x.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
+/** Does rule b match everything rule a matches (a permission glob over a's id, a pattern glob over a's pattern)? */
+const covers = (b: PermissionRule, a: PermissionRule) => globRe(b.permission).test(a.permission) && globRe(b.pattern).test(a.pattern);
+
+/** Rules → opencode's config form ({ id: action } or { id: { pattern: action } }). opencode keeps the config's key
+ *  order and matches last-wins across all keys, but a key appears once, so a list that comes back to an id after a
+ *  wildcard key (e.g. external_directory after "*_*") can't be written as is. Rules a later rule fully covers are
+ *  dropped first (they never decide anything); then each id goes where its last rule was, its patterns in the order
+ *  of their last rules. That is the same rule set as long as wildcard-permission rules use the "*" pattern, which
+ *  permissionRules keeps to: a surviving rule a wildcard key matches then comes before that key. */
 export function permissionConfig(rules: PermissionRule[]): Record<string, string | Record<string, string>> {
-  const out: Record<string, Record<string, string>> = {};
-  for (const r of rules) {
-    const m = out[r.permission] ??= {};
-    delete m[r.pattern]; // re-added last: a later rule wins over an earlier pattern of the same id
-    m[r.pattern] = r.action;
+  const live = rules.filter((a, i) => !rules.slice(i + 1).some((b) => covers(b, a)));
+  const out = new Map<string, Map<string, string>>();
+  for (const r of live) {
+    const m = out.get(r.permission) ?? new Map<string, string>();
+    out.delete(r.permission);
+    out.set(r.permission, m);
+    m.delete(r.pattern);
+    m.set(r.pattern, r.action);
   }
-  return Object.fromEntries(Object.entries(out).map(([k, v]) => {
-    const keys = Object.keys(v);
-    return [k, keys.length === 1 && keys[0] === "*" ? v["*"]! : v];
-  }));
+  return Object.fromEntries([...out].map(([k, v]) => [k, v.size === 1 && v.has("*") ? v.get("*")! : Object.fromEntries(v)]));
 }
 
 export function configContent(spec: SessionSpec, model?: string): object {

@@ -15,7 +15,7 @@ import type {
 } from "@uniqlaw/core";
 import { expandHome, groupAllowed } from "@uniqlaw/core";
 import { PI_COMPAT_PROVIDER, PI_PROVIDER_FOR_KIND, azureDeploymentMap, piAuthFor, resolveCredential, type ResolvedCredential } from "@uniqlaw/credentials";
-import { decide, excludedTools, policyBlock, policyExcludedTools, summarize } from "./policy.ts";
+import { decide, excludedTools, policyBlock, policyExcludedTools, policyFilterResult, policyPatchInput, summarize } from "./policy.ts";
 import { EventQueue } from "./queue.ts";
 import { CodexAuthStore, codexAuthProblem } from "./codex-auth.ts";
 import { ImageBudgeter, withBashTimeout, withImageLimit } from "./limits.ts";
@@ -261,6 +261,19 @@ class PiAgentSession implements AgentSession {
         try { return await this.gate(event.toolCallId, event.toolName, event.input); }
         catch (e) { return { block: true, reason: `permission check failed: ${e instanceof Error ? e.message : String(e)}` }; }
       });
+      // A recursive grep/find never returns UniQlaw's own state under a channel policy.
+      if (spec.toolPolicy) pi.on("tool_result", (event: { toolName: string; input: unknown; content: { type: string; text?: string }[] }) => {
+        if (this.busToolNames.has(event.toolName)) return undefined;
+        let changed = false;
+        const content = event.content.map((c) => {
+          if (c.type !== "text" || typeof c.text !== "string") return c;
+          const text = policyFilterResult(spec.toolPolicy, event.toolName, event.input, c.text, spec.cwd);
+          if (text === undefined) return c;
+          changed = true;
+          return { ...c, text };
+        });
+        return changed ? { content: content as never } : undefined;
+      });
       // Runs on pi's per-request copy of the context: history keeps its images.
       pi.on("context", async (event: { messages: unknown[] }) => {
         const messages = images.apply(event.messages as never);
@@ -303,6 +316,9 @@ class PiAgentSession implements AgentSession {
       // It also gets timeouts (pi has none: a hung command would block the turn forever) and, by default, background
       // jobs: a command still running at its timeout moves to the background instead of being killed (jobs.ts).
       customTools: [...this.bashTools(a), ...(spec.nativeTools ?? []).map(toPiTool)],
+      // pi's default tools are read/bash/edit/write: without bash (a channel policy, a strict level) the agent could
+      // only read paths it already knows, so the read-only search tools take its place.
+      ...(excluded.includes("bash") ? { tools: ["+grep", "+find", "+ls"] } : {}),
       excludeTools: excluded,
     } as never);
     this.pi = session;
@@ -397,6 +413,7 @@ class PiAgentSession implements AgentSession {
     // grant, in allow mode any tool no granted group names (extensions', other MCP servers'), and UniQlaw's state.
     const blocked = isBus ? undefined : policyBlock(this.spec.toolPolicy, tool, input, this.spec.cwd);
     if (blocked) return { block: true, reason: blocked };
+    if (!isBus) policyPatchInput(this.spec.toolPolicy, tool, input);
     const d = decide(this.spec.profile.permissions, tool, isBus);
     if (d.action === "allow") return undefined;
     if (d.action === "deny") return { block: true, reason: d.reason };

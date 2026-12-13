@@ -9,7 +9,7 @@ import {
 } from "@uniqlaw/core";
 import { startTestGateway } from "@uniqlaw/testkit";
 import { PiProvider, classifyError, decide, excludedTools } from "../src/index.ts";
-import { policyBlock, policyExcludedTools } from "../src/policy.ts";
+import { policyBlock, policyExcludedTools, policyFilterResult, policyPatchInput } from "../src/policy.ts";
 import { ImageBudgeter, withImageLimit } from "../src/limits.ts";
 
 const ROOT = join(import.meta.dir, "..", ".work", "unit");
@@ -98,6 +98,20 @@ describe("tool policy (SessionSpec.toolPolicy)", () => {
     expect(policyBlock({ mode: "deny", groups: ["bash"] }, "mcp__gmail__send", {}, "/p")).toContain("not allowed");
     expect(policyBlock(undefined, "read", { path: ".uniqlaw/x" }, "/p")).toBeUndefined(); // no policy: as before
   });
+  test("recursive searches: grep skips .uniqlaw during traversal, grep/find results inside it are dropped", () => {
+    const g: Record<string, unknown> = { pattern: "x" };
+    policyPatchInput(A2A_DEFAULT_TOOL_POLICY, "grep", g);
+    expect(g.glob).toBe("!.uniqlaw");
+    const own = { pattern: "x", glob: "*.ts" };
+    policyPatchInput(A2A_DEFAULT_TOOL_POLICY, "grep", own);
+    expect(own.glob).toBe("*.ts");
+    const grepOut = "src/a.ts:3: token\n.uniqlaw/settings.json:2: token\n.uniqlaw/settings.json-3- ctx\nsrc/a.ts-4- ctx";
+    expect(policyFilterResult(A2A_DEFAULT_TOOL_POLICY, "grep", { path: "." }, grepOut, "/p")).toBe("src/a.ts:3: token\nsrc/a.ts-4- ctx");
+    expect(policyFilterResult(A2A_DEFAULT_TOOL_POLICY, "find", { path: ".." }, "p/a.ts\np/.uniqlaw/state.db\nq/.uniqlaw/x", "/x/p"))
+      .toBe("p/a.ts\nq/.uniqlaw/x"); // only this project's own .uniqlaw
+    expect(policyFilterResult(A2A_DEFAULT_TOOL_POLICY, "grep", {}, "src/a.ts:1: .uniqlaw/x mentioned", "/p")).toBeUndefined();
+    expect(policyFilterResult(undefined, "grep", {}, ".uniqlaw/x:1: y", "/p")).toBeUndefined();
+  });
 });
 
 describe("PiProvider (faux model, real harness)", () => {
@@ -168,6 +182,25 @@ describe("PiProvider (faux model, real harness)", () => {
     expect(results[0]).toContain("UniQlaw's own state");
     expect(results[0]).not.toContain("SECRET-99");
     expect(results[1]).toMatch(/^ERR:/);
+  });
+
+  test("tool policy: a recursive grep/find from the project root never returns .uniqlaw", async () => {
+    mkdirSync(join(CWD, ".uniqlaw"), { recursive: true });
+    writeFileSync(join(CWD, ".uniqlaw", "hidden-secret.txt"), "SECRET-99");
+    writeFileSync(join(CWD, "visible.txt"), "SECRET-pub");
+    const steps: FauxResponseFactory[] = [
+      () => fauxAssistantMessage([fauxToolCall("grep", { pattern: "SECRET", path: "." })], { stopReason: "toolUse" }),
+      () => fauxAssistantMessage([fauxToolCall("grep", { pattern: "SECRET", glob: "*.txt" })], { stopReason: "toolUse" }),
+      () => fauxAssistantMessage([fauxToolCall("find", { pattern: "*.txt" })], { stopReason: "toolUse" }),
+      () => fauxAssistantMessage("DONE"),
+    ];
+    const results: string[] = [];
+    const { open } = harness(steps.map((f): FauxResponseFactory => (ctx, ...rest) => { const r = lastToolResult(ctx); if (r) results.push(r.content.map((c) => c.text).join("")); return f(ctx, ...rest); }));
+    const a = await open({ toolPolicy: A2A_DEFAULT_TOOL_POLICY, permissions: { approval: { mode: "auto-allow", timeoutSec: 5 } } });
+    await a.s.send({ text: "go", attachments: [] });
+    await a.until((e) => e.type === "turn_end");
+    expect(results).toHaveLength(3);
+    for (const r of results) { expect(r).toContain("visible.txt"); expect(r).not.toContain("SECRET-99"); expect(r).not.toContain("hidden-secret"); }
   });
 
   test("timeoutSec 0: the permission waits for the operator indefinitely", async () => {
