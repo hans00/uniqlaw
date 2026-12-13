@@ -176,7 +176,7 @@ export interface InboundRequest {
   hop: number;
   /** The instance's A2A system prompt (persona files are never given to remote callers). */
   prompt?: string;
-  /** Profiles the operator allows for inbound A2A although their provider lacks the `isolation` capability. */
+  /** Profiles the operator allows for inbound A2A although their provider can't enforce a tool policy (no `toolPolicy` capability). */
   unsafeProviders?: string[];
 }
 
@@ -185,8 +185,8 @@ export interface TransportApi {
    *  profile is chosen like a chat's (docs §20). Resolves with the answer.
    *  `caller` is the authenticated identity (token name, or "anonymous"); `remote` is a display label. */
   runInbound(o: InboundRequest): Promise<{ ok: boolean; text: string }>;
-  /** Profiles (name + provider; `isolation` = its provider can isolate remote-driven sessions). */
-  profiles(): { name: string; provider: string; isolation?: boolean }[];
+  /** Profiles (name + provider; `toolPolicy` = its provider enforces a channel's tool policy on its own tools). */
+  profiles(): { name: string; provider: string; toolPolicy?: boolean }[];
   /** The profile a new inbound conversation from this caller starts on (bindings, as for any channel). */
   inboundProfile(caller: string): string;
   /** The agent's identity (settings.identity / IDENTITY.md), read on each call: the Agent Card is built from it. */

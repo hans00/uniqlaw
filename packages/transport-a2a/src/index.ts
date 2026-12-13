@@ -42,8 +42,8 @@ const a2aConfigObject = z.object({
    *  IDENTITY/USER/SOUL…) are never used for them. `promptFiles` are relative to the project and appended. */
   prompt: z.string().optional(),
   promptFiles: z.array(z.string()).default([]),
-  /** Profiles allowed to answer remote callers although their provider can't isolate them (only claude-tmux and
-   *  claude-sdk can): remote callers then run with the operator's settings, MCP servers and file access. */
+  /** Profiles allowed to answer remote callers although their provider can't enforce a channel's tool policy (no
+   *  `toolPolicy` capability, e.g. a generic ACP agent): remote callers then get every tool that provider has. */
   unsafeProviders: z.array(z.string()).default([]),
   /** Who may call this agent (docs §20.5). UniQlaw agents sign each call with their own key; other A2A clients don't. */
   auth: z.object({
@@ -693,15 +693,15 @@ export class A2ATransport implements Transport {
     const known = new Map(api.profiles().map((p) => [p.name, p]));
     for (const name of this.cfg.unsafeProviders) {
       if (!known.has(name)) throw new Error(`a2a.unsafeProviders: unknown profile "${name}"`);
-      this.log.warn("UNSAFE: this profile may answer remote callers although its provider cannot isolate them — they run with the operator's settings, MCP servers and file access", { profile: name, provider: known.get(name)!.provider });
+      this.log.warn("UNSAFE: this profile may answer remote callers although its provider cannot enforce their tool policy — they get every tool it has", { profile: name, provider: known.get(name)!.provider });
     }
     // The profiles a new conversation starts on (bindings): refuse to start on one that would fail every request.
     for (const caller of [...new Set(["anonymous", ...this.tokens.map((t) => t.name)])]) {
       const name = api.inboundProfile(caller);
       const p = known.get(name);
       if (!p) throw new Error(`a2a: inbound conversations${caller === "anonymous" ? "" : ` from "${caller}"`} are bound to unknown profile "${name}"`);
-      if (!p.isolation && !this.cfg.unsafeProviders.includes(name)) {
-        throw new Error(`a2a: inbound conversations${caller === "anonymous" ? "" : ` from "${caller}"`} are bound to profile "${name}", whose provider "${p.provider}" cannot isolate remote callers (no separate working directory, settings or MCP servers); bind them to a claude-tmux / claude-sdk profile with bindings.channels["a2a"], or add "${name}" to a2a.unsafeProviders to accept the risk`);
+      if (!p.toolPolicy && !this.cfg.unsafeProviders.includes(name)) {
+        throw new Error(`a2a: inbound conversations${caller === "anonymous" ? "" : ` from "${caller}"`} are bound to profile "${name}", whose provider "${p.provider}" cannot enforce their tool policy; bind them to another profile with bindings.channels["a2a"], or add "${name}" to a2a.unsafeProviders to accept the risk`);
       }
     }
     if (this.unsigned === "open") {

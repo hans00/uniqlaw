@@ -15,7 +15,7 @@ type Inbound = Parameters<TransportApi["runInbound"]>[0];
 async function server(cfg: Record<string, unknown>) {
   const calls: Inbound[] = [];
   const api: TransportApi = { runInbound: async (o) => { calls.push(o); return { ok: true, text: `answer: ${o.text}` }; },
-    profiles: () => [{ name: "main", provider: "fake", isolation: true }, { name: "other", provider: "fake", isolation: true }], inboundProfile: () => "main", maxHops: 4 };
+    profiles: () => [{ name: "main", provider: "fake", toolPolicy: true }, { name: "other", provider: "fake", toolPolicy: true }], inboundProfile: () => "main", maxHops: 4 };
   const t = new A2ATransport(a2aConfigSchema.parse({ serve: true, ...cfg }), silentLogger);
   await t.start(api);
   stops.push(() => t.stop());
@@ -69,20 +69,20 @@ function capturingLogger() {
   const log = { debug() {}, info() {}, error() {}, warn(msg: string) { warns.push(msg); }, child() { return log; } };
   return { log: log as unknown as typeof silentLogger, warns };
 }
-const api = (profiles: { name: string; provider: string; isolation?: boolean }[], calls: Inbound[] = [], inbound: (caller: string) => string = () => "main"): TransportApi =>
+const api = (profiles: { name: string; provider: string; toolPolicy?: boolean }[], calls: Inbound[] = [], inbound: (caller: string) => string = () => "main"): TransportApi =>
   ({ runInbound: async (o) => { calls.push(o); return { ok: true, text: "ok" }; }, profiles: () => profiles, inboundProfile: inbound, maxHops: 4 });
 
 test("fail closed: callers bound to a profile whose provider can't isolate them is a startup error (per token too)", async () => {
   const t = new A2ATransport(a2aConfigSchema.parse({ serve: true }), silentLogger);
-  await expect(t.start(api([{ name: "main", provider: "codex", isolation: false }]))).rejects.toThrow(/provider "codex" cannot isolate remote callers/);
+  await expect(t.start(api([{ name: "main", provider: "codex", toolPolicy: false }]))).rejects.toThrow(/provider "codex" cannot enforce their tool policy/);
   t.stop();
   // Only one token's binding is unsafe: still refused, naming that caller.
   const t2 = new A2ATransport(a2aConfigSchema.parse({ serve: true, ...twoTokens() }), silentLogger);
-  await expect(t2.start(api([{ name: "main", provider: "fake", isolation: true }, { name: "loose", provider: "codex", isolation: false }], [],
+  await expect(t2.start(api([{ name: "main", provider: "fake", toolPolicy: true }, { name: "loose", provider: "codex", toolPolicy: false }], [],
     (c) => c === "bob" ? "loose" : "main"))).rejects.toThrow(/from "bob" are bound to profile "loose"/);
   t2.stop();
   const t3 = new A2ATransport(a2aConfigSchema.parse({ serve: true }), silentLogger);
-  await expect(t3.start(api([{ name: "main", provider: "fake", isolation: true }], [], () => "ghost"))).rejects.toThrow(/unknown profile "ghost"/);
+  await expect(t3.start(api([{ name: "main", provider: "fake", toolPolicy: true }], [], () => "ghost"))).rejects.toThrow(/unknown profile "ghost"/);
   t3.stop();
 });
 
@@ -90,7 +90,7 @@ test("a2a.unsafeProviders: started with a loud warning, and the opt-in reaches r
   const { log, warns } = capturingLogger();
   const calls: Inbound[] = [];
   const t = new A2ATransport(a2aConfigSchema.parse({ serve: true, unsafeProviders: ["main"] }), log);
-  await t.start(api([{ name: "main", provider: "codex", isolation: false }], calls));
+  await t.start(api([{ name: "main", provider: "codex", toolPolicy: false }], calls));
   stops.push(() => t.stop());
   expect(warns.some((w) => w.startsWith("UNSAFE"))).toBe(true);
   await rpc(t.baseUrl, "SendMessage", msg("hi"));
@@ -102,7 +102,7 @@ test("the instance's A2A prompt (prompt + promptFiles) is what reaches runInboun
   (await import("node:fs")).writeFileSync(`${dir}/public.md`, "Answer in one line.\n");
   const calls: Inbound[] = [];
   const t = new A2ATransport(a2aConfigSchema.parse({ serve: true, prompt: "You are the public helper.", promptFiles: ["public.md"] }), silentLogger, dir);
-  await t.start(api([{ name: "main", provider: "fake", isolation: true }], calls));
+  await t.start(api([{ name: "main", provider: "fake", toolPolicy: true }], calls));
   stops.push(() => { t.stop(); (require("node:fs") as typeof import("node:fs")).rmSync(dir, { recursive: true, force: true }); });
   await rpc(t.baseUrl, "SendMessage", msg("hi"));
   expect(calls[0]!.prompt).toBe("You are the public helper.\n\nAnswer in one line.");
@@ -119,12 +119,12 @@ test("token names must be unique and must not look like a generated token#N", ()
 test("anonymous mode (no tokens) logs a startup warning; with tokens it doesn't", async () => {
   const anon = capturingLogger();
   const t = new A2ATransport(a2aConfigSchema.parse({ serve: true }), anon.log);
-  await t.start(api([{ name: "main", provider: "fake", isolation: true }]));
+  await t.start(api([{ name: "main", provider: "fake", toolPolicy: true }]));
   stops.push(() => t.stop());
   expect(anon.warns.some((w) => w.includes("every local process") && w.includes("same caller"))).toBe(true);
   const authed = capturingLogger();
   const t2 = new A2ATransport(a2aConfigSchema.parse({ serve: true, ...twoTokens() }), authed.log);
-  await t2.start(api([{ name: "main", provider: "fake", isolation: true }]));
+  await t2.start(api([{ name: "main", provider: "fake", toolPolicy: true }]));
   stops.push(() => t2.stop());
   expect(authed.warns).toEqual([]);
 });

@@ -3,6 +3,7 @@
 // that declare `toolPolicy` translate SessionSpec.toolPolicy into their own flags (claude-common for Claude Code).
 import type { ChannelPolicyConfig, Settings } from "./config.ts";
 import { TOOL_GROUP_NAMES } from "./config.ts";
+import { isAbsolute, relative, resolve } from "node:path";
 
 export type ToolGroup = (typeof TOOL_GROUP_NAMES)[number];
 
@@ -92,6 +93,25 @@ export function resolveToolPolicy(channels: Settings["channels"], channelKey: st
   return policyOf(entryFor(channels, channelKey), channels.defaults);
 }
 
+/** Tool groups an inbound A2A session gets when no settings.channels entry names it: reading only (the web, and the
+ *  files of its working directory but UniQlaw's own state). Re-exported by a2a-policy.ts. */
+export const A2A_DEFAULT_GROUPS: readonly ToolGroup[] = ["web", "files.read"];
+
+/** policyOf with explicit defaults (inbound A2A: its own default instead of channels.defaults). */
+export function resolveToolPolicyWith(entry: ChannelPolicyConfig | undefined, defaults: ChannelPolicyConfig | undefined): ToolPolicy | undefined {
+  return policyOf(entry, defaults);
+}
+
+/** A channel's judge bar (settings.channels.<key>.approval, exact key then prefixes, then "defaults"): it can only
+ *  make auto-allow harder than the profile's judge config (a higher allowAbove, a lower inducedAbove). */
+export function channelJudgeBar(channels: Settings["channels"], channelKey: string, base: { allowAbove: number; inducedAbove: number }): { allowAbove: number; inducedAbove: number } {
+  const a = entryFor(channels, channelKey)?.approval ?? channels.defaults?.approval;
+  return {
+    allowAbove: Math.max(base.allowAbove, a?.allowAbove ?? 0),
+    inducedAbove: Math.min(base.inducedAbove, a?.inducedAbove ?? 1),
+  };
+}
+
 function policyOf(entry: ChannelPolicyConfig | undefined, defaults: ChannelPolicyConfig | undefined): ToolPolicy | undefined {
   if (!entry && !defaults) return undefined;
   const tools = entry?.tools ?? defaults?.tools ?? "*";
@@ -106,6 +126,48 @@ export function mcpToolAllowed(policy: ToolPolicy | undefined, tool: string): bo
   if (!policy) return true;
   const inGroups = policy.groups.some((g) => TOOL_GROUPS[g].mcp.includes(tool));
   return policy.mode === "allow" ? inGroups : !inGroups;
+}
+
+/** Built-in tool names of the other providers (pi, opencode, codex, agy, ACP tool kinds), lower-cased, by group:
+ *  providers that enforce SessionSpec.toolPolicy themselves look their tools up here (nativeToolGroups), and the
+ *  core's hard policy gate does the same for every permission request, whichever provider sent it. */
+const OTHER_NATIVE_TOOLS: Partial<Record<ToolGroup, string[]>> = {
+  web: ["websearch", "webfetch", "web_search", "fetch", "url", "web_fetch", "google_web_search"],
+  "files.read": ["read", "grep", "glob", "find", "ls", "list", "search", "read_file", "list_directory", "read_many_files", "codebase_search", "view_file", "lsp"],
+  "files.write": ["write", "edit", "multiedit", "patch", "apply_patch", "delete", "move", "write_file", "replace", "edit_file", "filechange"],
+  bash: ["bash", "shell", "execute", "command", "run_shell_command", "bash_output", "bash_kill", "commandexecution", "exec"],
+  agents: ["task", "agent", "skill", "subagent"],
+  chat: ["todowrite", "todoread", "question", "request_user_input"],
+};
+
+/** Groups a native (provider built-in) tool belongs to, by name, case-insensitive: Claude Code names from
+ *  TOOL_GROUPS plus OTHER_NATIVE_TOOLS. Empty = unknown tool (an extension's or a user MCP server's). */
+export function nativeToolGroups(tool: string): ToolGroup[] {
+  const t = tool.toLowerCase();
+  return (Object.keys(TOOL_GROUPS) as ToolGroup[]).filter((g) =>
+    TOOL_GROUPS[g].claude.some((n) => n.toLowerCase() === t) || (OTHER_NATIVE_TOOLS[g] ?? []).includes(t));
+}
+
+/** May a session with this policy call this tool of its provider? Unrestricted: yes. UniQlaw's MCP tools
+ *  (`mcp__uniqlaw__<name>`): as the gateway decides. Another MCP server's (`mcp__<server>__…`, the user's own
+ *  servers): never under a policy, as --strict-mcp-config does for Claude Code. A built-in tool of a known group: as
+ *  its group says. An unknown tool (an extension's): only in deny mode (allow mode turns off everything no granted
+ *  group names, as it does for plugin MCP tools). */
+export function nativeToolAllowed(policy: ToolPolicy | undefined, tool: string): boolean {
+  if (!policy) return true;
+  const mcp = /^mcp__([^_]+(?:_[^_]+)*)__(.+)$/.exec(tool);
+  if (mcp) return mcp[1] === "uniqlaw" && mcpToolAllowed(policy, mcp[2]!);
+  const groups = nativeToolGroups(tool);
+  if (!groups.length) return policy.mode === "deny";
+  return policy.mode === "allow" ? groups.some((g) => policy.groups.includes(g)) : !groups.some((g) => policy.groups.includes(g));
+}
+
+/** Is a path (as a tool was given it, relative to cwd or absolute) inside UniQlaw's protected state (<cwd>/.uniqlaw)?
+ *  Providers that enforce toolPolicy refuse reads of it, as PROTECTED_READ_RULES does for Claude Code. */
+export function isProtectedPath(path: string, cwd: string): boolean {
+  const rel = relative(resolve(cwd), resolve(cwd, path));
+  if (rel.startsWith("..") || isAbsolute(rel)) return false;
+  return rel === ".uniqlaw" || rel.startsWith(".uniqlaw/") || rel.startsWith(".uniqlaw\\");
 }
 
 export function groupAllowed(policy: ToolPolicy | undefined, group: ToolGroup): boolean {
@@ -137,7 +199,9 @@ export function claudeToolLists(policy: ToolPolicy): { tools?: string[]; disallo
 export function channelPolicyWarnings(settings: Pick<Settings, "channels" | "groups">): string[] {
   const out: string[] = [];
   for (const [key, entry] of Object.entries(settings.channels)) {
-    const policy = key === "defaults" ? policyOf(undefined, entry) : policyOf(entry, settings.channels.defaults);
+    // Inbound A2A entries fill in from the A2A default (a2a-policy.ts), not from a chat's "defaults".
+    const a2a = key === "a2a" || key.startsWith("a2a:");
+    const policy = key === "defaults" ? policyOf(undefined, entry) : policyOf(entry, a2a ? { tools: [...A2A_DEFAULT_GROUPS] } : settings.channels.defaults);
     if (!policy) continue;
     const admin = ADMIN_TOOL_GROUPS.filter((g) => groupAllowed(policy, g));
     if (admin.length) {

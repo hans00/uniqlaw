@@ -57,7 +57,7 @@ test("daemon-to-daemon over gRPC (remote prefers GRPC); gRPC port published", as
   expect(r.result).toEqual({ ok: true, text: "echo: ping over grpc" });
 });
 
-test("the remote caller's session gets the A2A prompt only: no persona files, brand, memory or project path", async () => {
+test("the remote caller's session gets the A2A prompt only (no persona files, brand or memory), the project dir and the read-only policy", async () => {
   process.env.UQ_A2A_TOKEN = "tok-123";
   lastSpecs.length = 0;
   const dirA = project("tok-pa", { serve: true, prompt: "You are the public helper.", promptFiles: ["public.md"], auth: { bearerTokens: [{ env: "UQ_A2A_TOKEN" }] } });
@@ -69,16 +69,15 @@ test("the remote caller's session gets the A2A prompt only: no persona files, br
   const b = await start(project("tok-pb", { remotes: { alpha: { url: `http://127.0.0.1:${port}`, bearer: { env: "UQ_A2A_TOKEN" } } } }));
   expect((await b.manager.ask("global", "a2a:alpha", "hello", true)).result?.ok).toBe(true);
   const spec = lastSpecs.find((s) => (s as { sessionId: string }).sessionId.startsWith("a2a:")) as
-    { cwd: string; isolated?: boolean; systemPrompt: { fragments: { id: string; text: string }[] } };
+    { cwd: string; toolPolicy?: unknown; systemPrompt: { fragments: { id: string; text: string }[] } };
   const text = spec.systemPrompt.fragments.map((f) => f.text).join("\n");
-  expect(spec.isolated).toBe(true);
+  expect(spec.toolPolicy).toEqual({ mode: "allow", groups: ["web", "files.read"] });
   expect(text).toContain("You are the public helper.");
   expect(text).toContain("Answer briefly.");
   expect(text).not.toContain("OPERATOR-PRIVATE");
   expect(text).not.toContain("UniQlaw, a multi-channel agent daemon"); // brand prompt
   expect(spec.systemPrompt.fragments.map((f) => f.id)).not.toContain("memory");
-  expect(text).not.toContain(dirA);
-  expect(spec.cwd.startsWith(dirA)).toBe(false);
+  expect(spec.cwd).toBe(dirA); // like a chat
   void a;
 });
 

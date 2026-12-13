@@ -4,7 +4,7 @@ import type { CronScheduler, DreamingScheduler } from "@uniqlaw/scheduler";
 import { z } from "zod";
 import { basename, join, resolve } from "node:path";
 import {
-  BRAND_PROMPT, ChannelManager, channelPolicyWarnings, ISOLATED_SCOPE_PROMPT, a2aSessionKey, McpGateway, REACTION_PROMPT, SILENT_REPLY_PROMPT, StateStore, TranscriptStore, busToolsPrompt, internalSessionPrompt, expandHome, workerSessionPrompt, workersPrompt,
+  BRAND_PROMPT, ChannelManager, channelPolicyWarnings, A2A_SCOPE_PROMPT, a2aSessionKey, McpGateway, REACTION_PROMPT, SILENT_REPLY_PROMPT, StateStore, TranscriptStore, busToolsPrompt, internalSessionPrompt, expandHome, workerSessionPrompt, workersPrompt,
   createLogger, dirScopePrompt, memoryPrompt, rankCandidates, DEFAULT_DREAMING, parseSettings, settingsSchema, describeSchema, resolveEnvLayers, resolveSecret, MemoryStore, RecallHinter, RestartCoordinator, type MemoryOriginKind, type RestartKind,
   ApprovalAudit, type ApprovalJudge, type ApprovalJudgeConfig, ChannelSupervisor, withDeadline, type SupervisorOptions,
   HealthMonitor, type HealthOptions,
@@ -375,7 +375,7 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
         kv: { get: (k) => store.get(`transport:${name}:${k}`), set: (k, v) => store.set(`transport:${name}:${k}`, v) },
         notify: (text) => manager.notifyOperators(text),
         profiles: () => [...profiles.values()].map((p) => ({ name: p.name, provider: p.provider,
-          isolation: !!providers.get(p.provider)?.capabilities(p).isolation })),
+          toolPolicy: !!providers.get(p.provider)?.capabilities(p).toolPolicy })),
         maxHops: settings.bus.maxHops,
       });
       // A directory's agents change as they are found; others are a fixed list.
@@ -475,12 +475,13 @@ export async function buildSystemPrompt(projectDir: string, settings: Settings, 
   session?: SessionContext, memory?: MemoryStore,
   platformPrompt?: (channelKey: string, toolNames: string[]) => string | undefined,
   computers?: () => Parameters<typeof workersPrompt>[2]): Promise<SystemPromptParts> {
-  // Inbound A2A: a remote caller drives the session. It gets the exposed profile's own prompt and nothing of the
-  // operator's (no brand, persona files, memory, workers, absolute paths).
+  // Inbound A2A: a remote caller drives the session. It gets the instance's A2A prompt and nothing of the operator's
+  // own (no brand, persona files, memory, workers); its tools are what its channel policy grants.
   if (session?.a2a) {
     const fragments: { id: string; text: string }[] = [];
     if (session.a2a.prompt?.trim()) fragments.push({ id: "a2a-prompt", text: session.a2a.prompt.trim() });
-    fragments.push({ id: "a2a-scope", text: ISOLATED_SCOPE_PROMPT });
+    fragments.push({ id: "a2a-scope", text: A2A_SCOPE_PROMPT });
+    if (profile.permissions.level !== "unrestricted") fragments.push({ id: "dir-scope", text: dirScopePrompt(session.cwd ?? projectDir) });
     if (toolNames.length) fragments.push({ id: "bus-tools", text: busToolsPrompt(toolNames) });
     return { fragments };
   }

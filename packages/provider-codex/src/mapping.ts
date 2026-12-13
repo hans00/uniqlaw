@@ -1,6 +1,6 @@
 // Pure translation helpers: UniQlaw policy/credentials → codex settings,
 // codex items/errors → AgentEvent fields.
-import { expandHome, resolveSecret, type Credential, type PermissionPolicy } from "@uniqlaw/core";
+import { expandHome, groupAllowed, resolveSecret, type Credential, type PermissionPolicy, type ToolPolicy } from "@uniqlaw/core";
 import type { AskForApproval } from "./protocol/v2/AskForApproval";
 import type { SandboxMode } from "./protocol/v2/SandboxMode";
 import type { SandboxPolicy } from "./protocol/v2/SandboxPolicy";
@@ -10,6 +10,9 @@ export interface CodexPolicy {
   approvalPolicy: AskForApproval;
   sandbox: SandboxMode;
   sandboxPolicy: SandboxPolicy;
+  /** With a tool policy: a permissions profile (thread config `permissions.<id>`, selected by `permissions`) takes
+   *  the place of sandbox/sandboxPolicy (codex refuses both together). */
+  profile?: { id: string; config: Record<string, unknown> };
 }
 
 /**
@@ -17,36 +20,86 @@ export interface CodexPolicy {
  * safe, and core answers (operator buttons, or auto-deny). auto-allow → "never".
  * The sandbox comes from the security level; approving a command never escalates it.
  */
-export function policyFor(p: PermissionPolicy, cwd: string): CodexPolicy {
+export function policyFor(p: PermissionPolicy, cwd: string, toolPolicy?: ToolPolicy): CodexPolicy {
   const approvalPolicy: AskForApproval = p.approval.mode === "auto-allow" ? "never" : "untrusted";
   const roots = [cwd, ...(p.dirScope ?? [])];
+  const profile = toolPolicy ? { id: PROFILE_ID, config: profileFor(p, toolPolicy) } : undefined;
   switch (p.level) {
     case "locked":
-      return { approvalPolicy, sandbox: "read-only", sandboxPolicy: { type: "readOnly", networkAccess: false } };
+      return { approvalPolicy, sandbox: "read-only", sandboxPolicy: { type: "readOnly", networkAccess: false }, profile };
     case "strict":
-      return { approvalPolicy, sandbox: "workspace-write", sandboxPolicy: { type: "workspaceWrite", writableRoots: roots, networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false } };
+      return { approvalPolicy, sandbox: "workspace-write", sandboxPolicy: { type: "workspaceWrite", writableRoots: roots, networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false }, profile };
     case "unrestricted":
-      return { approvalPolicy, sandbox: "danger-full-access", sandboxPolicy: { type: "dangerFullAccess" } };
+      return { approvalPolicy, sandbox: "danger-full-access", sandboxPolicy: { type: "dangerFullAccess" }, profile };
     default:
-      return { approvalPolicy, sandbox: "workspace-write", sandboxPolicy: { type: "workspaceWrite", writableRoots: roots, networkAccess: true, excludeTmpdirEnvVar: false, excludeSlashTmp: false } };
+      return { approvalPolicy, sandbox: "workspace-write", sandboxPolicy: { type: "workspaceWrite", writableRoots: roots, networkAccess: true, excludeTmpdirEnvVar: false, excludeSlashTmp: false }, profile };
   }
 }
 
+const PROFILE_ID = "uniqlaw";
+
+/**
+ * The permissions profile of a session with a tool policy (checked on codex 0.174, tool-policy.e2e.test.ts).
+ * Unlike the legacy sandbox modes it also binds commands that the user's execpolicy rules allow (with a legacy
+ * sandbox those run outside it) and apply_patch / view_image, and it denies <cwd>/.uniqlaw (read and write).
+ * Writable only with files.write (and not locked); without bash only the project is readable (":minimal": a shell
+ * would not even start there, and there is none).
+ */
+export function profileFor(p: PermissionPolicy, toolPolicy: ToolPolicy): Record<string, unknown> {
+  const write = groupAllowed(toolPolicy, "files.write") && p.level !== "locked";
+  const access = write ? "write" : "read";
+  const fs: Record<string, unknown> = groupAllowed(toolPolicy, "bash")
+    ? { ":root": write && p.level === "unrestricted" ? "write" : "read" }
+    : { ":minimal": "read" };
+  fs[":project_roots"] = { ".": access, ".uniqlaw": "deny" };
+  for (const d of p.dirScope ?? []) fs[d] = access;
+  if (write) Object.assign(fs, { ":tmpdir": "write", ":slash_tmp": "write" });
+  return { filesystem: fs, network: { enabled: p.level === "moderate" || p.level === "unrestricted" } };
+}
+
+/**
+ * Feature flags for a tool policy. They go in the thread config: a thread's `features` table replaces the
+ * process-level `--disable` flags (checked on 0.174). Any policy: no plugin, app or computer/browser-use tools
+ * (MCP servers other than UniQlaw's); the user's own MCP servers are turned off by name (mcpServerOverrides).
+ * Codex has no read-only file tool: files.read is view_image, the shell needs bash ("untrusted" asks before every
+ * command, so without bash the core gate would deny them all anyway; only commands the user's rules allow ran).
+ */
+export function policyFeatures(tp: ToolPolicy): Record<string, unknown> {
+  const f: Record<string, unknown> = { plugins: false, apps: false, tool_suggest: false, computer_use: false, browser_use: false, browser_use_external: false, in_app_browser: false };
+  if (!groupAllowed(tp, "bash")) f.shell_tool = false;
+  if (!groupAllowed(tp, "files.read")) f.view_image = false;
+  // multi_agent: the multi_agent_v1 tools; disable_native_tools: the collaboration.* tools of code-mode models.
+  if (!groupAllowed(tp, "agents")) Object.assign(f, { multi_agent: false, multi_agent_v2: { disable_native_tools: true } });
+  // Allow mode: tools no group names are off too.
+  if (tp.mode === "allow") Object.assign(f, { image_generation: false, goals: false, sleep_tool: false });
+  return f;
+}
+
+/** Thread config that turns off the user's own MCP servers (names from config/read), all but UniQlaw's. */
+export function mcpServerOverrides(names: string[]): Record<string, unknown> {
+  return Object.fromEntries(names.filter((n) => n !== "uniqlaw").map((n) => [n, { enabled: false }]));
+}
+
 /** Per-thread config overrides that every session gets. */
-export function threadConfig(mcp: { url: string } | undefined, level: PermissionPolicy["level"]): Record<string, unknown> {
+export function threadConfig(mcp: { url: string } | undefined, level: PermissionPolicy["level"], o: { toolPolicy?: ToolPolicy; policy?: CodexPolicy; userMcpServers?: string[] } = {}): Record<string, unknown> {
   // Never let codex carry context across UniQlaw sessions or message other threads natively.
-  // Feature flags are really honoured at process level (DISABLED_FEATURES); these per-thread
-  // values are belt and braces. The collaboration.* tools (list_agents/send_message/…) cannot be
-  // disabled in codex 0.166, but only see the thread's own subagent tree (isolation.e2e.test.ts).
+  // A thread's `features` table replaces the process-level flags (DISABLED_FEATURES) for that thread
+  // (0.174), so it repeats them. The collaboration.* tools (list_agents/send_message/…) stay unless a
+  // tool policy denies agents, and only see the thread's own subagent tree (isolation.e2e.test.ts).
   const cfg: Record<string, unknown> = {
-    features: { memories: false, agent_message_board: false, wake_on_agent_messages: false, send_message_to_user_async: false },
+    features: { memories: false, agent_message_board: false, wake_on_agent_messages: false, send_message_to_user_async: false,
+      ...(o.toolPolicy ? policyFeatures(o.toolPolicy) : {}) },
   };
-  if (mcp) cfg.mcp_servers = { uniqlaw: { url: mcp.url, default_tools_approval_mode: "approve" } };
-  if (level === "locked" || level === "strict") cfg.tools = { web_search: false };
+  const servers: Record<string, unknown> = o.toolPolicy ? mcpServerOverrides(o.userMcpServers ?? []) : {};
+  if (mcp) servers.uniqlaw = { url: mcp.url, default_tools_approval_mode: "approve" };
+  if (Object.keys(servers).length) cfg.mcp_servers = servers;
+  // `tools.web_search = false` no longer removes the tool (0.174); `web_search = "disabled"` does.
+  if (level === "locked" || level === "strict" || (o.toolPolicy && !groupAllowed(o.toolPolicy, "web"))) cfg.web_search = "disabled";
+  if (o.policy?.profile) cfg.permissions = { [o.policy.profile.id]: o.policy.profile.config };
   return cfg;
 }
 
-/** Features always disabled at process level (where codex actually honours them). */
+/** Features always disabled, at process level and again in every thread's config. */
 export const DISABLED_FEATURES = ["memories", "agent_message_board", "wake_on_agent_messages", "send_message_to_user_async"];
 
 /** `--disable` args for the app-server process. */

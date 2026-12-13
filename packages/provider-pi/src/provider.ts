@@ -13,9 +13,9 @@ import { z } from "zod";
 import type {
   AgentEvent, AgentProvider, AgentSession, Logger, PermissionDecision, Profile, ProviderCapabilities, SessionSpec, ToolDef, TurnInput,
 } from "@uniqlaw/core";
-import { expandHome } from "@uniqlaw/core";
+import { expandHome, groupAllowed } from "@uniqlaw/core";
 import { PI_COMPAT_PROVIDER, PI_PROVIDER_FOR_KIND, azureDeploymentMap, piAuthFor, resolveCredential, type ResolvedCredential } from "@uniqlaw/credentials";
-import { decide, excludedTools, summarize } from "./policy.ts";
+import { decide, excludedTools, policyBlock, policyExcludedTools, summarize } from "./policy.ts";
 import { EventQueue } from "./queue.ts";
 import { CodexAuthStore, codexAuthProblem } from "./codex-auth.ts";
 import { ImageBudgeter, withBashTimeout, withImageLimit } from "./limits.ts";
@@ -89,6 +89,8 @@ export const PI_CAPABILITIES: ProviderCapabilities = {
   nativeTools: true,
   attachments: ["image"],
   slashCommands: true,
+  // Every tool call (built-in, extension, MCP) passes the tool_call gate, which applies SessionSpec.toolPolicy.
+  toolPolicy: true,
 };
 
 export interface PiDeps {
@@ -268,20 +270,22 @@ class PiAgentSession implements AgentSession {
     };
     const fragments = spec.systemPrompt.fragments.map((f) => f.text).filter(Boolean);
     const settingsManager = SettingsManager.inMemory();
+    // Skills carry their own instructions: part of the `agents` group, like Claude Code's Skill tool.
+    const skills = a.opts.skills && groupAllowed(spec.toolPolicy, "agents");
     const resourceLoader = new DefaultResourceLoader({
       cwd: spec.cwd, agentDir: a.agentDir, settingsManager,
       extensionFactories: [extension, ...(mcp ? [createMcpExtension({ logPath: join(a.agentDir, "mcp.log") })] : [])],
       appendSystemPromptOverride: (base: string[]) => [...base, ...fragments],
-      noSkills: !a.opts.skills,
-      additionalSkillPaths: a.opts.skills ? a.opts.skillPaths : [],
-      ...(a.opts.skills ? {} : { skillsOverride: (base: { skills: unknown[] }) => ({ ...base, skills: [] }) }),
+      noSkills: !skills,
+      additionalSkillPaths: skills ? a.opts.skillPaths : [],
+      ...(skills ? {} : { skillsOverride: (base: { skills: unknown[] }) => ({ ...base, skills: [] }) }),
       noContextFiles: !a.opts.contextFiles,
     } as never);
     // Always decide project trust explicitly: without a resolver pi loads .pi/ resources (M0 #6).
     await resourceLoader.reload({ resolveProjectTrust: async () => a.opts.trustProject });
 
     mkdirSync(a.sessionDir, { recursive: true });
-    const excluded = excludedTools(spec.profile.permissions);
+    const excluded = [...new Set([...excludedTools(spec.profile.permissions), ...policyExcludedTools(spec.toolPolicy)])];
     if (a.opts.bashBackground && !excluded.includes("bash")) {
       this.jobs = new JobRegistry(a.jobsDir, {
         backgroundAfterSec: a.opts.bashTimeoutSec, foregroundMaxSec: a.opts.bashForegroundMaxSec, hardMaxSec: a.opts.bashMaxTimeoutSec,
@@ -389,6 +393,10 @@ class PiAgentSession implements AgentSession {
   // ── permission gate ──
   private async gate(id: string, tool: string, input: unknown): Promise<undefined | { block: true; reason: string }> {
     const isBus = this.busToolNames.has(tool) || tool.startsWith("mcp__uniqlaw__");
+    // The channel's tool policy first (bus tools are already filtered by the gateway): a tool of a group it doesn't
+    // grant, in allow mode any tool no granted group names (extensions', other MCP servers'), and UniQlaw's state.
+    const blocked = isBus ? undefined : policyBlock(this.spec.toolPolicy, tool, input, this.spec.cwd);
+    if (blocked) return { block: true, reason: blocked };
     const d = decide(this.spec.profile.permissions, tool, isBus);
     if (d.action === "allow") return undefined;
     if (d.action === "deny") return { block: true, reason: d.reason };

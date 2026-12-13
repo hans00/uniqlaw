@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_PERMISSIONS, silentLogger, type AgentEvent } from "@uniqlaw/core";
-import { OpencodeSession, errorCode, parseModel, permissionRules, serveEnv } from "../src/index.ts";
+import { OpencodeSession, errorCode, parseModel, permissionConfig, permissionRules, serveEnv } from "../src/index.ts";
 import type { OpencodeServer, RawEvent } from "../src/server.ts";
 
 class FakeServer {
@@ -146,5 +146,31 @@ describe("turn tracking", () => {
     srv.fire("session.status", ses({ status: { type: "busy" } }));
     await tick();
     expect(evs.map((e) => e.type)).toEqual(["unsolicited_turn", "turn_start"]);
+  });
+});
+
+describe("tool policy → permission rules", () => {
+  const last = (rules: { permission: string; pattern: string; action: string }[], permission: string, pattern = "*") =>
+    rules.filter((r) => (r.permission === permission || r.permission === "*") && (r.pattern === pattern || r.pattern === "*")).at(-1)?.action;
+  test("A2A default (allow web + files.read): reads allowed, everything else denied, .uniqlaw never, uniqlaw MCP kept", () => {
+    const rules = permissionRules({ ...DEFAULT_PERMISSIONS, level: "unrestricted", approval: { mode: "auto-allow", timeoutSec: 1 } }, "uniqlaw", { mode: "allow", groups: ["web", "files.read"] });
+    expect(rules[0]).toEqual({ permission: "*", pattern: "*", action: "deny" });
+    expect(last(rules, "read")).toBe("allow");
+    expect(last(rules, "read", "*/.uniqlaw/*")).toBe("deny");
+    for (const p of ["bash", "edit", "task", "skill", "gmail_send"]) expect(last(rules, p)).toBe("deny");
+    expect(rules.at(-1)).toEqual({ permission: "uniqlaw_*", pattern: "*", action: "allow" });
+  });
+  test("deny mode: only the denied groups and other MCP servers' tools; external_directory keeps the level rule", () => {
+    const rules = permissionRules(DEFAULT_PERMISSIONS, "uniqlaw", { mode: "deny", groups: ["bash"] });
+    expect(last(rules, "bash")).toBe("deny");
+    expect(rules.some((r) => r.permission === "*_*" && r.action === "deny")).toBe(true);
+    expect(rules.filter((r) => r.permission === "external_directory").at(-1)!.action).toBe("ask");
+  });
+  test("config form keeps rule order and patterns", () => {
+    const cfg = permissionConfig(permissionRules(DEFAULT_PERMISSIONS, "uniqlaw", { mode: "allow", groups: ["files.read"] }));
+    expect(Object.keys(cfg)[0]).toBe("*");
+    expect((cfg.read as Record<string, string>)["*/.uniqlaw/*"]).toBe("deny");
+    expect(cfg.bash).toBe("deny");
+    expect(permissionConfig(permissionRules(DEFAULT_PERMISSIONS)).bash).toBe("ask"); // no policy: as before
   });
 });

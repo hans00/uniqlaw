@@ -1,5 +1,5 @@
 // PermissionPolicy → pi tool exclusion + per-call gate decisions (docs §10).
-import type { PermissionPolicy } from "@uniqlaw/core";
+import { isProtectedPath, nativeToolAllowed, type PermissionPolicy, type ToolPolicy } from "@uniqlaw/core";
 
 /** pi built-in tools that never modify anything (bash_output only reads a background job's log and status). */
 export const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls", "bash_output"]);
@@ -49,4 +49,26 @@ export function summarize(tool: string, input: unknown): string {
     }
   }
   return tool;
+}
+
+/** pi built-in tools (and UniQlaw's bash job tools), as named to the model. */
+export const PI_BUILTIN_TOOLS = ["read", "grep", "find", "ls", "bash", "bash_output", "bash_kill", "edit", "write"];
+
+/** Built-in tools a channel's tool policy removes up front (the gate also refuses them, and anything else it doesn't grant). */
+export function policyExcludedTools(policy: ToolPolicy | undefined): string[] {
+  return PI_BUILTIN_TOOLS.filter((t) => !nativeToolAllowed(policy, t));
+}
+
+/** Why the channel's tool policy refuses this call, else undefined: a tool it doesn't grant, or any path argument
+ *  inside UniQlaw's state directory (<cwd>/.uniqlaw: transcripts, tokens, settings) under any policy. */
+export function policyBlock(policy: ToolPolicy | undefined, tool: string, input: unknown, cwd: string): string | undefined {
+  if (!policy) return undefined;
+  if (!nativeToolAllowed(policy, tool)) return `${tool} is not allowed in this conversation`;
+  if (input && typeof input === "object") {
+    for (const k of ["path", "file_path", "cwd", "dir", "directory"]) {
+      const v = (input as Record<string, unknown>)[k];
+      if (typeof v === "string" && v && isProtectedPath(v, cwd)) return `${v} is UniQlaw's own state and can't be read or changed here`;
+    }
+  }
+  return undefined;
 }

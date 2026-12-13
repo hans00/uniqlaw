@@ -21,4 +21,4 @@ export default definePlugin({
 
 export { CodexProvider } from "./provider.ts";
 export { CodexSession, CODEX_CAPABILITIES } from "./session.ts";
-export { policyFor, threadConfig, processArgs, credentialSetup, toolFromItem, errorCode, DISABLED_FEATURES } from "./mapping.ts";
+export { policyFor, profileFor, policyFeatures, mcpServerOverrides, threadConfig, processArgs, credentialSetup, toolFromItem, errorCode, DISABLED_FEATURES } from "./mapping.ts";

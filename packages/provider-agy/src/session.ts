@@ -5,7 +5,9 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import type { Subprocess } from "bun";
 import { join } from "node:path";
 import type { AgentEvent, AgentSession, Logger, TurnInput, Usage } from "@uniqlaw/core";
-import { AGY_CAPABILITIES, MCP_SERVER_NAME, deniedNote, errorCodeFromStderr, type DeniedAction } from "./mapping.ts";
+import { AGY_CAPABILITIES, MCP_SERVER_NAME, deniedNote, errorCodeFromStderr, type AgyHookPolicy, type DeniedAction } from "./mapping.ts";
+
+const shellQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
 class Queue<T> implements AsyncIterable<T> {
   private items: T[] = []; private wake?: () => void; private ended = false;
@@ -31,6 +33,8 @@ export interface AgySessionOptions {
   /** Per-session workspace dir holding .agents/mcp_config.json (passed via --add-dir). */
   workspaceDir: string;
   mcp?: { url: string; token: string; shimCommand: string[] };
+  /** Tool policy enforced by a PreToolUse hook in the workspace dir (`command` + the policy file path). */
+  policyHook?: { command: string[]; policy: AgyHookPolicy };
   settings: object;
   flags: string[];
   extraArgs: string[];
@@ -126,6 +130,16 @@ export class AgySession implements AgentSession {
       ? { [MCP_SERVER_NAME]: { command: this.o.mcp.shimCommand[0], args: this.o.mcp.shimCommand.slice(1) } }
       : {};
     writeFileSync(join(this.o.workspaceDir, ".agents", "mcp_config.json"), JSON.stringify({ mcpServers: servers }, null, 2));
+    if (this.o.policyHook) {
+      const file = join(this.o.workspaceDir, ".agents", "uniqlaw-tool-policy.json");
+      writeFileSync(file, JSON.stringify(this.o.policyHook.policy));
+      const command = [...this.o.policyHook.command, file].map(shellQuote).join(" ");
+      writeFileSync(join(this.o.workspaceDir, ".agents", "hooks.json"), JSON.stringify(
+        { "uniqlaw-tool-policy": { PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command, timeout: 10 }] }] } }, null, 2));
+    } else {
+      // No policy now: a hook left from a restricted launch of this workspace goes.
+      for (const f of ["hooks.json", "uniqlaw-tool-policy.json"]) rmSync(join(this.o.workspaceDir, ".agents", f), { force: true });
+    }
   }
 
   args(): string[] {

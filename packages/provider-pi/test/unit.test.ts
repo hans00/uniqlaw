@@ -5,10 +5,11 @@ import { join } from "node:path";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type Api, type FauxResponseFactory, type Model } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import {
-  DEFAULT_PERMISSIONS, silentLogger, type AgentEvent, type AgentSession, type Credential, type PermissionPolicy, type SessionSpec,
+  A2A_DEFAULT_TOOL_POLICY, DEFAULT_PERMISSIONS, silentLogger, type AgentEvent, type AgentSession, type Credential, type PermissionPolicy, type SessionSpec,
 } from "@uniqlaw/core";
 import { startTestGateway } from "@uniqlaw/testkit";
 import { PiProvider, classifyError, decide, excludedTools } from "../src/index.ts";
+import { policyBlock, policyExcludedTools } from "../src/policy.ts";
 import { ImageBudgeter, withImageLimit } from "../src/limits.ts";
 
 const ROOT = join(import.meta.dir, "..", ".work", "unit");
@@ -84,6 +85,21 @@ describe("policy", () => {
   });
 });
 
+describe("tool policy (SessionSpec.toolPolicy)", () => {
+  test("A2A default: read tools stay, bash/edit/write go; unknown and foreign MCP tools refused; .uniqlaw never", () => {
+    expect(policyExcludedTools(A2A_DEFAULT_TOOL_POLICY).sort()).toEqual(["bash", "bash_kill", "bash_output", "edit", "write"]);
+    expect(policyExcludedTools(undefined)).toEqual([]);
+    expect(policyBlock(A2A_DEFAULT_TOOL_POLICY, "read", { path: "notes.txt" }, "/p")).toBeUndefined();
+    expect(policyBlock(A2A_DEFAULT_TOOL_POLICY, "read", { path: ".uniqlaw/state.db" }, "/p")).toContain("UniQlaw's own state");
+    expect(policyBlock(A2A_DEFAULT_TOOL_POLICY, "ls", { path: "/p/.uniqlaw" }, "/p")).toContain("UniQlaw's own state");
+    expect(policyBlock(A2A_DEFAULT_TOOL_POLICY, "write", { path: "x" }, "/p")).toContain("not allowed");
+    expect(policyBlock(A2A_DEFAULT_TOOL_POLICY, "some_extension_tool", {}, "/p")).toContain("not allowed");
+    expect(policyBlock({ mode: "deny", groups: ["bash"] }, "some_extension_tool", {}, "/p")).toBeUndefined();
+    expect(policyBlock({ mode: "deny", groups: ["bash"] }, "mcp__gmail__send", {}, "/p")).toContain("not allowed");
+    expect(policyBlock(undefined, "read", { path: ".uniqlaw/x" }, "/p")).toBeUndefined(); // no policy: as before
+  });
+});
+
 describe("PiProvider (faux model, real harness)", () => {
   test("system prompt fragments, token streaming, usage, inherits the user's agent dir", async () => {
     let sys = "";
@@ -133,6 +149,25 @@ describe("PiProvider (faux model, real harness)", () => {
     await b.until((e) => e.type === "turn_end");
     expect(existsSync(f2)).toBe(false);
     expect(b.events.some((e) => e.type === "text" && e.final?.includes("BLOCKED") && e.final.includes("nope from operator"))).toBe(true);
+  });
+
+  test("tool policy: a tool the channel doesn't grant is blocked without asking, even under auto-allow", async () => {
+    mkdirSync(join(CWD, ".uniqlaw"), { recursive: true });
+    writeFileSync(join(CWD, ".uniqlaw", "secret.txt"), "SECRET-99");
+    const steps: FauxResponseFactory[] = [
+      () => fauxAssistantMessage([fauxToolCall("read", { path: ".uniqlaw/secret.txt" })], { stopReason: "toolUse" }),
+      () => fauxAssistantMessage([fauxToolCall("some_extension_tool", {})], { stopReason: "toolUse" }),
+      (ctx) => fauxAssistantMessage(`DONE ${lastToolResult(ctx)?.isError ? "ERR" : "OK"}`),
+    ];
+    const results: string[] = [];
+    const { open } = harness(steps.map((f): FauxResponseFactory => (ctx, ...rest) => { const r = lastToolResult(ctx); if (r) results.push(`${r.isError ? "ERR" : "OK"}:${r.content.map((c) => c.text).join("")}`); return f(ctx, ...rest); }));
+    const a = await open({ toolPolicy: A2A_DEFAULT_TOOL_POLICY, permissions: { approval: { mode: "auto-allow", timeoutSec: 5 } } });
+    await a.s.send({ text: "go", attachments: [] });
+    await a.until((e) => e.type === "turn_end");
+    expect(a.events.some((e) => e.type === "permission_request")).toBe(false);
+    expect(results[0]).toContain("UniQlaw's own state");
+    expect(results[0]).not.toContain("SECRET-99");
+    expect(results[1]).toMatch(/^ERR:/);
   });
 
   test("timeoutSec 0: the permission waits for the operator indefinitely", async () => {

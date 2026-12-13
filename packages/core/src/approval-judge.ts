@@ -9,7 +9,7 @@ import { appendFileSync, mkdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import type { ApprovalJudgeConfig, PermissionPolicy } from "./permissions.ts";
-import { TOOL_GROUPS, mcpToolAllowed, type ToolGroup, type ToolPolicy } from "./channel-policy.ts";
+import { TOOL_GROUPS, mcpToolAllowed, nativeToolGroups, type ToolGroup, type ToolPolicy } from "./channel-policy.ts";
 import { analyzeShell, shellQuote, type ShellDialect, type ShellShape } from "./shell.ts";
 import type { RequestTarget } from "./targets.ts";
 
@@ -160,8 +160,8 @@ export async function runJudge(judge: ApprovalJudge, input: JudgeInput, timeoutM
   } finally { clearTimeout(timer); }
 }
 
-/** Auto-allow threshold: allowAbove, the same for every session kind (A2A included: its remote's text is taint, and
- *  A2A_DENIED_GROUPS already keeps its tools narrow). */
+/** Auto-allow threshold of the profile's judge config: allowAbove. A channel can only raise it (settings
+ *  channels.<key>.approval, e.g. for every inbound A2A caller: channelJudgeBar). */
 export function thresholdFor(cfg: Pick<ApprovalJudgeConfig, "allowAbove">): number {
   return cfg.allowAbove ?? DEFAULT_ALLOW_ABOVE;
 }
@@ -322,12 +322,15 @@ export function denyRuleMatches(rule: string, tool: string, input: unknown, cwd:
 
 /** Channel tool policy: does it take this (Claude Code or UniQlaw MCP) tool away? Names the policy doesn't know
  *  (other MCP servers, unknown provider tools) are left to the provider and the judge. */
-function toolPolicyDenies(policy: ToolPolicy | undefined, tool: string): boolean {
+export function toolPolicyDenies(policy: ToolPolicy | undefined, tool: string): boolean {
   if (!policy) return false;
   const mcp = /^mcp__uniqlaw__(.+)$/.exec(tool);
   if (mcp) return !mcpToolAllowed(policy, mcp[1]!);
-  const t = lc(tool);
-  const groups = (Object.keys(TOOL_GROUPS) as ToolGroup[]).filter((g) => TOOL_GROUPS[g].claude.some((n) => lc(n) === t));
+  // Another MCP server's tool (the user's own servers): cut by any policy, as --strict-mcp-config does.
+  if (/^mcp__/.test(tool)) return true;
+  // Any provider's built-in names (Claude Code, pi, opencode, codex, agy, ACP kinds). An unknown name is left to the
+  // judge and the operator: the provider enforces the policy on its own tools (toolPolicy capability).
+  const groups = nativeToolGroups(tool);
   if (!groups.length) return false;
   return policy.mode === "allow" ? !groups.some((g) => policy.groups.includes(g)) : groups.some((g) => policy.groups.includes(g));
 }

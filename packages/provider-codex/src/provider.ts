@@ -55,7 +55,11 @@ export class CodexProvider implements AgentProvider {
     const args = [...processArgs(), ...cred.configArgs, ...this.cfg.extraArgs];
     const entry = await this.process(args, env, spec.cwd);
     const log = this.deps.log.child(`codex:${spec.sessionId}`);
-    const policy = policyFor(spec.profile.permissions, spec.cwd);
+    const policy = policyFor(spec.profile.permissions, spec.cwd, spec.toolPolicy);
+    // A tool policy turns off every MCP server but UniQlaw's: the user's own by name, as configured for this cwd.
+    const userMcpServers = spec.toolPolicy
+      ? Object.keys((await entry.server.request<{ config: { mcp_servers?: Record<string, unknown> } }>("config/read", { cwd: spec.cwd })).config.mcp_servers ?? {})
+      : [];
     const session: CodexSession = new CodexSession({
       server: entry.server, log, cwd: spec.cwd, model: spec.profile.model, effort: opts.effort ?? this.cfg.effort, policy,
       onClose: (s) => this.release(entry, s),
@@ -65,8 +69,8 @@ export class CodexProvider implements AgentProvider {
       modelProvider: cred.modelProvider ?? null,
       cwd: spec.cwd,
       approvalPolicy: policy.approvalPolicy,
-      sandbox: policy.sandbox,
-      config: threadConfig(spec.mcp, spec.profile.permissions.level),
+      ...(policy.profile ? { permissions: policy.profile.id } : { sandbox: policy.sandbox }),
+      config: threadConfig(spec.mcp, spec.profile.permissions.level, { toolPolicy: spec.toolPolicy, policy, userMcpServers }),
       developerInstructions: spec.systemPrompt.fragments.map((f) => f.text).join("\n\n") || null,
     };
     let threadId: string | undefined;
@@ -83,10 +87,30 @@ export class CodexProvider implements AgentProvider {
       threadId = r.thread.id;
     }
     session.threadId = threadId;
+    if (spec.toolPolicy) {
+      const left = await this.liveMcpServers(entry, threadId).catch((e) => [`(status unavailable: ${e instanceof Error ? e.message : String(e)})`]);
+      if (left.length) {
+        await entry.server.request("thread/unsubscribe", { threadId }).catch(() => {});
+        throw new Error(`codex: MCP servers other than UniQlaw's are still on under the chat's tool policy: ${left.join(", ")}`);
+      }
+    }
     clearTimeout(entry.idleTimer);
     entry.threads.set(threadId, session);
     session.emit({ type: "session", providerSessionId: threadId });
     return session;
+  }
+
+  /** MCP servers of a thread that are not off, UniQlaw's aside (fail closed: a tool policy allows no other). */
+  private async liveMcpServers(entry: PoolEntry, threadId: string): Promise<string[]> {
+    const left: string[] = [];
+    let cursor: string | null = null;
+    do {
+      const r: { data: { name: string; runtimeStatus: string | null }[]; nextCursor: string | null } =
+        await entry.server.request("mcpServerStatus/list", { threadId, detail: "toolsAndAuthOnly", cursor });
+      for (const s of r.data) if (s.name !== "uniqlaw" && s.runtimeStatus !== "disabled") left.push(s.name);
+      cursor = r.nextCursor;
+    } while (cursor);
+    return left;
   }
 
   private async process(args: string[], env: Record<string, string>, cwd: string): Promise<PoolEntry> {

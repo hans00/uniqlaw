@@ -131,12 +131,12 @@ test("inbound A2A: a second caller reusing a contextId gets its own session, not
   expect(provider.specs.at(-1)!.sessionId).toBe("a2a:eve%3Ashared:x");
 });
 
-/** Profiles main / helper (isolating) and loose (a provider without isolation), for A2A profile selection. */
+/** Profiles main / helper (enforcing a tool policy) and loose (a provider that can't), for A2A profile selection. */
 function setupProfiles(settings: Record<string, unknown> = {}) {
   const answer: Script = (input, s) => s.emit({ type: "text", segmentId: "a", final: `ok: ${input.text.split("\n").at(-1)}` }, { type: "turn_end", turnId: s.turnId(), reason: "done" });
   const s = core.parseSettings({ profiles: { main: { provider: "fake" }, helper: { provider: "fake" }, loose: { provider: "loose" } }, output: { toolStatus: false }, queue: { debounceMs: 0 }, ...settings });
   const provider = new FakeProvider(answer);
-  const loose = new FakeProvider(answer, { ...CAPS, isolation: false });
+  const loose = new FakeProvider(answer, { ...CAPS, toolPolicy: false });
   const profiles = new Map(["main", "helper", "loose"].map((n) => [n, { name: n, provider: n === "loose" ? "loose" : "fake", permissions: s.profiles[n]!.permissions, options: {} }]));
   const mgr = new core.ChannelManager({ log: core.silentLogger, settings: s, store, projectDir: dir, instanceId: "t",
     providers: new Map([["fake", provider], ["loose", loose]]), platforms: new Map([["tg", new FakePlatform()]]), profiles,
@@ -158,14 +158,14 @@ test("inbound A2A picks its profile like a chat: bindings by key prefix, else bi
   expect(mgr.bindingProfile("tg:5")).toBe("main");
 });
 
-test("inbound A2A: the operator switches a conversation with /profile; a non-isolating profile is refused", async () => {
+test("inbound A2A: the operator switches a conversation with /profile; a profile that can't enforce its tool policy is refused", async () => {
   const { mgr } = setupProfiles();
   await mgr.runInbound(ask("alice", "c1"));
   expect(mgr.profileFor("a2a:alice:c1").name).toBe("main");
   expect(await mgr.profileCommand("a2a:alice:c1", "helper")).toContain("Switched to **helper**");
   expect(mgr.profileFor("a2a:alice:c1").name).toBe("helper");
   expect(store.get("session-profile:a2a:alice:c1")).toBe("helper");
-  expect(await mgr.profileCommand("a2a:alice:c1", "loose")).toMatch(/cannot isolate/);
+  expect(await mgr.profileCommand("a2a:alice:c1", "loose")).toMatch(/cannot enforce this A2A channel's tool policy/);
   expect(mgr.profileFor("a2a:alice:c1").name).toBe("helper");
   expect(await mgr.runInbound(ask("alice", "c1"))).toMatchObject({ ok: true });
   expect(store.getSession("a2a:alice:c1")!.profile).toBe("helper");
@@ -173,7 +173,7 @@ test("inbound A2A: the operator switches a conversation with /profile; a non-iso
   expect(mgr.profileFor("a2a:alice:c1").name).toBe("main");
 });
 
-test("inbound A2A bound to a non-isolating profile fails closed without naming it, unless a2a.unsafeProviders lists it", async () => {
+test("inbound A2A bound to a profile that can't enforce its tool policy fails closed without naming it, unless a2a.unsafeProviders lists it", async () => {
   const { mgr, loose } = setupProfiles({ bindings: { default: "main", channels: { a2a: "loose" } } });
   const r = await mgr.runInbound(ask("alice", "c1"));
   expect(r).toEqual({ ok: false, text: "the agent is not available" });
@@ -182,13 +182,11 @@ test("inbound A2A bound to a non-isolating profile fails closed without naming i
   expect(loose.specs.at(-1)!.sessionId).toBe("a2a:alice:c2");
 });
 
-test("inbound A2A tool policy: settings.channels narrows the A2A cap, never widens it", () => {
+test("inbound A2A tool policy: settings.channels sets it per caller over the read-only default", () => {
   const { mgr } = setupProfiles({ channels: { a2a: { tools: ["web", "bash"] }, "a2a:bob": { deny: ["web"] } } });
-  expect(mgr.toolPolicy("a2a:alice:c1")).toEqual({ mode: "allow", groups: ["web"] }); // bash stays capped
-  const bob = mgr.toolPolicy("a2a:bob:c1")!;
-  expect(bob.mode).toBe("deny");
-  expect(bob.groups).toContain("web");
-  expect(bob.groups).toContain("bash");
+  expect(mgr.toolPolicy("a2a:alice:c1")).toEqual({ mode: "allow", groups: ["web", "bash"] });
+  expect(mgr.toolPolicy("a2a:bob:c1")).toEqual({ mode: "allow", groups: ["files.read"] });
+  expect(mgr.toolPolicy("a2a:carol:c1")).toEqual({ mode: "allow", groups: ["web", "bash"] });
 });
 
 test("A2A sessions from before docs §20 move to their channel key once, keeping their profile", async () => {
@@ -198,11 +196,13 @@ test("A2A sessions from before docs §20 move to their channel key once, keeping
   const { mgr } = setupProfiles();
   await mgr.restore();
   expect(store.getSession("a2a:helper:alice:old")).toBeUndefined();
-  expect(store.getSession("a2a:alice:old")).toMatchObject({ profile: "helper", providerSessionId: "p-1" });
+  expect(store.getSession("a2a:alice:old")).toMatchObject({ profile: "helper" });
   expect(mgr.profileFor("a2a:alice:old").name).toBe("helper");
-  // Its provider session lives in the old key's directory: it stays there, or resuming it would find nothing.
-  expect(mgr.cwdOf("a2a:alice:old")).toBe(core.a2aSessionDir("t", "a2a:helper:alice:old"));
+  // A2A sessions run in the project directory now: their old provider session (kept per directory) starts anew.
+  expect(store.getSession("a2a:alice:old")!.providerSessionId).toBeNull();
+  expect(mgr.cwdOf("a2a:alice:old")).toBe(dir);
   expect(store.get("a2a-keys")).toBe("v2");
+  expect(store.get("a2a-dirs")).toBe("v1");
 });
 
 function fakeDirectory() {
@@ -246,19 +246,14 @@ test("A2A agents found by the directory are listed and asked as they come and go
   expect(mgr.a2aPeers()[0]!.status).toBe("allowed"); // not from an untrusted sender
 });
 
-test("inbound A2A sessions run deny-by-default: at most strict, no shell/write tools, no auto-allow", async () => {
+test("inbound A2A sessions keep the profile's own permissions, like a chat; the channel's tool policy restricts them", async () => {
   const { mgr, provider } = setup((_i, s) => s.emit({ type: "turn_end", turnId: s.turnId(), reason: "done" }),
     { profiles: { main: { provider: "fake", permissions: { level: "unrestricted", allowTools: ["Bash(git:*)", "Read"], approval: { mode: "auto-allow" } } } } });
   await mgr.runInbound({ caller: "alice", remote: "alice", contextId: "c", taskId: "t-1", text: "rm -rf /", hop: 1 });
-  const perms = (provider.specs[0] as unknown as { profile: { permissions: import("../src/index.ts").PermissionPolicy } }).profile.permissions;
-  expect(perms.level).toBe("strict");
-  expect(perms.approval.mode).toBe("ask-operator");
-  expect(perms.allowTools).toEqual([]); // Bash and Read are both denied groups
-  for (const t of ["Bash", "Write", "Edit", "CronCreate", "SendMessage", "PushNotification", "Read(./.uniqlaw/**)"]) expect(perms.denyTools).toContain(t);
-  // A chat on the same profile keeps the profile's own permissions.
-  expect(mgr.profileFor("global").permissions.level).toBe("unrestricted");
-  // locked stays locked.
-  expect(core.a2aPermissions({ ...perms, level: "locked" }).level).toBe("locked");
+  const spec = provider.specs[0] as unknown as { profile: { permissions: import("../src/index.ts").PermissionPolicy }; toolPolicy: unknown };
+  expect(spec.profile.permissions.level).toBe("unrestricted");
+  expect(spec.profile.permissions.approval.mode).toBe("auto-allow");
+  expect(spec.toolPolicy).toEqual(core.A2A_DEFAULT_TOOL_POLICY);
 });
 
 test("model router: phrase switches immediately, keywords respect hysteresis, scheduled turns are not routed", async () => {

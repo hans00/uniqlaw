@@ -15,6 +15,8 @@ export const OPENCODE_CAPABILITIES: ProviderCapabilities = {
   denyEndsTurn: false,    // rejected permission = tool error, turn continues
   modelSwitch: "live",    // model is per message
   permissionCallback: true,
+  // SessionSpec.toolPolicy becomes session permission rules (mapping.ts permissionRules).
+  toolPolicy: true,
   mcp: "per-process",     // MCP is instance-wide → one serve per session
   nativeTools: false,
   attachments: ["image", "file"],

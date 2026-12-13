@@ -2,7 +2,7 @@
 // error codes, isolated config/env.
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import type { PermissionPolicy, SessionSpec } from "@uniqlaw/core";
+import { groupAllowed, type PermissionPolicy, type SessionSpec, type ToolGroup, type ToolPolicy } from "@uniqlaw/core";
 import { envFor, type ResolvedCredential } from "@uniqlaw/credentials";
 
 export interface PermissionRule { permission: string; pattern: string; action: "allow" | "ask" | "deny" }
@@ -15,10 +15,28 @@ const TOOL_ALIASES: Record<string, string> = {
 };
 export const toOpencodePermission = (tool: string) => TOOL_ALIASES[tool.toLowerCase().replace(/[^a-z]/g, "")] ?? tool.toLowerCase();
 
-/** Rules are evaluated last-match-wins by opencode, so specific allow/deny go after the level defaults. */
-export function permissionRules(p: PermissionPolicy, mcpServerName = "uniqlaw"): PermissionRule[] {
+/** opencode permission ids per UniQlaw tool group (the ids its built-in tools ask under). */
+export const OPENCODE_GROUP_PERMISSIONS: Partial<Record<ToolGroup, string[]>> = {
+  web: ["webfetch", "websearch", "codesearch"],
+  "files.read": ["read", "glob", "grep", "list", "lsp"],
+  "files.write": ["edit"],
+  bash: ["bash"],
+  agents: ["task", "skill"],
+  chat: ["todowrite", "todoread", "question"],
+};
+
+/** Rules are evaluated last-match-wins by opencode, so specific allow/deny go after the level defaults, and a
+ *  channel's tool policy (SessionSpec.toolPolicy) after those: what it doesn't grant is denied whatever the level. */
+export function permissionRules(p: PermissionPolicy, mcpServerName = "uniqlaw", policy?: ToolPolicy): PermissionRule[] {
   const r = (permission: string, action: PermissionRule["action"], pattern = "*"): PermissionRule => ({ permission, pattern, action });
   const rules: PermissionRule[] = [];
+  const granted = (Object.keys(OPENCODE_GROUP_PERMISSIONS) as ToolGroup[]).filter((g) => groupAllowed(policy, g));
+  if (policy?.mode === "allow") {
+    // Allow mode: nothing but the granted groups' tools (no other MCP server, no plugin tool); the granted ones start
+    // allowed, as opencode's own defaults are, and the level rules below can still make them ask.
+    rules.push(r("*", "deny"));
+    for (const g of granted) for (const id of OPENCODE_GROUP_PERMISSIONS[g]!) rules.push(r(id, "allow"));
+  }
   const allowAll = p.level === "unrestricted" && p.approval.mode === "auto-allow";
   switch (p.level) {
     case "locked":
@@ -40,6 +58,28 @@ export function permissionRules(p: PermissionPolicy, mcpServerName = "uniqlaw"):
   }
   for (const t of p.allowTools) rules.push(r(toOpencodePermission(t), "allow"));
   for (const t of p.denyTools) rules.push(r(toOpencodePermission(t), "deny"));
+  if (policy) {
+    // An unrestricted auto-allow profile allowed "*" above: restate allow mode's "nothing else" after it.
+    if (policy.mode === "allow" && allowAll) {
+      rules.push(r("*", "deny"));
+      for (const g of granted) for (const id of OPENCODE_GROUP_PERMISSIONS[g]!) rules.push(r(id, "allow"));
+    }
+    for (const [g, ids] of Object.entries(OPENCODE_GROUP_PERMISSIONS) as [ToolGroup, string[]][]) {
+      if (!granted.includes(g)) for (const id of ids) rules.push(r(id, "deny"));
+    }
+    // Other MCP servers' tools (`<server>_<tool>`, the user's own servers) are cut by any policy; the uniqlaw rule
+    // at the end lets UniQlaw's back in. Built-in ids with "_" are re-stated after it.
+    if (policy.mode === "deny") {
+      rules.push(r("*_*", "deny"));
+      const ext = rules.find((x) => x.permission === "external_directory");
+      if (ext) rules.push(ext);
+    }
+    // UniQlaw's state (transcripts, tokens, settings) is never read or listed under a policy. opencode matches these
+    // patterns against the path relative to the worktree (the git root, else "/"), and "*" spans "/".
+    for (const id of [...OPENCODE_GROUP_PERMISSIONS["files.read"]!, "edit"]) {
+      for (const pat of [".uniqlaw", ".uniqlaw/*", "*/.uniqlaw", "*/.uniqlaw/*"]) rules.push(r(id, "deny", pat));
+    }
+  }
   // UniQlaw bus tools never need approval (they are the agent's own control plane).
   rules.push(r(`${mcpServerName}_*`, "allow"));
   return rules;
@@ -95,12 +135,28 @@ export function serveEnv(spec: SessionSpec, cred: ResolvedCredential | undefined
   return env;
 }
 
+/** Rules → opencode's config form ({ id: action } or { id: { pattern: action } }), in rule order: opencode keeps the
+ *  config's key order and matches last-wins, so "*" (first in allow mode) stays first and later rules win. A later
+ *  rule for an id that has one already overwrites it in place, which is the same rule set. */
+export function permissionConfig(rules: PermissionRule[]): Record<string, string | Record<string, string>> {
+  const out: Record<string, Record<string, string>> = {};
+  for (const r of rules) {
+    const m = out[r.permission] ??= {};
+    delete m[r.pattern]; // re-added last: a later rule wins over an earlier pattern of the same id
+    m[r.pattern] = r.action;
+  }
+  return Object.fromEntries(Object.entries(out).map(([k, v]) => {
+    const keys = Object.keys(v);
+    return [k, keys.length === 1 && keys[0] === "*" ? v["*"]! : v];
+  }));
+}
+
 export function configContent(spec: SessionSpec, model?: string): object {
   const cfg: Record<string, unknown> = {
     $schema: "https://opencode.ai/config.json",
     autoupdate: false,
     share: "disabled",
-    permission: Object.fromEntries(permissionRules(spec.profile.permissions).filter((r) => r.pattern === "*" && !r.permission.includes("*")).map((r) => [r.permission, r.action])),
+    permission: permissionConfig(permissionRules(spec.profile.permissions, "uniqlaw", spec.toolPolicy)),
   };
   if (model) cfg.model = model;
   if (spec.mcp) cfg.mcp = { uniqlaw: { type: "remote", url: spec.mcp.url, enabled: true, oauth: false } };

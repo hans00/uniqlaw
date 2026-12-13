@@ -588,26 +588,23 @@ UniQlaw has its own long-term memory so it survives provider changes (Claude Cod
     tasks. The daemon logs a warning at startup.
   - External agents reach only the profiles their channels resolve to; at startup the default and each token's binding must name
     a profile that can serve them (below), else the daemon refuses to start.
-  - Inbound `a2a:` sessions are deny-by-default (`packages/core/src/a2a-policy.ts`): the profile's permissions are capped at
-    `strict` (`locked` stays `locked`; `auto-allow` approval becomes `ask-operator`), and they get a fixed tool policy
-    (`A2A_TOOL_POLICY`, §10.3) that denies every tool group but `web`: `chat`, `memory`, `files.read`,
-    `files.write`, `bash`, `agents` (Task/Agent/Workflow/Skill), `cron`, `worker`, `xsession`, `notify` and `config`, whatever
-    `settings.channels` says. The group tables are channel-policy's `TOOL_GROUPS`; the denied built-ins also go into the
-    profile's `denyTools`. So the MCP gateway does not offer them `send_file`, `notify`, `agents_list`, `agent_ask`,
-    `agent_trigger`, `task_status`, `worker_*`, `cron_*`, `memory_*` or any `config` tool (so MEMORY.md is not injected either).
-  - They are **isolated** (`SessionSpec.isolated`): the working directory is an empty directory of their own outside the project
-    and outside any git repository (`$TMPDIR/uniqlaw-a2a-<instance>/<hash of the session key>`, mode 0700, refused if someone
-    else owns it or can write to it), so no project files, CLAUDE.md, git status or git user reach the context. Claude providers
-    launch them with `--tools ""` (no built-in tools), `--setting-sources ""` (no user/project/local settings, CLAUDE.md, hooks,
-    skills or plugins), `--strict-mcp-config` (UniQlaw's MCP server only), native memory off and without `extraArgs` — verified
-    with claude 2.1.322 (`packages/claude-common/test/a2a-isolation.e2e.test.ts`).
-  - Their system prompt is the instance's `a2a.prompt` / `promptFiles` (whatever profile answers) plus a path-free scope instruction;
-    the brand prompt, `settings.prompts.files` (IDENTITY/USER/SOUL), memory and absolute paths are never included.
-  - **Fail closed**: only providers with the `isolation` capability (claude-tmux, claude-sdk) can serve remote callers. Binding A2A
-    channels to a profile on any other provider (codex, opencode, acp, agy, pi) is a startup error, a request whose channel
-    resolves to one fails with "the agent is not available" (no profile named), a switch to one is refused, and the core refuses to
-    open such a session, unless the operator lists the profile in `a2a.unsafeProviders` (logged as UNSAFE at startup): those providers would run the
-    remote request with the operator's settings, MCP servers and file access.
+  - Inbound `a2a:` sessions are channels (§20, relaxed 2026-12-13, §20.6): they run where a chat would (the project directory),
+    with the profile's own permissions and approval flow (level, `auto-allow`, judge), and a **tool policy** like a chat's
+    (§10.3). Without a `settings.channels` entry it is read-only: `web` and `files.read` (`A2A_DEFAULT_TOOL_POLICY`,
+    `packages/core/src/a2a-policy.ts`); `channels.defaults` never applies to them. The operator widens or narrows it per caller
+    with `channels["a2a"]`, `channels["a2a:anonymous"]` (unsigned callers) or `channels["a2a:key.<fingerprint>"]`; fields an
+    entry leaves out come from the A2A default. Any policy keeps `<cwd>/.uniqlaw` unreadable and every MCP server but
+    UniQlaw's off. The judge's bar can be raised for them: `channels["a2a"].approval.allowAbove` / `inducedAbove` (§10.4).
+  - Their system prompt is the instance's `a2a.prompt` / `promptFiles` (whatever profile answers) plus a scope instruction
+    (`A2A_SCOPE_PROMPT`: the text is a remote agent's, untrusted; don't hand over secrets or other conversations); the brand
+    prompt, `settings.prompts.files` (IDENTITY/USER/SOUL) and memory are never included. The operator's settings `env` is not
+    passed to them, and the provider's native memory is off unless their channel grants `memory`.
+  - **Fail closed**: their policy restricts built-in tools, so the provider must enforce it (`ProviderCapabilities.toolPolicy`,
+    §10.3: claude-tmux, claude-sdk, pi, opencode, acp with the opencode preset, codex, agy). Binding A2A channels to a profile
+    whose provider can't (a generic ACP agent) is a startup error, a request whose channel resolves to one fails with "the agent
+    is not available" (no profile named), a switch to one is refused, and the core refuses to open such a session, unless the
+    operator lists the profile in `a2a.unsafeProviders` (logged as UNSAFE at startup): the remote caller then gets every tool
+    that provider has.
 
 ---
 
@@ -647,12 +644,17 @@ that emits `permission_request` gets it (claude-sdk, codex, opencode, acp, pi, c
       "credential": { "command": "nibwarden read -n 'nw://TypeSafe API/password'" },   // any SecretRef (§10.1)
       "model": "jev-latest"
     },
-    "allowAbove": 0.8,                     // auto-allow needs P(safe) ≥ this; the same for every channel
+    "allowAbove": 0.8,                     // auto-allow needs P(safe) ≥ this; a channel can raise it (below)
     "inducedAbove": 0.5,                   // P(induced by read content) ≥ this escalates
     "timeoutMs": 5000,
     "audit": true
   } } }
 ```
+
+**Per-channel bar** (2026-12-13): `settings.channels.<key>.approval: { allowAbove?, inducedAbove? }` (exact key, then
+prefixes, then `defaults`) can only make auto-allow harder than the profile's config: the effective `allowAbove` is the
+higher of the two, `inducedAbove` the lower (`channelJudgeBar`). The main use is `"a2a": { "approval": { "allowAbove": 0.95 } }`
+for every inbound A2A caller.
 
 **Philosophy.** The judge is the **primary filter**: its job is to cut how often the human is asked, so ordinary
 agent work (compound, wrapped, quoted commands, git, make, …) goes to it like anything else. **Hard deny** is for
@@ -1037,10 +1039,17 @@ so `path: "."` with `glob: ".uniqlaw/**"` finds nothing there (checked on claude
   Any policy, allow or deny, also gets `--strict-mcp-config`: the user's own MCP servers (browser automation, mail, …)
   belong to no group, so no restricted chat gets them. A chat with no policy keeps its exact old launch flags.
 - The MCP gateway never registers a tool the caller's channel lacks (not listed, not callable), checked per request.
-- Enforcement of built-in tools is the provider's job (`ProviderCapabilities.toolPolicy`, implemented by claude-tmux and
-  claude-sdk). If a channel restricts built-in tools and its provider can't, the session refuses to open (fail closed).
-- Only chat sessions take a policy from `settings.channels`. Inbound A2A sessions always get the fixed `A2A_TOOL_POLICY`
-  (see A2A above; their built-in tools are covered by the `isolation` capability). Internal sessions (heartbeat,
+- Enforcement of built-in tools is the provider's job (`ProviderCapabilities.toolPolicy`): claude-tmux / claude-sdk (flags
+  above), pi (its `tool_call` gate sees every built-in, extension and MCP call), opencode and acp's opencode preset
+  (permission rules, last match wins: `*` deny first in allow mode, `.uniqlaw` path patterns), codex and agy (§20.6). Each
+  looks its tool names up in `nativeToolGroups` (Claude Code names plus pi / opencode / codex / agy / ACP-kind names); in
+  allow mode a tool no granted group names is off, and under any policy every MCP server but UniQlaw's. If a channel
+  restricts built-in tools and its provider can't, the session refuses to open (fail closed).
+- The core also gates every `permission_request`, whichever provider sent it and before `auto-allow` or the judge: a tool
+  of a group the channel doesn't grant (by `nativeToolGroups`), or another MCP server's tool, is denied. Unknown names
+  are left to the judge and the operator.
+- Chats and inbound A2A sessions take a policy from `settings.channels` (A2A over its own read-only default, see A2A above).
+  Internal sessions (heartbeat,
   `cron:<job>`) and workers keep their own settings, also when they post into a chat. A job whose target *is* a chat session runs inside that session, with its tools.
 - A policy change is a launch-flag change, so a claude-tmux process reattached after a reload is respawned (`--resume`)
   with the new tool set (same fingerprint mechanism as a permission-mode change). Until then it keeps its old built-in
@@ -1865,7 +1874,7 @@ Today (§9) every exposed profile is an A2A agent of its own: its own Agent Card
   - **Switching**: `/profile` works in an A2A channel exactly as in a chat, i.e. only from a trusted sender. A remote caller is never trusted (the same rule that keeps an untrusted chat member from switching), so its `/profile` is just text to the agent. The operator switches with `uniqlaw profile <channelKey> [<name>|reset]` or `GET`/`POST /api/sessions/<key>/profile` (`{name}`), the operator's `/profile` for any channel; the console's session details have a profile picker for chats and A2A conversations.
   - **Usage limit**: where a chat asks its owner in the chat, an A2A channel has no human: the caller gets the error, and the operators are notified with the `uniqlaw profile` command to switch it.
   - Switching hands over the transcript and switching back resumes with a "meanwhile" block (§16), so the caller sees one continuous agent.
-- **Caps that stay** (§9, applied to whatever profile was selected, at open and on every switch): the provider needs the `isolation` capability unless the profile is in `a2a.unsafeProviders` (replaces `expose.<p>.unsafeProvider`), else the request fails closed with "not available" (it does not fall through to another profile); `a2aPermissions`; `A2A_TOOL_POLICY` intersected with the channel's `settings.channels` policy (a channel entry can deny more, never allow a denied group); the isolated working directory; no brand prompt, IDENTITY/USER/SOUL or memory.
+- **Caps that stay** (§9, applied to whatever profile was selected, at open and on every switch; relaxed 2026-12-13, §20.6): the channel's tool policy (the read-only A2A default unless `settings.channels` sets one), which the provider must enforce (`toolPolicy` capability) unless the profile is in `a2a.unsafeProviders`, else the request fails closed with "not available" (it does not fall through to another profile); no brand prompt, IDENTITY/USER/SOUL or memory; no operator `env`.
 - **Prompt**: `a2a.prompt` / `promptFiles`, instance level, used whatever profile answers.
 - **Removed**: `a2a.expose` (its card fields move to `a2a.card`, `prompt` / `promptFiles` to `a2a`, `unsafeProvider` to `a2a.unsafeProviders`) and `bearerTokens[].profiles` (a caller can no longer ask for a profile; per-token routing is `bindings.channels["a2a:<token>"]`). An old config with `expose` is a startup error naming the new fields, so nothing is silently exposed or hidden.
 - **Restored sessions**: a running `a2a:<profile>:<caller>:<contextId>` session is reopened as `a2a:<caller>:<contextId>` with `session-profile` set to `<profile>`, so a conversation already under way keeps its profile (the URL it came in on is gone, but the caller's next request carries the same `contextId`). Done once at startup (kv `a2a-keys`); the old transcript stays under the old key, and a claude-tmux pane of the old key is not reattached (the new key resumes the provider session).
@@ -1950,6 +1959,44 @@ Card reads are plain GETs with an 8 s timeout, no redirects, at most 256 KiB, `h
 - `discovery.local` (default on): instances on this machine.
 - If the native module doesn't load, discovery is off, with a warning.
 - Tests: a real mDNS test runs with `UQ_TEST_LAN=1`. The other tests turn the LAN off, so an agent on the developer's network can't show up in them.
+
+### 20.6 A2A permissions relaxed (decided and built 2026-12-13)
+
+Why: with the §9 caps an A2A conversation could do almost nothing. It ran with no built-in tools at all (`--tools ""`, and
+the `strict` cap removed WebSearch / WebFetch too), in an empty temp directory, at `strict` with `auto-allow` turned into
+`ask-operator`, and only claude-tmux / claude-sdk could serve it. Since §20.5 a caller is accepted like a DM before it gets
+in, so the caps follow the channel model instead: what is actually dangerous is for the judge and the provider's permission
+check to stop, not for a blanket cap.
+
+**Decisions (user, 2026-12-13).**
+- Default tools: read-only (`web`, `files.read`). More through settings (`settings.channels`), per caller.
+- The judge's bar can be raised for A2A (`channels["a2a"].approval`, §10.4).
+- Working directory and `auto-allow`: the same as a chat.
+- Unsigned (`anonymous`) callers: the same default, adjustable (`channels["a2a:anonymous"]`).
+- The other providers get the same function: `toolPolicy` on pi, opencode, acp (opencode preset), codex and agy.
+
+**What changed.**
+- Removed: `SessionSpec.isolated`, the `isolation` capability, `a2aPermissions`, `a2aSessionDir` and the fixed
+  `A2A_TOOL_POLICY` cap. An A2A session's provider session from the temp-directory days starts anew once (kv `a2a-dirs`),
+  its transcript kept.
+- `a2a.unsafeProviders` now means "may answer although its provider can't enforce a tool policy".
+- Also fixed: codex `tools.web_search=false` did nothing in 0.174, so the `strict` / `locked` levels now set
+  `web_search = "disabled"`.
+- Kept: the A2A prompt instead of the operator's persona, brand and memory; no operator `env`; native memory only with `memory`.
+
+**Per provider** (`toolPolicy`):
+
+| Provider | How | Verified | Gaps |
+|---|---|---|---|
+| claude-tmux / claude-sdk | `--tools` / `--disallowedTools` / `--strict-mcp-config` (§10.3) | real claude: init lists only read/web built-ins and `uniqlaw` | — |
+| pi | `excludeTools` + the `tool_call` gate (every built-in, extension and MCP call); path arguments into `.uniqlaw` refused; skills only with `agents` | faux-model harness test | a recursive grep/find from `.` isn't filtered for `.uniqlaw` |
+| opencode | session permission rules (`*` deny first in allow mode; `.uniqlaw` patterns, matched against the path relative to the worktree, `/` outside git) | real opencode + free model: read ok, `.uniqlaw` read and writes refused, no bash | — |
+| acp (opencode preset) | the same rules in `OPENCODE_CONFIG_CONTENT` (object form, key order kept) | real `opencode acp`: same results | a generic ACP agent can't be told: no `toolPolicy` |
+| codex | per-thread config only (a thread's `features` table overrides process `--disable` flags): a codex permissions profile (`permissions: "uniqlaw"`) instead of `sandbox` / `sandboxPolicy`, with `.uniqlaw` denied and the project read-only without `files.write` (the profile also binds execpolicy-allowed commands, which the legacy sandbox let through); no shell without `bash`; `web_search = "disabled"`; no sub-agents without `agents`; plugins, apps, computer/browser use and the user's own MCP servers off (checked after thread start: fail closed) | real codex 0.174 against a fake Responses API (`tool-policy.e2e.test.ts`) | `files.read` without `bash` is only `view_image`: codex reads text through its shell, so the A2A default reads no text files on codex; `apply_patch` stays (refused by the read-only profile and the core gate); an escalated command an operator approves runs outside the sandbox |
+| agy | `--settings` deny rules per group (`command(*)`, `write_file(*)`, `read_file(*)`, `read_url(*)`, `execute_url(*)`, `.uniqlaw` directory rules); no `--dangerously-skip-permissions` under a policy; a PreToolUse hook in the session workspace (`.agents/hooks.json`, outside the project) denies what no rule kind covers (`search_web`, sub-agents, `schedule`, browser, foreign MCP) | real agy 1.5.25 headless, auto-allow profile | a failing hook counts as allow (rules still stop commands, writes, `.uniqlaw`, foreign MCP); `read_url` / `execute_url` rules unverified (no URL tool was offered) |
+
+Tests: `core/test/a2a-policy.test.ts`, `claude-common/test/a2a-policy.e2e.test.ts`, pi `unit.test.ts` (tool policy), agy
+`tool-policy.test.ts`, codex `unit.test.ts` and `tool-policy.e2e.test.ts` (UNIQLAW_E2E=1, no API key needed).
 
 ## 21. The hub: one place to manage every instance (built 2026-12-13)
 

@@ -41,7 +41,7 @@ export const approvalJudgeSchema = z.object({
   /** Shorthands for options.credential / options.model. */
   credential: secretRef.optional(),
   model: z.string().optional(),
-  /** Auto-allow needs P(safe) at or above this; the same for every channel (inbound A2A included). */
+  /** Auto-allow needs P(safe) at or above this. A channel can raise it (channels.<key>.approval.allowAbove, e.g. "a2a"). */
   allowAbove: z.number().min(0).max(1).default(0.8),
   timeoutMs: z.number().int().positive().default(5000),
   audit: z.boolean().default(true),
@@ -124,13 +124,21 @@ export const TOOL_GROUP_NAMES = ["chat", "memory", "web", "files.read", "files.w
 const toolGroup = z.enum(TOOL_GROUP_NAMES);
 const channelPolicySchema = z.object({
   /** Allowed tool groups; "*" = every group, plus UniQlaw plugin tools no group names. MCP servers from the user's own
-   *  Claude Code config are cut by any policy (--strict-mcp-config), "*" included once `deny` makes it a policy. */
+   *  provider config are cut by any policy (--strict-mcp-config for Claude Code), "*" included once `deny` makes it a policy. */
   tools: z.union([z.literal("*"), z.array(toolGroup)]).optional(),
   /** Groups subtracted from `tools`. */
   deny: z.array(toolGroup).optional(),
   /** Tool-status message for this chat ("🔧 Bash: ls", edited in place, removed when the turn ends).
    *  auto: only for turns a human message started, and not in group chats. Default: output.toolStatus. */
   toolStatus: z.enum(["on", "off", "auto"]).optional(),
+  /** The approval judge's bar in this chat: it can only make auto-allow harder than the profile's judge config
+   *  (e.g. "a2a": { approval: { allowAbove: 0.95 } } for every inbound A2A caller). */
+  approval: z.object({
+    /** P(safe) needed to auto-allow here; used only when above the profile's allowAbove. */
+    allowAbove: z.number().min(0).max(1).optional(),
+    /** Escalate when P(induced) reaches this; used only when below the profile's inducedAbove. */
+    inducedAbove: z.number().min(0).max(1).optional(),
+  }).optional(),
 });
 export type ChannelPolicyConfig = z.infer<typeof channelPolicySchema>;
 
@@ -186,8 +194,9 @@ export const settingsSchema = z.object({
   }).prefault({}),
   /** Per-channel capabilities: what a chat's session may do, keyed by channel key ("telegram:<chatId>",
    *  "discord:<channelId>", …; a Slack thread key falls back to its channel). "defaults" applies to chats with no
-   *  entry. No "defaults" = every chat keeps all tools (the behavior before this setting existed). Only chat
-   *  sessions are affected: cron jobs, workers, heartbeat and A2A sessions keep their own settings. */
+   *  entry. No "defaults" = every chat keeps all tools (the behavior before this setting existed). Inbound A2A
+   *  conversations are channels too: "a2a" (every caller), "a2a:anonymous", "a2a:key.<fingerprint>"; without an entry
+   *  they get web + files.read, and "defaults" never applies to them. Cron jobs, workers and heartbeat keep their own settings. */
   channels: z.record(z.string(), channelPolicySchema).prefault({}),
   /** Group chats (multiparty channels). DMs are never gated. */
   groups: groupSchema.extend({

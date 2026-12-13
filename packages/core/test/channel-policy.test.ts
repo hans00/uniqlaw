@@ -142,7 +142,7 @@ test("adding cron to a channel and reloading: the reopened session gets cron_* a
 });
 
 test("a provider that can't restrict its own tools is refused (fail closed); MCP-only limits are fine", async () => {
-  const { mgr, platform, provider } = setup({ channels: { "tg:-1": { tools: ["chat"] }, "tg:-2": { tools: "*", deny: ["memory", "worker"] } } });
+  const { mgr, platform, provider } = setup({ channels: { "tg:-1": { tools: ["chat"] }, "tg:-2": { tools: "*", deny: ["memory", "worker"] } } }, { caps: { ...CAPS, toolPolicy: false } });
   await mgr.handleInbound(dm("tg:-1", "hi"));
   await until(() => platform.sent.some((s) => s.text.includes("can't restrict its own tools")));
   expect(provider.sessions.has("tg:-1")).toBe(false);

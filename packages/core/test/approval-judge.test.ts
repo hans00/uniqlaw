@@ -158,7 +158,7 @@ function setup(script: Script, o: { judge?: Partial<ApprovalJudgeConfig> | "none
   let mgr!: ChannelManager;
   if (o.gateway) { gw = new McpGateway(() => mgr, silentLogger); gw.start("127.0.0.1", 0); cleanups.push(() => gw!.stop()); }
   mgr = new ChannelManager({
-    log: silentLogger, settings, store, projectDir: dir, instanceId: "test", a2aSessionsBase: dir,
+    log: silentLogger, settings, store, projectDir: dir, instanceId: "test",
     providers: new Map([["fake", provider]]), platforms: new Map([["tg", platform]]), profiles: new Map([["main", profile]]),
     gatewayFor: (k) => gw?.endpointFor(k), systemPrompt: async () => ({ fragments: [] }), providerEnv: async () => ({}),
     approvalJudge: () => judge, approvalAudit: audit,

@@ -1,10 +1,11 @@
-// SessionSpec.isolated (inbound A2A) → the claude launch command: no built-in tools, no settings files, only
-// UniQlaw's MCP server, native memory off, no operator extraArgs, path-free prompt. Uses a fake tmux.
+// An inbound A2A session (the read-only default tool policy, native memory off as core decides) → the claude launch
+// command: only the granted built-in tools, only UniQlaw's MCP server, no reads of .uniqlaw; otherwise like a chat
+// (settings sources, extraArgs, the project path). Uses a fake tmux.
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_PERMISSIONS, silentLogger, type SessionSpec } from "@uniqlaw/core";
+import { A2A_DEFAULT_TOOL_POLICY, DEFAULT_PERMISSIONS, silentLogger, type SessionSpec } from "@uniqlaw/core";
 import { ClaudeTmuxProvider } from "../src/provider.ts";
 import type { Tmux } from "../src/tmux.ts";
 
@@ -40,7 +41,7 @@ async function launch(isolated: boolean, judge?: "off" | "shadow", keepState?: s
         ...(judge ? { judge: { provider: "fake", mode: judge, allowAbove: 0.8, timeoutMs: 5000, audit: true } } : {}) } } },
     systemPrompt: { fragments: [{ id: "p", text: "PUBLIC PROMPT" }] },
     mcp: { url: "http://127.0.0.1:1/mcp/x", token: "x", toolNames: [], permissionHookUrl: "http://127.0.0.1:1/hook/x/permission" },
-    nativeMemory: true, ...(isolated ? { isolated: true } : {}) };
+    nativeMemory: !isolated, ...(isolated ? { toolPolicy: A2A_DEFAULT_TOOL_POLICY } : {}) };
   const s = await p.open(spec);
   sessionsOpen.push(s);
   if (!attached) s.detach?.();
@@ -49,16 +50,16 @@ async function launch(isolated: boolean, judge?: "off" | "shadow", keepState?: s
   return { argv: tmux.argv, flag, prompt, state, session: s };
 }
 
-test("isolated: --tools \"\", --setting-sources \"\", --strict-mcp-config, memory off, no extraArgs, no path in prompt", async () => {
+test("A2A default policy: read-only built-in tools, --strict-mcp-config, no .uniqlaw reads, memory off; the operator's settings and extraArgs stay", async () => {
   const { argv, flag, prompt } = await launch(true);
-  expect(flag("--tools")).toBe("");
-  expect(flag("--setting-sources")).toBe("");
+  expect(flag("--tools")!.split(",").sort()).toEqual(["Glob", "Grep", "LSP", "NotebookRead", "Read", "WebFetch", "WebSearch"]);
   expect(argv).toContain("--strict-mcp-config");
   expect(argv).toContain("--mcp-config");
+  expect(argv).not.toContain("--setting-sources");
+  expect(flag("--disallowedTools")!.split(" ")).toEqual(expect.arrayContaining(["Read(./.uniqlaw/**)"]));
   expect(flag("--settings")).toBe('{"autoMemoryEnabled":false,"autoDreamEnabled":false}');
-  expect(argv).not.toContain("--add-dir");
+  expect(argv).toContain("--add-dir");
   expect(prompt).toContain("PUBLIC PROMPT");
-  expect(prompt).not.toContain("/home/op");
 });
 
 test("not isolated: chats keep the operator's settings sources, extraArgs and native memory setting", async () => {
@@ -68,7 +69,7 @@ test("not isolated: chats keep the operator's settings sources, extraArgs and na
   expect(prompt).toContain("/home/op/project");
 });
 
-test("approval judge on: one --settings naming a 0600 file with the PermissionRequest HTTP hook (also isolated); off: no hook", async () => {
+test("approval judge on: one --settings naming a 0600 file with the PermissionRequest HTTP hook (also A2A); off: no hook", async () => {
   const hook = { PermissionRequest: [{ matcher: "*", hooks: [{ type: "http", url: "http://127.0.0.1:1/hook/x/permission", timeout: 10 }] }] };
   const chat = await launch(false, "shadow");
   expect(chat.argv.filter((a) => a === "--settings")).toHaveLength(1);

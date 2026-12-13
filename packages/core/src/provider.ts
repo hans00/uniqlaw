@@ -29,13 +29,12 @@ export interface ProviderCapabilities {
   nativeTools: boolean;
   attachments: ("image" | "file" | "audio")[];
   slashCommands: boolean;
-  /** Enforces SessionSpec.toolPolicy on its own (native) tools. Without it, core refuses to open a session whose
-   *  channel policy restricts native tools (fail closed); MCP tools are filtered by the gateway either way. */
+  /** Enforces SessionSpec.toolPolicy on its own (native) tools (see nativeToolAllowed): the groups of TOOL_GROUPS /
+   *  nativeToolGroups, in allow mode no tool no granted group names (its extensions'), and with any policy no MCP
+   *  server but UniQlaw's and no read of UniQlaw's state (<cwd>/.uniqlaw, PROTECTED_READ_RULES). Without it, core refuses to open a session whose
+   *  channel policy restricts native tools (fail closed), inbound A2A included unless the operator opted in with
+   *  `a2a.unsafeProviders`; MCP tools are filtered by the gateway either way. */
   toolPolicy?: boolean;
-  /** Honors SessionSpec.isolated and enforces PermissionPolicy.denyTools exactly (tool names and path rules) on its
-   *  own tools. Without it, core refuses inbound A2A sessions on this provider (fail closed) unless the operator
-   *  opted in with `a2a.unsafeProviders`. */
-  isolation?: boolean;
 }
 
 /** Named agent configuration (provider + model + prompt + permissions). */
@@ -94,10 +93,6 @@ export interface SessionSpec {
    *  provider removes the native tools of the policy (see claudeToolLists) and, in allow mode, any MCP server
    *  other than UniQlaw's. */
   toolPolicy?: ToolPolicy;
-  /** A remote party drives this session (inbound A2A). The provider loads nothing of the operator's own: no user /
-   *  project settings, CLAUDE.md, hooks, skills or plugins, no MCP server but UniQlaw's, no native memory. `cwd` is
-   *  an empty directory outside the project. Only honored by providers with the `isolation` capability. */
-  isolated?: boolean;
   /** MCP Gateway endpoint for this session (identity = token). `permissionHookUrl`: where a provider with
    *  permission hooks (Claude Code `PermissionRequest`) posts a request for the approval judge (docs §10.4). */
   mcp?: { url: string; token: string; toolNames: string[]; permissionHookUrl?: string };

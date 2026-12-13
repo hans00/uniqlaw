@@ -9,14 +9,14 @@ import type { Settings } from "./config.ts";
 import { sessionLabel, type StateStore } from "./state.ts";
 import type { RuntimeEvent, TranscriptKind, TranscriptStore } from "./transcript.ts";
 import { ModelRouter, agenticSchema } from "./model-router.ts";
-import { resolveToolStatus, restrictsNativeTools, type ToolPolicy } from "./channel-policy.ts";
+import { channelJudgeBar, groupAllowed, resolveToolStatus, restrictsNativeTools, type ToolPolicy } from "./channel-policy.ts";
 import { isA2ASession } from "./a2a-policy.ts";
 import { STREAM_CURSOR } from "./settle.ts";
 import { describeTargets, SessionLedger, type TargetReport } from "./targets.ts";
 import { requestDialect } from "./shell.ts";
 import { DEFAULT_LOCAL_TOOLS, compileToolPatterns, detectTaint, type TaintSource } from "./taint.ts";
 import {
-  allowBlockers, buildJudgeInput, decideOutcome, hardPolicyDeny, inputFingerprint, inputHash, judgeNote, redactInput, runJudge, bindingKind, thresholdFor, writeScope,
+  allowBlockers, buildJudgeInput, decideOutcome, hardPolicyDeny, inputFingerprint, inputHash, judgeNote, redactInput, runJudge, bindingKind, thresholdFor, writeScope, DEFAULT_INDUCED_ABOVE, toolPolicyDenies,
   type ObservedAction,
   auditContext, type ApprovalAuditRecord, type ApprovalDecisionRecord, type ApprovalJudge, type JudgeResult, type SessionKind,
 } from "./approval-judge.ts";
@@ -66,17 +66,17 @@ export interface RuntimeHost {
   cwdFor?(channelKey: string): string | undefined;
   /** Worker sessions: who started it. */
   workerOf?(channelKey: string): { owner?: string } | undefined;
-  /** Inbound A2A sessions: open isolated (SessionSpec.isolated); `unsafeProvider` = the operator allowed a provider
-   *  without the `isolation` capability; `prompt` = the instance's A2A prompt. */
-  isolation?(channelKey: string): { unsafeProvider: boolean; prompt?: string } | undefined;
+  /** Inbound A2A sessions (undefined for every other session): `unsafeProvider` = the operator allowed this profile
+   *  although its provider can't enforce a tool policy (a2a.unsafeProviders); `prompt` = the instance's A2A prompt. */
+  a2a?(channelKey: string): { unsafeProvider: boolean; prompt?: string } | undefined;
   /** Override where background output goes: a target, null = nowhere, undefined = backgroundNotify policy. */
   backgroundTarget?(channelKey: string): Target | null | undefined;
-  /** Tool policy for this session (settings.channels for a chat, A2A_TOOL_POLICY for inbound A2A); undefined = unrestricted. */
+  /** Tool policy for this session (settings.channels for a chat, over the read-only A2A default for inbound A2A); undefined = unrestricted. */
   toolPolicyFor?(channelKey: string): ToolPolicy | undefined;
   /** Issue an MCP Gateway token for this channel. */
   gatewayFor(channelKey: string): { url: string; token: string; toolNames: string[]; permissionHookUrl?: string } | undefined;
   /** Minimal isolated env for provider child processes, plus settings `env` / `profiles.<name>.env`
-   *  (not for `isolated` sessions: inbound A2A). */
+   *  (not for `isolated` sessions: inbound A2A, where it could hand the operator's secrets to a remote caller). */
   providerEnv(profile: Profile, opts?: { isolated?: boolean }): Promise<Record<string, string>>;
   /** A turn hit the provider's usage limit. Return true when the host took over telling the human
    *  (e.g. asked the owner to switch profile); false = the runtime posts its usual error. */
@@ -714,18 +714,13 @@ export class ChannelRuntime {
     const gw = this.host.gatewayFor(this.channelKey);
     const cwd = this.host.cwdFor?.(this.channelKey) ?? this.host.projectDir;
     const worker = this.host.workerOf?.(this.channelKey);
-    const iso = this.host.isolation?.(this.channelKey);
+    const a2a = this.host.a2a?.(this.channelKey);
     try {
-      // Fail closed: a remote-driven session on a provider that can't isolate it would run with the operator's
-      // settings, MCP servers and files.
-      if (iso && !this.capabilities.isolation && !iso.unsafeProvider) {
-        throw new Error(`provider "${this.profile.provider}" cannot isolate inbound A2A sessions (add "${this.profile.name}" to a2a.unsafeProviders to allow it anyway)`);
-      }
-      // Chats only: an inbound A2A session's native tools are covered by the check above (an isolating provider
-      // runs it with no built-in tools and enforces the profile's denyTools, which a2aPermissions fills).
-      if (!iso && restrictsNativeTools(toolPolicy) && !this.capabilities.toolPolicy) {
-        throw new Error(`settings.channels limits this chat's tools, but provider "${this.profile.provider}" can't restrict its own tools; `
-          + "bind this chat to a profile whose provider can (claude-tmux, claude-sdk), or allow every native tool group here");
+      // Fail closed: a provider that can't restrict its own tools would ignore the channel's policy. Inbound A2A can be
+      // let through per profile by the operator (a2a.unsafeProviders).
+      if (restrictsNativeTools(toolPolicy) && !this.capabilities.toolPolicy && !a2a?.unsafeProvider) {
+        throw new Error(`settings.channels limits this ${a2a ? "A2A channel" : "chat"}'s tools, but provider "${this.profile.provider}" can't restrict its own tools; `
+          + `bind it to a profile whose provider can, or allow every native tool group here${a2a ? ` (or add "${this.profile.name}" to a2a.unsafeProviders)` : ""}`);
       }
       const session = await this.provider.open({
         sessionId: this.channelKey,
@@ -735,15 +730,15 @@ export class ChannelRuntime {
         systemPrompt: await this.host.systemPrompt(this.profile, this.multiparty, gw?.toolNames ?? [], {
           channelKey: this.channelKey, internal: this.host.isInternal?.(this.channelKey) ?? false, cwd,
           ...(worker ? { worker } : {}),
-          ...(iso ? { a2a: { ...(iso.prompt ? { prompt: iso.prompt } : {}) } } : {}),
+          ...(a2a ? { a2a: { ...(a2a.prompt ? { prompt: a2a.prompt } : {}) } } : {}),
         }),
         ...(toolPolicy ? { toolPolicy } : {}),
-        ...(iso ? { isolated: true } : {}),
         mcp: gw,
         // UNIQLAW_SESSION: lets `uniqlaw restart` / `reload` run from the agent's shell name the session asking.
-        env: { ...(await this.host.providerEnv(this.profile, iso ? { isolated: true } : undefined)), UNIQLAW_SESSION: this.channelKey },
+        env: { ...(await this.host.providerEnv(this.profile, a2a ? { isolated: true } : undefined)), UNIQLAW_SESSION: this.channelKey },
         instanceId: this.host.instanceId,
-        nativeMemory: iso ? false : !this.host.settings.memory.enabled || this.host.settings.memory.nativeMemory,
+        // A remote caller sees the provider's own memory only where its channel grants the memory group.
+        nativeMemory: a2a && !groupAllowed(toolPolicy, "memory") ? false : !this.host.settings.memory.enabled || this.host.settings.memory.nativeMemory,
       });
       const inflight = this.host.store.get(`inflight-turn:${this.channelKey}`);
       if (inflight) {
@@ -758,7 +753,7 @@ export class ChannelRuntime {
       this.session = session;
       this.openedAt = Date.now();
       this.mcpEnabled = !!gw;
-      this.recallHints = !!this.host.recall && !!gw?.toolNames.includes("memory_search") && !worker && !iso;
+      this.recallHints = !!this.host.recall && !!gw?.toolNames.includes("memory_search") && !worker && !a2a;
       // A new provider session starts with an empty context: what was pointed out before is gone with it.
       if (!cur.providerSessionId) this.host.recall?.forget(this.channelKey);
       this.firstTurnChecked = false;
@@ -1592,6 +1587,13 @@ export class ChannelRuntime {
     // A question for the human (AskUserQuestion, request_user_input), not a permission: the approval policy and the
     // judge don't answer it, the person the agent is talking to does.
     if (ev.kind === "question") return this.askQuestions(s, ev, signal);
+    // The channel's tool policy binds whatever the approval mode (auto-allow included) and whether a judge runs: a
+    // provider asking for a tool of a group the channel does not grant is refused here, by name (any provider's names).
+    const toolPolicy = this.host.toolPolicyFor?.(this.channelKey);
+    if (toolPolicyDenies(toolPolicy, ev.tool)) {
+      this.record("permission", `${ev.tool}: deny (channel tool policy)`, { decision: "deny", by: "policy" });
+      return this.deny(s, ev, `blocked by policy: this channel does not grant ${ev.tool}`);
+    }
     if (mode === "auto-allow") return s.respondPermission(ev.id, { behavior: "allow" }, 1);
     if (mode === "auto-deny") return this.deny(s, ev, "auto-deny policy");
     const judged = await this.dialogVerdict(ev) ?? await this.judgeStage(ev);
@@ -1854,7 +1856,9 @@ export class ChannelRuntime {
     if (!cfg || cfg.mode === "off") return undefined;
     const id = crypto.randomUUID();
     const kind = bindingKind(this.sessionKinds());
-    const threshold = thresholdFor(cfg);
+    const bar = channelJudgeBar(this.host.settings.channels, this.channelKey,
+      { allowAbove: thresholdFor(cfg), inducedAbove: cfg.inducedAbove ?? DEFAULT_INDUCED_ABOVE });
+    const threshold = bar.allowAbove;
     const cwd = this.host.cwdFor?.(this.channelKey) ?? this.host.projectDir;
     const toolPolicy = this.host.toolPolicyFor?.(this.channelKey);
     const structured = typeof ev.input !== "string";
@@ -1880,7 +1884,7 @@ export class ChannelRuntime {
       judged = judge ? await runJudge(judge, input, cfg.timeoutMs) : { ok: false, error: `judge provider "${cfg.provider}" is not available`, latencyMs: 0 };
     }
     const { outcome, would } = decideOutcome({ mode: cfg.mode, ...(hardDeny ? { hardDeny } : {}), ...(judged ? { judged } : {}), ...(threshold !== undefined ? { threshold } : {}), structured, blockers,
-      ...(cfg.inducedAbove !== undefined ? { inducedAbove: cfg.inducedAbove } : {}) });
+      inducedAbove: bar.inducedAbove });
     if (judged && !judged.ok) this.log.warn("approval judge failed; asking the operator", { tool: ev.tool, error: judged.error });
     const name = judge?.name ?? cfg.provider;
     const pSafe = judged?.ok ? judged.pSafe : undefined;

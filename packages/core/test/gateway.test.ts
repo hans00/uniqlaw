@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { A2A_DENIED_MCP_TOOLS, A2A_TOOL_POLICY, ChannelManager, McpGateway, StateStore, parseSettings, silentLogger, type Profile } from "../src/index.ts";
+import { A2A_DEFAULT_TOOL_POLICY, ChannelManager, mcpToolAllowed, McpGateway, StateStore, parseSettings, silentLogger, type Profile } from "../src/index.ts";
 import { FakePlatform, FakeProvider } from "./fakes.ts";
 
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -71,11 +71,14 @@ test("task_status is only visible to the two sessions involved", async () => {
 });
 
 test("inbound A2A sessions don't get bash/cron/worker/xsession/notify/memory tools from the gateway", async () => {
-  const { gw } = setup();
+  const { gw } = setup({ channels: { "a2a:bob": { tools: "*", deny: ["bash", "cron", "worker", "xsession", "notify", "memory", "chat", "config"] } } });
   gw.addTools([{ name: "memory_search", description: "m", inputSchema: {}, handler: async () => "MEMORY" },
     { name: "cron_save", description: "c", inputSchema: {}, handler: async () => "saved" },
     { name: "harmless", description: "h", inputSchema: {}, handler: async () => "fine" }]);
-  const ep = gw.endpointFor("a2a:alice:ctx")!;
+  // The read-only default is an allow list: a plugin tool no group names is off too, until a2a's entry grants it
+  // (deny mode, below).
+  expect(gw.endpointFor("a2a:alice:ctx")!.toolNames).toEqual([]);
+  const ep = gw.endpointFor("a2a:bob:ctx")!;
   expect(ep.toolNames).toEqual(["harmless"]);
   const a = await client(ep.url);
   expect((await a.listTools()).tools.map((t) => t.name)).toEqual(["harmless"]);
@@ -87,13 +90,13 @@ test("inbound A2A sessions don't get bash/cron/worker/xsession/notify/memory too
   expect(text(await a.callTool({ name: "harmless", arguments: {} }))).toBe("fine");
   // Chats still get everything.
   expect(gw.endpointFor("tg:-1")!.toolNames).toContain("cron_save");
-  for (const n of core_denied) expect(A2A_DENIED_MCP_TOOLS.has(n)).toBe(true);
+  for (const n of core_denied) expect(mcpToolAllowed(A2A_DEFAULT_TOOL_POLICY, n)).toBe(false);
 });
-test("inbound A2A sessions keep the A2A tool policy whatever settings.channels grants", () => {
-  // A permissive default and an entry that would match the a2a key by prefix: neither loosens an A2A session.
-  const { gw, mgr } = setup({ channels: { defaults: { tools: "*" }, "a2a:main": { tools: "*" } } });
-  expect(mgr.toolPolicy("a2a:alice:ctx")).toEqual(A2A_TOOL_POLICY);
+test("inbound A2A sessions: a chat's channels.defaults never applies; an a2a entry decides", () => {
+  const { gw, mgr } = setup({ channels: { defaults: { tools: "*" }, "a2a:bob": { tools: "*" } } });
+  expect(mgr.toolPolicy("a2a:alice:ctx")).toEqual(A2A_DEFAULT_TOOL_POLICY);
   const names = gw.endpointFor("a2a:alice:ctx")!.toolNames;
   for (const n of core_denied) expect(names).not.toContain(n);
+  expect(mgr.toolPolicy("a2a:bob:ctx")).toBeUndefined(); // the operator opened everything to this caller
 });
 const core_denied = ["notify", "send_file", "agent_ask", "agent_trigger", "agents_list", "task_status", "worker_start", "worker_stop", "cron_list", "cron_save", "cron_delete", "memory_write", "memory_search", "memory_get"];

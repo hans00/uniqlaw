@@ -62,7 +62,7 @@ export interface AcpProfileOptions {
   userData?: boolean;
 }
 
-export function capabilitiesFor(o: { steer: boolean; modelSwitch: "live" | "spawn"; shareProcess: boolean }): ProviderCapabilities {
+export function capabilitiesFor(o: { steer: boolean; modelSwitch: "live" | "spawn"; shareProcess: boolean; toolPolicy?: boolean }): ProviderCapabilities {
   return {
     streaming: "token",
     interrupt: true,
@@ -76,6 +76,9 @@ export function capabilitiesFor(o: { steer: boolean; modelSwitch: "live" | "spaw
     nativeTools: false,
     attachments: ["image", "file", "audio"],
     slashCommands: true,
+    // The opencode preset writes SessionSpec.toolPolicy into opencode's permission config; a generic ACP agent has no
+    // way to be told, so it can't serve a restricted channel (A2A only with a2a.unsafeProviders).
+    ...(o.toolPolicy ? { toolPolicy: true } : {}),
   };
 }
 

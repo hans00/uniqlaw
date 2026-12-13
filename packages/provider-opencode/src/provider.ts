@@ -40,7 +40,7 @@ export class OpencodeProvider implements AgentProvider {
     await server.start();
     const system = spec.systemPrompt.fragments.map((f) => f.text).join("\n\n") || undefined;
     const session = new OpencodeSession(server, log, { model, system });
-    const permission = permissionRules(spec.profile.permissions);
+    const permission = permissionRules(spec.profile.permissions, "uniqlaw", spec.toolPolicy);
     try {
       let id: string | undefined;
       if (spec.providerSessionId) {

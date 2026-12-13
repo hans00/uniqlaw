@@ -12,9 +12,9 @@ import { PairingService } from "./pairing.ts";
 import { ConsoleDevices, prettyConsoleCode } from "./console-devices.ts";
 import { CONSOLE_PLATFORM, ConsolePlatform } from "./console-platform.ts";
 import { ATTACH_CHAT_PREFIX, COMPUTER_CHAT_PREFIX, MAIN_AGENT_PREFIX, COMPUTER_NAME, UPLINK_PLATFORM, splitComputerWorker, type ComputerLink } from "./computers.ts";
-import { byKeyPrefix, mcpToolAllowed, resolveToolPolicy, type ToolPolicy } from "./channel-policy.ts";
+import { byKeyPrefix, mcpToolAllowed, resolveToolPolicy, restrictsNativeTools, type ToolPolicy } from "./channel-policy.ts";
 import { BEAT_JOBS, ChatActivity, type ChatActivityInfo } from "./chat-activity.ts";
-import { a2aPermissions, a2aSessionDir, a2aSessionKey, a2aToolPolicy, isA2ASession } from "./a2a-policy.ts";
+import { a2aSessionKey, a2aToolPolicy, isA2ASession } from "./a2a-policy.ts";
 import { formatTimestamp, isPassthroughSlashCommand, renderReplyLine, renderSourceLine } from "./format.ts";
 import { EventEmitter } from "node:events";
 import type { BusMode, RuntimeEvent, TranscriptStore } from "./transcript.ts";
@@ -23,14 +23,12 @@ import { expandHome } from "./credentials.ts";
 import { basename, extname, isAbsolute, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 
-export interface ManagerDeps extends Omit<RuntimeHost, "onTaskResult" | "onUsageLimit" | "platform" | "operatorTargets" | "emit" | "isInternal" | "cwdFor" | "workerOf" | "backgroundTarget" | "toolPolicyFor" | "isolation" | "deferInput"> {
+export interface ManagerDeps extends Omit<RuntimeHost, "onTaskResult" | "onUsageLimit" | "platform" | "operatorTargets" | "emit" | "isInternal" | "cwdFor" | "workerOf" | "backgroundTarget" | "toolPolicyFor" | "a2a" | "deferInput"> {
   providers: Map<string, AgentProvider>;
   platforms: Map<string, PlatformAdapter>;
   profiles: Map<string, Profile>;
   /** Transcriber named by settings.transcription.engine (absent = agents get the audio file only). */
   transcriber?: Transcriber;
-  /** Parent of the inbound A2A session directories (default: the system temp dir). Tests point it elsewhere. */
-  a2aSessionsBase?: string;
   /** Chat commands plugins add (e.g. /heartbeat); trusted senders only. */
   chatCommands?: ChatCommand[];
 }
@@ -119,8 +117,8 @@ export class ChannelManager {
   /** On a node: the virtual platform that carries approvals and operator notices to the main daemon. */
   private uplink?: PlatformAdapter;
   /** Inbound A2A, as the transport last sent it: the instance's A2A prompt, and the profiles the operator allows
-   *  although their provider can't isolate. In memory only: after a restart an A2A session stays fail-closed (no
-   *  prompt, no unsafe profiles) until the next inbound request. */
+   *  although their provider can't enforce a tool policy. In memory only: after a restart an A2A session stays
+   *  fail-closed (no prompt, no unsafe profiles) until the next inbound request. */
   private a2aPrompt?: string;
   private a2aUnsafe = new Set<string>();
   private waiters = new Map<string, TaskWaiter>();
@@ -175,10 +173,9 @@ export class ChannelManager {
       },
       emit: (ev: RuntimeEvent) => { this.events.emit("event", ev); },
       isInternal: (k) => this.kindOf(k) === "internal",
-      // Inbound A2A sessions run in an empty directory of their own, never in the project.
-      // A session moved to a new key (migrateA2AKeys) keeps the directory its provider session lives in.
-      cwdFor: (k) => isA2ASession(k) ? a2aSessionDir(deps.instanceId, deps.store.get(`a2a-dir:${k}`) ?? k, deps.a2aSessionsBase) : deps.store.get(`session-cwd:${k}`),
-      isolation: (k) => isA2ASession(k) ? { unsafeProvider: this.a2aUnsafe.has(this.profileFor(k).name), ...(this.a2aPrompt ? { prompt: this.a2aPrompt } : {}) } : undefined,
+      // Inbound A2A sessions run where a chat would (docs §20): their tool policy, not their directory, limits them.
+      cwdFor: (k) => deps.store.get(`session-cwd:${k}`),
+      a2a: (k) => isA2ASession(k) ? { unsafeProvider: this.a2aUnsafe.has(this.profileFor(k).name), ...(this.a2aPrompt ? { prompt: this.a2aPrompt } : {}) } : undefined,
       toolPolicyFor: (k) => this.toolPolicy(k),
       workerOf: (k) => { const m = this.workerMeta(k); return m ? { owner: m.owner } : undefined; },
       deferInput: (k, input) => this.deferInput(k, input),
@@ -551,11 +548,11 @@ export class ChannelManager {
     return this.targetForChannel(channelKey) ? "chat" : "internal";
   }
 
-  /** Tool policy of a session. Chats: their channel capabilities (settings.channels). Inbound A2A sessions: the
-   *  deny-by-default A2A cap, narrowed by their settings.channels entry (never widened). Internal sessions (cron jobs, heartbeat)
+  /** Tool policy of a session. Chats: their channel capabilities (settings.channels). Inbound A2A sessions: their
+   *  settings.channels entry over the read-only A2A default (a2a-policy.ts). Internal sessions (cron jobs, heartbeat)
    *  and workers keep their own settings (unrestricted), also when they post into a chat. */
   toolPolicy(channelKey: string): ToolPolicy | undefined {
-    if (isA2ASession(channelKey)) return a2aToolPolicy(resolveToolPolicy(this.deps.settings.channels, channelKey));
+    if (isA2ASession(channelKey)) return a2aToolPolicy(this.deps.settings.channels, channelKey);
     return this.kindOf(channelKey) === "chat" ? resolveToolPolicy(this.deps.settings.channels, channelKey) : undefined;
   }
 
@@ -564,8 +561,15 @@ export class ChannelManager {
     const name = this.pinnedProfile(channelKey) ?? this.bindingProfile(channelKey);
     const p = this.deps.profiles.get(name);
     if (!p) throw new Error(`channel ${channelKey} is bound to unknown profile "${name}"`);
-    // A remote caller drives inbound A2A sessions: deny-by-default whatever the profile allows (a2a-policy.ts).
-    return isA2ASession(channelKey) ? { ...p, permissions: a2aPermissions(p.permissions) } : p;
+    return p;
+  }
+
+  /** Can this profile answer this A2A channel? Its provider enforces the channel's tool policy on its own tools, or the
+   *  policy restricts none of them, or the operator listed the profile in a2a.unsafeProviders. */
+  private a2aProfileUsable(channelKey: string, profile: Profile): boolean {
+    if (this.a2aUnsafe.has(profile.name)) return true;
+    if (!restrictsNativeTools(this.toolPolicy(channelKey))) return true;
+    return !!this.deps.providers.get(profile.provider)?.capabilities(profile).toolPolicy;
   }
 
   /** A provider's permission hook (claude-tmux `PermissionRequest`): the session's judge stage on structured input.
@@ -589,6 +593,7 @@ export class ChannelManager {
   /** Reattach sessions persisted from a previous run whose provider can resume them. */
   async restore() {
     this.migrateA2AKeys();
+    this.migrateA2ADirs();
     for (const row of this.deps.store.listSessions()) {
       if (!row.providerSessionId || this.runtimes.has(row.channelKey)) continue;
       // A handoff takeover is still in progress: the human's own CLI owns the conversation.
@@ -609,6 +614,18 @@ export class ChannelManager {
     }
   }
 
+  /** Once: inbound A2A sessions used to run in a temp directory of their own (a2a-dir:<key>); they run where a chat
+   *  would now, so their provider sessions (Claude keeps them per directory) start anew. Transcripts stay. */
+  private migrateA2ADirs() {
+    if (this.deps.store.get("a2a-dirs") === "v1") return;
+    for (const row of this.deps.store.listSessions()) {
+      if (!isA2ASession(row.channelKey)) continue;
+      this.deps.store.del(`a2a-dir:${row.channelKey}`);
+      if (row.providerSessionId) this.deps.store.upsertSession({ ...row, providerSessionId: null, adapterState: null });
+    }
+    this.deps.store.set("a2a-dirs", "v1");
+  }
+
   /** Once: inbound A2A sessions from before docs §20 were keyed `a2a:<profile>:<caller>:<contextId>`. Each moves to
    *  `a2a:<caller>:<contextId>` with its profile pinned, so a conversation already under way keeps its profile when
    *  the caller's next request (same contextId) arrives, and its working directory, so the provider session resumes
@@ -622,7 +639,6 @@ export class ChannelManager {
       if (this.deps.store.getSession(key)) continue;
       this.deps.store.upsertSession({ ...row, channelKey: key });
       if (row.profile !== this.bindingProfile(key)) this.deps.store.set(`session-profile:${key}`, row.profile);
-      this.deps.store.set(`a2a-dir:${key}`, row.channelKey);
       this.deps.store.deleteSession(row.channelKey);
       this.deps.log.info("A2A session moved to its channel key", { from: row.channelKey, to: key });
     }
@@ -836,9 +852,9 @@ export class ChannelManager {
     if (!this.deps.providers.has(target.provider)) throw new Error(`profile "${name}" uses provider "${target.provider}", which is not loaded`);
     const old = this.profileFor(channelKey);
     if (old.name === name) return { changed: false, provider: target.provider };
-    // A remote caller drives an A2A channel: its profile must be able to isolate it (§9), on a switch as at open.
-    if (isA2ASession(channelKey) && !this.a2aUnsafe.has(name) && !this.deps.providers.get(target.provider)!.capabilities(target).isolation) {
-      throw new Error(`profile "${name}" runs on provider "${target.provider}", which cannot isolate inbound A2A sessions (add it to a2a.unsafeProviders to allow it anyway)`);
+    // A remote caller drives an A2A channel: its profile must enforce the channel's tool policy, on a switch as at open.
+    if (isA2ASession(channelKey) && !this.a2aProfileUsable(channelKey, target)) {
+      throw new Error(`profile "${name}" runs on provider "${target.provider}", which cannot enforce this A2A channel's tool policy (add it to a2a.unsafeProviders to allow it anyway)`);
     }
     const rt = this.runtime(channelKey);
     if (rt.state === "running" || rt.state === "interrupting") throw new Error("the agent is busy; /stop it first");
@@ -1211,8 +1227,8 @@ export class ChannelManager {
     try { profile = this.profileFor(key); } catch { return { ok: false, text: "the agent is not available" }; }
     // Fail closed before anything is queued (the runtime checks again when it opens the session). The caller is not
     // told which profile or provider: it addresses the instance, not a profile.
-    if (!this.a2aUnsafe.has(profile.name) && !this.deps.providers.get(profile.provider)?.capabilities(profile).isolation) {
-      this.deps.log.warn("inbound A2A refused: the channel's profile cannot isolate remote callers", { key, profile: profile.name, provider: profile.provider });
+    if (!this.a2aProfileUsable(key, profile)) {
+      this.deps.log.warn("inbound A2A refused: the channel's profile cannot enforce its tool policy", { key, profile: profile.name, provider: profile.provider });
       return { ok: false, text: "the agent is not available" };
     }
     this.deps.store.createTask({ taskId: o.taskId, fromSession: `a2a:${o.remote}`, toSession: key, mode: "ask", request: o.text });

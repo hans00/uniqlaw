@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { DEFAULT_PERMISSIONS, silentLogger, type AgentEvent } from "@uniqlaw/core";
-import { CodexSession, credentialSetup, errorCode, policyFor, processArgs, threadConfig, toolFromItem } from "../src/index.ts";
+import { CodexSession, CODEX_CAPABILITIES, credentialSetup, errorCode, policyFor, processArgs, threadConfig, toolFromItem } from "../src/index.ts";
 import type { AppServer } from "../src/rpc.ts";
 
 test("policy mapping by level and approval mode", () => {
@@ -15,8 +15,64 @@ test("thread config disables cross-session features and wires the gateway", () =
   const c = threadConfig({ url: "http://x/mcp/t" }, "moderate") as any;
   expect(c.features).toMatchObject({ memories: false, agent_message_board: false, wake_on_agent_messages: false });
   expect(c.mcp_servers.uniqlaw).toEqual({ url: "http://x/mcp/t", default_tools_approval_mode: "approve" });
-  expect((threadConfig(undefined, "strict") as any).tools).toEqual({ web_search: false });
+  expect((threadConfig(undefined, "strict") as any).web_search).toBe("disabled");
+  expect((threadConfig(undefined, "moderate") as any).web_search).toBeUndefined();
   expect(processArgs()).toContain("memories");
+});
+
+const A2A = { mode: "allow" as const, groups: ["web" as const, "files.read" as const] };
+
+test("tool policy: the A2A default (web + files.read) gets no shell, sub-agents, plugins/apps or user MCP, and a read-only profile", () => {
+  expect(CODEX_CAPABILITIES.toolPolicy).toBe(true);
+  const policy = policyFor({ ...DEFAULT_PERMISSIONS, approval: { mode: "auto-allow", timeoutSec: 1 } }, "/w", A2A);
+  expect(policy.profile).toEqual({ id: "uniqlaw", config: {
+    filesystem: { ":minimal": "read", ":project_roots": { ".": "read", ".uniqlaw": "deny" } }, network: { enabled: true } } });
+  const c = threadConfig({ url: "http://x/mcp/t" }, "moderate", { toolPolicy: A2A, policy, userMcpServers: ["rea", "node_repl", "uniqlaw"] }) as any;
+  expect(c.features).toMatchObject({ memories: false, shell_tool: false, multi_agent: false, multi_agent_v2: { disable_native_tools: true },
+    plugins: false, apps: false, tool_suggest: false, computer_use: false, browser_use: false, image_generation: false, goals: false });
+  expect(c.features.view_image).toBeUndefined();
+  expect(c.mcp_servers).toEqual({ rea: { enabled: false }, node_repl: { enabled: false }, uniqlaw: { url: "http://x/mcp/t", default_tools_approval_mode: "approve" } });
+  expect(c.web_search).toBeUndefined();
+  expect(c.permissions).toEqual({ uniqlaw: policy.profile!.config });
+});
+
+test("tool policy: deny mode turns off only the denied groups' tools (and every MCP server but UniQlaw's)", () => {
+  const tp = { mode: "deny" as const, groups: ["web" as const, "files.read" as const] };
+  const policy = policyFor({ ...DEFAULT_PERMISSIONS, dirScope: ["/data"] }, "/w", tp);
+  const c = threadConfig(undefined, "moderate", { toolPolicy: tp, policy, userMcpServers: ["rea"] }) as any;
+  expect(c.features.shell_tool).toBeUndefined();
+  expect(c.features.multi_agent).toBeUndefined();
+  expect(c.features.image_generation).toBeUndefined();
+  expect(c.features).toMatchObject({ view_image: false, plugins: false, apps: false });
+  expect(c.mcp_servers).toEqual({ rea: { enabled: false } });
+  expect(c.web_search).toBe("disabled");
+  // bash + files.write: the whole disk readable, the project, dirScope and tmp writable, .uniqlaw never.
+  expect(policy.profile!.config.filesystem).toEqual({ ":root": "read", ":project_roots": { ".": "write", ".uniqlaw": "deny" }, "/data": "write", ":tmpdir": "write", ":slash_tmp": "write" });
+});
+
+test("tool policy: bash without files.write is a read-only shell; level still decides network and locked never writes", () => {
+  const tp = { mode: "allow" as const, groups: ["bash" as const, "files.read" as const] };
+  expect(policyFor({ ...DEFAULT_PERMISSIONS, level: "strict" }, "/w", tp).profile!.config).toEqual({
+    filesystem: { ":root": "read", ":project_roots": { ".": "read", ".uniqlaw": "deny" } }, network: { enabled: false } });
+  const c = threadConfig(undefined, "moderate", { toolPolicy: tp }) as any;
+  expect(c.features.shell_tool).toBeUndefined();
+  expect(c.web_search).toBe("disabled");
+  const all = { mode: "allow" as const, groups: ["bash" as const, "files.write" as const] };
+  expect((policyFor({ ...DEFAULT_PERMISSIONS, level: "locked" }, "/w", all).profile!.config.filesystem as any)[":project_roots"]).toEqual({ ".": "read", ".uniqlaw": "deny" });
+  expect((policyFor({ ...DEFAULT_PERMISSIONS, level: "unrestricted" }, "/w", all).profile!.config.filesystem as any)[":root"]).toBe("write");
+  // No policy: the legacy sandbox, no profile, no extra features.
+  expect(policyFor(DEFAULT_PERMISSIONS, "/w").profile).toBeUndefined();
+  expect(Object.keys((threadConfig(undefined, "moderate") as any).features)).toEqual(["memories", "agent_message_board", "wake_on_agent_messages", "send_message_to_user_async"]);
+});
+
+test("a session with a profile selects it each turn instead of a sandbox policy", async () => {
+  const sent: any[] = [];
+  const server = { exited: false, async request(method: string, params: any) { sent.push(params); return { turn: { id: "t" } }; } } as unknown as AppServer;
+  const s = new CodexSession({ server, log: silentLogger, cwd: "/w", policy: policyFor(DEFAULT_PERMISSIONS, "/w", A2A), onClose: () => {} });
+  s.threadId = "th";
+  await s.send({ text: "hi", attachments: [] });
+  expect(sent[0].permissions).toBe("uniqlaw");
+  expect(sent[0].sandboxPolicy).toBeUndefined();
 });
 
 test("credential setup", async () => {

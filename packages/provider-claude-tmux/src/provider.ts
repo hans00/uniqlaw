@@ -99,10 +99,9 @@ export class ClaudeTmuxProvider implements AgentProvider {
         // the launch flags (fingerprint below) and a reattached claude is respawned with the new tool list.
         extraAllowed: !spec.mcp ? [] : spec.toolPolicy ? spec.mcp.toolNames.map(mcpToolId) : [`mcp__${MCP_SERVER_NAME}`],
         ...(spec.toolPolicy ? { toolPolicy: spec.toolPolicy } : {}),
-        isolated: !!spec.isolated,
       }));
       const append = composeAppendSystemPrompt({
-        parts: spec.systemPrompt, permissions: spec.profile.permissions, cwd: spec.cwd, mcpToolNames: spec.mcp?.toolNames, isolated: !!spec.isolated,
+        parts: spec.systemPrompt, permissions: spec.profile.permissions, cwd: spec.cwd, mcpToolNames: spec.mcp?.toolNames,
       });
       // Via a file: tmux rejects a new-session command over ~16 KB ("command too long"),
       // and MEMORY.md alone may be up to 24 KB.
@@ -116,12 +115,11 @@ export class ClaudeTmuxProvider implements AgentProvider {
       // (judge off: no hook, the flags stay exactly as before).
       const judge = spec.profile.permissions.approval.judge;
       const hookUrl = judge && judge.mode !== "off" && spec.profile.permissions.approval.mode === "ask-operator" ? spec.mcp?.permissionHookUrl : undefined;
-      argv.push(...claudeSettingsArgs({ nativeMemory: spec.isolated ? false : spec.nativeMemory,
+      argv.push(...claudeSettingsArgs({ nativeMemory: spec.nativeMemory,
         ...(hookUrl ? { permissionHook: { url: hookUrl, timeoutSec: Math.ceil(judge!.timeoutMs / 1000) + 5, file: settingsFile } } : {}) }));
       // Judge off now: a settings file left from a judge-on launch (it holds the hook token) goes.
       if (!hookUrl) rmSync(settingsFile, { force: true });
-      // Operator extras could re-add settings sources or MCP servers: not for remote-driven sessions.
-      if (opts.extraArgs?.length && !spec.isolated) argv.push(...opts.extraArgs);
+      if (opts.extraArgs?.length) argv.push(...opts.extraArgs);
       return argv;
     };
     const launchFile = join(dir, "launch.sha");
