@@ -1,11 +1,12 @@
-// Console hub (docs §17 M4): the console a browser loaded proxies `/i/<instanceId>/api/*` (SSE included) to the
-// other UniQlaw instances, so the browser holds one credential and needs no CORS.
+// Console hub (docs §17 M4, §21): `uniqlaw hub` serves the console for every UniQlaw instance it manages and proxies
+// `/i/<instanceId>/api/*` (SSE included) to them, so the browser holds one credential (the hub's own) and needs no
+// CORS. A daemon's own console shows that daemon only.
 // - Local instances (same machine, same user) come from listInstances(). They authenticate the hub with a
 //   machine-local secret (`<state>/uniqlaw/hub.secret`, 0600), sent as `x-uniqlaw-hub`.
 // - Remote instances are added by URL and paired once like any non-browser client (docs §17 M1); their device
-//   token stays here (`.uniqlaw/hub-remotes.json`, 0600) and never reaches the browser.
+//   token stays here (`<XDG_STATE_HOME>/uniqlaw/hub/hub-remotes.json`, 0600) and never reaches the browser.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import type { Logger } from "@uniqlaw/core";
@@ -17,6 +18,8 @@ export const VIA_ID_HEADER = "x-uniqlaw-via-id";
 export const VIA_NAME_HEADER = "x-uniqlaw-via-name";
 
 const secretPath = () => join(claimsDir(), "..", "hub.secret");
+/** `uniqlaw hub`'s own state: runtime.json, state.db (its paired browsers), hub-remotes.json. */
+export const hubStateDir = () => join(claimsDir(), "..", "hub");
 
 /** The machine-local hub secret, created on first use. */
 export function hubSecret(create = true): string | undefined {
@@ -40,7 +43,7 @@ export function isHubSecret(presented: string | null): boolean {
 
 export interface Remote { id: string; url: string; name: string; token: string; addedAt: number }
 export interface HubInstance {
-  id: string; name: string; kind: "self" | "local" | "remote";
+  id: string; name: string; kind: "local" | "remote";
   url?: string; projectDir?: string; version?: string; online: boolean; error?: string;
 }
 interface Pairing { url: string; name: string; requestId: string; pollToken: string; code: string; expiresAt: number }
@@ -62,11 +65,27 @@ export function normalizeUrl(raw: string): string {
   return `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, "")}`;
 }
 
+/** Once, at a daemon's start: remote instances paired through its console when the hub lived in the daemon
+ *  (`<project>/.uniqlaw/hub-remotes.json`) move to the hub's own list, so their device tokens keep working. */
+export function migrateHubRemotes(daemonStateDir: string, log: Logger, hubDir = hubStateDir()): void {
+  const old = join(daemonStateDir, "hub-remotes.json");
+  if (!existsSync(old)) return;
+  let moved: Remote[];
+  try { moved = JSON.parse(readFileSync(old, "utf8")) as Remote[]; } catch (e) { log.warn("hub: old hub-remotes.json unreadable, left in place", { file: old, e: String(e) }); return; }
+  const hub = new Hub({ stateDir: hubDir, name: "", log });
+  const have = hub.remotes();
+  const added = moved.filter((r) => r && typeof r.id === "string" && typeof r.token === "string" && !have.some((h) => h.id === r.id));
+  mkdirSync(hubDir, { recursive: true, mode: 0o700 });
+  if (added.length) hub.save([...have, ...added]);
+  rmSync(old, { force: true });
+  log.info("hub: remote instances moved to `uniqlaw hub`", { count: added.length, to: join(hubDir, "hub-remotes.json") });
+}
+
 export class Hub {
   private pairings = new Map<string, Pairing>();
   private readonly file: string;
 
-  constructor(private readonly o: { stateDir: string; selfId: string; selfName: string; version: string; log: Logger; fetch?: typeof fetch }) {
+  constructor(private readonly o: { stateDir: string; name: string; log: Logger; fetch?: typeof fetch; list?: () => RuntimeInfo[] }) {
     this.file = join(o.stateDir, "hub-remotes.json");
   }
   private get fetch() { return this.o.fetch ?? fetch; }
@@ -74,6 +93,8 @@ export class Hub {
   remotes(): Remote[] {
     try { return JSON.parse(readFileSync(this.file, "utf8")) as Remote[]; } catch { return []; }
   }
+  /** Replace the remote list (0600). */
+  save(list: Remote[]) { this.saveRemotes(list); }
   private saveRemotes(list: Remote[]) {
     mkdirSync(this.o.stateDir, { recursive: true });
     const tmp = `${this.file}.tmp-${process.pid}`;
@@ -82,12 +103,11 @@ export class Hub {
   }
 
   private locals(): RuntimeInfo[] {
-    return listInstances().filter((r) => r.instanceId !== this.o.selfId && r.webPort);
+    return (this.o.list ?? listInstances)().filter((r) => r.webPort);
   }
 
-  /** This instance, the other local ones, and the paired remotes (each probed, 1.5 s). */
+  /** The instances on this machine and the paired remotes (each probed, 1.5 s). */
   async instances(): Promise<HubInstance[]> {
-    const self: HubInstance = { id: this.o.selfId, name: this.o.selfName, kind: "self", version: this.o.version, online: true };
     const probe = async (inst: HubInstance): Promise<HubInstance> => {
       try {
         const r = await this.forward(inst.id, "/api/console/me", { method: "GET", signal: AbortSignal.timeout(1500) });
@@ -101,8 +121,8 @@ export class Hub {
     const locals = localRows.map((r) => probe({ id: r.instanceId, name: r.projectDir.split("/").filter(Boolean).at(-1) ?? r.instanceId,
       kind: "local", projectDir: r.projectDir, version: r.version, online: true }));
     // A remote that is also running on this machine is reached as a local one (its row shows once).
-    const remotes = this.remotes().filter((r) => r.id !== this.o.selfId && !localRows.some((l) => l.instanceId === r.id)).map((r) => probe({ id: r.id, name: r.name, kind: "remote", url: r.url, online: true }));
-    return [self, ...await Promise.all([...locals, ...remotes])];
+    const remotes = this.remotes().filter((r) => !localRows.some((l) => l.instanceId === r.id)).map((r) => probe({ id: r.id, name: r.name, kind: "remote", url: r.url, online: true }));
+    return Promise.all([...locals, ...remotes]);
   }
 
   /** Send `apiPath` (with its query) to an instance with the hub's credentials. */
@@ -143,7 +163,7 @@ export class Hub {
     const url = normalizeUrl(rawUrl);
     for (const [k, p] of this.pairings) if (p.expiresAt < Date.now()) this.pairings.delete(k);
     const r = await this.fetch(`${url}/api/console/pair`, { method: "POST", headers: { "content-type": "application/json" }, redirect: "manual",
-      body: JSON.stringify({ name: `UniQlaw hub ${this.o.selfName} on ${hostname()}` }), signal: AbortSignal.timeout(5000) });
+      body: JSON.stringify({ name: `UniQlaw hub ${this.o.name} on ${hostname()}` }), signal: AbortSignal.timeout(5000) });
     const b = await r.json().catch(() => ({})) as { ok?: boolean; error?: string; requestId?: string; code?: string; pollToken?: string; expiresAt?: number };
     if (!r.ok || !b.requestId || !b.code || !b.pollToken) throw new Error(b.error ?? `${url}: HTTP ${r.status} (is it a UniQlaw console?)`);
     this.pairings.set(b.requestId, { url, name: name?.trim() || new URL(url).host, requestId: b.requestId, pollToken: b.pollToken, code: b.code, expiresAt: b.expiresAt ?? Date.now() + 600_000 });
@@ -190,4 +210,89 @@ export class Hub {
 }
 
 class UnknownInstance extends Error {}
+
+const enc = new TextEncoder();
+const json = (v: unknown, status = 200) => Response.json(v, { status });
+
+/** `/api/hub/*` for a signed-in hub user (`by`: who, for the log). Undefined: not a hub route. */
+export async function hubApi(req: Request, url: URL, hub: Hub, log: Logger, by: string): Promise<Response | undefined> {
+  const path = url.pathname;
+  if (!path.startsWith("/api/hub/")) return undefined;
+  if (req.method === "GET" && path === "/api/hub/instances") return json({ ok: true, instances: await hub.instances() });
+  // Every instance's live events in one stream (docs §17 M11), each tagged with `instance`, so the graph and the
+  // office can show all of them without a connection per instance (browsers allow ~6 per host). `link` events say
+  // when an instance's stream comes and goes.
+  if (req.method === "GET" && path === "/api/hub/events") {
+    const ids = (url.searchParams.get("ids") ?? "").split(",").map((x) => x.trim()).filter(Boolean).slice(0, 32);
+    const abort = new AbortController();
+    req.signal.addEventListener("abort", () => abort.abort());
+    let ctl!: ReadableStreamDefaultController<Uint8Array>;
+    const send = (type: string, data: unknown) => { try { ctl.enqueue(enc.encode(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`)); } catch { abort.abort(); } };
+    const relay = async (id: string) => {
+      while (!abort.signal.aborted) {
+        try {
+          const up = await hub.forward(id, "/api/events", { method: "GET", headers: { accept: "text/event-stream" }, signal: abort.signal });
+          if (!up.ok || !up.body) throw new Error(`HTTP ${up.status}`);
+          send("link", { instance: id, live: true });
+          const reader = up.body.pipeThrough(new TextDecoderStream()).getReader();
+          let buf = "";
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += value;
+            let cut: number;
+            while ((cut = buf.indexOf("\n\n")) >= 0) {
+              const frame = buf.slice(0, cut); buf = buf.slice(cut + 2);
+              const type = frame.match(/^event: (.+)$/m)?.[1];
+              const data = frame.match(/^data: (.*)$/m)?.[1];
+              if (!type || !data || type === "hello") continue;
+              try { send(type, { ...JSON.parse(data), instance: id }); } catch { /* not JSON */ }
+            }
+          }
+        } catch { /* unreachable or dropped: retry below */ }
+        if (abort.signal.aborted) break;
+        send("link", { instance: id, live: false });
+        await Bun.sleep(3000);
+      }
+    };
+    const keep = setInterval(() => { try { ctl.enqueue(enc.encode(": ping\n\n")); } catch { abort.abort(); } }, 20_000);
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        ctl = c;
+        c.enqueue(enc.encode(`event: hello\ndata: ${JSON.stringify({ at: Date.now() })}\n\n`));
+        for (const id of ids) void relay(id);
+      },
+      cancel() { abort.abort(); },
+    });
+    abort.signal.addEventListener("abort", () => { clearInterval(keep); try { ctl.close(); } catch {} });
+    return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" } });
+  }
+  if (req.method === "POST" && path === "/api/hub/remotes") {
+    const b = (await req.json()) as { url?: string; name?: string };
+    if (typeof b.url !== "string") return json({ ok: false, error: "url is required" }, 400);
+    try { return json({ ok: true, ...await hub.startPairing(b.url, typeof b.name === "string" ? b.name : undefined) }); }
+    catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 502); }
+  }
+  if (req.method === "POST" && path === "/api/hub/remotes/poll") {
+    const b = (await req.json()) as { requestId?: string };
+    if (typeof b.requestId !== "string") return json({ ok: false, error: "requestId is required" }, 400);
+    try {
+      const r = await hub.pollPairing(b.requestId);
+      if (r.status === "approved") log.info("remote instance added to the hub", { by, id: r.instance?.id });
+      return json({ ok: true, ...r });
+    } catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 502); }
+  }
+  const rm = path.match(/^\/api\/hub\/remotes\/([\w-]{1,64})(\/rename)?$/);
+  if (rm && req.method === "DELETE" && !rm[2]) {
+    if (!await hub.removeRemote(rm[1]!)) return json({ ok: false, error: "no such remote" }, 404);
+    log.info("remote instance removed from the hub", { by, id: rm[1] });
+    return json({ ok: true });
+  }
+  if (rm && req.method === "POST" && rm[2]) {
+    const b = (await req.json()) as { name?: string };
+    if (typeof b.name !== "string" || !hub.renameRemote(rm[1]!, b.name)) return json({ ok: false, error: "no such remote, or an empty name" }, 400);
+    return json({ ok: true });
+  }
+  return json({ ok: false, error: "not found" }, 404);
+}
 

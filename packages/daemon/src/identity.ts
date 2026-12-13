@@ -1,4 +1,4 @@
-// The agent's identity for the console (docs §17): name, emoji and avatar. Read like OpenClaw does from an identity
+// The agent's identity for the console (docs §17) and its A2A Agent Card (§20): name, description, emoji and avatar. Read like OpenClaw does from an identity
 // file (`- **Name:** …`, `- **Emoji:** …`, `- **Avatar:** …`) and overridden field by field by `identity` in
 // settings.json (so the settings form can change it without editing markdown). Both are read on each request, so
 // a saved edit shows without a reload.
@@ -10,10 +10,10 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { extname, isAbsolute, resolve, sep } from "node:path";
 
-export interface IdentityFields { name?: string; emoji?: string; avatar?: string }
-export interface Identity extends IdentityFields { source: { name?: "settings" | "file"; emoji?: "settings" | "file"; avatar?: "settings" | "file" }; file?: string }
+export interface IdentityFields { name?: string; description?: string; emoji?: string; avatar?: string }
+export interface Identity extends IdentityFields { source: { name?: "settings" | "file"; description?: "settings" | "file"; emoji?: "settings" | "file"; avatar?: "settings" | "file" }; file?: string }
 
-const FIELD = /^\s*(?:[-*+]\s*)?(?:\*\*|__)?\s*(name|emoji|avatar)\s*(?::\s*(?:\*\*|__)|(?:\*\*|__)\s*:|:)\s*(.*?)\s*$/i;
+const FIELD = /^\s*(?:[-*+]\s*)?(?:\*\*|__)?\s*(name|description|emoji|avatar)\s*(?::\s*(?:\*\*|__)|(?:\*\*|__)\s*:|:)\s*(.*?)\s*$/i;
 /** Any `Key: value` line, list item or not, bold or not. */
 const KEY_LINE = /^\s*(?:[-*+]\s+)?(?:\*\*|__)?[^:*_\n]{1,40}?(?:\*\*|__)?\s*:/;
 
@@ -57,7 +57,7 @@ export function loadIdentity(projectDir: string, promptFiles: string[], fromSett
   const path = identityFile(projectDir, promptFiles, fromSettings?.file);
   try { if (path && existsSync(path)) file = parseIdentityMd(readFileSync(path, "utf8")); } catch { /* unreadable: no fields */ }
   const out: Identity = { source: {}, ...(path && Object.keys(file).length ? { file: path } : {}) };
-  for (const k of ["name", "emoji", "avatar"] as const) {
+  for (const k of ["name", "description", "emoji", "avatar"] as const) {
     const s = fromSettings?.[k]?.trim();
     if (s) { out[k] = s; out.source[k] = "settings"; }
     else if (file[k]) { out[k] = file[k]; out.source[k] = "file"; }

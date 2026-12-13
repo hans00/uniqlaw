@@ -1,7 +1,7 @@
 // "Pair this browser": ask for a code, show it, poll until an operator approves it.
 import { useEffect, useState } from "preact/hooks";
 import { t } from "./i18n.ts";
-import { api, prettyCode } from "./api.ts";
+import { api, hubMode, prettyCode } from "./api.ts";
 
 interface Pending { requestId: string; pollToken: string; code: string; expiresAt: number }
 const KEY = "uq-pair-request";
@@ -48,7 +48,7 @@ export function Pair({ onPaired }: { onPaired: () => void }) {
         <h1>UniQlaw</h1>
         {!pending ? (
           <>
-            <p>{t("This browser is not paired with this UniQlaw instance yet.")}</p>
+            <p>{hubMode.value ? t("This browser is not signed in to this UniQlaw hub yet.") : t("This browser is not paired with this UniQlaw instance yet.")}</p>
             <label class="field">{t("Device name")} <input value={name} placeholder={t("e.g. Work laptop")} maxLength={64} onInput={(e) => setName((e.target as HTMLInputElement).value)} /></label>
             <button class="primary" disabled={busy} onClick={request}>{t("Pair this browser")}</button>
             {status && <p class="muted">{status}</p>}
@@ -58,8 +58,10 @@ export function Pair({ onPaired }: { onPaired: () => void }) {
             <p>{t("Ask an operator to approve this code:")}</p>
             <div class="code" aria-live="polite">{prettyCode(pending.code)}</div>
             <ul class="how">
-              <li>{t("Terminal:")} <code>uniqlaw console approve {prettyCode(pending.code)}</code></li>
-              <li>{t("Chat with the bot:")} <code>/pair approve {prettyCode(pending.code)}</code></li>
+              {hubMode.value ? <li>{t("Terminal:")} <code>uniqlaw hub approve {prettyCode(pending.code)}</code></li> : <>
+                <li>{t("Terminal:")} <code>uniqlaw console approve {prettyCode(pending.code)}</code></li>
+                <li>{t("Chat with the bot:")} <code>/pair approve {prettyCode(pending.code)}</code></li>
+              </>}
               <li>{t("Or from another paired console: Devices")}</li>
             </ul>
             <p class="muted">{t("Waiting for approval… expires in {time}", { time: `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}` })}</p>

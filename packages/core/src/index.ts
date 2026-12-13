@@ -34,3 +34,4 @@ export * from "./health.ts";
 export * from "./settings-docs.ts";
 export * from "./settle.ts";
 export * from "./chat-activity.ts";
+export * from "./net.ts";

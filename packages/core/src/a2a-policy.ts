@@ -1,8 +1,9 @@
-// Inbound A2A sessions (`a2a:<profile>:<caller>:<contextId>`) are deny-by-default: a remote caller drives them, so
-// they never get tools that reach beyond the answer (shell, files, scheduling, workers, other sessions, chats,
-// UniQlaw memory, UniQlaw config). The policy is a fixed channel tool policy over the groups of channel-policy.ts
-// (TOOL_GROUPS): ChannelManager.toolPolicy returns it for every A2A session, whatever settings.channels says, so the
-// gateway and the providers enforce it the same way they enforce a chat's policy.
+// Inbound A2A sessions (`a2a:<caller>:<contextId>`) are channels (docs §20): their profile is picked like a chat's.
+// They are deny-by-default: a remote caller drives them, so they never get tools that reach beyond the answer
+// (shell, files, scheduling, workers, other sessions, chats, UniQlaw memory, UniQlaw config). The policy is a fixed
+// cap over the groups of channel-policy.ts (TOOL_GROUPS): ChannelManager.toolPolicy returns it narrowed by the
+// channel's settings.channels entry (which can deny more, never allow a capped group), so the gateway and the
+// providers enforce it the same way they enforce a chat's policy.
 import { lstatSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,9 +12,10 @@ import { PROTECTED_READ_RULES, TOOL_GROUPS, type ToolGroup, type ToolPolicy } fr
 
 export const A2A_SESSION_PREFIX = "a2a:";
 export const isA2ASession = (channelKey: string) => channelKey.startsWith(A2A_SESSION_PREFIX);
-/** `a2a:<profile>:<caller>:<contextId>`; the caller is URI-encoded so a ":" in a token name can't shift the fields. */
-export const a2aSessionKey = (profile: string, caller: string, contextId: string) =>
-  `${A2A_SESSION_PREFIX}${profile}:${encodeURIComponent(caller)}:${contextId}`;
+/** `a2a:<caller>:<contextId>`; the caller is URI-encoded so a ":" in a token name can't shift the fields. The
+ *  profile is not part of the key: it is chosen like a chat's (session-profile, bindings.channels prefix, default). */
+export const a2aSessionKey = (caller: string, contextId: string) =>
+  `${A2A_SESSION_PREFIX}${encodeURIComponent(caller)}:${contextId}`;
 
 /** Tool groups refused to inbound A2A sessions: every group but `web`. Notes:
  *  - `files.read` even inside the isolated working directory: an A2A session answers from its prompt, not from files;
@@ -26,6 +28,15 @@ export const A2A_DENIED_GROUPS: readonly ToolGroup[] = ["chat", "memory", "files
 
 /** The tool policy of every inbound A2A session (deny mode: plugin tools no group names stay callable). */
 export const A2A_TOOL_POLICY: ToolPolicy = { mode: "deny", groups: [...A2A_DENIED_GROUPS] };
+
+/** The A2A cap narrowed by a channel's own policy (settings.channels): the channel can deny more groups, never
+ *  allow one the cap denies. */
+export function a2aToolPolicy(channel: ToolPolicy | undefined): ToolPolicy {
+  if (!channel) return A2A_TOOL_POLICY;
+  const denied = new Set<ToolGroup>(A2A_DENIED_GROUPS);
+  if (channel.mode === "allow") return { mode: "allow", groups: channel.groups.filter((g) => !denied.has(g)) };
+  return { mode: "deny", groups: [...new Set([...A2A_DENIED_GROUPS, ...channel.groups])] };
+}
 
 export const A2A_DENIED_MCP_TOOLS: ReadonlySet<string> = new Set(A2A_DENIED_GROUPS.flatMap((g) => TOOL_GROUPS[g].mcp));
 export const A2A_DENIED_NATIVE_TOOLS: readonly string[] = A2A_DENIED_GROUPS.flatMap((g) => TOOL_GROUPS[g].claude);
