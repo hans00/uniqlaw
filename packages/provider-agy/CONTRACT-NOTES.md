@@ -11,15 +11,17 @@ No core changes needed.
 - **steer = false**: a second stdin line is queued as its own turn; core uses its own queue.
 - **System prompt**: agy has no system-prompt flag. Fragments are prefixed to the first turn of a NEW conversation inside `<system-instructions>`; resumed conversations already carry them.
 
-## Permissions (no callback)
+## Permission rules (`capabilities.liveRules`, docs §10.5, checked on agy 1.5.30 headless, 2026-12-13)
 
-`control_request` on stdin is "not supported yet", so agy cannot ask an operator. `PermissionPolicy` → `--settings {"permissions":{"allow":[…],"deny":[…]}}`:
-- `mcp(uniqlaw/*)` is always allowed (bus tools).
-- `allowTools`: `Bash` → `command(*)`, `Bash(cmd)` → `command(cmd)` (agy matches exact commands or `*` only — no prefix globs), `Read/Glob/Grep` → `read_file(*)`, `Write/Edit` → `write_file(*)`, `WebFetch` → `url(*)`; raw agy rules pass through; others are reported as unmapped.
-- `approval.mode: auto-allow` → `--dangerously-skip-permissions`; `level: locked` → `--mode plan`; `level: strict` → deny `command(*)` + `url(*)`.
-- Everything else is auto-denied by agy. `result.denied_actions` is surfaced as `tool_end{ok:false, summary:"blocked by policy: …"}` plus a text note telling the operator which rule to add.
+`control_request` on stdin is "not supported yet", so agy cannot ask an operator. The rule table (`profile.permissions.rules`) is applied by the PreToolUse hook (`hookDecision`, `src/policy-hook.ts`), which every session now gets; `--settings` carries only deny rules (whole tools off, compiled paths) plus `mcp(uniqlaw/*)` allow; `level: locked` → `--mode plan`. `--dangerously-skip-permissions` is never passed (it turns the terminal sandbox off).
 
-## Tool policy (`capabilities.toolPolicy`, checked on agy 1.5.25, headless runs, 2026-12-13)
+Hook decisions as agy 1.5.30 treats them (checked headless): `deny` → tool error, the turn goes on; `auto_approve` → runs without asking, still under `--settings` deny rules (they win) and in the terminal sandbox, and agy remembers the approval for similar calls of the conversation (`touch a` approved → `touch b` ran under a later `allow`); `allow` → agy's normal checks (a call that needs a prompt is auto-denied and **ends the turn**); `ask` → let the command run in one try (unreliable); `force_ask` → auto-denied, ends the turn. Mapping (last match wins; for a call that is several requests, the strictest): table `deny` → `deny`; `allow` (`allow *` included) → `auto_approve`; `default` / no match (no operator or judge reachable) → reads, web search, reading a running command's output and UniQlaw's own tools → `allow` (agy's checks), everything else → `deny` with a note (also stops agy's remembered approvals from widening an `allow` rule). So a `default` rule after `allow *` refuses a write or a command, and a `default` exception under a Read / Edit deny reopens reads only: a write there needs an `allow` exception. Any hook error answers `deny`; if bun itself can't run, agy fails open and the deny rules remain.
+
+`BypassSandbox: true` on `run_command` is refused when the table has its own Read / Edit deny rules or there are compiled path rules (`sandboxOnly`): sandboxed commands get the compiled `read_file` deny rules (`cat secret/creds.txt` → Permission denied, checked), an unsandboxed one would not. The moderate preset alone doesn't take it away.
+
+e2e (`agy.e2e.test.ts`, gemini-4-hydrogen-low): `allow Bash(touch <file>)` runs while another `touch` (no rule) is refused; under `allow *`, `deny Bash(rm *)` + `default Bash(touch <f>)` refused with the turn going on, an unmatched command runs; `Read(secret/**)` deny with a `default` exception: file tools refused / allowed, sandboxed `cat` denied, `BypassSandbox` refused by the hook.
+
+## Tool policy (`capabilities.toolPolicy`, checked on agy 1.5.25, headless runs, 2026-12-13; hook part superseded by the section above)
 
 `SessionSpec.toolPolicy` is enforced in two layers (`toolPolicyArgs`, `hookDecision`):
 - **`--settings` rules.** Denied groups → deny rules: bash `command(*)`, files.write `write_file(*)` (also covers `edit_file`), files.read `read_file(*)`, web `read_url(*)`; `execute_url(*)` unless web and bash are both granted; always `read_file(<cwd>/.uniqlaw)` + `read_file(.uniqlaw/)`. Verified: deny beats allow (an `mcp(*)` deny also blocks `mcp(uniqlaw/*)`, so foreign servers cannot be denied by wildcard), deny rules hold under `--dangerously-skip-permissions` and inside subagents, file rules match a directory (relative to a workspace root, or absolute) but **not** `dir/**`. Allow rules for MCP servers other than `uniqlaw` are dropped, and `--dangerously-skip-permissions` is never passed under a policy (it would approve MCP servers we cannot name); an auto-allow profile gets allow rules for its granted groups instead.

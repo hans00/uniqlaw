@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ChannelManager, ConsoleDevices, StateStore, guessName, parseSettings, silentLogger, type Profile } from "../src/index.ts";
+import { DEFAULT_PERMISSIONS, ChannelManager, ConsoleDevices, StateStore, guessName, parseSettings, silentLogger, type Profile } from "../src/index.ts";
 import { CAPS, FakePlatform, FakeProvider } from "./fakes.ts";
 
 let dir: string;
@@ -64,7 +64,7 @@ test("default names from the User-Agent", () => {
 test("operators are notified, and /pair approve in chat approves a console code", async () => {
   const s = parseSettings({ profiles: { main: { provider: "fake" } } });
   const platform = new FakePlatform();
-  const prof: Profile = { name: "main", provider: "fake", permissions: s.profiles.main!.permissions, options: {} };
+  const prof: Profile = { name: "main", provider: "fake", permissions: DEFAULT_PERMISSIONS, options: {} };
   const mgr = new ChannelManager({
     log: silentLogger, settings: s, store, projectDir: dir, instanceId: "test",
     providers: new Map([["fake", new FakeProvider(() => {}, CAPS)]]), platforms: new Map([["tg", platform]]), profiles: new Map([["main", prof]]),

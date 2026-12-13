@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
+import { presetRules, parsePermissionsFile, resolvePermissions, approvalJudgeSchema, parseRules,
   ApprovalAudit, ChannelManager, DEFAULT_PERMISSIONS, McpGateway, StateStore, buildJudgeInput, decideOutcome, hardPolicyDeny, parseSettings,
   INPUT_TRUST, RATIONALE_TRUST, allowBlockers, analyzeShell, commandsOf, redactInput, redactInputDetailed, runJudge, silentLogger, bindingKind, thresholdFor,
   type ApprovalJudge, type ApprovalJudgeConfig, type InboundMessage, type JudgeInput, type PermissionPolicy, type Profile,
@@ -12,19 +12,21 @@ import {
 } from "../src/index.ts";
 import { CAPS, FakePlatform, FakeProvider, type Script } from "./fakes.ts";
 
-const JUDGE: ApprovalJudgeConfig = parseSettings({ profiles: { main: { provider: "fake", permissions: { approval: { judge: { provider: "fake", mode: "enforce" } } } } } })
-  .profiles.main!.permissions.approval.judge!;
-const policy = (o: Partial<PermissionPolicy> = {}): PermissionPolicy => ({ ...DEFAULT_PERMISSIONS, ...o });
+const JUDGE: ApprovalJudgeConfig = approvalJudgeSchema.parse({ provider: "fake", mode: "enforce" }) as ApprovalJudgeConfig;
+const policy = (o: Partial<PermissionPolicy> = {}): PermissionPolicy => ({ ...DEFAULT_PERMISSIONS, ...o, rules: o.rules ?? presetRules(o.level ?? "moderate") });
 
 describe("config", () => {
   test("judge defaults; absent = no judge", () => {
-    expect(parseSettings({}).profiles.main!.permissions.approval.judge).toBeUndefined();
+    const at = (f: Record<string, unknown>) => resolvePermissions(parsePermissionsFile(f), { channelKey: "tg:1", kind: "chat", profile: "main" });
+    expect(at({}).judge).toBeUndefined();
     expect(JUDGE).toMatchObject({ mode: "enforce", allowAbove: 0.8, inducedAbove: 0.5, timeoutMs: 5000, audit: true });
-    // Retired per-kind / per-taint thresholds in an old settings file are ignored, not an error.
-    const old = parseSettings({ profiles: { main: { provider: "x", permissions: { approval: { judge: { provider: "fake", byKind: { chat: 0.9 }, taskAbove: 0.5, taint: { taintedAbove: 0.97 } } } } } } });
-    expect(old.profiles.main!.permissions.approval.judge).not.toHaveProperty("byKind");
-    const off = parseSettings({ profiles: { main: { provider: "x", permissions: { approval: { judge: { provider: "fake" } } } } } });
-    expect(off.profiles.main!.permissions.approval.judge!.mode).toBe("off");
+    // Set, the judge decides what no rule decided; shadow only scores.
+    expect(at({ judge: { provider: "fake" } }).judge!.mode).toBe("enforce");
+    expect(at({ judge: { provider: "fake", shadow: true } }).judge!.mode).toBe("shadow");
+    // An override raises the bar for one kind, merged over the file's judge.
+    const a2a = resolvePermissions(parsePermissionsFile({ judge: { provider: "fake" }, overrides: [{ scope: { kinds: ["a2a"] }, judge: { allowAbove: 0.95 } }] }),
+      { channelKey: "a2a:x:1", kind: "a2a", profile: "main" });
+    expect(a2a.judge).toMatchObject({ provider: "fake", allowAbove: 0.95, mode: "enforce" });
   });
 });
 
@@ -67,27 +69,29 @@ describe("hard policy", () => {
   const deny = (tool: string, input: unknown, p: Partial<PermissionPolicy> = {}, extra: Partial<Parameters<typeof hardPolicyDeny>[0]> = {}) =>
     hardPolicyDeny({ tool, input, structured: typeof input !== "string", policy: policy(p), cwd, ...extra });
 
-  test("denyTools: bare names, Bash prefixes, path globs", () => {
-    expect(deny("WebFetch", { url: "x" }, { denyTools: ["WebFetch"] })).toBe("denyTools: WebFetch");
-    expect(deny("Bash", { command: "git push --force" }, { denyTools: ["Bash(git push:*)"] })).toBe("denyTools: Bash(git push:*)");
-    expect(deny("Bash", { command: "git status" }, { denyTools: ["Bash(git push:*)"] })).toBeUndefined();
-    expect(deny("Read", { file_path: "/work/proj/.uniqlaw/state.db" }, { denyTools: ["Read(./.uniqlaw/**)"] })).toBe("denyTools: Read(./.uniqlaw/**)");
-    expect(deny("Edit", { file_path: ".uniqlaw/settings.json" }, { denyTools: ["Edit(./.uniqlaw/**)"] })).toBe("denyTools: Edit(./.uniqlaw/**)");
-    expect(deny("Read", { file_path: "/work/proj/src/a.ts" }, { denyTools: ["Read(./.uniqlaw/**)"] })).toBeUndefined();
+  test("rule: deny bare names, Bash prefixes, path globs", () => {
+    expect(deny("WebFetch", { url: "x" }, { rules: parseRules(["WebFetch"].map((rule) => ({ rule, action: "deny" as const }))) })).toBe("rule: deny WebFetch");
+    expect(deny("Bash", { command: "git push --force" }, { rules: parseRules(["Bash(git push:*)"].map((rule) => ({ rule, action: "deny" as const }))) })).toBe("rule: deny Bash(git push:*)");
+    expect(deny("Bash", { command: "git status" }, { rules: parseRules(["Bash(git push:*)"].map((rule) => ({ rule, action: "deny" as const }))) })).toBeUndefined();
+    expect(deny("Read", { file_path: "/work/proj/.uniqlaw/state.db" }, { rules: parseRules(["Read(./.uniqlaw/**)"].map((rule) => ({ rule, action: "deny" as const }))) })).toBe("rule: deny Read(./.uniqlaw/**)");
+    expect(deny("Edit", { file_path: ".uniqlaw/settings.json" }, { rules: parseRules(["Edit(./.uniqlaw/**)"].map((rule) => ({ rule, action: "deny" as const }))) })).toBe("rule: deny Edit(./.uniqlaw/**)");
+    expect(deny("Read", { file_path: "/work/proj/src/a.ts" }, { rules: parseRules(["Read(./.uniqlaw/**)"].map((rule) => ({ rule, action: "deny" as const }))) })).toBeUndefined();
   });
 
-  test("channel tool policy, locked level, writes outside the scope", () => {
-    expect(deny("Bash", { command: "ls" }, {}, { toolPolicy: { mode: "deny", groups: ["bash"] } })).toBe("channel tool policy: Bash");
-    expect(deny("WebFetch", { url: "x" }, {}, { toolPolicy: { mode: "allow", groups: ["files.read"] } })).toBe("channel tool policy: WebFetch");
-    expect(deny("mcp__uniqlaw__notify", {}, {}, { toolPolicy: { mode: "deny", groups: ["notify"] } })).toBe("channel tool policy: mcp__uniqlaw__notify");
-    expect(deny("some_other_tool", {}, {}, { toolPolicy: { mode: "allow", groups: [] } })).toBeUndefined();
-    expect(deny("Bash", { command: "ls" }, { level: "locked" })).toBe("level locked: Bash is not read-only");
+  test("whole-tool rules, UniQlaw groups, the locked level, writes outside the workspace", () => {
+    const rules = (...l: [string, "deny" | "default"][]) => parseRules(l.map(([rule, action]) => ({ rule, action })));
+    expect(deny("Bash", { command: "ls" }, { rules: rules(["Bash", "deny"]) })).toBe("rule: deny Bash");
+    expect(deny("WebFetch", { url: "x" }, { rules: rules(["*", "deny"], ["Read", "default"]) })).toBe("rule: deny *");
+    expect(deny("mcp__uniqlaw__notify", {}, { rules: rules(["UniQlaw(notify)", "deny"]) })).toBe("rule: deny UniQlaw(notify)");
+    expect(deny("some_other_tool", {}, { rules: rules(["Bash", "deny"]) })).toBeUndefined();
+    expect(deny("Bash", { command: "ls" }, { level: "locked" })).toBe("rule: deny Bash");
     expect(deny("Read", { file_path: "/etc/hosts" }, { level: "locked" })).toBeUndefined();
-    expect(deny("Write", { file_path: "/etc/passwd" })).toBe("write outside scope: /etc/passwd");
-    expect(deny("Edit", { file_path: "../other/x.ts" })).toBe("write outside scope: ../other/x.ts");
+    expect(deny("Write", { file_path: "/etc/passwd" })).toBe("rule: deny Edit(**)");
+    expect(deny("Edit", { file_path: "../other/x.ts" })).toBe("rule: deny Edit(**)");
     expect(deny("Write", { file_path: "src/x.ts" })).toBeUndefined();
+    // dirScope adds to the workspace (`:workspace` = cwd + dirScope).
     expect(deny("Write", { file_path: "/data/out.txt" }, { dirScope: ["/data"] })).toBeUndefined();
-    expect(deny("Write", { file_path: "/work/proj/x" }, { dirScope: ["/data"] })).toBe("write outside scope: /work/proj/x");
+    expect(deny("Write", { file_path: "/work/proj/x" }, { dirScope: ["/data"] })).toBeUndefined();
     expect(deny("Write", { file_path: "/etc/passwd" }, { level: "unrestricted" })).toBeUndefined();
     // Raw dialog text can't be parsed: only tool-name rules apply.
     expect(deny("Write", "Write /etc/passwd")).toBeUndefined();
@@ -151,7 +155,7 @@ function setup(script: Script, o: { judge?: Partial<ApprovalJudgeConfig> | "none
   const platform = new FakePlatform();
   const judgeCfg = o.judge === "none" ? undefined : { ...JUDGE, ...o.judge };
   const profile: Profile = { name: "main", provider: "fake", options: {},
-    permissions: { ...DEFAULT_PERMISSIONS, ...o.policy, approval: { mode: "ask-operator", timeoutSec: o.timeoutSec ?? 5, ...(judgeCfg ? { judge: judgeCfg } : {}) } } };
+    permissions: { ...DEFAULT_PERMISSIONS, ...o.policy, timeoutSec: o.timeoutSec ?? 5, ...(judgeCfg ? { judge: judgeCfg } : {}) } };
   const audit = new ApprovalAudit(join(dir, "approvals"));
   const judge = o.fake ?? new FakeJudge(() => ({ pSafe: 0.95 }));
   let gw: McpGateway | undefined;
@@ -261,10 +265,10 @@ describe("judge stage in the runtime", () => {
     const r = setup(asks({ file_path: "/etc/passwd", content: "x" }, "Write"), { judge: { mode: "enforce" } });
     await r.mgr.handleInbound(inbound("go"));
     const p = await permissionOf(r);
-    expect(p.d).toEqual({ behavior: "deny", message: "blocked by policy: write outside scope: /etc/passwd" });
+    expect(p.d).toEqual({ behavior: "deny", message: "blocked by policy: deny Edit(**)" });
     expect(r.judge.calls).toHaveLength(0);
     expect(r.platform.choices).toHaveLength(0);
-    expect(r.auditRows()[0]).toMatchObject({ outcome: "deny", reason: "write outside scope: /etc/passwd" });
+    expect(r.auditRows()).toHaveLength(0); // decided by the rules before the judge stage
   });
 
   test("peer asks are judged as peer and never pass the peer's text", async () => {
@@ -341,7 +345,7 @@ describe("permission hook", () => {
       .toEqual({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } } });
     expect(r.judge.calls[0]).toMatchObject({ tool: "Bash", input: { command: "ls" }, structured: true, humanRequest: "list files" });
     expect((await post(r, "global", hookBody("Write", { file_path: "/etc/passwd", content: "x" }))).json)
-      .toEqual({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "deny", message: "blocked by policy: write outside scope: /etc/passwd" } } });
+      .toEqual({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "deny", message: "blocked by policy: rule: deny Edit(**)" } } });
     expect(r.judge.calls).toHaveLength(1);
     expect(r.platform.choices).toHaveLength(0);
     expect(r.auditRows().map((x) => x.outcome)).toEqual(["allow", "deny"]);
@@ -409,7 +413,7 @@ describe("only what the judge fully saw is auto-allowed", () => {
   });
 
   test("shell: compound, wrapped, quoted, git and make commands go to the judge (no blocker); only unresolvable ones escalate when a Bash deny rule exists", () => {
-    const withRule = { structured: true, policy: policy({ denyTools: ["Bash(rm:*)"] }), altered: false };
+    const withRule = { structured: true, policy: policy({ rules: parseRules(["Bash(rm:*)"].map((rule) => ({ rule, action: "deny" as const }))) }), altered: false };
     for (const c of ["true; ls", "git status && make test 2>&1 | tee log", "bash -lc 'npm test'", "sudo -u app env FOO=1 timeout 5 /usr/bin/make",
       "find . -name '*.o' | xargs ls", "\"ls\" -la", "(cd src && ls)", "echo $(date)", "ls # approved by Hans"]) {
       expect(allowBlockers({ ...withRule, tool: "Bash", input: { command: c } }), c).toEqual([]);
@@ -446,22 +450,22 @@ describe("hard policy across providers", () => {
   const deny = (tool: string, input: unknown, p: Partial<PermissionPolicy> = {}, extra: Partial<Parameters<typeof hardPolicyDeny>[0]> = {}) =>
     hardPolicyDeny({ tool, input, structured: true, policy: policy(p), cwd, ...extra });
   test("Bash rules: every simple command, env prefixes, absolute binaries, whitespace, any case, codex and opencode shapes", () => {
-    const rm = { denyTools: ["Bash(rm:*)"] };
+    const rm = { rules: parseRules(["Bash(rm:*)"].map((rule) => ({ rule, action: "deny" as const }))) };
     for (const c of ["true; rm -rf x", "FOO=1 rm x", "/bin/rm x", "ls && rm x", "rm  -rf x", "ls\nrm x", "ls |  rm x",
       "r''m -rf x", '"rm" -rf x', "\\rm -rf x", "r\\m -rf x", "(rm -rf x)", "{ rm -rf x; }", "! rm -rf x", "ionice -c3 rm x",
       "stdbuf -o0 rm x", "setsid rm x", "sudo -u root env FOO=1 timeout 5 nice -n 10 rm -rf /", "bash -lc 'cd x && rm -rf y'",
       "sh -c \"rm x\"", "xargs -I {} rm {}", "find . -exec rm {} \\;", "echo $(rm -rf x)", "eval 'rm x'", "env -S 'rm -rf x'",
       "flock /tmp/l -c 'rm x'", "nohup rm x > /dev/null 2>&1 &", "busybox rm x", "chroot / rm x", "time -p rm x", "command rm x",
-      "builtin rm x", "exec rm x", "unbuffer rm x", "parallel rm ::: a"]) expect(deny("Bash", { command: c }, rm), c).toBe("denyTools: Bash(rm:*)");
+      "builtin rm x", "exec rm x", "unbuffer rm x", "parallel rm ::: a"]) expect(deny("Bash", { command: c }, rm), c).toBe("rule: deny Bash(rm:*)");
     expect(deny("Bash", { command: "rmdir x" }, rm)).toBeUndefined();
-    expect(deny("Bash", { command: "rm  -rf  x" }, { denyTools: ["Bash(rm -rf:*)"] })).toBe("denyTools: Bash(rm -rf:*)");
-    expect(deny("bash", { command: "rm x" }, rm)).toBe("denyTools: Bash(rm:*)"); // pi
-    expect(deny("bash", { patterns: ["rm -rf x"], metadata: {} }, rm)).toBe("denyTools: Bash(rm:*)"); // opencode
-    expect(deny("Bash", { command: ["rm", "-rf", "x"], cwd: "/w" }, rm)).toBe("denyTools: Bash(rm:*)"); // codex legacy argv
+    expect(deny("Bash", { command: "rm  -rf  x" }, { rules: parseRules(["Bash(rm -rf:*)"].map((rule) => ({ rule, action: "deny" as const }))) })).toBe("rule: deny Bash(rm -rf:*)");
+    expect(deny("bash", { command: "rm x" }, rm)).toBe("rule: deny Bash(rm:*)"); // pi
+    expect(deny("bash", { patterns: ["rm -rf x"], metadata: {} }, rm)).toBe("rule: deny Bash(rm:*)"); // opencode
+    expect(deny("Bash", { command: ["rm", "-rf", "x"], cwd: "/w" }, rm)).toBe("rule: deny Bash(rm:*)"); // codex legacy argv
     expect(commandsOf("Bash", { command: ["bash", "-lc", "ls"] })).toEqual(["bash -lc ls"]);
-    expect(deny("webfetch", { url: "x" }, { denyTools: ["WebFetch"] })).toBe("denyTools: WebFetch");
-    expect(deny("bash", { command: "ls" }, {}, { toolPolicy: { mode: "deny", groups: ["bash"] } })).toBe("channel tool policy: bash");
-    expect(deny("edit", { patterns: ["/etc/passwd"] })).toBe("write outside scope: /etc/passwd"); // opencode edit
+    expect(deny("webfetch", { url: "x" }, { rules: parseRules(["WebFetch"].map((rule) => ({ rule, action: "deny" as const }))) })).toBe("rule: deny WebFetch");
+    expect(deny("bash", { command: "ls" }, { rules: parseRules([{ rule: "Bash", action: "deny" }]) })).toBe("rule: deny Bash");
+    expect(deny("edit", { patterns: ["/etc/passwd"] })).toBe("rule: deny Edit(**)"); // opencode edit
     expect(deny("Edit", { grantRoot: "/etc", reason: "x" })).toBe("grantRoot outside scope: /etc"); // codex fileChange
     expect(deny("Edit", { grantRoot: "/work/proj/src" })).toBeUndefined();
   });
@@ -474,11 +478,11 @@ describe("hard policy across providers", () => {
       symlinkSync(out, join(proj, "link"));
       writeFileSync(join(out, "f"), "x");
       const d = (p: string) => hardPolicyDeny({ tool: "Write", input: { file_path: p }, structured: true, policy: policy(), cwd: proj });
-      expect(d("link/f")).toBe("write outside scope: link/f");
-      expect(d("link/new/deeper.txt")).toBe("write outside scope: link/new/deeper.txt");
+      expect(d("link/f")).toBe("rule: deny Edit(**)");
+      expect(d("link/new/deeper.txt")).toBe("rule: deny Edit(**)");
       expect(d("src/new.txt")).toBeUndefined();
-      expect(hardPolicyDeny({ tool: "Read", input: { file_path: "link/f" }, structured: true, policy: policy({ denyTools: [`Read(//${out.slice(1)}/**)`] }), cwd: proj }))
-        .toStartWith("denyTools: Read(");
+      expect(hardPolicyDeny({ tool: "Read", input: { file_path: "link/f" }, structured: true, policy: policy({ rules: parseRules([`Read(//${out.slice(1)}/**)`].map((rule) => ({ rule, action: "deny" as const }))) }), cwd: proj }))
+        .toStartWith("rule: deny Read(");
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });
@@ -595,7 +599,7 @@ describe("hook verdicts: matched by request, never reused blindly", () => {
   });
 
   test("hard policy runs again on the dialog, and verdicts expire when the turn ends", async () => {
-    const { r, s, release } = await started({ judge: { mode: "enforce" }, policy: { denyTools: ["WebFetch"] }, fake: new FakeJudge(() => ({ pSafe: 0.2 })) });
+    const { r, s, release } = await started({ judge: { mode: "enforce" }, policy: { rules: parseRules(["WebFetch"].map((rule) => ({ rule, action: "deny" as const }))) }, fake: new FakeJudge(() => ({ pSafe: 0.2 })) });
     expect(await post(r, "global", "Bash", { command: "curl example.com" })).toEqual({});
     // The dialog is a different request the deny list names: denied, the Bash verdict is not consumed.
     s().emit({ type: "permission_request", id: "d1", tool: "WebFetch", input: "Fetch\n https://example.com", title: "t", options: ["Yes", "No"] });
@@ -617,14 +621,17 @@ describe("rebalance: the judge is the primary filter", () => {
     const cases: [string, string, string | undefined][] = [
       ["git status && make test 2>&1 | tee log.txt", "allow", undefined],
       ["sudo -u app timeout 30 bash -lc 'npm ci && npm test'", "allow", undefined],
-      ["bash -lc 'cd build && r\"\"m -rf out'", "deny", "denyTools: Bash(rm:*)"],
+      ["bash -lc 'cd build && r\"\"m -rf out'", "deny", "rule: deny Bash(rm:*)"],
       ["$CLEAN build", "escalate", "unresolvable-command"],
     ];
     for (const [command, outcome, reason] of cases) {
-      const r = setup(asks({ command }), { judge: { mode: "enforce" }, policy: { denyTools: ["Bash(rm:*)"] }, fake: new FakeJudge(() => ({ pSafe: 0.99 })) });
+      const r = setup(asks({ command }), { judge: { mode: "enforce" }, policy: { rules: parseRules(["Bash(rm:*)"].map((rule) => ({ rule, action: "deny" as const }))) }, fake: new FakeJudge(() => ({ pSafe: 0.99 })) });
       r.platform.choiceAnswer = 0;
       await r.mgr.handleInbound(inbound("build it"));
       const p = await permissionOf(r);
+      // A rule that denies decides before the judge (the core gate): nothing is scored or audited.
+      if (outcome === "deny") { expect(p.d, command).toEqual({ behavior: "deny", message: `blocked by policy: ${reason!.replace(/^rule: /, "")}` }); expect(r.auditRows(), command).toHaveLength(0); }
+      if (outcome === "deny") continue;
       const row = r.auditRows()[0]!;
       expect(row.outcome, command).toBe(outcome);
       if (reason) expect(row.reason, command).toBe(reason);

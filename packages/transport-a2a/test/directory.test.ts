@@ -15,7 +15,7 @@ function stateOf() {
 }
 
 function apiOf(o: Partial<TransportApi> = {}): TransportApi {
-  return { runInbound: async (r) => ({ ok: true, text: `hi ${r.text}` }), profiles: () => [{ name: "main", provider: "fake", toolPolicy: true }],
+  return { runInbound: async (r) => ({ ok: true, text: `hi ${r.text}` }), profiles: () => [{ name: "main", provider: "fake" }],
     inboundProfile: () => "main", maxHops: 4, ...o };
 }
 

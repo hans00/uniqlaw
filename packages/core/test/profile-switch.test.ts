@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ChannelManager, StateStore, TranscriptStore, parseSettings, silentLogger, type InboundMessage, type Profile } from "../src/index.ts";
+import { DEFAULT_PERMISSIONS, ChannelManager, StateStore, TranscriptStore, parseSettings, silentLogger, type InboundMessage, type Profile } from "../src/index.ts";
 import { CAPS, FakePlatform, FakeProvider, type Script } from "./fakes.ts";
 
 let dir: string;
@@ -28,7 +28,7 @@ function setup() {
   const a = new FakeProvider(scripted("A"), CAPS);
   const b = new FakeProvider(scripted("B"), CAPS);
   const platform = new FakePlatform();
-  const prof = (name: string, provider: string, fallback?: string[]): Profile => ({ name, provider, permissions: s.profiles.main!.permissions, options: {}, ...(fallback ? { fallback } : {}) });
+  const prof = (name: string, provider: string, fallback?: string[]): Profile => ({ name, provider, permissions: DEFAULT_PERMISSIONS, options: {}, ...(fallback ? { fallback } : {}) });
   mgr = new ChannelManager({
     log: silentLogger, settings: s, store, transcript: new TranscriptStore(store), projectDir: dir, instanceId: "test",
     providers: new Map([["pa", a], ["pb", b]]), platforms: new Map([["tg", platform]]),
@@ -119,7 +119,7 @@ test("usage limit: jobs fired together into several sessions, all in flight befo
   mgr = new ChannelManager({
     log: silentLogger, settings: s, store, transcript: new TranscriptStore(store), projectDir: dir, instanceId: "test",
     providers: new Map([["pa", a]]), platforms: new Map([["tg", platform]]),
-    profiles: new Map([["main", { name: "main", provider: "pa", permissions: s.profiles.main!.permissions, options: {} }]]),
+    profiles: new Map([["main", { name: "main", provider: "pa", permissions: DEFAULT_PERMISSIONS, options: {} }]]),
     gatewayFor: () => undefined, providerEnv: async () => ({}), systemPrompt: async () => ({ fragments: [] }),
   });
   for (const k of ["cron:a", "cron:b", "cron:c"]) await mgr.fireScheduled({ channelKey: k, job: k, text: "go", sourceLine: "[cron]" });
@@ -146,7 +146,7 @@ test("profiles on providers that share sessions carry the provider session over 
   const s = parseSettings({ profiles: { main: { provider: "pa" }, big: { provider: "pa", model: "large" } }, output: { toolStatus: false }, queue: { debounceMs: 0 } });
   const a = new FakeProvider(scripted("A"), CAPS);
   const platform = new FakePlatform();
-  const prof = (name: string, model?: string): Profile => ({ name, provider: "pa", permissions: s.profiles.main!.permissions, options: {}, ...(model ? { model } : {}) });
+  const prof = (name: string, model?: string): Profile => ({ name, provider: "pa", permissions: DEFAULT_PERMISSIONS, options: {}, ...(model ? { model } : {}) });
   mgr = new ChannelManager({
     log: silentLogger, settings: s, store, transcript: new TranscriptStore(store), projectDir: dir, instanceId: "test",
     providers: new Map([["pa", a]]), platforms: new Map([["tg", platform]]), profiles: new Map([["main", prof("main")], ["big", prof("big", "large")]]),

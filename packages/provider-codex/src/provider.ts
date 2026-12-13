@@ -1,11 +1,14 @@
 // CodexProvider: pools `codex app-server` processes by (args, env) and hosts one
 // thread per UniQlaw session. Per-thread MCP isolation holds (M0 S6 + contract S6b),
 // so sessions with the same credentials share a process.
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { expandHome, type AgentProvider, type AgentSession, type Logger, type Profile, type ProviderCapabilities, type SessionSpec } from "@uniqlaw/core";
 import { AppServer } from "./rpc.ts";
 import { CODEX_CAPABILITIES, CodexSession } from "./session.ts";
-import { credentialSetup, policyFor, processArgs, threadConfig } from "./mapping.ts";
+import { codexHooks, credentialSetup, policyFor, processArgs, threadConfig, type CodexHookPolicy } from "./mapping.ts";
 
 export interface CodexProviderConfig {
   codexPath: string;
@@ -27,11 +30,25 @@ interface PoolEntry {
 
 export const VERSION = "0.1.0";
 
+const shellQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+
 export class CodexProvider implements AgentProvider {
   readonly name = "codex";
   private pool = new Map<string, PoolEntry>();
 
-  constructor(private cfg: CodexProviderConfig, private deps: { log: Logger }) {}
+  /** Where the PreToolUse hook's policy files live (one per thread, 0600 in a 0700 dir). */
+  private hookDir?: string;
+
+  constructor(private cfg: CodexProviderConfig, private deps: { log: Logger; stateDir?: string }) {}
+
+  private policyFile(sessionId: string): string {
+    if (!this.hookDir) {
+      if (this.deps.stateDir) { this.hookDir = join(this.deps.stateDir, "codex-hooks"); mkdirSync(this.hookDir, { recursive: true }); }
+      else this.hookDir = mkdtempSync(join(tmpdir(), "uniqlaw-codex-hooks-"));
+      chmodSync(this.hookDir, 0o700);
+    }
+    return join(this.hookDir, `${sessionId.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 60)}-${randomBytes(4).toString("hex")}.json`);
+  }
 
   capabilities(_profile: Profile): ProviderCapabilities { return CODEX_CAPABILITIES; }
 
@@ -65,14 +82,24 @@ export class CodexProvider implements AgentProvider {
 
   private async openThread(entry: PoolEntry, spec: SessionSpec, opts: { effort?: string }, cred: Awaited<ReturnType<typeof credentialSetup>>): Promise<AgentSession> {
     const log = this.deps.log.child(`codex:${spec.sessionId}`);
+    // An idle process reused here must not be killed while the thread opens (probe thread, start, checks); open()
+    // re-arms the timer if this fails.
+    clearTimeout(entry.idleTimer);
     const policy = policyFor(spec.profile.permissions, spec.cwd, spec.toolPolicy, spec.pathRules?.compiled);
     // A tool policy turns off every MCP server but UniQlaw's: the user's own by name, as configured for this cwd.
     const userMcpServers = spec.toolPolicy
       ? Object.keys((await entry.server.request<{ config: { mcp_servers?: Record<string, unknown> } }>("config/read", { cwd: spec.cwd })).config.mcp_servers ?? {})
       : [];
+    // Permission rules (docs §10.5): a PreToolUse hook applies the table to every tool call (mapping.ts codexHookDecision).
+    const perms = spec.profile.permissions;
+    const hookFile = this.policyFile(spec.sessionId);
+    const hookPolicy: CodexHookPolicy = { rules: perms.rules, cwd: resolve(spec.cwd), ...(perms.dirScope?.length ? { dirScope: perms.dirScope } : {}),
+      approvalPolicy: policy.approvalPolicy === "never" ? "never" : "untrusted" };
+    writeFileSync(hookFile, JSON.stringify(hookPolicy), { mode: 0o600 });
+    const hookCommand = [process.execPath, resolve(import.meta.dir, "policy-hook.ts"), hookFile].map(shellQuote).join(" ");
     const session: CodexSession = new CodexSession({
       server: entry.server, log, cwd: spec.cwd, model: spec.profile.model, effort: opts.effort ?? this.cfg.effort, policy,
-      onClose: (s) => this.release(entry, s),
+      onClose: (s) => { rmSync(hookFile, { force: true }); this.release(entry, s); },
     });
     const common = {
       model: spec.profile.model ?? null,
@@ -80,9 +107,17 @@ export class CodexProvider implements AgentProvider {
       cwd: spec.cwd,
       approvalPolicy: policy.approvalPolicy,
       ...(policy.profile ? { permissions: policy.profile.id } : { sandbox: policy.sandbox }),
-      config: threadConfig(spec.mcp, spec.profile.permissions.level, { toolPolicy: spec.toolPolicy, policy, userMcpServers }),
       developerInstructions: spec.systemPrompt.fragments.map((f) => f.text).join("\n\n") || null,
     };
+    const config = (hooks: Record<string, unknown>) => threadConfig(spec.mcp, perms, { toolPolicy: spec.toolPolicy, policy, userMcpServers, cwd: spec.cwd, hooks });
+    let trust: { key: string; hash: string };
+    try {
+      trust = await this.hookTrust(entry, { ...common, config: config(codexHooks(hookCommand)) }, hookCommand);
+    } catch (e) {
+      rmSync(hookFile, { force: true });
+      throw e;
+    }
+    Object.assign(common, { config: config(codexHooks(hookCommand, trust)) });
     let threadId: string | undefined;
     if (spec.providerSessionId) {
       try {
@@ -97,7 +132,14 @@ export class CodexProvider implements AgentProvider {
       threadId = r.thread.id;
     }
     session.threadId = threadId;
-    if (spec.toolPolicy) {
+    // Fail closed: the thread must run the hook (trusted, enabled), or no tool call would be checked.
+    const ours = await this.threadHook(entry, threadId, hookCommand).catch(() => undefined);
+    if (!ours || ours.trustStatus !== "trusted" || !ours.enabled) {
+      await entry.server.request("thread/unsubscribe", { threadId }).catch(() => {});
+      rmSync(hookFile, { force: true });
+      throw new Error(`codex: the permission hook is not active on this thread (${ours ? `${ours.trustStatus}${ours.enabled ? "" : ", disabled"}` : "not loaded"})`);
+    }
+    if (spec.toolPolicy && !spec.toolPolicy.mcp) {
       const left = await this.liveMcpServers(entry, threadId).catch((e) => [`(status unavailable: ${e instanceof Error ? e.message : String(e)})`]);
       if (left.length) {
         await entry.server.request("thread/unsubscribe", { threadId }).catch(() => {});
@@ -108,6 +150,25 @@ export class CodexProvider implements AgentProvider {
     entry.threads.set(threadId, session);
     session.emit({ type: "session", providerSessionId: threadId });
     return session;
+  }
+
+  /** The trust key and hash codex gives the PreToolUse hook (only codex computes the hash): read from a probe thread
+   *  started with the same hooks and dropped again. */
+  private async hookTrust(entry: PoolEntry, params: Record<string, unknown>, command: string): Promise<{ key: string; hash: string }> {
+    const r = await entry.server.request<{ thread: { id: string } }>("thread/start", { ...params, ephemeral: true });
+    try {
+      const h = await this.threadHook(entry, r.thread.id, command);
+      if (!h) throw new Error("codex: the permission hook did not load (hooks feature off?)");
+      return { key: h.key, hash: h.currentHash };
+    } finally {
+      await entry.server.request("thread/unsubscribe", { threadId: r.thread.id }).catch(() => {});
+    }
+  }
+
+  private async threadHook(entry: PoolEntry, threadId: string, command: string) {
+    type Hook = { key: string; currentHash: string; trustStatus: string; enabled: boolean; eventName: string; source: string; command?: string };
+    const r = await entry.server.request<{ data: { hooks: Hook[] }[] }>("hooks/list", { threadId });
+    return r.data.flatMap((e) => e.hooks).find((h) => h.eventName === "preToolUse" && h.source === "sessionFlags" && h.command === command);
   }
 
   /** MCP servers of a thread that are not off, UniQlaw's aside (fail closed: a tool policy allows no other). */

@@ -29,7 +29,7 @@ function setup(script: Script, turn: Record<string, number>) {
   const logs: Line[] = [];
   const mgr = new core.ChannelManager({ log: captureLogger(logs), settings: s, store, projectDir: dir, instanceId: "t",
     providers: new Map([["fake", provider]]), platforms: new Map([["tg", platform]]),
-    profiles: new Map([["main", { name: "main", provider: "fake", permissions: s.profiles.main!.permissions, options: {} }]]),
+    profiles: new Map([["main", { name: "main", provider: "fake", permissions: core.DEFAULT_PERMISSIONS, options: {} }]]),
     gatewayFor: () => undefined, systemPrompt: async () => ({ fragments: [] }), providerEnv: async () => ({}) });
   managers.push(mgr);
   return { mgr, provider, platform, logs };

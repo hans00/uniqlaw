@@ -4,7 +4,7 @@
 import { createInterface } from "node:readline";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseSettings, type Credential, type SecretRef } from "@uniqlaw/core";
+import { DEFAULT_PERMISSIONS_FILE, parseSettings, permissionsPath, type Credential, type SecretRef } from "@uniqlaw/core";
 import { manifestIdentity, slackManifest, slackManifestError, slackManifestUrl, type ManifestIdentity } from "@uniqlaw/platform-slack";
 
 export const PROVIDERS = ["claude-tmux", "claude-sdk", "codex", "opencode", "agy", "pi"] as const;
@@ -327,6 +327,9 @@ export function writeSettings(projectDir: string, a: InitAnswers, opts: { force?
   if (a.provider === "agy") warnings.push("agy keeps its Google login in the system keyring: every UniQlaw instance on this machine shares that account");
   for (const [n, p] of Object.entries(a.platforms)) if (!p!.allowedUserIds.length) warnings.push(`${n}: allowedUserIds is empty — the bot ignores everyone until you add ids`);
   const created = scaffoldPrompts(projectDir);
+  // The permissions (docs §10.5): the defaults written out so they can be edited; one already there is the operator's.
+  const perms = permissionsPath(projectDir);
+  if (!existsSync(perms)) { writeFileSync(perms, JSON.stringify(DEFAULT_PERMISSIONS_FILE, null, 2) + "\n"); created.push(".uniqlaw/permissions.json"); }
   const notes: string[] = [];
   if (a.platforms.slack) {
     const m = writeSlackManifest(projectDir, !!a.platforms.slack.agent, a.platforms.slack.app);

@@ -3,7 +3,10 @@
 import { accessSync, constants } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, relative } from "node:path";
-import { expandHome, groupAllowed, resolveSecret, type CompiledPathRule, type Credential, type PermissionPolicy, type ToolPolicy } from "@uniqlaw/core";
+import {
+  decide, expandHome, groupAllowed, resolveSecret, ruleRequest, type CompiledPathRule, type Credential, type ParsedRule,
+  type PermissionPolicy, type RuleRequest, type ToolPolicy,
+} from "@uniqlaw/core";
 import type { AskForApproval } from "./protocol/v2/AskForApproval";
 import type { SandboxMode } from "./protocol/v2/SandboxMode";
 import type { SandboxPolicy } from "./protocol/v2/SandboxPolicy";
@@ -19,12 +22,18 @@ export interface CodexPolicy {
 }
 
 /**
- * ask-operator / auto-deny → "untrusted": codex asks before any command it doesn't consider
- * safe, and core answers (operator buttons, or auto-deny). auto-allow → "never".
- * The sandbox comes from the security level; approving a command never escalates it.
+ * The rules allow everything (`allowsAll`: the last whole `*` rule is `allow`) → "never": codex runs everything in the
+ * sandbox without asking; the PreToolUse hook holds the deny rules and refuses what a `default` rule leaves to approval
+ * (nobody is asked). Otherwise "untrusted": codex asks before any command it doesn't consider safe, and the core gate
+ * answers from the rule table (an allow rule runs it, else the judge, then the operator). The hook
+ * (codexHookDecision) applies the table to every call before that, asked or not.
+ * The sandbox comes from the security level. Caveat (codex 0.174, checked): a command the gate approves runs outside it,
+ * whether the operator approved it or an allow rule did, unless the permissions profile has path-rule deny entries;
+ * an approved apply_patch likewise writes where the profile is read-only. Under "never" nothing is approved, so nothing
+ * leaves the sandbox.
  */
 export function policyFor(p: PermissionPolicy, cwd: string, toolPolicy?: ToolPolicy, pathRules?: CompiledPathRule[]): CodexPolicy {
-  const approvalPolicy: AskForApproval = p.approval.mode === "auto-allow" ? "never" : "untrusted";
+  const approvalPolicy: AskForApproval = allowsAll(p.rules) ? "never" : "untrusted";
   const roots = [cwd, ...(p.dirScope ?? [])];
   // Path rules need the profile too: without a tool policy it is the one equivalent to the level's legacy sandbox.
   const profile = toolPolicy || pathRules?.length
@@ -108,18 +117,21 @@ function writable(dir: string): boolean {
 
 /**
  * Feature flags for a tool policy. They go in the thread config: a thread's `features` table replaces the
- * process-level `--disable` flags (checked on 0.174). Any policy: no plugin, app or computer/browser-use tools
- * (MCP servers other than UniQlaw's); the user's own MCP servers are turned off by name (mcpServerOverrides).
+ * process-level `--disable` flags (checked on 0.174). Any policy: no computer/browser-use tools; unless `mcp`, no
+ * plugin or app tools (MCP servers other than UniQlaw's) and the user's own MCP servers are turned off by name
+ * (mcpServerOverrides).
  * Codex has no read-only file tool: files.read is view_image, the shell needs bash ("untrusted" asks before every
  * command, so without bash the core gate would deny them all anyway; only commands the user's rules allow ran).
  */
 export function policyFeatures(tp: ToolPolicy): Record<string, unknown> {
-  const f: Record<string, unknown> = { plugins: false, apps: false, tool_suggest: false, computer_use: false, browser_use: false, browser_use_external: false, in_app_browser: false };
+  const f: Record<string, unknown> = { tool_suggest: false, computer_use: false, browser_use: false, browser_use_external: false, in_app_browser: false };
+  // Plugins and apps are MCP servers too: on only when the rules leave the user's own MCP servers on.
+  if (!tp.mcp) Object.assign(f, { plugins: false, apps: false });
   if (!groupAllowed(tp, "bash")) f.shell_tool = false;
   if (!groupAllowed(tp, "files.read")) f.view_image = false;
   // multi_agent: the multi_agent_v1 tools; disable_native_tools: the collaboration.* tools of code-mode models.
   if (!groupAllowed(tp, "agents")) Object.assign(f, { multi_agent: false, multi_agent_v2: { disable_native_tools: true } });
-  // Allow mode: tools no group names are off too.
+  // A tool policy listing the allowed groups: tools no group names are off too.
   if (tp.mode === "allow") Object.assign(f, { image_generation: false, goals: false, sleep_tool: false });
   return f;
 }
@@ -129,8 +141,9 @@ export function mcpServerOverrides(names: string[]): Record<string, unknown> {
   return Object.fromEntries(names.filter((n) => n !== "uniqlaw").map((n) => [n, { enabled: false }]));
 }
 
-/** Per-thread config overrides that every session gets. */
-export function threadConfig(mcp: { url: string } | undefined, level: PermissionPolicy["level"], o: { toolPolicy?: ToolPolicy; policy?: CodexPolicy; userMcpServers?: string[] } = {}): Record<string, unknown> {
+/** Per-thread config overrides that every session gets. `hooks`: the thread's `hooks` table (the PreToolUse hook
+ *  and its trust state, codexHooks). */
+export function threadConfig(mcp: { url: string } | undefined, permissions: Pick<PermissionPolicy, "rules" | "dirScope">, o: { toolPolicy?: ToolPolicy; policy?: CodexPolicy; userMcpServers?: string[]; cwd?: string; hooks?: Record<string, unknown> } = {}): Record<string, unknown> {
   // Never let codex carry context across UniQlaw sessions or message other threads natively.
   // A thread's `features` table replaces the process-level flags (DISABLED_FEATURES) for that thread
   // (0.174), so it repeats them. The collaboration.* tools (list_agents/send_message/…) stay unless a
@@ -139,13 +152,83 @@ export function threadConfig(mcp: { url: string } | undefined, level: Permission
     features: { memories: false, agent_message_board: false, wake_on_agent_messages: false, send_message_to_user_async: false,
       ...(o.toolPolicy ? policyFeatures(o.toolPolicy) : {}) },
   };
-  const servers: Record<string, unknown> = o.toolPolicy ? mcpServerOverrides(o.userMcpServers ?? []) : {};
+  const servers: Record<string, unknown> = o.toolPolicy && !o.toolPolicy.mcp ? mcpServerOverrides(o.userMcpServers ?? []) : {};
   if (mcp) servers.uniqlaw = { url: mcp.url, default_tools_approval_mode: "approve" };
   if (Object.keys(servers).length) cfg.mcp_servers = servers;
-  // `tools.web_search = false` no longer removes the tool (0.174); `web_search = "disabled"` does.
-  if (level === "locked" || level === "strict" || (o.toolPolicy && !groupAllowed(o.toolPolicy, "web"))) cfg.web_search = "disabled";
+  // `tools.web_search = false` no longer removes the tool (0.174); `web_search = "disabled"` does. web_search runs on
+  // the model's side, so no hook sees it: a rule that denies it turns it off.
+  const ws = decide(permissions.rules, { tool: "WebSearch" }, { cwd: o.cwd ?? process.cwd() }).action;
+  if (ws === "deny" || (o.toolPolicy && !groupAllowed(o.toolPolicy, "web"))) cfg.web_search = "disabled";
   if (o.policy?.profile) cfg.permissions = { [o.policy.profile.id]: o.policy.profile.config };
+  if (o.hooks) cfg.hooks = o.hooks;
   return cfg;
+}
+
+// ── The PreToolUse hook (permission rules, docs §10.5) ───────────────────────
+// Checked on codex 0.174 (live-rules.e2e.test.ts): a `hooks.PreToolUse` table in the thread config runs a command
+// before every tool call codex executes, in subagents too: the shell (`tool_name` "Bash", nested code-mode calls
+// included), apply_patch, view_image, MCP tools (`mcp__<server>__<tool>`), spawn_agent and the rest. Hooks from the
+// config are "untrusted" (skipped) until `hooks.state."<key>".trusted_hash` names their current hash, which only
+// codex computes (hooks/list): the provider learns it from a probe thread. Only `deny` is a decision a PreToolUse hook
+// can give (codex's own allow / ask decisions are "unsupported"); a crash, bad output or timeout fails open (exit 2 = deny).
+
+/** What the hook needs (written to the file its command names). */
+export interface CodexHookPolicy {
+  rules: ParsedRule[];
+  cwd: string;
+  dirScope?: string[];
+  /** The thread's approval policy: under "never" nobody is asked, so what the rules leave to approval is refused. */
+  approvalPolicy?: "never" | "untrusted";
+}
+
+/** Do the rules allow every request no narrower rule decides (the last `*` rule without a specifier is `allow`)? */
+export function allowsAll(rules: ParsedRule[]): boolean {
+  return decide(rules, { tool: undefined }, { cwd: "/" }).action === "allow";
+}
+
+/** Files an apply_patch names (`*** Add File:` / `Update File:` / `Delete File:` / `Move to:`). */
+export function patchPaths(patch: string): string[] {
+  return [...patch.matchAll(/^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/gm)].map((m) => m[1]!.trim());
+}
+
+/** Turn plumbing, never decided; `exec` is the code-mode runner, whose `tools.*` calls reach the hook one by one. */
+const CODEX_INTERNAL_TOOLS = new Set(["update_plan", "wait_agent", "close_agent", "list_agents", "exec"]);
+
+/** A codex tool call (PreToolUse payload) → the request the rules decide; undefined = nothing to decide. */
+export function codexRequest(tool: string, input: Record<string, unknown>): RuleRequest | undefined {
+  if (CODEX_INTERNAL_TOOLS.has(tool)) return undefined;
+  switch (tool) {
+    case "Bash": return { tool: "Bash", commands: typeof input.command === "string" ? [input.command] : [] };
+    // Typing into a running command: what it runs can't be read (empty = reading its output).
+    case "write_stdin": return typeof input.chars === "string" && input.chars ? { tool: "Bash" } : undefined;
+    case "apply_patch": return { tool: "Edit", paths: patchPaths(typeof input.command === "string" ? input.command : String(input.input ?? "")) };
+    case "view_image": return { tool: "Read", paths: typeof input.path === "string" ? [input.path] : [] };
+    case "spawn_agent": case "send_input": case "resume_agent": return { tool: "Agent" };
+    case "list_mcp_resources": case "list_mcp_resource_templates": case "read_mcp_resource":
+      return { tool: "Mcp", name: `${typeof input.server === "string" ? input.server : ""}/${tool}` };
+    default: return ruleRequest(tool, input);
+  }
+}
+
+/** The hook's answer for one tool call: a reason to deny it, or undefined (no decision: the sandbox, codex's own
+ *  approval flow and the core gate go on as usual). */
+export function codexHookDecision(h: CodexHookPolicy, tool: string, input: Record<string, unknown>): string | undefined {
+  const req = codexRequest(tool, input);
+  if (!req) return undefined;
+  const d = decide(h.rules, req, { cwd: h.cwd, ...(h.dirScope ? { dirScope: h.dirScope } : {}), dialect: "unknown" });
+  const why = d.rule ? ` (${d.rule.source})` : "";
+  if (d.action === "deny") return `Blocked by this conversation's permission rules${why}.`;
+  if (d.action === "default" && h.approvalPolicy === "never") {
+    return `Blocked: this needs approval${why}, which can't be asked for here. Tell the user what you wanted to do.`;
+  }
+  return undefined;
+}
+
+/** The thread's `hooks` table: the PreToolUse hook, trusted when its hash is known. */
+export function codexHooks(command: string, trust?: { key: string; hash: string }): Record<string, unknown> {
+  const hooks: Record<string, unknown> = { PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command, timeout: 30 }] }] };
+  if (trust) hooks.state = { [trust.key]: { trusted_hash: trust.hash, enabled: true } };
+  return hooks;
 }
 
 /** Features always disabled, at process level and again in every thread's config. */

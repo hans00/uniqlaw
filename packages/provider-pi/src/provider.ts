@@ -15,7 +15,7 @@ import type {
 } from "@uniqlaw/core";
 import { expandHome, groupAllowed } from "@uniqlaw/core";
 import { PI_COMPAT_PROVIDER, PI_PROVIDER_FOR_KIND, azureDeploymentMap, piAuthFor, resolveCredential, type ResolvedCredential } from "@uniqlaw/credentials";
-import { decide, excludedTools, pathBlock, pathFilterResult, policyBlock, policyExcludedTools, summarize } from "./policy.ts";
+import { decide, pathBlock, pathFilterResult, policyBlock, policyExcludedTools, searchFiltered, summarize } from "./policy.ts";
 import { EventQueue } from "./queue.ts";
 import { CodexAuthStore, codexAuthProblem } from "./codex-auth.ts";
 import { ImageBudgeter, withBashTimeout, withImageLimit } from "./limits.ts";
@@ -92,6 +92,8 @@ export const PI_CAPABILITIES: ProviderCapabilities = {
   // Every tool call (built-in, extension, MCP) passes the tool_call gate, which applies SessionSpec.toolPolicy.
   toolPolicy: true,
   pathRules: "tools",
+  // The tool_call gate evaluates the whole rule table (policy.ts decide) before every call runs.
+  liveRules: true,
 };
 
 export interface PiDeps {
@@ -259,16 +261,16 @@ class PiAgentSession implements AgentSession {
 
     const extension = (pi: ExtensionAPI) => {
       pi.on("tool_call", async (event: { toolCallId: string; toolName: string; input: unknown }) => {
-        try { return await this.gate(event.toolCallId, event.toolName, event.input); }
+        try { return await this.gate(event.toolCallId, event.toolName, event.input, mcpName(pi, event.toolName)); }
         catch (e) { return { block: true, reason: `permission check failed: ${e instanceof Error ? e.message : String(e)}` }; }
       });
-      // settings.pathRules: a recursive grep / find never returns what a `none` rule closes.
-      if (spec.pathRules) pi.on("tool_result", (event: { toolName: string; input: unknown; content: { type: string; text?: string }[] }) => {
+      // Read rules that deny: a recursive grep / find / ls never returns what they close.
+      if (searchFiltered(spec.profile.permissions.rules)) pi.on("tool_result", (event: { toolName: string; input: unknown; content: { type: string; text?: string }[] }) => {
         if (this.busToolNames.has(event.toolName)) return undefined;
         let changed = false;
         const content = event.content.map((c) => {
           if (c.type !== "text" || typeof c.text !== "string") return c;
-          const text = pathFilterResult(spec.pathRules, event.toolName, event.input, c.text, spec.cwd);
+          const text = pathFilterResult(spec.profile.permissions, event.toolName, event.input, c.text, spec.cwd);
           if (text === undefined) return c;
           changed = true;
           return { ...c, text };
@@ -300,7 +302,8 @@ class PiAgentSession implements AgentSession {
     await resourceLoader.reload({ resolveProjectTrust: async () => a.opts.trustProject });
 
     mkdirSync(a.sessionDir, { recursive: true });
-    const excluded = [...new Set([...excludedTools(spec.profile.permissions), ...policyExcludedTools(spec.toolPolicy)])];
+    // Whole tools the rules turn off (the level's preset included: core derives toolPolicy from the rules).
+    const excluded = policyExcludedTools(spec.toolPolicy);
     if (a.opts.bashBackground && !excluded.includes("bash")) {
       this.jobs = new JobRegistry(a.jobsDir, {
         backgroundAfterSec: a.opts.bashTimeoutSec, foregroundMaxSec: a.opts.bashForegroundMaxSec, hardMaxSec: a.opts.bashMaxTimeoutSec,
@@ -409,21 +412,24 @@ class PiAgentSession implements AgentSession {
   }
 
   // ── permission gate ──
-  private async gate(id: string, tool: string, input: unknown): Promise<undefined | { block: true; reason: string }> {
-    const isBus = this.busToolNames.has(tool) || tool.startsWith("mcp__uniqlaw__");
-    // The channel's tool policy first (bus tools are already filtered by the gateway): a tool of a group it doesn't
-    // grant, and in allow mode any tool no granted group names (extensions', other MCP servers').
-    const blocked = isBus ? undefined : policyBlock(this.spec.toolPolicy, tool) ?? pathBlock(this.spec.pathRules, tool, input, this.spec.cwd);
+  /** `name`: the call's tool in UniQlaw's naming (`mcp__<server>__<tool>` for an MCP server's tool). */
+  private async gate(id: string, tool: string, input: unknown, name = tool): Promise<undefined | { block: true; reason: string }> {
+    const isBus = this.busToolNames.has(tool) || name.startsWith("mcp__uniqlaw__");
+    // Whole tools off first (bus tools are already filtered by the gateway): a tool of a group the rules turn off,
+    // and under a `deny *` any tool no granted group names (extensions', other MCP servers'). Then a path Read
+    // closes, whatever the tool (writes included).
+    const blocked = isBus ? undefined : policyBlock(this.spec.toolPolicy, name) ?? pathBlock(this.spec.pathRules, tool, input, this.spec.cwd);
     if (blocked) return { block: true, reason: blocked };
-    const d = decide(this.spec.profile.permissions, tool, isBus);
+    const perms = this.spec.profile.permissions;
+    const d = decide(perms, name, input, this.spec.cwd, isBus);
     if (d.action === "allow") return undefined;
     if (d.action === "deny") return { block: true, reason: d.reason };
     const decision = await new Promise<PermissionDecision>((resolve) => {
       // timeoutSec 0 = wait for the operator indefinitely (core's own prompt has no deadline either).
-      const sec = this.spec.profile.permissions.approval.timeoutSec;
+      const sec = perms.timeoutSec;
       const timer = sec > 0 ? setTimeout(() => { this.pending.delete(id); resolve({ behavior: "deny", message: "approval timed out" }); }, sec * 1000) : undefined;
       this.pending.set(id, { resolve, timer });
-      this.events.push({ type: "permission_request", id, tool, input, title: summarize(tool, input), kind: "permission" });
+      this.events.push({ type: "permission_request", id, tool: name, input, title: summarize(tool, input), kind: "permission" });
     });
     return decision.behavior === "allow" ? undefined : { block: true, reason: decision.message ?? `${tool} was denied by the operator` };
   }
@@ -631,3 +637,12 @@ function scopeRequestEnv(runtime: ModelRuntime, env: Record<string, string>) {
   }
 }
 
+
+/** A tool's name in UniQlaw's terms: an MCP server's tool (pi names it plainly, in the namespace `mcp__<server>`)
+ *  as `mcp__<server>__<tool>`, so Mcp rules and the tool policy can name it; any other tool as it is. */
+function mcpName(pi: ExtensionAPI, tool: string): string {
+  if (tool.startsWith("mcp__")) return tool;
+  let ns: string | undefined;
+  try { ns = pi.getAllTools().find((t) => t.name === tool)?.namespace?.name; } catch { /* not bound yet */ }
+  return ns?.startsWith("mcp__") ? `${ns}__${tool}` : tool;
+}

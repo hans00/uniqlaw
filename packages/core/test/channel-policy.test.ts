@@ -1,13 +1,13 @@
-// Per-channel capabilities (settings.channels) → session tools, and group-chat wake rules (allowFrom / others).
+// Per-channel rules (permissions.json, scoped by channel) → session tools, and group-chat wake rules (allowFrom / others).
 import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import {
-  ChannelManager, McpGateway, StateStore, parseSettings, resolveToolPolicy, mcpToolAllowed, restrictsNativeTools, claudeToolLists,
-  silentLogger, channelPolicyWarnings, type GatewayTool, type InboundMessage, type Profile, type ProviderCapabilities,
+import { DEFAULT_PERMISSIONS,
+  ChannelManager, McpGateway, StateStore, parsePermissionsFile, parseSettings, mcpToolAllowed, claudeToolLists,
+  silentLogger, settingsWarnings, type GatewayTool, type InboundMessage, type Profile, type ProviderCapabilities,
 } from "../src/index.ts";
 import { CAPS, FakePlatform, FakeProvider, type Script } from "./fakes.ts";
 
@@ -19,18 +19,25 @@ const CRON_TOOLS: GatewayTool[] = ["cron_list", "cron_save", "cron_delete"].map(
   name, description: name, inputSchema: {}, handler: async () => ({ text: `${name} ran` }),
 }) as unknown as GatewayTool);
 
-function setup(raw: Record<string, unknown>, o: { caps?: ProviderCapabilities; dir?: string; store?: StateStore } = {}) {
+/** Rules that leave a chat only these UniQlaw groups (what `tools: [...]` in settings.channels used to say). */
+const only = (channels: string[], groups: string[], extra: Record<string, unknown> = {}) => [
+  { rule: "*", action: "deny", scope: { channels }, ...extra },
+  ...groups.map((g) => ({ rule: `UniQlaw(${g})`, action: "default", scope: { channels } })),
+];
+
+function setup(raw: Record<string, unknown>, o: { caps?: ProviderCapabilities; dir?: string; store?: StateStore; rules?: unknown[] } = {}) {
   const dir = o.dir ?? mkdtempSync(join(tmpdir(), "uq-cp-"));
   const store = o.store ?? new StateStore(join(dir, "state.db"));
   const settings = parseSettings({ profiles: { main: { provider: "fake" } }, output: { toolStatus: false }, queue: { debounceMs: 0 }, ...raw });
   const provider = new FakeProvider(reply, o.caps ?? CAPS);
   const platform = new FakePlatform();
-  const profile: Profile = { name: "main", provider: "fake", permissions: settings.profiles.main!.permissions, options: {} };
+  const profile: Profile = { name: "main", provider: "fake", permissions: DEFAULT_PERMISSIONS, options: {} };
   let mgr!: ChannelManager;
   const gw = new McpGateway(() => mgr, silentLogger);
   gw.addTools(CRON_TOOLS);
   gw.start("127.0.0.1", 0);
   mgr = new ChannelManager({ log: silentLogger, settings, store, projectDir: dir, instanceId: "t",
+    permissions: parsePermissionsFile({ level: "unrestricted", rules: o.rules ?? [] }),
     providers: new Map([["fake", provider]]), platforms: new Map([["tg", platform]]), profiles: new Map([["main", profile]]),
     gatewayFor: (k) => gw.endpointFor(k), systemPrompt: async () => ({ fragments: [] }), providerEnv: async () => ({}) });
   cleanups.push(() => gw.stop(), () => mgr.stop());
@@ -50,64 +57,50 @@ const until = async (cond: () => boolean, ms = 2000) => {
   while (!cond()) { if (Date.now() > end) throw new Error("timeout"); await Bun.sleep(5); }
 };
 
-// ── policy resolution ────────────────────────────────────────────────────
+// ── native tool lists ────────────────────────────────────────────────────
 
-test("no channels config = unrestricted (upgrade keeps current behavior); only an explicit defaults entry narrows", () => {
-  expect(resolveToolPolicy(parseSettings({}).channels, "tg:1")).toBeUndefined();
-  const s = parseSettings({ channels: { defaults: { tools: ["chat", "memory"] }, "tg:1": { tools: "*" },
-    "tg:2": { tools: ["chat", "memory", "web", "files.read"], deny: ["cron", "worker", "config", "bash"] },
-    "tg:3": { deny: ["bash"] }, "slack:C1": { tools: ["chat"] } } }).channels;
-  expect(resolveToolPolicy(s, "tg:1")).toBeUndefined();
-  expect(resolveToolPolicy(s, "tg:9")).toEqual({ mode: "allow", groups: ["chat", "memory"] });
-  expect(resolveToolPolicy(s, "tg:2")).toEqual({ mode: "allow", groups: ["chat", "memory", "web", "files.read"] });
-  // missing fields fall back to defaults
-  expect(resolveToolPolicy(s, "tg:3")).toEqual({ mode: "allow", groups: ["chat", "memory"] });
-  expect(resolveToolPolicy(s, "slack:C1:1712.5")).toEqual({ mode: "allow", groups: ["chat"] }); // thread → channel
-  const d = parseSettings({ channels: { "tg:4": { tools: "*", deny: ["bash", "cron"] } } }).channels;
-  const p = resolveToolPolicy(d, "tg:4")!;
-  expect(p).toEqual({ mode: "deny", groups: ["bash", "cron"] });
+test("Claude Code tool lists for a tool policy: every code-running and scheduling built-in goes with its group", () => {
+  const p = { mode: "deny" as const, groups: ["bash", "cron"] as ("bash" | "cron")[] };
   expect(mcpToolAllowed(p, "cron_save")).toBe(false);
   expect(mcpToolAllowed(p, "some_plugin_tool")).toBe(true);
-  expect(restrictsNativeTools(p)).toBe(true);
-  // deny bash/cron also removes every code-running and scheduling built-in (names as of claude 2.1.322)
+  // names as of claude 2.1.322
   const denied = claudeToolLists(p).disallowed;
   for (const t of ["Bash", "Monitor", "PowerShell", "TaskStop", "CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger"]) expect(denied).toContain(t);
   expect(claudeToolLists({ mode: "deny", groups: ["agents", "notify", "xsession"] }).disallowed).toEqual(expect.arrayContaining(["Task", "Agent", "Workflow", "Skill", "PushNotification", "SendToProject"]));
-  expect(restrictsNativeTools({ mode: "deny", groups: ["memory", "worker"] })).toBe(false);
-  expect(restrictsNativeTools({ mode: "deny", groups: ["cron"] })).toBe(true); // CronCreate & co. are built-ins
   const a = claudeToolLists({ mode: "allow", groups: ["chat", "files.read"] });
   expect(a.tools).toEqual(expect.arrayContaining(["TaskCreate", "Read", "Grep", "Glob"]));
   expect(a.tools).not.toContain("Bash");
-  expect(a.disallowed).toEqual([]); // no path rules of UniQlaw's own (.uniqlaw: the operator's denyTools)
-  expect(() => parseSettings({ channels: { "tg:1": { tools: ["shell"] } } })).toThrow(/channels/);
+  expect(a.disallowed).toEqual([]);
+  // The old per-channel tool fields are refused with a pointer to permissions.json.
+  expect(() => parseSettings({ channels: { "tg:1": { tools: ["chat"] } } })).toThrow(/permissions/);
 });
 
 // ── acceptance 1: channel without cron → no cron_* in its session ─────────
 
-test("a channel without cron gets no cron_* tools (listed or callable); others keep them", async () => {
-  const { gw, mgr } = setup({ channels: { "tg:-1": { tools: ["chat", "memory"] } } });
+test("a channel whose rules turn cron off gets no cron_* tools (listed or callable); others keep them", async () => {
+  const { gw, mgr } = setup({}, { rules: only(["tg:-1"], ["chat", "memory"]) });
   const ep = gw.endpointFor("tg:-1")!;
   expect(ep.toolNames).toEqual(["send_file", "suggest_replies", "chat_title", "ask_user"]);
   const { c, names } = await toolsOf(ep.url);
   expect(names).toEqual(["ask_user", "chat_title", "send_file", "suggest_replies"]);
   const r = await c.callTool({ name: "cron_save", arguments: {} }) as { isError?: boolean };
   expect(r.isError).toBe(true);
-  // a chat with no entry and no defaults is unrestricted
+  // a chat no rule names is unrestricted
   expect((await toolsOf(gw.endpointFor("tg:-2")!.url)).names).toContain("cron_save");
-  // internal sessions (cron jobs, heartbeat) and workers never take a chat's policy
+  // internal sessions (cron jobs, heartbeat) and workers never take a chat's rules
   expect(mgr.toolPolicy("cron:nightly")).toBeUndefined();
   expect(mgr.toolPolicy("worker:x")).toBeUndefined();
 });
 
-test("defaults narrow every chat without an entry, but not internal sessions", async () => {
-  const { gw } = setup({ channels: { defaults: { tools: ["chat", "memory"] }, "tg:1": { tools: "*" } } });
+test("rules scoped to kind chat narrow every chat, but not internal sessions; a later channel rule makes an exception", async () => {
+  const { gw } = setup({}, { rules: [{ rule: "UniQlaw(cron)", action: "deny", scope: { kinds: ["chat"] } }, { rule: "UniQlaw(cron)", action: "default", scope: { channels: ["tg:1"] } }] });
   expect(gw.endpointFor("tg:-5")!.toolNames).not.toContain("cron_list");
   expect(gw.endpointFor("tg:1")!.toolNames).toContain("cron_list");
   expect(gw.endpointFor("cron:job")!.toolNames).toContain("cron_list");
 });
 
 test("without the notify group, send_file may only post to the caller's own chat", async () => {
-  const { gw, platform, dir } = setup({ channels: { "tg:-1": { tools: ["chat"] } } });
+  const { gw, platform, dir } = setup({}, { rules: only(["tg:-1"], ["chat"]) });
   const f = join(dir, "a.txt");
   writeFileSync(f, "x");
   const { c } = await toolsOf(gw.endpointFor("tg:-1")!.url);
@@ -126,24 +119,28 @@ test("adding cron to a channel and reloading: the reopened session gets cron_* a
   const store = new StateStore(join(dir, "state.db"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }), () => store.close());
   const caps = { ...CAPS, toolPolicy: true };
-  const before = setup({ channels: { "tg:-1": { tools: ["chat", "memory"] } } }, { caps, dir, store });
+  const before = setup({}, { caps, dir, store, rules: only(["tg:-1"], ["chat", "memory"]) });
   await before.mgr.runtime("tg:-1").ensureOpen();
   const spec1 = before.provider.specs.at(-1) as unknown as { mcp: { toolNames: string[] }; toolPolicy: unknown };
   expect(spec1.mcp.toolNames.some((n) => n.startsWith("cron_"))).toBe(false);
-  expect(spec1.toolPolicy).toEqual({ mode: "allow", groups: ["chat", "memory"] });
+  expect(spec1.toolPolicy).toEqual({ mode: "allow", groups: ["chat", "memory"], mcp: false });
   await before.mgr.stop();
-  // reload = a new manager/gateway on the same state with the edited settings
-  const after = setup({ channels: { "tg:-1": { tools: ["chat", "memory", "cron"] } } }, { caps, dir, store });
+  // reload = a new manager/gateway on the same state with the edited permissions
+  const after = setup({}, { caps, dir, store, rules: only(["tg:-1"], ["chat", "memory", "cron"]) });
   await after.mgr.runtime("tg:-1").ensureOpen();
   const spec2 = after.provider.specs.at(-1) as unknown as { mcp: { toolNames: string[] }; toolPolicy: unknown };
   expect(spec2.mcp.toolNames).toEqual(expect.arrayContaining(["cron_list", "cron_save", "cron_delete"]));
-  expect(spec2.toolPolicy).toEqual({ mode: "allow", groups: ["chat", "memory", "cron"] });
+  expect(spec2.toolPolicy).toEqual({ mode: "allow", groups: ["chat", "memory", "cron"], mcp: false });
 });
 
-test("a provider that can't restrict its own tools is refused (fail closed); MCP-only limits are fine", async () => {
-  const { mgr, platform, provider } = setup({ channels: { "tg:-1": { tools: ["chat"] }, "tg:-2": { tools: "*", deny: ["memory", "worker"] } } }, { caps: { ...CAPS, toolPolicy: false } });
+test("a provider that can't restrict its own tools: a strict rule refuses the chat (fail closed); UniQlaw-only limits are fine", async () => {
+  const { mgr, platform, provider } = setup({}, { caps: { ...CAPS, toolPolicy: false }, rules: [
+    ...only(["tg:-1"], ["chat"], { strict: true }),
+    { rule: "UniQlaw(memory)", action: "deny", scope: { channels: ["tg:-2"] }, strict: true },
+    { rule: "UniQlaw(worker)", action: "deny", scope: { channels: ["tg:-2"] }, strict: true },
+  ] });
   await mgr.handleInbound(dm("tg:-1", "hi"));
-  await until(() => platform.sent.some((s) => s.text.includes("can't restrict its own tools")));
+  await until(() => platform.sent.some((s) => s.text.includes("can't enforce")));
   expect(provider.sessions.has("tg:-1")).toBe(false);
   await mgr.handleInbound(dm("tg:-2", "hi"));
   await until(() => provider.sessions.get("tg:-2")?.sent.length === 1);
@@ -213,14 +210,10 @@ test("bare ids: a per-channel entry scopes them to the channel's platform; the g
   expect(c.mgr.groupSettings("tg:-1").allowFrom).toEqual(["tg:7", "discord:8"]);
 });
 
-test("config warnings: admin-level groups in a restricted chat, bare ids in the global allowFrom", () => {
-  const w = channelPolicyWarnings(parseSettings({ channels: { defaults: { tools: ["chat", "cron"] }, "tg:1": { tools: "*" },
-    "tg:2": { tools: "*", deny: ["web"] }, "tg:3": { tools: ["chat", "memory"] } }, groups: { allowFrom: ["123", "tg:5"] } }));
-  expect(w.some((x) => x.startsWith("channels.defaults") && x.includes("cron"))).toBe(true);
-  expect(w.some((x) => x.startsWith("channels.tg:2") && x.includes("bash, files.write, cron, worker, xsession"))).toBe(true);
-  expect(w.some((x) => x.startsWith("channels.tg:1"))).toBe(false); // unrestricted: nothing to warn about
-  expect(w.some((x) => x.startsWith("channels.tg:3"))).toBe(false);
+test("config warnings: bare ids in the global allowFrom", () => {
+  const w = settingsWarnings(parseSettings({ groups: { allowFrom: ["123", "tg:5"] } }));
   expect(w.some((x) => x.includes("groups.allowFrom") && x.includes("123") && !x.includes("tg:5"))).toBe(true);
+  expect(settingsWarnings(parseSettings({ groups: { allowFrom: ["tg:5"] } }))).toEqual([]);
 });
 
 test("a non-allowFrom user who takes an allowed user's display name (or pastes a sender prefix) still can't wake the agent", async () => {

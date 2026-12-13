@@ -2,6 +2,7 @@
 export type SecurityLevel = "locked" | "strict" | "moderate" | "unrestricted";
 
 import type { SecretRef } from "./credentials.ts";
+import type { ParsedRule } from "./rules.ts";
 
 /** permissions.approval.judge (docs §10.4): a decision model scores requests before the operator is asked. */
 export interface ApprovalJudgeConfig {
@@ -37,23 +38,16 @@ export interface ApprovalJudgeConfig {
   };
 }
 
+/** One session's permissions, resolved from `.uniqlaw/permissions.json` (permissions-file.ts resolvePermissions). */
 export interface PermissionPolicy {
+  /** The level whose preset rules lead `rules`; providers also map it to their native mode / sandbox. */
   level: SecurityLevel;
-  allowTools: string[];
-  denyTools: string[];
-  approval: {
-    mode: "ask-operator" | "auto-deny" | "auto-allow";
-    /** How long to wait for the operator before denying; 0 = wait indefinitely. */
-    timeoutSec: number;
-    judge?: ApprovalJudgeConfig;
-  };
-  /** Restrict file access to these dirs (enforced by prompt + provider flags where possible). */
+  /** How long to wait for the operator before denying; 0 = wait indefinitely. */
+  timeoutSec: number;
+  /** The judge, for what no rule decided: `mode` enforce, or shadow (`judge.shadow`: scores only, the operator decides). */
+  judge?: ApprovalJudgeConfig;
+  /** Directories besides cwd that `:workspace` stands for. */
   dirScope?: string[];
+  /** The level's preset, then the table rules that apply to this session, in order (the last match decides). */
+  rules: ParsedRule[];
 }
-
-export const DEFAULT_PERMISSIONS: PermissionPolicy = {
-  level: "moderate",
-  allowTools: [],
-  denyTools: [],
-  approval: { mode: "ask-operator", timeoutSec: 300 },
-};

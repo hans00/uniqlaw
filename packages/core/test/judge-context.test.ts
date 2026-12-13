@@ -4,7 +4,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
+import { approvalJudgeSchema,
   ApprovalAudit, ChannelManager, DEFAULT_PERMISSIONS, RATIONALE_TRUST, SessionLedger, StateStore, buildJudgeInput, describeTargets,
   analyzeShell, isDiagnosticCommand, parseSettings, silentLogger,
   type ApprovalJudge, type ApprovalJudgeConfig, type InboundMessage, type JudgeInput, type Profile, type ProviderCapabilities, type RequestTarget,
@@ -21,8 +21,7 @@ const only = (r: { targets: RequestTarget[] }, kind: string) => r.targets.filter
 
 // ── runtime: the motivating case ──────────────────────────────────────────
 
-const JUDGE: ApprovalJudgeConfig = parseSettings({ profiles: { main: { provider: "fake", permissions: { approval: { judge: { provider: "fake", mode: "shadow" } } } } } })
-  .profiles.main!.permissions.approval.judge!;
+const JUDGE: ApprovalJudgeConfig = approvalJudgeSchema.parse({ provider: "fake", mode: "shadow" }) as ApprovalJudgeConfig;
 class FakeJudge implements ApprovalJudge { readonly name = "Jev"; calls: JudgeInput[] = []; async judge(i: JudgeInput) { this.calls.push(i); return { pSafe: 0.95 }; } }
 
 function setup(script: Script, caps: ProviderCapabilities = CAPS) {
@@ -31,7 +30,7 @@ function setup(script: Script, caps: ProviderCapabilities = CAPS) {
   const settings = parseSettings({ profiles: { main: { provider: "fake" } }, output: { toolStatus: false }, queue: { debounceMs: 0 } });
   const provider = new FakeProvider(script, caps);
   const platform = new FakePlatform();
-  const profile: Profile = { name: "main", provider: "fake", options: {}, permissions: { ...DEFAULT_PERMISSIONS, approval: { mode: "ask-operator", timeoutSec: 5, judge: JUDGE } } };
+  const profile: Profile = { name: "main", provider: "fake", options: {}, permissions: { ...DEFAULT_PERMISSIONS, timeoutSec: 5, judge: JUDGE } };
   const judge = new FakeJudge();
   const mgr = new ChannelManager({ log: silentLogger, settings, store, projectDir: dir, instanceId: "t",
     providers: new Map([["fake", provider]]), platforms: new Map([["tg", platform]]), profiles: new Map([["main", profile]]),

@@ -43,12 +43,12 @@ beforeAll(async () => {
   mkdirSync(join(dir, ".uniqlaw"), { recursive: true });
   writeFileSync(join(dir, ".uniqlaw", "settings.json"), JSON.stringify({
     instance: { id: ID },
-    profiles: { main: { provider: "claude-tmux", model: "haiku", options: { permissionMode: "default" },
-      permissions: { level: "moderate", approval: { mode: "ask-operator", timeoutSec: 0, judge: { provider: "e2e-fake", mode: "enforce", timeoutMs: 3000 } } } } },
+    profiles: { main: { provider: "claude-tmux", model: "haiku", options: { permissionMode: "default" } } },
     output: { toolStatus: true },
     queue: { debounceMs: 0 },
     plugins: { telegram: { token: api.token, allowedUserIds: [String(USER)], apiBase: api.apiBase, pollSeconds: 1 } },
   }));
+  writeFileSync(join(dir, ".uniqlaw", "permissions.json"), JSON.stringify({ level: "moderate", timeoutSec: 0, judge: { provider: "e2e-fake", timeoutMs: 3000 } }));
   daemon = await startDaemon(dir);
 });
 

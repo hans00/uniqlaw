@@ -12,8 +12,8 @@ const provider = new AcpProvider(
 
 runProviderContract(provider, {
   name: "acp → opencode acp",
-  model: process.env.OPENCODE_MODEL ?? "opencode/glm-5.3-flash-free",
-  altModel: process.env.OPENCODE_MODEL_ALT ?? "opencode/flint-40b-free",
+  model: process.env.OPENCODE_MODEL ?? "opencode/deepseek-v4.1-flash-free",
+  altModel: process.env.OPENCODE_MODEL_ALT ?? "opencode/flint-v1.1-free",
   // Concurrent session/prompt = steer is verified for opencode acp (M0 S4); generic default is off.
   profileOptions: { steer: "concurrent-prompt" },
 });

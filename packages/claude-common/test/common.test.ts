@@ -3,30 +3,36 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { A2A_DEFAULT_TOOL_POLICY, DEFAULT_PERMISSIONS, type ToolPolicy } from "@uniqlaw/core";
 import {
-  buildPermissionArgs, claudeToolSets, parseLine, locateJsonl, expectedJsonlPath, JsonlTailer, classifyInternalOutput,
+  DEFAULT_PERMISSIONS, DEFAULT_PERMISSIONS_FILE, parsePermissionsFile, parseRules, presetRules, resolvePermissions, toolPolicyOf,
+  type PermissionPolicy, type ToolPolicy,
+} from "@uniqlaw/core";
+import {
+  buildPermissionArgs, claudeToolSets, permissionModeFor, preToolDecision, preToolHookOutput, rulesHookCommand, rulesHookPolicy, rulesHookSettings, parseLine, locateJsonl, expectedJsonlPath, JsonlTailer, classifyInternalOutput,
   isInterruptMarker, isRejectionText, nativeMemoryArgs, claudeSettingsArgs, nativeMemorySettings, composeAppendSystemPrompt, mcpConfigObject, claudeEnvForCredential, type JsonlEvent,
 } from "../src/index.ts";
 
+const A2A = () => resolvePermissions(parsePermissionsFile(DEFAULT_PERMISSIONS_FILE), { channelKey: "a2a:alice:c", kind: "a2a", profile: "main" });
+
 describe("permissions", () => {
-  test("always pins mode and disallows native cross-session tools", () => {
+  test("always pins the mode and disallows native cross-session tools", () => {
     const a = buildPermissionArgs(DEFAULT_PERMISSIONS);
-    expect(a.slice(0, 2)).toEqual(["--permission-mode", "auto"]); // moderate + ask-operator (v2 parity)
-    expect(buildPermissionArgs({ ...DEFAULT_PERMISSIONS, level: "strict" })[1]).toBe("default");
+    expect(a.slice(0, 2)).toEqual(["--permission-mode", "default"]);
     const deny = a[a.indexOf("--disallowedTools") + 1];
     expect(deny).toContain("ListAgents");
     expect(deny).toContain("SendMessage");
   });
-  test("unrestricted + auto-allow → bypassPermissions; strict adds Bash deny; extra allow", () => {
-    expect(buildPermissionArgs({ ...DEFAULT_PERMISSIONS, level: "unrestricted", approval: { mode: "auto-allow", timeoutSec: 1 } })[1]).toBe("bypassPermissions");
-    expect(buildPermissionArgs({ ...DEFAULT_PERMISSIONS, approval: { mode: "auto-allow", timeoutSec: 1 } })[1]).toBe("auto");
-    const s = buildPermissionArgs({ ...DEFAULT_PERMISSIONS, level: "strict" }, { extraAllowed: ["mcp__uniqlaw"] });
-    expect(s[s.indexOf("--disallowedTools") + 1]).toContain("Bash");
+  test("Claude's permission mode is always default, whatever the level or rules; the override is raw", () => {
+    for (const level of ["locked", "strict", "moderate", "unrestricted"] as const) {
+      expect(permissionModeFor({ ...DEFAULT_PERMISSIONS, level })).toBe("default");
+      expect(permissionModeFor({ ...DEFAULT_PERMISSIONS, level, rules: parseRules([{ rule: "*", action: "allow" }]) })).toBe("default");
+      expect(permissionModeFor({ ...DEFAULT_PERMISSIONS, level, rules: parseRules([{ rule: "*", action: "deny" }]) })).toBe("default");
+    }
+    expect(permissionModeFor(DEFAULT_PERMISSIONS, "acceptEdits")).toBe("acceptEdits");
+    const s = buildPermissionArgs(DEFAULT_PERMISSIONS, { extraAllowed: ["mcp__uniqlaw"] });
     expect(s[s.indexOf("--allowedTools") + 1]).toBe("mcp__uniqlaw");
-    expect(buildPermissionArgs({ ...DEFAULT_PERMISSIONS, level: "locked" })).toContain("Read,Grep,Glob");
   });
-  test("channel tool policy: allow mode keeps only the granted built-ins and drops other MCP servers; deny mode disallows", () => {
+  test("tool policy: allow mode keeps only the granted built-ins and drops other MCP servers; deny mode disallows", () => {
     const none = buildPermissionArgs(DEFAULT_PERMISSIONS, { extraAllowed: ["mcp__uniqlaw"] });
     expect(none).not.toContain("--tools");
     expect(none).not.toContain("--strict-mcp-config");
@@ -34,49 +40,117 @@ describe("permissions", () => {
     const kept = a[a.indexOf("--tools") + 1].split(",");
     expect(kept).toEqual(expect.arrayContaining(["TaskCreate", "WebSearch", "WebFetch", "Read", "Grep", "Glob"]));
     expect(kept).not.toContain("Bash");
-    expect(a[a.indexOf("--disallowedTools") + 1]).not.toContain(".uniqlaw"); // no path rules of UniQlaw's own
     expect(a).toContain("--strict-mcp-config");
     const empty = buildPermissionArgs(DEFAULT_PERMISSIONS, { toolPolicy: { mode: "allow", groups: ["memory"] } });
     expect(empty[empty.indexOf("--tools") + 1]).toBe("ToolSearch"); // no built-in tools but the MCP tool loader
     expect(buildPermissionArgs(DEFAULT_PERMISSIONS, { toolPolicy: { mode: "allow", groups: ["web"] } })).toContain("WebSearch,WebFetch");
-    const locked = buildPermissionArgs({ ...DEFAULT_PERMISSIONS, level: "locked" }, { toolPolicy: { mode: "allow", groups: ["files.read", "bash"] } });
-    expect(locked[locked.indexOf("--tools") + 1]).toBe("Read,Grep,Glob"); // the profile level still caps it
     const d = buildPermissionArgs(DEFAULT_PERMISSIONS, { toolPolicy: { mode: "deny", groups: ["bash", "web", "cron"] } });
     expect(d).not.toContain("--tools");
-    expect(d).toContain("--strict-mcp-config"); // the user's own MCP servers belong to no group: deny mode drops them too
+    expect(d).toContain("--strict-mcp-config");
     expect(d[d.indexOf("--disallowedTools") + 1].split(" ")).toEqual(expect.arrayContaining(["Bash", "Monitor", "WebSearch", "WebFetch", "SendMessage"]));
   });
-  test("channel tool policy: every policy is strict about MCP servers; no policy keeps the exact old args", () => {
-    for (const toolPolicy of [{ mode: "deny", groups: ["web", "notify"] }, { mode: "deny", groups: ["memory"] }, { mode: "allow", groups: ["memory"] }] as ToolPolicy[]) {
+  test("tool policy: the user's MCP servers stay unless the rules turn Mcp off (policy.mcp); no policy keeps the plain args", () => {
+    for (const toolPolicy of [{ mode: "deny", groups: ["web", "notify"] }, { mode: "deny", groups: [] }, { mode: "allow", groups: ["memory"] }] as ToolPolicy[]) {
       expect(buildPermissionArgs(DEFAULT_PERMISSIONS, { toolPolicy })).toContain("--strict-mcp-config");
-      expect(claudeToolSets(DEFAULT_PERMISSIONS, toolPolicy).strictMcp).toBe(true);
+      expect(claudeToolSets(toolPolicy).strictMcp).toBe(true);
+      expect(claudeToolSets({ ...toolPolicy, mcp: true }).strictMcp).toBe(false);
     }
-    expect(claudeToolSets(DEFAULT_PERMISSIONS).strictMcp).toBe(false);
+    expect(claudeToolSets().strictMcp).toBe(false);
     expect(buildPermissionArgs(DEFAULT_PERMISSIONS, { extraAllowed: ["mcp__uniqlaw"] }))
-      .toEqual(["--permission-mode", "auto", "--allowedTools", "mcp__uniqlaw", "--disallowedTools", "ListAgents SendMessage"]);
-    expect(buildPermissionArgs({ ...DEFAULT_PERMISSIONS, level: "strict" }))
-      .toEqual(["--permission-mode", "default", "--disallowedTools", "ListAgents SendMessage Bash WebSearch WebFetch"]);
+      .toEqual(["--permission-mode", "default", "--allowedTools", "mcp__uniqlaw", "--disallowedTools", "ListAgents SendMessage"]);
+    // The strict preset's whole-tool denies reach the flags through the derived policy.
+    const strict = toolPolicyOf(presetRules("strict"))!;
+    expect(strict.mcp).toBe(true);
+    expect(buildPermissionArgs({ ...DEFAULT_PERMISSIONS, level: "strict" }, { toolPolicy: strict }))
+      .toEqual(["--permission-mode", "default", "--disallowedTools", "ListAgents SendMessage WebSearch WebFetch Bash Monitor PowerShell TaskStop TaskOutput BashOutput KillShell KillBash"]);
   });
-  test("channel tool policy: ToolSearch stays while any UniQlaw MCP group is granted, even without chat", () => {
-    const tools = (groups: string[]) => claudeToolSets(DEFAULT_PERMISSIONS, { mode: "allow", groups } as ToolPolicy).tools;
-    const denied = (groups: string[]) => claudeToolSets(DEFAULT_PERMISSIONS, { mode: "deny", groups } as ToolPolicy).deny;
+  test("tool policy: ToolSearch stays while any UniQlaw MCP group is granted, even without chat", () => {
+    const tools = (groups: string[]) => claudeToolSets({ mode: "allow", groups } as ToolPolicy).tools;
+    const denied = (groups: string[]) => claudeToolSets({ mode: "deny", groups } as ToolPolicy).deny;
     expect(tools(["memory"])).toEqual(["ToolSearch"]);
     expect(tools(["web", "files.read"])).not.toContain("ToolSearch"); // no MCP tool to load
     expect(tools(["chat"])).toContain("ToolSearch");
     expect(denied(["chat"])).not.toContain("ToolSearch");
     expect(denied(["chat"])).toContain("TaskCreate");
-    const allMcp = ["chat", "memory", "cron", "worker", "xsession", "notify"];
     // Deny mode never drops it: plugin MCP tools no group names are still served by the gateway.
-    expect(denied(allMcp)).not.toContain("ToolSearch");
+    expect(denied(["chat", "memory", "cron", "worker", "xsession", "notify"])).not.toContain("ToolSearch");
   });
-  test("A2A default policy (allow web + files.read): those tools only, strict MCP; .uniqlaw rules only from the operator", () => {
-    const p = buildPermissionArgs(DEFAULT_PERMISSIONS, { toolPolicy: A2A_DEFAULT_TOOL_POLICY });
-    expect(p[p.indexOf("--tools") + 1]!.split(",").sort()).toEqual(["Glob", "Grep", "LSP", "NotebookRead", "Read", "WebFetch", "WebSearch"]);
-    expect(p.filter((x) => x === "--strict-mcp-config")).toHaveLength(1);
-    expect(p).not.toContain("--setting-sources");
-    expect(p[p.indexOf("--disallowedTools") + 1]!).not.toContain(".uniqlaw");
-    const own = buildPermissionArgs({ ...DEFAULT_PERMISSIONS, denyTools: ["Read(./.uniqlaw/**)"] }, { toolPolicy: A2A_DEFAULT_TOOL_POLICY });
-    expect(own[own.indexOf("--disallowedTools") + 1]!.split(" ")).toContain("Read(./.uniqlaw/**)");
+  test("A2A default (permissions.json): read and web built-ins only, strict MCP, no .uniqlaw rules of UniQlaw's own", () => {
+    const p = A2A();
+    const args = buildPermissionArgs(p, { toolPolicy: toolPolicyOf(p.rules)! });
+    expect(args[args.indexOf("--tools") + 1]!.split(",").sort()).toEqual(["Glob", "Grep", "LSP", "NotebookRead", "Read", "WebFetch", "WebSearch"]);
+    expect(args.filter((x) => x === "--strict-mcp-config")).toHaveLength(1);
+    expect(args[args.indexOf("--disallowedTools") + 1]!).not.toContain(".uniqlaw");
+  });
+});
+
+describe("rules hook (PreToolUse)", () => {
+  const cwd = "/home/op/project";
+  const policy = (rules: { rule: string; action: "allow" | "deny" | "default" }[], level: PermissionPolicy["level"] = "unrestricted") =>
+    rulesHookPolicy({ ...DEFAULT_PERMISSIONS, level, rules: [...presetRules(level), ...parseRules(rules)] }, cwd, { bash: "bash", powershell: "powershell" })!;
+  test("deny / allow from the last matching rule; default or no match → no decision", () => {
+    const h = policy([{ rule: "Bash(rm *)", action: "deny" }, { rule: "Bash(git push *)", action: "allow" }, { rule: "Bash(git push --dry-run *)", action: "default" },
+      { rule: "WebFetch(domain:*.example.com)", action: "allow" }, { rule: "Mcp(github/delete_*)", action: "deny" }, { rule: "Read(.env)", action: "deny" }]);
+    const d = (tool: string, input: unknown) => preToolDecision(h, tool, input);
+    expect(d("Bash", { command: "echo hi && rm -rf build" })).toEqual({ decision: "deny", reason: 'Blocked by UniQlaw permission rule "deny Bash(rm *)".' });
+    expect(d("Bash", { command: "git push origin main" }).decision).toBe("allow");
+    expect(d("Bash", { command: "git push origin main && rm -rf build" }).decision).toBe("deny");
+    expect(d("Bash", { command: "git push --dry-run origin" })).toEqual({}); // a later default takes the allow back
+    expect(d("Bash", { command: "ls" })).toEqual({});
+    expect(d("WebFetch", { url: "https://docs.example.com/x" }).decision).toBe("allow");
+    expect(d("WebFetch", { url: "https://evil.test/" })).toEqual({});
+    expect(d("mcp__github__delete_repo", {}).decision).toBe("deny");
+    expect(d("mcp__github__create_issue", {})).toEqual({});
+    expect(d("Read", { file_path: "/home/op/project/.env" }).decision).toBe("deny");
+    expect(d("Read", { file_path: "src/a.ts" })).toEqual({});
+    // Grep / Glob without a path search the cwd: no decision, not an uncertain default (Claude drops denied files itself).
+    expect(d("Grep", { pattern: "x" })).toEqual({});
+    expect(d("Glob", { pattern: "**/*.ts" })).toEqual({});
+    expect(d("Grep", { pattern: "x", path: ".env" }).decision).toBe("deny");
+  });
+  test("allow * (the old allow mode): every call allowed but a later deny, and a later default leaves the call to Claude", () => {
+    const h = policy([{ rule: "*", action: "allow" }, { rule: "Bash(rm *)", action: "deny" }, { rule: "Bash(echo ASKME*)", action: "default" }]);
+    const d = (tool: string, input: unknown) => preToolDecision(h, tool, input);
+    expect(d("Bash", { command: "echo hello" }).decision).toBe("allow");
+    expect(d("mcp__mail__send", {}).decision).toBe("allow");
+    expect(d("Bash", { command: "echo hello && rm -f keep.txt" }).decision).toBe("deny");
+    expect(d("Bash", { command: "echo ASKME-1" })).toEqual({});
+    expect(preToolDecision(policy([{ rule: "*", action: "deny" }]), "Read", { file_path: "README.md" }).decision).toBe("deny");
+  });
+  test("presets: moderate denies edits outside the workspace; locked turns tools off; an A2A session reads only", () => {
+    const m = policy([], "moderate");
+    expect(preToolDecision(m, "Edit", { file_path: "/home/op/project/src/a.ts" })).toEqual({});
+    expect(preToolDecision(m, "Write", { file_path: "/etc/passwd" }).decision).toBe("deny");
+    expect(preToolDecision(policy([], "locked"), "Bash", { command: "ls" }).decision).toBe("deny");
+    const a = rulesHookPolicy(A2A(), cwd)!;
+    expect(preToolDecision(a, "Read", { file_path: "README.md" })).toEqual({});
+    expect(preToolDecision(a, "Bash", { command: "ls" }).decision).toBe("deny");
+    expect(preToolDecision(a, "mcp__mail__send", {}).decision).toBe("deny");
+  });
+  test("no rules → no hook; hook output shape", () => {
+    expect(rulesHookPolicy({ ...DEFAULT_PERMISSIONS, level: "unrestricted", rules: [] }, cwd)).toBeUndefined();
+    expect(preToolHookOutput({})).toEqual({});
+    expect(preToolHookOutput({ decision: "allow", reason: "r" })).toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", permissionDecisionReason: "r" } });
+    expect(preToolHookOutput({ decision: "deny" })).toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny" } });
+    const s = rulesHookSettings(rulesHookCommand("/tmp/x y/rules.json"));
+    expect(s.hooks.PreToolUse[0]!.hooks[0]!.command).toEndWith("pretool-hook.ts '/tmp/x y/rules.json'");
+  });
+  test("the command hook script: reads the policy file and the payload; fails closed", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "uq-hook-"));
+    try {
+      const file = join(dir, "rules.json");
+      writeFileSync(file, JSON.stringify(policy([{ rule: "Bash(rm *)", action: "deny" }])));
+      const run = async (f: string, payload: string) => {
+        const p = Bun.spawn(["sh", "-c", rulesHookCommand(f)], { stdin: new Blob([payload]), stdout: "pipe" });
+        const out = await new Response(p.stdout).text();
+        return { code: await p.exited, out: JSON.parse(out) };
+      };
+      const deny = await run(file, JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "rm -f x" } }));
+      expect(deny).toEqual({ code: 0, out: { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: 'Blocked by UniQlaw permission rule "deny Bash(rm *)".' } } });
+      expect((await run(file, JSON.stringify({ tool_name: "Bash", tool_input: { command: "ls" } }))).out).toEqual({});
+      expect((await run(join(dir, "missing.json"), "{}")).out.hookSpecificOutput.permissionDecision).toBe("deny");
+      expect((await run(file, "not json")).out.hookSpecificOutput.permissionDecision).toBe("deny");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
 
@@ -132,19 +206,22 @@ describe("classify + prompt + mcp + credentials", () => {
     expect(nativeMemoryArgs(true)).toEqual([]);
     expect(nativeMemorySettings(false)).toEqual({ settings: { autoMemoryEnabled: false, autoDreamEnabled: false } });
     // One --settings flag: without a permission hook exactly nativeMemoryArgs; with one, merged.
-    for (const m of [false, true, undefined]) expect(claudeSettingsArgs({ nativeMemory: m })).toEqual(nativeMemoryArgs(m));
+    for (const m of [false, true, undefined]) expect(claudeSettingsArgs({ nativeMemory: m, file: "/nonexistent/settings.json" })).toEqual(nativeMemoryArgs(m));
     // With the hook: merged settings in a 0600 file, the flag names the file (the hook URL carries a token: not in argv).
     const hook = { hooks: { PermissionRequest: [{ matcher: "*", hooks: [{ type: "http", url: "http://h/hook/t/permission", timeout: 10 }] }] } };
     const sdir = mkdtempSync(join(tmpdir(), "uq-settings-"));
     try {
       const file = join(sdir, "settings.json");
-      const args = claudeSettingsArgs({ nativeMemory: false, permissionHook: { url: "http://h/hook/t/permission", timeoutSec: 10, file } });
+      const args = claudeSettingsArgs({ nativeMemory: false, file, permissionHook: { url: "http://h/hook/t/permission", timeoutSec: 10 } });
       expect(args).toEqual(["--settings", file]);
       expect(args.join(" ")).not.toContain("/hook/");
       expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ autoMemoryEnabled: false, autoDreamEnabled: false, ...hook });
       expect(statSync(file).mode & 0o777).toBe(0o600);
-      claudeSettingsArgs({ nativeMemory: true, permissionHook: { url: "http://h/hook/t/permission", timeoutSec: 10, file } });
+      claudeSettingsArgs({ nativeMemory: true, file, permissionHook: { url: "http://h/hook/t/permission", timeoutSec: 10 } });
       expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(hook);
+      // Both hooks: one settings file with PreToolUse (the rules) and PermissionRequest (the judge).
+      claudeSettingsArgs({ nativeMemory: true, file, rulesHook: { command: "x" }, permissionHook: { url: "http://h/hook/t/permission", timeoutSec: 10 } });
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ hooks: { ...rulesHookSettings("x").hooks, ...hook.hooks } });
     } finally { rmSync(sdir, { recursive: true, force: true }); }
     expect(nativeMemorySettings(true)).toEqual({});
   });

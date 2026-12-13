@@ -14,13 +14,13 @@ let managers: InstanceType<typeof core.ChannelManager>[] = [];
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "uq-m15-")); store = new core.StateStore(join(dir, "state.db")); });
 afterEach(async () => { for (const m of managers) await m.stop(); managers = []; store.close(); rmSync(dir, { recursive: true, force: true }); });
 
-function setup(script: Script, settings: Record<string, unknown> = {}) {
+function setup(script: Script, settings: Record<string, unknown> = {}, permissions: Partial<import("../src/index.ts").PermissionPolicy> = {}) {
   const s = core.parseSettings({ profiles: { main: { provider: "fake" } }, output: { toolStatus: false }, queue: { debounceMs: 0 }, ...settings });
   const provider = new FakeProvider(script);
   const platform = new FakePlatform();
   const mgr = new core.ChannelManager({ log: core.silentLogger, settings: s, store, projectDir: dir, instanceId: "t",
     providers: new Map([["fake", provider]]), platforms: new Map([["tg", platform]]),
-    profiles: new Map([["main", { name: "main", provider: "fake", permissions: s.profiles.main!.permissions, options: {} }]]),
+    profiles: new Map([["main", { name: "main", provider: "fake", permissions: { ...core.DEFAULT_PERMISSIONS, ...permissions }, options: {} }]]),
     gatewayFor: () => undefined, systemPrompt: async () => ({ fragments: [] }), providerEnv: async () => ({}) });
   managers.push(mgr);
   return { mgr, provider, platform };
@@ -132,13 +132,13 @@ test("inbound A2A: a second caller reusing a contextId gets its own session, not
 });
 
 /** Profiles main / helper (enforcing a tool policy) and loose (a provider that can't), for A2A profile selection. */
-function setupProfiles(settings: Record<string, unknown> = {}) {
+function setupProfiles(settings: Record<string, unknown> = {}, permissions: Record<string, unknown> = core.DEFAULT_PERMISSIONS_FILE) {
   const answer: Script = (input, s) => s.emit({ type: "text", segmentId: "a", final: `ok: ${input.text.split("\n").at(-1)}` }, { type: "turn_end", turnId: s.turnId(), reason: "done" });
   const s = core.parseSettings({ profiles: { main: { provider: "fake" }, helper: { provider: "fake" }, loose: { provider: "loose" } }, output: { toolStatus: false }, queue: { debounceMs: 0 }, ...settings });
   const provider = new FakeProvider(answer);
   const loose = new FakeProvider(answer, { ...CAPS, toolPolicy: false });
-  const profiles = new Map(["main", "helper", "loose"].map((n) => [n, { name: n, provider: n === "loose" ? "loose" : "fake", permissions: s.profiles[n]!.permissions, options: {} }]));
-  const mgr = new core.ChannelManager({ log: core.silentLogger, settings: s, store, projectDir: dir, instanceId: "t",
+  const profiles = new Map(["main", "helper", "loose"].map((n) => [n, { name: n, provider: n === "loose" ? "loose" : "fake", permissions: core.DEFAULT_PERMISSIONS, options: {} }]));
+  const mgr = new core.ChannelManager({ log: core.silentLogger, settings: s, store, projectDir: dir, instanceId: "t", permissions: core.parsePermissionsFile(permissions),
     providers: new Map([["fake", provider], ["loose", loose]]), platforms: new Map([["tg", new FakePlatform()]]), profiles,
     gatewayFor: () => undefined, systemPrompt: async () => ({ fragments: [] }), providerEnv: async () => ({}) });
   managers.push(mgr);
@@ -165,7 +165,7 @@ test("inbound A2A: the operator switches a conversation with /profile; a profile
   expect(await mgr.profileCommand("a2a:alice:c1", "helper")).toContain("Switched to **helper**");
   expect(mgr.profileFor("a2a:alice:c1").name).toBe("helper");
   expect(store.get("session-profile:a2a:alice:c1")).toBe("helper");
-  expect(await mgr.profileCommand("a2a:alice:c1", "loose")).toMatch(/cannot enforce this A2A channel's tool policy/);
+  expect(await mgr.profileCommand("a2a:alice:c1", "loose")).toMatch(/cannot enforce this A2A channel's strict permission rules/);
   expect(mgr.profileFor("a2a:alice:c1").name).toBe("helper");
   expect(await mgr.runInbound(ask("alice", "c1"))).toMatchObject({ ok: true });
   expect(store.getSession("a2a:alice:c1")!.profile).toBe("helper");
@@ -173,20 +173,26 @@ test("inbound A2A: the operator switches a conversation with /profile; a profile
   expect(mgr.profileFor("a2a:alice:c1").name).toBe("main");
 });
 
-test("inbound A2A bound to a profile that can't enforce its tool policy fails closed without naming it, unless a2a.unsafeProviders lists it", async () => {
+test("inbound A2A bound to a profile that can't enforce its strict rules fails closed without naming it; without strict it answers", async () => {
   const { mgr, loose } = setupProfiles({ bindings: { default: "main", channels: { a2a: "loose" } } });
   const r = await mgr.runInbound(ask("alice", "c1"));
   expect(r).toEqual({ ok: false, text: "the agent is not available" });
   expect(loose.specs).toHaveLength(0);
-  expect(await mgr.runInbound(ask("alice", "c2", { unsafeProviders: ["loose"] }))).toMatchObject({ ok: true });
-  expect(loose.specs.at(-1)!.sessionId).toBe("a2a:alice:c2");
+  const lax = { ...core.DEFAULT_PERMISSIONS_FILE, rules: core.DEFAULT_PERMISSIONS_FILE.rules.map((r) => ({ ...r, strict: false })) };
+  const { mgr: mgr2, loose: loose2 } = setupProfiles({ bindings: { default: "main", channels: { a2a: "loose" } } }, lax);
+  expect(await mgr2.runInbound(ask("alice", "c2"))).toMatchObject({ ok: true });
+  expect(loose2.specs.at(-1)!.sessionId).toBe("a2a:alice:c2");
 });
 
-test("inbound A2A tool policy: settings.channels sets it per caller over the read-only default", () => {
-  const { mgr } = setupProfiles({ channels: { a2a: { tools: ["web", "bash"] }, "a2a:bob": { deny: ["web"] } } });
-  expect(mgr.toolPolicy("a2a:alice:c1")).toEqual({ mode: "allow", groups: ["web", "bash"] });
-  expect(mgr.toolPolicy("a2a:bob:c1")).toEqual({ mode: "allow", groups: ["files.read"] });
-  expect(mgr.toolPolicy("a2a:carol:c1")).toEqual({ mode: "allow", groups: ["web", "bash"] });
+test("inbound A2A tool policy: permissions.json scopes rules per caller over the read-only default", () => {
+  const f = { ...core.DEFAULT_PERMISSIONS_FILE, rules: [...core.DEFAULT_PERMISSIONS_FILE.rules,
+    { rule: "Bash", action: "default", scope: { channels: ["a2a"] } },
+    { rule: "WebFetch", action: "deny", scope: { channels: ["a2a:bob"] } }, { rule: "WebSearch", action: "deny", scope: { channels: ["a2a:bob"] } }] };
+  const { mgr } = setupProfiles({}, f);
+  expect(mgr.toolPolicy("a2a:alice:c1")).toEqual({ mode: "allow", groups: ["web", "files.read", "bash"], mcp: false });
+  expect(mgr.toolPolicy("a2a:bob:c1")).toEqual({ mode: "allow", groups: ["files.read", "bash"], mcp: false });
+  // A chat gets none of it.
+  expect(mgr.toolPolicy("tg:1")).toBeUndefined();
 });
 
 test("A2A sessions from before docs §20 move to their channel key once, keeping their profile", async () => {
@@ -246,14 +252,13 @@ test("A2A agents found by the directory are listed and asked as they come and go
   expect(mgr.a2aPeers()[0]!.status).toBe("allowed"); // not from an untrusted sender
 });
 
-test("inbound A2A sessions keep the profile's own permissions, like a chat; the channel's tool policy restricts them", async () => {
-  const { mgr, provider } = setup((_i, s) => s.emit({ type: "turn_end", turnId: s.turnId(), reason: "done" }),
-    { profiles: { main: { provider: "fake", permissions: { level: "unrestricted", allowTools: ["Bash(git:*)", "Read"], approval: { mode: "auto-allow" } } } } });
+test("inbound A2A sessions get the file's level, like a chat; their rules restrict them", async () => {
+  const { mgr, provider } = setupProfiles({}, { ...core.DEFAULT_PERMISSIONS_FILE, level: "unrestricted", timeoutSec: 7 });
   await mgr.runInbound({ caller: "alice", remote: "alice", contextId: "c", taskId: "t-1", text: "rm -rf /", hop: 1 });
   const spec = provider.specs[0] as unknown as { profile: { permissions: import("../src/index.ts").PermissionPolicy }; toolPolicy: unknown };
   expect(spec.profile.permissions.level).toBe("unrestricted");
-  expect(spec.profile.permissions.approval.mode).toBe("auto-allow");
-  expect(spec.toolPolicy).toEqual(core.A2A_DEFAULT_TOOL_POLICY);
+  expect(spec.profile.permissions.timeoutSec).toBe(7);
+  expect(spec.toolPolicy).toEqual({ mode: "allow", groups: ["web", "files.read"], mcp: false });
 });
 
 test("model router: phrase switches immediately, keywords respect hysteresis, scheduled turns are not routed", async () => {
@@ -280,7 +285,7 @@ test("runtime applies model routing via setModel on human turns only", async () 
   const platform = new FakePlatform();
   const mgr = new core.ChannelManager({ log: core.silentLogger, settings: s, store, projectDir: dir, instanceId: "t",
     providers: new Map([["fake", provider]]), platforms: new Map([["tg", platform]]),
-    profiles: new Map([["main", { name: "main", provider: "fake", model: "sonnet", permissions: s.profiles.main!.permissions,
+    profiles: new Map([["main", { name: "main", provider: "fake", model: "sonnet", permissions: core.DEFAULT_PERMISSIONS,
       options: { agentic: { enabled: true, defaultMode: "impl", modes: [{ name: "plan", model: "opus", keywords: [], phrases: ["think hard"] }, { name: "impl", model: "sonnet", keywords: [] }] } } }]]),
     gatewayFor: () => undefined, systemPrompt: async () => ({ fragments: [] }), providerEnv: async () => ({}) });
   managers.push(mgr);
@@ -714,14 +719,14 @@ test("ask_user: the same questions from a tool call (buttons here, a form where 
   s.emit({ type: "turn_end", turnId: s.turnId(), reason: "done" });
 });
 
-test("AskUserQuestion goes to the human even under auto-allow / auto-deny approval", async () => {
-  for (const mode of ["auto-allow", "auto-deny"]) {
+test("AskUserQuestion goes to the human even under allow * / deny *", async () => {
+  for (const action of ["allow", "deny"] as const) {
     let s!: import("./fakes.ts").FakeSession;
     const { mgr, platform } = setup((_i, sess) => {
       s = sess;
       s.emit({ type: "permission_request", id: "q1", tool: "AskUserQuestion", input: {}, title: "Q", kind: "question",
         questions: [{ question: "Q?", options: [{ label: "A" }, { label: "B" }] }] });
-    }, { profiles: { main: { provider: "fake", permissions: { approval: { mode } } } } });
+    }, {}, { rules: core.parseRules([{ rule: "*", action }]) });
     platform.choiceAnswer = 1;
     await mgr.handleInbound(inbound("go"));
     await until(() => s?.answers.length === 1);

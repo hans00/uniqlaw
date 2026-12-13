@@ -20,4 +20,4 @@ export default definePlugin({
 
 export { OpencodeProvider } from "./provider.ts";
 export { OpencodeSession, OPENCODE_CAPABILITIES } from "./session.ts";
-export { permissionRules, permissionConfig, parseModel, errorCode, configContent, serveEnv, homeFor, toOpencodePermission } from "./mapping.ts";
+export { permissionRules, permissionConfig, parseModel, errorCode, configContent, serveEnv, homeFor, toOpencodePermission, sessionPermissionRules, pluginInput } from "./mapping.ts";

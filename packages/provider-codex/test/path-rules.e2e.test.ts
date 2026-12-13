@@ -5,17 +5,17 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import {
-  DEFAULT_PERMISSIONS, createLogger, sessionPathRules, type AgentEvent, type AgentSession, type PathRule, type PermissionPolicy, type ToolPolicy,
+  DEFAULT_PERMISSIONS, createLogger, parseRules, presetRules, sessionPathRules, type AgentEvent, type AgentSession, type PermissionPolicy, type PermissionRule, type ToolPolicy,
 } from "@uniqlaw/core";
 import { CodexProvider, configSchema } from "../src/index.ts";
 
 const E2E = process.env.UNIQLAW_E2E === "1";
 const work = `${import.meta.dir}/../../testkit/.work/codex-path-rules`;
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
-const RULES: PathRule[] = [
-  { path: "secret/", access: "none" }, // a directory
-  { path: "notes.txt", access: "none" }, // a file
-  { path: "ro/**", access: "read" },
+const RULES: PermissionRule[] = [
+  { rule: "Read(secret/)", action: "deny" }, { rule: "Edit(secret/)", action: "deny" }, // a directory
+  { rule: "Read(notes.txt)", action: "deny" }, { rule: "Edit(notes.txt)", action: "deny" }, // a file
+  { rule: "Edit(ro/**)", action: "deny" },
 ];
 
 type Call = { name: string; args: unknown; custom?: boolean };
@@ -40,12 +40,16 @@ const fake = Bun.serve({ port: 0, async fetch(req) {
 const provider = new CodexProvider(configSchema.parse({ codexPath: process.env.CODEX_PATH ?? "codex", idleKillMs: 1000 }),
   { log: createLogger({ file: `${work}-state/path-rules.log`, level: "debug" }) });
 
-const spec = (o: { level?: PermissionPolicy["level"]; toolPolicy?: ToolPolicy; rules?: PathRule[]; model?: string } = {}) => ({
+const spec = (o: { level?: PermissionPolicy["level"]; toolPolicy?: ToolPolicy; rules?: PermissionRule[]; model?: string } = {}) => {
+  const level = o.level ?? DEFAULT_PERMISSIONS.level;
+  const rules = [...presetRules(level), ...parseRules(o.rules ?? RULES)];
+  return {
   sessionId: `pr-${Date.now().toString(36)}`, cwd: work, instanceId: "pr", env: {}, systemPrompt: { fragments: [] }, toolPolicy: o.toolPolicy,
-  pathRules: sessionPathRules(o.rules ?? RULES, { channelKey: "test:1", kind: "chat", profile: "p" }, work),
+  pathRules: sessionPathRules(rules, work),
   profile: { name: "p", provider: "codex", model: o.model ?? "fake-model", credentialResolved: { kind: "openai-compatible" as const, baseUrl: `http://127.0.0.1:${fake.port}/v1` },
-    permissions: { ...DEFAULT_PERMISSIONS, level: o.level ?? DEFAULT_PERMISSIONS.level, approval: { mode: "auto-allow" as const, timeoutSec: 5 } }, options: {} },
-});
+    permissions: { ...DEFAULT_PERMISSIONS, level, rules }, options: {} },
+  };
+};
 
 async function turn(s: AgentSession, steps: (Call | string)[]) {
   script = [...steps, "done"];
@@ -53,7 +57,13 @@ async function turn(s: AgentSession, steps: (Call | string)[]) {
   const it = s.events[Symbol.asyncIterator]();
   const evs: AgentEvent[] = [];
   await s.send({ text: "go", attachments: [] });
-  for (;;) { const r = await it.next(); if (r.done) break; evs.push(r.value); if (r.value.type === "turn_end") break; }
+  // codex asks ("untrusted") about what it doesn't consider safe: answered as the core gate would under an `allow *` rule,
+  // so only the sandbox and the tool policy stand in the way.
+  for (;;) {
+    const r = await it.next(); if (r.done) break; evs.push(r.value);
+    if (r.value.type === "permission_request") await s.respondPermission!(r.value.id, { behavior: "allow" });
+    if (r.value.type === "turn_end") break;
+  }
   const outputs = bodies.slice(1).map((b) => JSON.stringify((b.input as any[]).filter((x) => /_output$/.test(x.type)).at(-1)?.output ?? ""));
   return { evs, outputs };
 }
@@ -113,8 +123,8 @@ test.skipIf(!E2E)("no tool policy, code-mode model: apply_patch can't write in r
   const s = await provider.open(spec({ model: "gpt-6-luna" }));
   try {
     const r = await turn(s, [patch("ro/p.txt"), patch("secret/p.txt"), patch("p.txt")]);
-    expect(r.outputs[0]).toMatch(/PATCH-ERR.*rejected/);
-    expect(r.outputs[1]).toMatch(/PATCH-ERR.*rejected/);
+    expect(r.outputs[0]).toMatch(/PATCH-ERR.*(rejected|PreToolUse)/);
+    expect(r.outputs[1]).toMatch(/PATCH-ERR.*(rejected|PreToolUse)/);
     expect(r.outputs[2]).toContain("PATCH-DONE");
     expect(existsSync(`${work}/ro/p.txt`)).toBe(false);
     expect(existsSync(`${work}/secret/p.txt`)).toBe(false);
@@ -133,8 +143,8 @@ test.skipIf(!E2E)("no tool policy (unrestricted): rules hold; the project, home 
   } finally { await s.close(); }
 }, 120_000);
 
-test.skipIf(!E2E)("no tool policy (locked): rules hold, nothing writable", async () => {
-  const s = await provider.open(spec({ level: "locked" }));
+test.skipIf(!E2E)("no tool policy (locked, the shell let back in by a rule): rules hold, nothing writable", async () => {
+  const s = await provider.open(spec({ level: "locked", rules: [...RULES, { rule: "Bash", action: "default" }] }));
   try {
     await checkShell(s, "lck");
     const r = await turn(s, [sh("echo l > l.txt")]);

@@ -4,9 +4,9 @@ import type { CronScheduler, DreamingScheduler } from "@uniqlaw/scheduler";
 import { z } from "zod";
 import { basename, join, resolve } from "node:path";
 import {
-  BRAND_PROMPT, ChannelManager, channelPolicyWarnings, A2A_SCOPE_PROMPT, a2aSessionKey, McpGateway, REACTION_PROMPT, SILENT_REPLY_PROMPT, StateStore, TranscriptStore, busToolsPrompt, internalSessionPrompt, expandHome, workerSessionPrompt, workersPrompt,
+  BRAND_PROMPT, ChannelManager, settingsWarnings, A2A_SCOPE_PROMPT, a2aSessionKey, McpGateway, REACTION_PROMPT, SILENT_REPLY_PROMPT, StateStore, TranscriptStore, busToolsPrompt, internalSessionPrompt, expandHome, workerSessionPrompt, workersPrompt,
   createLogger, dirScopePrompt, memoryPrompt, rankCandidates, DEFAULT_DREAMING, parseSettings, settingsSchema, describeSchema, resolveEnvLayers, resolveSecret, MemoryStore, RecallHinter, RestartCoordinator, type MemoryOriginKind, type RestartKind,
-  ApprovalAudit, type ApprovalJudge, type ApprovalJudgeConfig, ChannelSupervisor, withDeadline, type SupervisorOptions,
+  ApprovalAudit, type ApprovalJudge, type ApprovalJudgeConfig, loadPermissionsFile, permissionsWarnings, resolvePermissions, type PermissionsFile, ChannelSupervisor, withDeadline, type SupervisorOptions,
   HealthMonitor, type HealthOptions,
   type AgentProvider, type Credential, type Logger, type PlatformAdapter, type PluginContext, type PluginDef,
   type Profile, type Scheduler, type SecretRef, type Settings, type SessionContext, type SystemPromptParts, type Transcriber, type Transport,
@@ -62,7 +62,21 @@ export function judgeOptions(cfg: ApprovalJudgeConfig): Record<string, unknown> 
   return { ...(cfg.credential ? { credential: cfg.credential } : {}), ...(cfg.model ? { model: cfg.model } : {}), ...cfg.options };
 }
 
-/** Approval judge backends (`permissions.approval.judge.provider`, docs §10.4). Each validates its own
+/** The judge backend a config names: one judge instance per key (thresholds and taint settings don't change it). */
+export function judgeKey(cfg: Pick<ApprovalJudgeConfig, "provider" | "model" | "credential" | "options">): string {
+  return JSON.stringify([cfg.provider, cfg.model ?? null, cfg.credential ?? null, cfg.options ?? {}]);
+}
+
+/** Every judge config permissions.json can resolve to: the top-level one, and each override's merged over it. */
+function judgeConfigs(f: PermissionsFile): ApprovalJudgeConfig[] {
+  const out: ApprovalJudgeConfig[] = [];
+  const add = (j: Partial<ApprovalJudgeConfig> | undefined) => { if (j?.provider) out.push(j as ApprovalJudgeConfig); };
+  add(f.judge as Partial<ApprovalJudgeConfig> | undefined);
+  for (const o of f.overrides) if (o.judge) add({ ...f.judge, ...o.judge } as Partial<ApprovalJudgeConfig>);
+  return out;
+}
+
+/** Approval judge backends (permissions.json `judge.provider`, docs §10.4). Each validates its own
  *  `judge.options`; a key is resolved on the first request (a command ref such as `nibwarden read …` runs only then). */
 export const JUDGE_PROVIDERS: Record<string, (cfg: ApprovalJudgeConfig) => Promise<ApprovalJudge>> = {
   "typesafe-jev": async (cfg) => (await import("@uniqlaw/judge-typesafe")).createTypeSafeJudge("typesafe-jev", judgeOptions(cfg), (r) => resolveSecret(r)),
@@ -140,10 +154,13 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
   const cleanups: (() => void | Promise<void>)[] = [releaseLock];
   const log: Logger = createLogger({ file: join(stateDir, "logs", "daemon.log"), stderr: opts.logToStderr });
   log.info("starting", { projectDir, instanceId, version: VERSION });
-  for (const w of channelPolicyWarnings(settings)) log.warn(w);
-  // settings.pathRules hold for agents' file tools; a shell can read around them (codex's sandbox aside, docs §20.7).
-  if (settings.pathRules.some((r) => r.access !== "write")) {
-    log.warn("settings.pathRules: sessions that also have a shell (bash) can get around them on every provider but codex; deny the bash group where they must hold");
+  for (const w of settingsWarnings(settings)) log.warn(w);
+  // .uniqlaw/permissions.json (docs §10.5): read once at startup, like settings.json.
+  const permissions = loadPermissionsFile(projectDir);
+  for (const w of permissionsWarnings(permissions, Object.keys(settings.profiles))) log.warn(w);
+  // Read / Edit rules hold for agents' file tools; a shell can read around them (codex's sandbox aside).
+  if (permissions.rules.some((r) => /^\s*(read|edit)\s*\(/i.test(r.rule) && r.action === "deny")) {
+    log.warn("permissions.json: Read / Edit rules can be got around by a shell (Bash) on every provider but codex; deny Bash where they must hold");
   }
 
   try {
@@ -208,22 +225,23 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
         if (!credentialResolved) throw new Error(`profile "${name}": unknown credential "${p.credential}"`);
       }
       profiles.set(name, { name, provider: p.provider, model: p.model, credential: p.credential, credentialResolved,
-        permissions: p.permissions, options: { ...p.options, prompts: p.prompts }, ...(p.fallback.length ? { fallback: p.fallback } : {}) });
+        permissions: resolvePermissions(permissions, { channelKey: "", kind: "chat", profile: name }), options: { ...p.options, prompts: p.prompts }, ...(p.fallback.length ? { fallback: p.fallback } : {}) });
     }
     for (const [name, p] of Object.entries(settings.profiles)) {
       for (const f of p.fallback) if (!settings.profiles[f]) throw new Error(`profile "${name}": fallback "${f}" is not a profile`);
     }
     if (!profiles.has(settings.bindings.default)) throw new Error(`bindings.default "${settings.bindings.default}" is not a profile`);
 
-    // ── approval judges ── A judge that can't be built leaves its profile's requests with the operator.
+    // ── approval judges ── one per backend (provider, model, options) named in permissions.json; a judge that can't
+    // be built leaves its requests with the operator.
     const judges = new Map<string, ApprovalJudge>();
-    for (const p of profiles.values()) {
-      const cfg = p.permissions.approval.judge;
-      if (!cfg || cfg.mode === "off") continue;
+    for (const cfg of judgeConfigs(permissions)) {
+      const key = judgeKey(cfg);
+      if (judges.has(key)) continue;
       const make = JUDGE_PROVIDERS[cfg.provider];
-      if (!make) { log.error(`profile "${p.name}": unknown approval judge provider "${cfg.provider}"; requests go to the operator`); continue; }
-      try { judges.set(p.name, await make(cfg)); log.info(`profile "${p.name}": approval judge ${cfg.provider} (${cfg.mode})`); }
-      catch (e) { log.error(`profile "${p.name}": approval judge ${cfg.provider} unavailable: ${e instanceof Error ? e.message : String(e)}; requests go to the operator`); }
+      if (!make) { log.error(`permissions.json: unknown approval judge provider "${cfg.provider}"; requests go to the operator`); continue; }
+      try { judges.set(key, await make(cfg)); log.info(`approval judge ${cfg.provider}${cfg.model ? ` (${cfg.model})` : ""}`); }
+      catch (e) { log.error(`approval judge ${cfg.provider} unavailable: ${e instanceof Error ? e.message : String(e)}; requests go to the operator`); }
     }
     const approvalAudit = new ApprovalAudit(join(stateDir, "approvals"));
 
@@ -253,7 +271,8 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
       log, settings, store, transcript, projectDir, instanceId, providers, platforms, profiles, ...(transcriber ? { transcriber } : {}),
       chatCommands: [...schedulers.values()].flatMap((s) => s.chatCommands?.() ?? []),
       gatewayFor: (key) => gateway.endpointFor(key),
-      approvalJudge: (profile) => judges.get(profile.name),
+      approvalJudge: (cfg) => judges.get(judgeKey(cfg)),
+      permissions,
       approvalAudit,
       systemPrompt: async (profile, multiparty, toolNames, session) => {
         const parts = await buildSystemPrompt(projectDir, settings, profile, multiparty, toolNames, session, memory,
@@ -372,15 +391,14 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
       await t.start({
         runInbound: (o) => manager.runInbound(o),
         inboundProfile: (caller) => manager.bindingProfile(a2aSessionKey(caller, "")),
-        inboundHasPolicy: (caller) => !!manager.toolPolicy(a2aSessionKey(caller, "")),
+        inboundStrictGaps: (caller) => manager.strictGaps(a2aSessionKey(caller, "")),
         identity: () => identityFrom(projectDir, stateDir),
         // Same user, same machine: other instances that serve A2A (a2a_discover). The A2A server binds 127.0.0.1 by default.
         localA2A: () => listInstances().filter((r) => r.instanceId !== instanceId && r.transportPorts?.a2a)
           .map((r) => ({ instance: r.instanceId, url: `http://${transportAddr(r, "a2a")}` })),
         kv: { get: (k) => store.get(`transport:${name}:${k}`), set: (k, v) => store.set(`transport:${name}:${k}`, v) },
         notify: (text) => manager.notifyOperators(text),
-        profiles: () => [...profiles.values()].map((p) => ({ name: p.name, provider: p.provider,
-          toolPolicy: !!providers.get(p.provider)?.capabilities(p).toolPolicy })),
+        profiles: () => [...profiles.values()].map((p) => ({ name: p.name, provider: p.provider })),
         maxHops: settings.bus.maxHops,
       });
       // A directory's agents change as they are found; others are a fixed list.

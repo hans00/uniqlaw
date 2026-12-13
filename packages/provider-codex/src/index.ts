@@ -15,10 +15,11 @@ export default definePlugin({
   name: "codex",
   configSchema,
   create(ctx, cfg) {
-    return new CodexProvider(cfg, { log: ctx.log.child("codex") });
+    return new CodexProvider(cfg, { log: ctx.log.child("codex"), stateDir: ctx.stateDir });
   },
 });
 
 export { CodexProvider } from "./provider.ts";
 export { CodexSession, CODEX_CAPABILITIES } from "./session.ts";
-export { policyFor, profileFor, levelProfile, withPathRules, policyFeatures, mcpServerOverrides, threadConfig, processArgs, credentialSetup, toolFromItem, errorCode, DISABLED_FEATURES } from "./mapping.ts";
+export { allowsAll, policyFor, profileFor, levelProfile, withPathRules, policyFeatures, mcpServerOverrides, threadConfig, processArgs, credentialSetup, toolFromItem, errorCode, DISABLED_FEATURES,
+  codexHookDecision, codexRequest, codexHooks, patchPaths, type CodexHookPolicy } from "./mapping.ts";

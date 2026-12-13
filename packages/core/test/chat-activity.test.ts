@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ChannelManager, ChatActivity, StateStore, parseSettings, silentLogger, type ChatCommand, type Profile } from "../src/index.ts";
+import { parsePermissionsFile, DEFAULT_PERMISSIONS, ChannelManager, ChatActivity, StateStore, parseSettings, silentLogger, type ChatCommand, type Profile } from "../src/index.ts";
 import { CAPS, FakePlatform, FakeProvider, type Script } from "./fakes.ts";
 
 let dir: string;
@@ -18,16 +18,17 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function setup(script: Script, chatCommands?: ChatCommand[], settings: Record<string, unknown> = {}) {
+function setup(script: Script, chatCommands?: ChatCommand[], settings: Record<string, unknown> = {}, permissions?: Record<string, unknown>) {
   const s = parseSettings({ profiles: { main: { provider: "fake" } }, output: { toolStatus: false }, queue: { debounceMs: 0 }, ...settings });
   const provider = new FakeProvider(script, CAPS);
   const platform = new FakePlatform();
-  const prof: Profile = { name: "main", provider: "fake", permissions: s.profiles.main!.permissions, options: {} };
+  const prof: Profile = { name: "main", provider: "fake", permissions: DEFAULT_PERMISSIONS, options: {} };
   const mgr = new ChannelManager({
     log: silentLogger, settings: s, store, projectDir: dir, instanceId: "test",
     providers: new Map([["fake", provider]]), platforms: new Map([["tg", platform]]), profiles: new Map([["main", prof]]),
     gatewayFor: () => undefined, providerEnv: async () => ({}), systemPrompt: async () => ({ fragments: [] }),
     ...(chatCommands ? { chatCommands } : {}),
+    ...(permissions ? { permissions: parsePermissionsFile(permissions) } : {}),
   });
   managers.push(mgr);
   return { mgr, provider, platform };
@@ -133,7 +134,9 @@ test("sessionInfo: kinds, a chat whose platform is gone, a worker that no longer
 });
 
 test("tool policy: the agenda tools are in the cron group", async () => {
-  const { mgr } = setup(reply("ok"), undefined, { channels: { "tg:9": { tools: ["chat", "memory"] }, "tg:8": { tools: "*", deny: ["cron"] } } });
+  const { mgr } = setup(reply("ok"), undefined, {}, { rules: [
+    { rule: "*", action: "deny", scope: { channels: ["tg:9"] } }, { rule: "UniQlaw(chat)", action: "default", scope: { channels: ["tg:9"] } },
+    { rule: "UniQlaw(memory)", action: "default", scope: { channels: ["tg:9"] } }, { rule: "UniQlaw(cron)", action: "deny", scope: { channels: ["tg:8"] } }] });
   expect(mgr.toolAllowed("tg:9", "agenda_add")).toBe(false);
   expect(mgr.toolAllowed("tg:8", "heartbeat_next")).toBe(false);
   expect(mgr.toolAllowed("heartbeat", "agenda_update")).toBe(true);

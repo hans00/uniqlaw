@@ -26,6 +26,9 @@ export const CODEX_CAPABILITIES: ProviderCapabilities = {
   toolPolicy: true,
   // SessionSpec.pathRules → permissions-profile entries held by the OS sandbox, shell included (mapping.ts withPathRules).
   pathRules: "sandbox",
+  // profile.permissions.rules → a PreToolUse hook in the thread config, run before every tool call codex executes
+  // (mapping.ts codexHookDecision; web_search runs on the model's side and is turned off when a rule denies it).
+  liveRules: true,
 };
 
 export interface CodexSessionInit {

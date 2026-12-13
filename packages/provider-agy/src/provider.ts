@@ -1,7 +1,7 @@
 import { join, resolve } from "node:path";
 import type { AgentProvider, AgentSession, Logger, Profile, ProviderCapabilities, SessionSpec } from "@uniqlaw/core";
 import { resolveCredential } from "@uniqlaw/credentials";
-import { AGY_CAPABILITIES, credentialEnv, permissionArgs, toolPolicyArgs, withPathRules, type AgyHookPolicy } from "./mapping.ts";
+import { AGY_CAPABILITIES, credentialEnv, hookPolicy, permissionArgs } from "./mapping.ts";
 import { AgySession } from "./session.ts";
 
 export interface AgyProviderConfig {
@@ -14,7 +14,7 @@ export interface AgyProviderConfig {
   isolateHome: boolean;
 }
 
-/** PreToolUse hook that enforces SessionSpec.toolPolicy and SessionSpec.pathRules, run with the current bun. */
+/** PreToolUse hook that applies the session's permission rules to every tool call, run with the current bun. */
 export function policyHookCommand(): string[] {
   return [process.execPath, resolve(import.meta.dir, "policy-hook.ts")];
 }
@@ -36,14 +36,10 @@ export class AgyProvider implements AgentProvider {
     const home = this.cfg.isolateHome ? join(this.deps.stateDir, "agy-home", spec.instanceId) : undefined;
     const ce = credentialEnv(cred, home);
     for (const w of ce.warnings) this.deps.log.warn(w);
-    const base = permissionArgs(spec.profile.permissions);
-    const policy = spec.toolPolicy ? toolPolicyArgs(base, spec.toolPolicy, spec.cwd) : undefined;
-    // settings.pathRules (docs §20.7): compiled entries → deny rules; the hook checks the rules themselves.
-    const perm = withPathRules(policy ?? base, spec.pathRules);
-    const hook: AgyHookPolicy | undefined = policy || spec.pathRules
-      ? { ...(policy?.hook ?? { cwd: resolve(spec.cwd) }), ...(spec.pathRules ? { pathRules: spec.pathRules.rules } : {}) }
-      : undefined;
-    if (perm.unmapped.length) this.deps.log.warn("tools without an agy permission rule (ignored)", { tools: perm.unmapped });
+    // Permission rules (docs §10.5): whole tools turned off and compiled paths → --settings deny rules; the hook
+    // applies the whole table to every tool call.
+    const perm = permissionArgs(spec.profile.permissions, spec.toolPolicy, spec.pathRules);
+    const hook = hookPolicy(spec.profile.permissions, spec.cwd, spec.pathRules);
     const slug = spec.sessionId.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 80);
     const fragments = spec.systemPrompt.fragments.map((f) => f.text).join("\n\n");
     if (fragments) this.deps.log.debug("agy: system prompt fragments are sent with the first turn of each process");
@@ -58,7 +54,7 @@ export class AgyProvider implements AgentProvider {
       conversationId: spec.providerSessionId,
       workspaceDir: join(this.deps.stateDir, "agy-workspaces", spec.instanceId, slug),
       mcp: spec.mcp ? { url: spec.mcp.url, token: spec.mcp.token, shimCommand: this.cfg.shimCommand ?? defaultShimCommand() } : undefined,
-      ...(hook ? { policyHook: { command: policyHookCommand(), policy: hook } } : {}),
+      policyHook: { command: policyHookCommand(), policy: hook },
       settings: perm.settings,
       flags: perm.flags,
       extraArgs: this.cfg.extraArgs,

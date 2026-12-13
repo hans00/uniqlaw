@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { AgentProvider, AgentSession, Logger, PaneInspection, Profile, ProviderCapabilities, SessionSpec } from "@uniqlaw/core";
 import {
   baseChildEnv, buildPermissionArgs, claudeSettingsArgs, claudeEnvForCredential, composeAppendSystemPrompt, locateJsonl,
-  MCP_SERVER_NAME, mcpToolId, writeMcpConfig,
+  MCP_SERVER_NAME, mcpToolId, rulesHookCommand, rulesHookPolicy, writeMcpConfig,
 } from "@uniqlaw/claude-common";
 import { Tmux } from "./tmux.ts";
 import { ClaudeTmuxSession, CLAUDE_TMUX_CAPABILITIES, newProviderSessionId, type Timings } from "./session.ts";
@@ -90,6 +90,7 @@ export class ClaudeTmuxProvider implements AgentProvider {
     const dir = join(this.deps.stateDir, "claude-tmux", slug(spec.sessionId));
     mkdirSync(dir, { recursive: true });
     const settingsFile = join(dir, "settings.json");
+    const rulesFile = join(dir, "rules.json");
     const launchArgs = (resume: boolean) => {
       const argv = [this.cfg.claudePath, resume ? "--resume" : "--session-id", providerSessionId];
       if (spec.profile.model) argv.push("--model", spec.profile.model);
@@ -112,14 +113,21 @@ export class ClaudeTmuxProvider implements AgentProvider {
         argv.push("--append-system-prompt-file", file);
       }
       if (spec.mcp) argv.push("--mcp-config", writeMcpConfig(join(dir, "mcp.json"), spec.mcp.url));
+      // The permission rules (docs §10.5), checked live: a PreToolUse command hook reads them from rulesFile on every
+      // tool call, so rewriting the file (here, on every open) also updates a reattached claude.
+      const perms = spec.profile.permissions;
+      const rules = rulesHookPolicy(perms, spec.cwd, CLAUDE_TMUX_CAPABILITIES.shellDialects);
+      if (rules) writeFileSync(rulesFile, JSON.stringify(rules), { mode: 0o600 });
+      else rmSync(rulesFile, { force: true });
       // Approval judge on: Claude Code's PermissionRequest hook hands the structured request to the daemon first
-      // (judge off: no hook, the flags stay exactly as before).
-      const judge = spec.profile.permissions.approval.judge;
-      const hookUrl = judge && judge.mode !== "off" && spec.profile.permissions.approval.mode === "ask-operator" ? spec.mcp?.permissionHookUrl : undefined;
-      argv.push(...claudeSettingsArgs({ nativeMemory: spec.nativeMemory,
-        ...(hookUrl ? { permissionHook: { url: hookUrl, timeoutSec: Math.ceil(judge!.timeoutMs / 1000) + 5, file: settingsFile } } : {}) }));
-      // Judge off now: a settings file left from a judge-on launch (it holds the hook token) goes.
-      if (!hookUrl) rmSync(settingsFile, { force: true });
+      // (judge off: no hook).
+      const judge = perms.judge;
+      const hookUrl = judge && judge.mode !== "off" ? spec.mcp?.permissionHookUrl : undefined;
+      argv.push(...claudeSettingsArgs({ nativeMemory: spec.nativeMemory, file: settingsFile,
+        ...(rules ? { rulesHook: { command: rulesHookCommand(rulesFile) } } : {}),
+        ...(hookUrl ? { permissionHook: { url: hookUrl, timeoutSec: Math.ceil(judge!.timeoutMs / 1000) + 5 } } : {}) }));
+      // No hook now: a settings file left from an earlier launch (it may hold the judge hook's token) goes.
+      if (!hookUrl && !rules) rmSync(settingsFile, { force: true });
       // A remote-driven (A2A) session loads no settings files (no CLAUDE.md, hooks, plugins, skills, settings env;
       // the --settings file above still applies), and operator extras could re-add them or MCP servers.
       if (spec.remote) argv.push("--setting-sources", "");

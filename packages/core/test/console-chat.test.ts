@@ -18,7 +18,7 @@ function setup(script: Script) {
   const settings = parseSettings({ profiles: { main: { provider: "fake" } }, output: { toolStatus: false }, queue: { debounceMs: 0 } });
   const provider = new FakeProvider(script, CAPS);
   const platform = new FakePlatform();
-  const profile: Profile = { name: "main", provider: "fake", options: {}, permissions: { ...DEFAULT_PERMISSIONS, approval: { mode: "ask-operator", timeoutSec: 5 } } };
+  const profile: Profile = { name: "main", provider: "fake", options: {}, permissions: { ...DEFAULT_PERMISSIONS, timeoutSec: 5 } };
   const mgr = new ChannelManager({ log: silentLogger, settings, store, projectDir: dir, instanceId: "t",
     providers: new Map([["fake", provider]]), platforms: new Map([["tg", platform]]), profiles: new Map([["main", profile]]),
     gatewayFor: () => undefined, systemPrompt: async () => ({ fragments: [] }), providerEnv: async () => ({}) });

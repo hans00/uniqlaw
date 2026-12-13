@@ -30,16 +30,18 @@ export interface ProviderCapabilities {
   nativeTools: boolean;
   attachments: ("image" | "file" | "audio")[];
   slashCommands: boolean;
-  /** Enforces SessionSpec.toolPolicy on its own (native) tools (see nativeToolAllowed): the groups of TOOL_GROUPS /
-   *  nativeToolGroups, in allow mode no tool no granted group names (its extensions'), and with any policy no MCP
-   *  server but UniQlaw's. No path rules of its own (.uniqlaw included: the operator sets those in the profile's
-   *  denyTools). Without it, core refuses to open a session whose
-   *  channel policy restricts native tools (fail closed), inbound A2A included unless the operator opted in with
-   *  `a2a.unsafeProviders`; MCP tools are filtered by the gateway either way. */
+  /** Enforces SessionSpec.toolPolicy (whole tools the permission rules turn off) on its own (native) tools (see
+   *  nativeToolAllowed): the groups of TOOL_GROUPS / nativeToolGroups, in allow mode no tool no granted group names
+   *  (its extensions'), and without `policy.mcp` no MCP server but UniQlaw's. MCP tools are filtered by the gateway
+   *  either way. A table rule a provider can't enforce (permissions-file.ts ruleGaps) is a warning at open, or a
+   *  refusal when the rule is `strict` (docs §10.5). */
   toolPolicy?: boolean;
-  /** Enforces SessionSpec.pathRules: "sandbox" also holds for its shell (codex), "tools" for its own file tools only.
-   *  Without it only the core gate applies (permission requests), and a session with a strict rule doesn't open. */
+  /** Enforces SessionSpec.pathRules (Read / Edit rules): "sandbox" also holds for its shell (codex), "tools" for its
+   *  own file tools only. */
   pathRules?: "sandbox" | "tools";
+  /** Checks every tool call against SessionSpec.profile.permissions.rules live, before it runs (a hook or the
+   *  provider's own gate): command, domain and MCP rules. */
+  liveRules?: boolean;
 }
 
 /** Named agent configuration (provider + model + prompt + permissions). */
@@ -49,6 +51,8 @@ export interface Profile {
   model?: string;
   credential?: string;
   credentialResolved?: Credential;
+  /** In SessionSpec.profile: this session's permissions (permissions.json resolved for its channel, kind and
+   *  profile). Elsewhere: the profile's baseline (a chat with no channel-scoped rules). */
   permissions: PermissionPolicy;
   /** Provider-specific options, validated by the provider plugin. */
   options: Record<string, unknown>;
@@ -94,9 +98,9 @@ export interface SessionSpec {
   cwd: string;
   profile: Profile;
   systemPrompt: SystemPromptParts;
-  /** Channel capabilities (settings.channels). Absent = unrestricted. `mcp.toolNames` is already filtered; the
-   *  provider removes the native tools of the policy (see claudeToolLists) and, in allow mode, any MCP server
-   *  other than UniQlaw's. */
+  /** The tools the permission rules turn off entirely (rules.ts toolPolicyOf). Absent = none. `mcp.toolNames` is
+   *  already filtered; the provider removes the native tools of the policy (see claudeToolLists) and, unless
+   *  `mcp`, any MCP server other than UniQlaw's. `profile.permissions` holds this session's rules and mode. */
   toolPolicy?: ToolPolicy;
   /** MCP Gateway endpoint for this session (identity = token). `permissionHookUrl`: where a provider with
    *  permission hooks (Claude Code `PermissionRequest`) posts a request for the approval judge (docs §10.4). */
@@ -115,8 +119,8 @@ export interface SessionSpec {
    *  configuration that carries personal context or could undo the tool policy: Claude's settings files (CLAUDE.md,
    *  hooks, plugins, skills, settings `env`) and the profile's extra CLI args; pi's context files (AGENTS.md). */
   remote?: boolean;
-  /** settings.pathRules that apply to this session, resolved and compiled (docs §20.7). Absent = none. A provider
-   *  with the `pathRules` capability enforces them on its own tools. */
+  /** The Read / Edit rules of this session, resolved and compiled (docs §10.5). Absent = no rule closes a path. A
+   *  provider with the `pathRules` capability enforces them on its own tools. */
   pathRules?: SessionPathRules;
 }
 

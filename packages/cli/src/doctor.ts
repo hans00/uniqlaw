@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { resolveSecret, type Credential, type SecretRef } from "@uniqlaw/core";
+import { loadPermissionsFile, permissionsPath, permissionsWarnings, resolveSecret, type Credential, type SecretRef } from "@uniqlaw/core";
 import { validateCredential } from "@uniqlaw/credentials";
 import { claimsDir, isAlive, loadSettings, readRuntime } from "@uniqlaw/daemon";
 import { missingSlackScopes } from "@uniqlaw/platform-slack";
@@ -48,6 +48,14 @@ export async function runDoctor(projectDirIn: string, deps: DoctorDeps = default
   let settings: ReturnType<typeof loadSettings>;
   try { settings = loadSettings(projectDir); add("ok", "settings", `${join(projectDir, ".uniqlaw", "settings.json")} is valid`); }
   catch (e) { add("fail", "settings", e instanceof Error ? e.message : String(e)); return out; }
+
+  // ── permissions (docs §10.5) ──
+  try {
+    const f = loadPermissionsFile(projectDir);
+    const p = permissionsPath(projectDir);
+    add("ok", "permissions", existsSync(p) ? `${p} is valid` : `no ${p}: the defaults apply (\`uniqlaw init\` writes them out)`);
+    for (const w of permissionsWarnings(f, Object.keys(settings.profiles))) add("warn", "permissions", w);
+  } catch (e) { add("fail", "permissions", e instanceof Error ? e.message : String(e)); }
 
   const rt = readRuntime(projectDir);
   const running = !!rt && isAlive(rt.pid);

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
+import { DEFAULT_PERMISSIONS,
   ChannelManager, RECORD_KEY, RestartCoordinator, StateStore, parseDuration, parseSettings, parseWhen, silentLogger,
   type InboundMessage, type Profile, type RestartRecord, type TurnInput,
 } from "../src/index.ts";
@@ -18,7 +18,7 @@ const until = async (cond: () => boolean, ms = 3000) => { const end = Date.now()
 
 const settings = parseSettings({ profiles: { main: { provider: "fake" } }, queue: { debounceMs: 0 }, backgroundNotify: { mode: "off" } });
 const steerSettings = parseSettings({ profiles: { main: { provider: "fake" } }, queue: { debounceMs: 0, mode: "steer" }, backgroundNotify: { mode: "off" } });
-const prof: Profile = { name: "main", provider: "fake", permissions: settings.profiles.main!.permissions, options: {} };
+const prof: Profile = { name: "main", provider: "fake", permissions: DEFAULT_PERMISSIONS, options: {} };
 
 /** Sessions whose turns run until the test ends them (finish), optionally surviving detach (like claude-tmux). */
 class GatedSession extends FakeSession {

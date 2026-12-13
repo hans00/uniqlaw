@@ -6,7 +6,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
+import { DEFAULT_PERMISSIONS,
   ChannelManager, ChannelSupervisor, McpGateway, PlatformStartError, StateStore, mcpLinkState, parseSettings, silentLogger,
   type InboundSink, type PlatformHealth, type Profile,
 } from "../src/index.ts";
@@ -99,7 +99,7 @@ function gwSetup(hold: boolean) {
   const dir = mkdtempSync(join(tmpdir(), "uq-res-"));
   const store = new StateStore(join(dir, "state.db"));
   const settings = parseSettings({ profiles: { main: { provider: "fake" } }, queue: { debounceMs: 0 } });
-  const profile: Profile = { name: "main", provider: "fake", permissions: settings.profiles.main!.permissions, options: {} };
+  const profile: Profile = { name: "main", provider: "fake", permissions: DEFAULT_PERMISSIONS, options: {} };
   let mgr: ChannelManager | undefined;
   const gw = new McpGateway(() => mgr!, silentLogger);
   if (hold) gw.hold();

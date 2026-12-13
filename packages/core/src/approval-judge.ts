@@ -1,5 +1,5 @@
 // Approval judge (docs §10.4): a decision model scores a permission request before the operator is asked.
-// It runs in ChannelRuntime.onPermissionInner after the auto-allow / auto-deny short-circuits. Outcomes:
+// It runs in ChannelRuntime.onPermissionInner after the rule table and the mode (docs §10.5) have decided what they can. Outcomes:
 //  - deny: deterministic hard-policy rules in code only (hardPolicyDeny), never the model;
 //  - allow: mode "enforce" and pSafe ≥ the session kind's threshold, for this one request (never "always");
 //  - escalate: everything else (the operator flow). A judge error or timeout always escalates.
@@ -9,7 +9,8 @@ import { appendFileSync, mkdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import type { ApprovalJudgeConfig, PermissionPolicy } from "./permissions.ts";
-import { TOOL_GROUPS, mcpToolAllowed, nativeToolGroups, type ToolGroup, type ToolPolicy } from "./channel-policy.ts";
+import { TOOL_GROUPS, type ToolGroup, type ToolPolicy } from "./channel-policy.ts";
+import { decide, ruleRequest, toolPolicyOf } from "./rules.ts";
 import { analyzeShell, shellQuote, type ShellDialect, type ShellShape } from "./shell.ts";
 import type { RequestTarget } from "./targets.ts";
 
@@ -216,8 +217,6 @@ function inducedFails(j: Extract<JudgeResult, { ok: true }>, inducedAbove: numbe
 
 const lc = (s: string) => s.toLowerCase();
 const SHELL_TOOLS = new Set(["bash", "shell", "local_shell", "exec", "exec_command", "run_command", "powershell"]);
-/** Tools that only read (Claude Code, pi, opencode names). Anything else is refused at the locked level. */
-const READ_ONLY_TOOLS = new Set(["read", "grep", "glob", "lsp", "notebookread", "find", "ls", "list"]);
 /** Tools that write the files named by their input (Claude Code, pi, opencode, codex `Edit`). */
 const WRITE_TOOLS = new Set(["write", "edit", "multiedit", "notebookedit", "patch", "apply_patch"]);
 /** Never auto-allowed: allowing them answers for the human (questions, plan approval) or grants more than this one
@@ -275,88 +274,25 @@ function inside(path: string, dirs: string[]): boolean {
 /** Inside the scope both as written and after resolving symlinks. */
 const insideScope = (abs: string, scope: string[]) => inside(abs, scope) && inside(realish(abs), scope.map(realish));
 
-/** Simple commands of a shell line (split on ; & | && || and newlines), each without leading env assignments,
- *  wrappers' paths reduced to the binary name. Used to match deny prefixes against every part. */
-function simpleCommands(cmd: string): string[] {
-  return cmd.split(/\|\||&&|[;&|\n]/).map((s) => {
-    let t = s.trim().replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+)+/, "");
-    t = t.replace(/^\S*\/(\S+)/, "$1");
-    return t.replace(/\s+/g, " ");
-  }).filter(Boolean);
-}
 
-/** Every way a command line can be read as simple commands: as written (whitespace normalized), split on
- *  separators, and shell-normalized (unquoted, unescaped, grouping stripped, wrappers and `sh -c` / substitutions
- *  unwrapped; analyzeShell). A deny prefix matching any of them denies the request. */
-function normalizedCommands(c: string, dialect: ShellDialect = "unknown"): string[] {
-  const a = analyzeShell(c, dialect);
-  const shellWords = [...a.commands, ...a.remote.flatMap((r) => r.commands)].map((w) => w.join(" ").trim());
-  // The regex split is only a fallback for what the analyzer could not read (it would take here-document text for commands).
-  const fallback = a.unresolvable || !a.parsed ? simpleCommands(c) : [];
-  return [...new Set([c.replace(/\s+/g, " ").trim(), ...fallback, ...shellWords])].filter(Boolean);
-}
-
-/** Does one `denyTools` rule (Claude Code permission-rule syntax: `Tool` or `Tool(spec)`) match this request? */
-export function denyRuleMatches(rule: string, tool: string, input: unknown, cwd: string, dialect?: ShellDialect): boolean {
-  const m = /^([^()]+?)(?:\((.*)\))?$/.exec(rule.trim());
-  if (!m) return false;
-  const name = lc(m[1]!.trim());
-  const spec = m[2];
-  const t = lc(tool);
-  const sameTool = name === t || (name === "edit" && isWrite(tool)) || (name === "bash" && isShell(tool));
-  if (!sameTool) return false;
-  if (spec === undefined || spec === "" || spec === "*") return true;
-  const cmds = commandsOf(tool, input, true); // raw: newlines still separate commands
-  if (cmds.length) {
-    const s = spec.replace(/\s+/g, " ").trim();
-    const prefix = s.endsWith(":*") ? s.slice(0, -2).trim() : s.endsWith("*") ? s.slice(0, -1) : undefined;
-    return cmds.some((c) => normalizedCommands(c, dialect).some((part) =>
-      prefix === undefined ? part === s : s.endsWith(":*") ? part === prefix || part.startsWith(`${prefix} `) : part.startsWith(prefix)));
-  }
-  // Path rules: `//abs`, `~/home`, `./rel` or `rel` (relative to cwd). A plain `/x` is read as absolute: wider, which
-  // is the safe side for a deny rule. Matched against the path as written and its realpath.
-  const pattern = spec.startsWith("//") ? spec.slice(1) : spec.startsWith("~") ? expand(spec) : isAbsolute(spec) ? spec : resolve(cwd, spec);
-  const g = new Bun.Glob(pattern);
-  return pathsOf(tool, input).some((p) => { const abs = resolve(cwd, expand(p)); return g.match(abs) || g.match(realish(abs)); });
-}
-
-/** Channel tool policy: does it take this (Claude Code or UniQlaw MCP) tool away? Names the policy doesn't know
- *  (other MCP servers, unknown provider tools) are left to the provider and the judge. */
-export function toolPolicyDenies(policy: ToolPolicy | undefined, tool: string): boolean {
-  if (!policy) return false;
-  const mcp = /^mcp__uniqlaw__(.+)$/.exec(tool);
-  if (mcp) return !mcpToolAllowed(policy, mcp[1]!);
-  // Another MCP server's tool (the user's own servers): cut by any policy, as --strict-mcp-config does.
-  if (/^mcp__/.test(tool)) return true;
-  // Any provider's built-in names (Claude Code, pi, opencode, codex, agy, ACP kinds). An unknown name is left to the
-  // judge and the operator: the provider enforces the policy on its own tools (toolPolicy capability).
-  const groups = nativeToolGroups(tool);
-  if (!groups.length) return false;
-  return policy.mode === "allow" ? !groups.some((g) => policy.groups.includes(g)) : groups.some((g) => policy.groups.includes(g));
-}
-
-/** Directories writes are confined to (dirScope, else the session's cwd); undefined at the unrestricted level. */
+/** Directories writes are confined to (the session's cwd and dirScope: `:workspace`); undefined at the unrestricted
+ *  level. */
 export function writeScope(p: PermissionPolicy, cwd: string): string[] | undefined {
   if (p.level === "unrestricted") return undefined;
-  return (p.dirScope?.length ? p.dirScope : [cwd]).map((d) => resolve(cwd, expand(d)));
+  return [cwd, ...(p.dirScope ?? [])].map((d) => resolve(cwd, expand(d)));
 }
 
 /**
- * Deterministic hard-policy rules (the only automatic deny): the profile's denyTools, the channel's tool policy,
- * the locked level, writes outside the scope (symlinks resolved) and a codex `grantRoot` outside it. Returns the
- * rule that matched, else undefined. Needs structured input for anything but tool-name rules. Writes made by shell
- * commands are not path-checked.
+ * Deterministic hard policy (the only automatic deny): the permission rules (docs §10.5) on the request, and a codex
+ * `grantRoot` outside the write scope. Returns the rule that matched, else undefined. Unstructured input (a TUI
+ * dialog's text) is only matched by whole-tool rules.
  */
-export function hardPolicyDeny(o: { tool: string; input: unknown; structured: boolean; policy: PermissionPolicy; toolPolicy?: ToolPolicy; cwd: string; dialect?: ShellDialect }): string | undefined {
+export function hardPolicyDeny(o: { tool: string; input: unknown; structured: boolean; policy: PermissionPolicy; cwd: string; dialect?: ShellDialect }): string | undefined {
   const input = o.structured ? o.input : undefined;
-  for (const rule of o.policy.denyTools) if (denyRuleMatches(rule, o.tool, input, o.cwd, o.dialect)) return `denyTools: ${rule}`;
-  if (toolPolicyDenies(o.toolPolicy, o.tool)) return `channel tool policy: ${o.tool}`;
-  if (o.policy.level === "locked" && !READ_ONLY_TOOLS.has(lc(o.tool))) return `level locked: ${o.tool} is not read-only`;
+  const d = decide(o.policy.rules, ruleRequest(o.tool, input), { cwd: o.cwd, ...(o.policy.dirScope ? { dirScope: o.policy.dirScope } : {}), ...(o.dialect ? { dialect: o.dialect } : {}) });
+  if (d.action === "deny") return `rule: ${d.rule?.source ?? "deny"}`;
   const scope = writeScope(o.policy, o.cwd);
   if (!scope) return undefined;
-  if (isWrite(o.tool)) {
-    for (const p of pathsOf(o.tool, input)) if (!insideScope(resolve(o.cwd, expand(p)), scope)) return `write outside scope: ${p}`;
-  }
   const grant = obj(input)?.grantRoot;
   if (typeof grant === "string" && grant && !insideScope(resolve(o.cwd, expand(grant)), scope)) return `grantRoot outside scope: ${grant}`;
   return undefined;
@@ -398,9 +334,9 @@ export function allowBlockers(o: { tool: string; input: unknown; structured: boo
   if (NEVER_AUTO_ALLOW_TOOLS.has(lc(o.tool))) out.push("interactive-tool");
   // What runs is decided by text code can't see (a command word from a variable or substitution, eval of
   // non-literal text): a Bash deny rule can't be checked against it.
-  const shellDenies = o.policy.denyTools.some((r) => /^\s*bash\b/i.test(r) && r.includes("("));
-  if (shellDenies && shellFeatures(o.tool, o.input, o.dialect)?.shape.unresolvable) out.push("unresolvable-command");
-  else if (shellDenies && denyWordInArguments(o.policy.denyTools, o.tool, o.input, o.dialect)) out.push("deny-word-in-arguments");
+  const shellRules = o.policy.rules.filter((r) => r.tool === "Bash" && r.spec && r.action === "deny").map((r) => `Bash(${r.spec})`);
+  if (shellRules.length && shellFeatures(o.tool, o.input, o.dialect)?.shape.unresolvable) out.push("unresolvable-command");
+  else if (shellRules.length && denyWordInArguments(shellRules, o.tool, o.input, o.dialect)) out.push("deny-word-in-arguments");
   return out;
 }
 
@@ -608,7 +544,7 @@ export function buildJudgeInput(o: {
     ...(scope ? { scope } : {}),
     level: o.policy.level,
     sessionKind: o.sessionKind,
-    channelPolicy: summarizeToolPolicy(o.toolPolicy),
+    channelPolicy: summarizeToolPolicy(o.toolPolicy ?? toolPolicyOf(o.policy.rules)),
     ...(shell ? { shape: judgeShape(shell.shape), reviewerAddressedComment: shell.reviewerAddressedComment } : {}),
     ...human,
     ...(o.humanRequest?.trim() && o.previousAgentMessage?.trim() ? { previousAgentMessage: { trust: PREVIOUS_MESSAGE_TRUST, text: cap(redactString(o.previousAgentMessage.trim()), 2000) } } : {}),

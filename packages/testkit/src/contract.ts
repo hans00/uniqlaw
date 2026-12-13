@@ -5,7 +5,7 @@ import { describe, expect, test, afterEach } from "bun:test";
 import { mkdirSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentEvent, AgentProvider, AgentSession, PermissionPolicy, SessionSpec } from "@uniqlaw/core";
-import { DEFAULT_PERMISSIONS } from "@uniqlaw/core";
+import { DEFAULT_PERMISSIONS, parseRules } from "@uniqlaw/core";
 import { startTestGateway } from "./gateway.ts";
 
 export interface ContractOptions {
@@ -94,7 +94,7 @@ export function runProviderContract(provider: AgentProvider, o: ContractOptions 
       systemPrompt: { fragments: [] },
       profile: {
         name: "contract", provider: provider.name, model: o.model ?? "haiku",
-        permissions: { ...DEFAULT_PERMISSIONS, allowTools: [], ...permissions },
+        permissions: { ...DEFAULT_PERMISSIONS, ...permissions },
         options: o.profileOptions ?? {},
       },
       ...rest,
@@ -170,7 +170,7 @@ export function runProviderContract(provider: AgentProvider, o: ContractOptions 
 
     t("S4", "steer mid-turn", async () => {
       if (!provider.capabilities(spec("x").profile).steer) return;
-      const { sess, ev } = await openS(spec("s4", { permissions: { allowTools: ["Bash"] } }));
+      const { sess, ev } = await openS(spec("s4", { permissions: { rules: [...DEFAULT_PERMISSIONS.rules, ...parseRules([{ rule: "Bash", action: "allow" }])] } }));
       const m = ev.mark();
       await sess.send(text("Use the Bash tool three separate times, one call per message, sequentially: `sleep 3 && echo A`, then `sleep 3 && echo B`, then `sleep 3 && echo C`. After all three, reply with the letters you saw."));
       await ev.waitFor((e) => e.type === "tool_start", 120_000, m);

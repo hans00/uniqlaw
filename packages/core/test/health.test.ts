@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
+import { DEFAULT_PERMISSIONS,
   ChannelManager, HealthMonitor, StateStore, parseSettings, silentLogger,
   type McpLink, type PaneInspection, type Profile, type SessionRepair, type TurnInput,
 } from "../src/index.ts";
@@ -70,7 +70,7 @@ function setup(o: { settings?: Record<string, unknown>; health?: Partial<Constru
   const s = parseSettings({ profiles: { main: { provider: "fake" } }, output: { toolStatus: false }, queue: { debounceMs: 0 }, ...o.settings });
   const provider = new HealthProvider(echo, CAPS);
   const platform = new FakePlatform();
-  const prof: Profile = { name: "main", provider: "fake", permissions: s.profiles.main!.permissions, options: {} };
+  const prof: Profile = { name: "main", provider: "fake", permissions: DEFAULT_PERMISSIONS, options: {} };
   const gw = new FakeGw();
   const mgr = new ChannelManager({ log: silentLogger, settings: s, store, projectDir: dir, instanceId: "t",
     providers: new Map([["fake", provider]]), platforms: new Map([["tg", platform]]), profiles: new Map([["main", prof]]),

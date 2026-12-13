@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import {
+import { approvalJudgeSchema,
   ApprovalAudit, ChannelManager, DEFAULT_PERMISSIONS, SessionLedger, StateStore, compileToolPatterns, decideOutcome, detectTaint, judgeNote, parseSettings, silentLogger,
   type ApprovalJudge, type ApprovalJudgeConfig, type InboundMessage, type JudgeInput, type JudgeVerdict, type Profile,
 } from "../src/index.ts";
@@ -14,8 +14,7 @@ afterEach(async () => { for (const c of cleanups.splice(0).reverse()) await c();
 const until = async (cond: () => boolean, ms = 3000) => { const end = Date.now() + ms; while (!cond()) { if (Date.now() > end) throw new Error("timeout"); await Bun.sleep(5); } };
 const git = (cwd: string, ...args: string[]) => { const r = Bun.spawnSync(["git", "-c", "init.defaultBranch=main", ...args], { cwd, stdout: "pipe", stderr: "pipe" }); if (r.exitCode !== 0) throw new Error(r.stderr.toString()); };
 
-const judgeCfg = (o: Record<string, unknown> = {}): ApprovalJudgeConfig => parseSettings({ profiles: { main: { provider: "fake",
-  permissions: { approval: { judge: { provider: "fake", mode: "enforce", ...o } } } } } }).profiles.main!.permissions.approval.judge!;
+const judgeCfg = (o: Record<string, unknown> = {}): ApprovalJudgeConfig => approvalJudgeSchema.parse({ provider: "fake", mode: "enforce", ...o }) as ApprovalJudgeConfig;
 class FakeJudge implements ApprovalJudge {
   readonly name = "Jev"; calls: JudgeInput[] = [];
   constructor(private v: JudgeVerdict = { pSafe: 0.85 }) {}
@@ -30,7 +29,7 @@ function setup(script: Script, o: { judge?: Record<string, unknown>; verdict?: J
   const settings = parseSettings({ profiles: { main: { provider: "fake" } }, output: { toolStatus: false }, queue: { debounceMs: 0 } });
   const provider = new FakeProvider(script, CAPS);
   const platform = new FakePlatform();
-  const profile: Profile = { name: "main", provider: "fake", options: {}, permissions: { ...DEFAULT_PERMISSIONS, approval: { mode: "ask-operator", timeoutSec: 5, judge: judgeCfg(o.judge) } } };
+  const profile: Profile = { name: "main", provider: "fake", options: {}, permissions: { ...DEFAULT_PERMISSIONS, timeoutSec: 5, judge: judgeCfg(o.judge) } };
   const judge = new FakeJudge(o.verdict);
   const mgr = new ChannelManager({ log: silentLogger, settings, store, projectDir: dir, instanceId: "t",
     providers: new Map([["fake", provider]]), platforms: new Map([["tg", platform]]), profiles: new Map([["main", profile]]),

@@ -9,15 +9,18 @@ import type { Settings } from "./config.ts";
 import { sessionLabel, type StateStore } from "./state.ts";
 import type { RuntimeEvent, TranscriptKind, TranscriptStore } from "./transcript.ts";
 import { ModelRouter, agenticSchema } from "./model-router.ts";
-import { channelJudgeBar, groupAllowed, nativeToolGroups, resolveToolStatus, restrictsNativeTools, type ToolPolicy } from "./channel-policy.ts";
-import { pathRulesBlock, sessionPathRules, type PathRule, type PathRuleKind, type SessionPathRules } from "./path-rules.ts";
+import { groupAllowed, resolveToolStatus } from "./channel-policy.ts";
+import { sessionPathRules, type SessionPathRules } from "./path-rules.ts";
+import { decide, ruleRequest, toolPolicyOf } from "./rules.ts";
+import { ruleGaps } from "./permissions-file.ts";
+import type { ApprovalJudgeConfig, PermissionPolicy } from "./permissions.ts";
 import { isA2ASession } from "./a2a-policy.ts";
 import { STREAM_CURSOR } from "./settle.ts";
 import { describeTargets, SessionLedger, type TargetReport } from "./targets.ts";
 import { requestDialect } from "./shell.ts";
 import { DEFAULT_LOCAL_TOOLS, compileToolPatterns, detectTaint, type TaintSource } from "./taint.ts";
 import {
-  allowBlockers, buildJudgeInput, decideOutcome, hardPolicyDeny, inputFingerprint, inputHash, judgeNote, redactInput, runJudge, bindingKind, thresholdFor, writeScope, DEFAULT_INDUCED_ABOVE, toolPolicyDenies,
+  allowBlockers, buildJudgeInput, decideOutcome, hardPolicyDeny, inputFingerprint, inputHash, judgeNote, redactInput, runJudge, bindingKind, thresholdFor, writeScope, DEFAULT_INDUCED_ABOVE,
   type ObservedAction,
   auditContext, type ApprovalAuditRecord, type ApprovalDecisionRecord, type ApprovalJudge, type JudgeResult, type SessionKind,
 } from "./approval-judge.ts";
@@ -67,13 +70,13 @@ export interface RuntimeHost {
   cwdFor?(channelKey: string): string | undefined;
   /** Worker sessions: who started it. */
   workerOf?(channelKey: string): { owner?: string } | undefined;
-  /** Inbound A2A sessions (undefined for every other session): `unsafeProvider` = the operator allowed this profile
-   *  although its provider can't enforce a tool policy (a2a.unsafeProviders); `prompt` = the instance's A2A prompt. */
-  a2a?(channelKey: string): { unsafeProvider: boolean; prompt?: string } | undefined;
+  /** Inbound A2A sessions (undefined for every other session): `prompt` = the instance's A2A prompt. */
+  a2a?(channelKey: string): { prompt?: string } | undefined;
   /** Override where background output goes: a target, null = nowhere, undefined = backgroundNotify policy. */
   backgroundTarget?(channelKey: string): Target | null | undefined;
-  /** Tool policy for this session (settings.channels for a chat, over the read-only A2A default for inbound A2A); undefined = unrestricted. */
-  toolPolicyFor?(channelKey: string): ToolPolicy | undefined;
+  /** This session's permissions (.uniqlaw/permissions.json for its channel, kind and profile; docs §10.5). Default:
+   *  the profile's baseline. */
+  permissionsFor?(channelKey: string, profile: Profile): PermissionPolicy;
   /** Issue an MCP Gateway token for this channel. */
   gatewayFor(channelKey: string): { url: string; token: string; toolNames: string[]; permissionHookUrl?: string } | undefined;
   /** Minimal isolated env for provider child processes, plus settings `env` / `profiles.<name>.env`
@@ -95,9 +98,9 @@ export interface RuntimeHost {
   deferInput?(channelKey: string, input: QueuedInput): boolean;
   /** Replayed inputs left the queue for good (a turn started with them, or they were dropped). */
   releaseDeferred?(ids: number[]): void;
-  /** The approval judge of a profile with `permissions.approval.judge` (docs §10.4); undefined = it could not be
+  /** The approval judge for a judge config (permissions.json `judge`, docs §10.4); undefined = it could not be
    *  built (unknown provider…): requests then go to the operator. */
-  approvalJudge?(profile: Profile): ApprovalJudge | undefined;
+  approvalJudge?(cfg: ApprovalJudgeConfig): ApprovalJudge | undefined;
   /** Approval audit log (`<stateDir>/approvals/YYYY-MM.jsonl`). */
   approvalAudit?: { append(rec: ApprovalAuditRecord | ApprovalDecisionRecord): void };
   /** Optional: bounded transcript for UIs. */
@@ -334,8 +337,10 @@ export class ChannelRuntime {
   private hookActive = false;
   /** Taint carried from earlier turns (judge.taint.carryTurns / sticky), each with the turns it still applies to. */
   private carriedTaint: (TaintSource & { turnsLeft: number })[] = [];
-  /** settings.pathRules of this session, resolved at open (docs §20.7). */
+  /** The Read / Edit rules of this session, resolved at open (docs §10.5). */
   private pathRules: SessionPathRules | undefined;
+  /** This session's permissions, resolved at open. */
+  private permsAtOpen: PermissionPolicy | undefined;
   /** The agent's last reply a human read (a delivered turn with a human origin): what a short "yes, go on" answers. */
   private lastReply?: string;
   /** What this session created (files, dirs, branches, packages, processes, …), for the judge's target provenance. */
@@ -381,6 +386,8 @@ export class ChannelRuntime {
   }
 
   get capabilities() { return this.provider.capabilities(this.profile); }
+  /** This session's permissions (docs §10.5): as resolved when it opened, else now. */
+  get perms(): PermissionPolicy { return this.permsAtOpen ?? this.host.permissionsFor?.(this.channelKey, this.profile) ?? this.profile.permissions; }
   get queueLength() { return this.queue.length; }
   get currentOrigins(): Origin[] { return this.turn?.origins ?? []; }
 
@@ -713,35 +720,30 @@ export class ChannelRuntime {
     // A resumed provider session still holds what earlier turns read: keep their carried taint; a new one starts clean.
     this.carriedTaint = cur.providerSessionId ? this.loadCarriedTaint() : [];
     this.lastReply = cur.providerSessionId ? this.host.store.get(`lastreply:${this.channelKey}`) ?? undefined : undefined;
-    const toolPolicy = this.host.toolPolicyFor?.(this.channelKey);
     const gw = this.host.gatewayFor(this.channelKey);
     const cwd = this.host.cwdFor?.(this.channelKey) ?? this.host.projectDir;
     const worker = this.host.workerOf?.(this.channelKey);
     const a2a = this.host.a2a?.(this.channelKey);
-    const kind: PathRuleKind = a2a ? "a2a" : worker ? "worker" : this.host.isInternal?.(this.channelKey) ? "cron" : "chat";
     try {
-      const pathRules = sessionPathRules(this.host.settings.pathRules as PathRule[], { channelKey: this.channelKey, kind, profile: this.profile.name }, cwd);
+      const perms = this.host.permissionsFor?.(this.channelKey, this.profile) ?? this.profile.permissions;
+      this.permsAtOpen = perms;
+      const toolPolicy = toolPolicyOf(perms.rules);
+      const pathRules = sessionPathRules(perms.rules, cwd, perms.dirScope);
       this.pathRules = pathRules;
-      if (pathRules && !this.capabilities.pathRules) {
-        if (pathRules.strict) {
-          throw new Error(`settings.pathRules has a strict rule for this ${kind === "a2a" ? "A2A channel" : "session"}, but provider "${this.profile.provider}" can't enforce path rules; bind it to a profile whose provider can`);
-        }
-        this.log.warn("settings.pathRules: this provider can't enforce path rules; only permission requests are checked", { provider: this.profile.provider });
+      // Rules this provider can't enforce: a strict one keeps the session closed (fail closed), the rest are only
+      // checked on the requests the provider asks about (the core gate).
+      const gaps = ruleGaps(perms, this.capabilities);
+      const strictGaps = gaps.filter((r) => r.strict);
+      if (strictGaps.length) {
+        throw new Error(`permissions.json: provider "${this.profile.provider}" can't enforce ${strictGaps.map((r) => `"${r.source}"`).join(", ")} (strict) for this ${a2a ? "A2A channel" : "session"}; bind it to a profile whose provider can`);
       }
-      // Fail closed: a provider that can't restrict its own tools would ignore the channel's policy. Inbound A2A can be
-      // let through per profile by the operator (a2a.unsafeProviders).
-      // For A2A any policy counts (it also turns other MCP servers off); a chat's only when it
-      // limits native tools.
-      if ((a2a ? !!toolPolicy : restrictsNativeTools(toolPolicy)) && !this.capabilities.toolPolicy && !a2a?.unsafeProvider) {
-        throw new Error(`settings.channels limits this ${a2a ? "A2A channel" : "chat"}'s tools, but provider "${this.profile.provider}" can't restrict its own tools; `
-          + `bind it to a profile whose provider can, or allow every native tool group here${a2a ? ` (or add "${this.profile.name}" to a2a.unsafeProviders)` : ""}`);
-      }
+      if (gaps.length) this.log.warn("permissions.json: this provider can't enforce these rules; only the requests it asks about are checked", { provider: this.profile.provider, rules: gaps.map((r) => r.source) });
       const session = await this.provider.open({
         sessionId: this.channelKey,
         providerSessionId: cur.providerSessionId ?? undefined,
         cwd,
-        profile: this.profile,
-        systemPrompt: await this.host.systemPrompt(this.profile, this.multiparty, gw?.toolNames ?? [], {
+        profile: { ...this.profile, permissions: perms },
+        systemPrompt: await this.host.systemPrompt({ ...this.profile, permissions: perms }, this.multiparty, gw?.toolNames ?? [], {
           channelKey: this.channelKey, internal: this.host.isInternal?.(this.channelKey) ?? false, cwd,
           ...(worker ? { worker } : {}),
           ...(a2a ? { a2a: { ...(a2a.prompt ? { prompt: a2a.prompt } : {}) } } : {}),
@@ -1599,26 +1601,23 @@ export class ChannelRuntime {
   private async onPermissionInner(ev: Extract<AgentEvent, { type: "permission_request" }>, signal?: AbortSignal) {
     const s = this.session;
     if (!s?.respondPermission) return;
-    const mode = this.profile.permissions.approval.mode;
+    const perms = this.perms;
     // A question for the human (AskUserQuestion, request_user_input), not a permission: the approval policy and the
     // judge don't answer it, the person the agent is talking to does.
     if (ev.kind === "question") return this.askQuestions(s, ev, signal);
-    // The channel's tool policy binds whatever the approval mode (auto-allow included) and whether a judge runs: a
-    // provider asking for a tool of a group the channel does not grant is refused here, by name (any provider's names).
-    const toolPolicy = this.host.toolPolicyFor?.(this.channelKey);
-    if (toolPolicyDenies(toolPolicy, ev.tool)) {
-      this.record("permission", `${ev.tool}: deny (channel tool policy)`, { decision: "deny", by: "policy" });
-      return this.deny(s, ev, `blocked by policy: this channel does not grant ${ev.tool}`);
+    // The permission rules (docs §10.5) bind first, whatever the mode and whether a judge runs; any provider's names.
+    const cwd = this.host.cwdFor?.(this.channelKey) ?? this.host.projectDir;
+    const d = decide(perms.rules, ruleRequest(ev.tool, ev.input),
+      { cwd, ...(perms.dirScope ? { dirScope: perms.dirScope } : {}), dialect: requestDialect(ev.tool, ev.input, this.capabilities.shellDialects) });
+    if (d.action === "deny") {
+      this.record("permission", `${ev.tool}: deny (${d.rule?.source ?? "rules"})`, { decision: "deny", by: "policy" });
+      return this.deny(s, ev, `blocked by policy: ${d.rule?.source ?? "permission rules"}`);
     }
-    // settings.pathRules bind the same way: a path argument they close is refused before auto-allow and the judge.
-    const pathBlock = pathRulesBlock(this.pathRules, ev.input, this.host.cwdFor?.(this.channelKey) ?? this.host.projectDir,
-      nativeToolGroups(ev.tool).includes("files.write"));
-    if (pathBlock) {
-      this.record("permission", `${ev.tool}: deny (path rules)`, { decision: "deny", by: "policy" });
-      return this.deny(s, ev, `blocked by policy: ${pathBlock}`);
+    if (d.action === "allow") {
+      this.record("permission", `${ev.tool}: allow (${d.rule?.source ?? "rules"})`, { decision: "allow", by: "policy" });
+      return s.respondPermission(ev.id, { behavior: "allow", scope: "once" }, onceOption(ev.options));
     }
-    if (mode === "auto-allow") return s.respondPermission(ev.id, { behavior: "allow" }, 1);
-    if (mode === "auto-deny") return this.deny(s, ev, "auto-deny policy");
+    // No rule decided: the judge (when one is set), then the operator.
     const judged = await this.dialogVerdict(ev) ?? await this.judgeStage(ev);
     if (signal?.aborted) return;
     if (judged?.outcome.action === "allow") {
@@ -1652,7 +1651,7 @@ export class ChannelRuntime {
     this.showTurnState("waiting");
     const choice = await platform.askChoice({ platform: target.platform, chatId: target.chatId, threadId: target.threadId }, {
       title, body, options, approverIds: [],
-      timeoutMs: this.profile.permissions.approval.timeoutSec * 1000,
+      timeoutMs: this.perms.timeoutSec * 1000,
       ...(signal ? { signal } : {}),
     }).catch(() => null).finally(() => { live("done"); if (this.turn) this.showTurnState("working"); });
     // Withdrawn while the human was deciding: the provider moved on, there is nothing left to answer.
@@ -1729,7 +1728,7 @@ export class ChannelRuntime {
     this.showTurnState("waiting");
     const where = { platform: target.platform, chatId: target.chatId, threadId: target.threadId };
     const approverIds = human ? [human.sender.id] : [];
-    const timeoutMs = this.profile.permissions.approval.timeoutSec * 1000;
+    const timeoutMs = this.perms.timeoutSec * 1000;
     try {
       if (useForm) {
         const got = await platform.askQuestions!(where, { questions: qs, approverIds, timeoutMs, ...(signal ? { signal } : {}) }).catch(() => null);
@@ -1824,8 +1823,8 @@ export class ChannelRuntime {
    * shows its dialog. allow / deny answer it; undefined defers to the dialog, which then reuses this verdict.
    */
   async permissionHook(req: { tool: string; input: unknown }): Promise<{ behavior: "allow" } | { behavior: "deny"; message: string } | undefined> {
-    const cfg = this.profile.permissions.approval.judge;
-    if (!cfg || cfg.mode === "off" || this.profile.permissions.approval.mode !== "ask-operator" || !this.session) return undefined;
+    const cfg = this.perms.judge;
+    if (!cfg || cfg.mode === "off" || !this.session) return undefined;
     this.hookActive = true;
     const ev = { type: "permission_request" as const, id: `hook:${crypto.randomUUID()}`, tool: req.tool, input: req.input, title: "" };
     const judged = await this.judgeStage(ev);
@@ -1848,7 +1847,7 @@ export class ChannelRuntime {
    * with no score. Hard policy runs again either way. undefined = no hook in play: judge the dialog itself.
    */
   private async dialogVerdict(ev: Extract<AgentEvent, { type: "permission_request" }>): Promise<JudgeStageResult | undefined> {
-    const cfg = this.profile.permissions.approval.judge;
+    const cfg = this.perms.judge;
     if (!cfg || cfg.mode === "off" || typeof ev.input !== "string" || !this.hookActive) return undefined;
     const now = Date.now();
     this.hookEscalated = this.hookEscalated.filter((h) => now - h.at < HOOK_ESCALATED_TTL_MS);
@@ -1856,11 +1855,10 @@ export class ChannelRuntime {
     const i = this.hookEscalated.findIndex((h) => !!h.fingerprint && text.includes(h.fingerprint)
       && (ev.tool === "unknown" || ev.tool.toLowerCase() === h.tool.toLowerCase()));
     const hit = i >= 0 ? this.hookEscalated.splice(i, 1)[0]! : undefined;
-    const policy = this.profile.permissions;
+    const policy = this.perms;
     const cwd = this.host.cwdFor?.(this.channelKey) ?? this.host.projectDir;
-    const toolPolicy = this.host.toolPolicyFor?.(this.channelKey);
-    const rule = hardPolicyDeny({ tool: ev.tool, input: ev.input, structured: false, policy, toolPolicy, cwd })
-      ?? (hit ? hardPolicyDeny({ tool: hit.tool, input: hit.input, structured: true, policy, toolPolicy, cwd, dialect: requestDialect(hit.tool, hit.input, this.capabilities.shellDialects) }) : undefined);
+    const rule = hardPolicyDeny({ tool: ev.tool, input: ev.input, structured: false, policy, cwd })
+      ?? (hit ? hardPolicyDeny({ tool: hit.tool, input: hit.input, structured: true, policy, cwd, dialect: requestDialect(hit.tool, hit.input, this.capabilities.shellDialects) }) : undefined);
     if (rule && cfg.mode === "enforce") return { id: hit?.judged.id ?? crypto.randomUUID(), outcome: { action: "deny", rule }, audit: false };
     if (hit) return hit.judged;
     const id = crypto.randomUUID();
@@ -1874,21 +1872,18 @@ export class ChannelRuntime {
 
   /** Judge stage (docs §10.4): hard policy, then the judge. undefined = no judge configured (mode off). */
   private async judgeStage(ev: Extract<AgentEvent, { type: "permission_request" }>): Promise<JudgeStageResult | undefined> {
-    const policy = this.profile.permissions;
-    const cfg = policy.approval.judge;
+    const policy = this.perms;
+    const cfg = policy.judge;
     if (!cfg || cfg.mode === "off") return undefined;
     const id = crypto.randomUUID();
     const kind = bindingKind(this.sessionKinds());
-    // channels.defaults is for chats: not inbound A2A, cron jobs, heartbeat or workers (as for the tool policy).
-    const chat = !isA2ASession(this.channelKey) && !this.host.isInternal?.(this.channelKey) && !this.host.workerOf?.(this.channelKey);
-    const bar = channelJudgeBar(this.host.settings.channels, this.channelKey,
-      { allowAbove: thresholdFor(cfg), inducedAbove: cfg.inducedAbove ?? DEFAULT_INDUCED_ABOVE }, chat);
+    // Per-channel bars are permissions.json overrides, already merged into cfg.
+    const bar = { allowAbove: thresholdFor(cfg), inducedAbove: cfg.inducedAbove ?? DEFAULT_INDUCED_ABOVE };
     const threshold = bar.allowAbove;
     const cwd = this.host.cwdFor?.(this.channelKey) ?? this.host.projectDir;
-    const toolPolicy = this.host.toolPolicyFor?.(this.channelKey);
     const structured = typeof ev.input !== "string";
     const dialect = requestDialect(ev.tool, ev.input, this.capabilities.shellDialects);
-    const hardDeny = hardPolicyDeny({ tool: ev.tool, input: ev.input, structured, policy, toolPolicy, cwd, dialect });
+    const hardDeny = hardPolicyDeny({ tool: ev.tool, input: ev.input, structured, policy, cwd, dialect });
     const human = this.trustedHumanText();
     const attachments = this.trustedHumanAttachments();
     const scheduled = human ? undefined : this.scheduledTask();
@@ -1897,12 +1892,12 @@ export class ChannelRuntime {
     const targets = structured ? await this.targetsOf(ev, cwd) : undefined;
     // Taint: untrusted content in the context, a fact in the judge's state (weighed by both questions).
     const taint = await this.taintBefore(own?.id);
-    const { altered, gaps, ...input } = buildJudgeInput({ tool: ev.tool, input: ev.input, policy, toolPolicy, cwd, sessionKind: kind, dialect,
+    const { altered, gaps, ...input } = buildJudgeInput({ tool: ev.tool, input: ev.input, policy, cwd, sessionKind: kind, dialect,
       ...(human ? { humanRequest: human } : {}), ...(human && this.lastReply ? { previousAgentMessage: this.lastReply } : {}), ...(attachments.length ? { humanAttachments: attachments } : {}), ...(scheduled ? { scheduledTask: scheduled } : {}), ...(trace ? { trace } : {}), ...(targets ? { targets } : {}), ...(taint ? { taint } : {}) });
     const blockers = allowBlockers({ tool: ev.tool, input: ev.input, structured, altered, policy, dialect });
     if (ev.options?.length && onceOption(ev.options) === undefined) blockers.push("no-once-option");
     let judge: ApprovalJudge | undefined;
-    try { judge = this.host.approvalJudge?.(this.profile); } catch (e) { this.log.warn("approval judge unavailable", { e: String(e) }); }
+    try { judge = this.host.approvalJudge?.(cfg); } catch (e) { this.log.warn("approval judge unavailable", { e: String(e) }); }
     // A hard deny in enforce mode needs no score; shadow still scores it (calibration data).
     let judged: JudgeResult | undefined;
     if (!(hardDeny && cfg.mode === "enforce")) {
@@ -1936,9 +1931,9 @@ export class ChannelRuntime {
 
   /** Start detecting the untrusted sources an observed action brings in (only with a judge and taint on). */
   private taintOf(tool: string, input: unknown, cwd: string): { taint?: Promise<TaintSource[]> } {
-    const cfg = this.profile.permissions.approval.judge;
+    const cfg = this.perms.judge;
     if (!cfg || cfg.mode === "off" || cfg.taint?.enabled === false) return {};
-    const scope = writeScope(this.profile.permissions, cwd) ?? [cwd];
+    const scope = writeScope(this.perms, cwd) ?? [cwd];
     return { taint: detectTaint(tool, input, { cwd, scope, ledger: this.ledger, trustRepoFiles: cfg.taint?.trustRepoFiles ?? true,
       thirdPartyTools: compileToolPatterns(cfg.taint?.thirdPartyTools), localTools: compileToolPatterns(cfg.taint?.localTools, DEFAULT_LOCAL_TOOLS),
       dialect: requestDialect(tool, input, this.capabilities.shellDialects), at: Date.now() })
@@ -1977,7 +1972,7 @@ export class ChannelRuntime {
   /** Untrusted sources in the context before this request: found this turn (the request's own action left out), the
    *  turn's message origins and taint carried from earlier turns. undefined = taint tracking off. */
   private async taintBefore(ownEntry: string | undefined): Promise<TaintSource[] | undefined> {
-    const cfg = this.profile.permissions.approval.judge;
+    const cfg = this.perms.judge;
     if (!cfg || cfg.taint?.enabled === false) return undefined;
     const tt = this.turn?.taint;
     if (tt) {
@@ -1993,7 +1988,7 @@ export class ChannelRuntime {
   /** Turn end: what this turn read stays in the agent's context, so its taint applies to the next `carryTurns`
    *  turns (sticky: the rest of the session); older carried taint counts down. Persisted for a resumed session. */
   private async carryTaint(turn: TurnState) {
-    const cfg = this.profile.permissions.approval.judge;
+    const cfg = this.perms.judge;
     if (!cfg || cfg.mode === "off" || cfg.taint?.enabled === false) return;
     if (turn.taint) {
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -2054,7 +2049,7 @@ export class ChannelRuntime {
 
   /** Targets of the request with provenance; bounded in time (a slow filesystem or git must not hold the request). */
   private async targetsOf(ev: { tool: string; input: unknown }, cwd: string): Promise<TargetReport | undefined> {
-    const work = describeTargets(ev.tool, ev.input, { cwd, scope: writeScope(this.profile.permissions, cwd), ledger: this.ledger,
+    const work = describeTargets(ev.tool, ev.input, { cwd, scope: writeScope(this.perms, cwd), ledger: this.ledger,
       dialect: requestDialect(ev.tool, ev.input, this.capabilities.shellDialects) });
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<undefined>((res) => { timer = setTimeout(() => res(undefined), TARGETS_BUDGET_MS); });

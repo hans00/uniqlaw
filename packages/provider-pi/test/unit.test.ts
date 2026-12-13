@@ -5,11 +5,12 @@ import { join } from "node:path";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type Api, type FauxResponseFactory, type Model } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import {
-  A2A_DEFAULT_TOOL_POLICY, DEFAULT_PERMISSIONS, sessionPathRules, silentLogger, type AgentEvent, type AgentSession, type Credential, type PermissionPolicy, type SessionSpec,
+  DEFAULT_PERMISSIONS, DEFAULT_PERMISSIONS_FILE, parseRules, presetRules, sessionPathRules, silentLogger, toolPolicyOf,
+  type AgentEvent, type AgentSession, type Credential, type PermissionPolicy, type RuleAction, type SessionSpec,
 } from "@uniqlaw/core";
 import { startTestGateway } from "@uniqlaw/testkit";
-import { PiProvider, classifyError, decide, excludedTools } from "../src/index.ts";
-import { policyBlock, policyExcludedTools } from "../src/policy.ts";
+import { PiProvider, classifyError, decide } from "../src/index.ts";
+import { pathFilterResult, policyBlock, policyExcludedTools } from "../src/policy.ts";
 import { ImageBudgeter, withImageLimit } from "../src/limits.ts";
 
 const ROOT = join(import.meta.dir, "..", ".work", "unit");
@@ -23,7 +24,15 @@ afterEach(async () => { for (const s of opened.splice(0)) await s.close(); proce
 rmSync(ROOT, { recursive: true, force: true });
 mkdirSync(CWD, { recursive: true });
 
-const policy = (p: Partial<PermissionPolicy> = {}): PermissionPolicy => ({ ...DEFAULT_PERMISSIONS, ...p, approval: { ...DEFAULT_PERMISSIONS.approval, ...p.approval } });
+type Rules = { rule: string; action: RuleAction }[];
+type PolicyInput = Partial<Omit<PermissionPolicy, "rules">> & { rules?: Rules };
+/** A session's permissions as core resolves them: the level's preset, then the table rules. */
+const policy = (p: PolicyInput = {}): PermissionPolicy => {
+  const level = p.level ?? DEFAULT_PERMISSIONS.level;
+  return { ...DEFAULT_PERMISSIONS, ...p, level, rules: [...presetRules(level), ...parseRules(p.rules ?? [])] };
+};
+/** The inbound A2A default (permissions.json as `uniqlaw init` writes it), as core derives its tool policy. */
+const A2A_DEFAULT_TOOL_POLICY = toolPolicyOf(parseRules(DEFAULT_PERMISSIONS_FILE.rules))!;
 
 function harness(steps: FauxResponseFactory | FauxResponseFactory[]) {
   const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-a" }, { id: "faux-b" }], tokensPerSecond: 2000 });
@@ -34,12 +43,15 @@ function harness(steps: FauxResponseFactory | FauxResponseFactory[]) {
     log: silentLogger, stateDir: join(ROOT, "state"),
     configureRuntime: (rt) => { rt.registerNativeProvider(faux.provider); runtimes.push(rt); },
   });
-  const open = async (extra: Partial<SessionSpec> & { permissions?: Partial<PermissionPolicy>; options?: Record<string, unknown>; credential?: Credential; model?: string } = {}) => {
+  const open = async (extra: Partial<SessionSpec> & { permissions?: PolicyInput; options?: Record<string, unknown>; credential?: Credential; model?: string } = {}) => {
     const { permissions, options, credential, model, ...rest } = extra;
+    const perms = policy(permissions);
+    // As core does: the tool policy is what the rules turn off entirely (unless a test gives its own).
+    const toolPolicy = rest.toolPolicy ?? toolPolicyOf(perms.rules);
     const s = await provider.open({
       sessionId: `s-${Math.random().toString(36).slice(2, 8)}`, cwd: CWD, instanceId: "unit", env: {}, systemPrompt: { fragments: [{ id: "f", text: "FRAGMENT_7731" }] },
-      profile: { name: "p", provider: "pi", model: model ?? "faux/faux-a", permissions: policy(permissions), options: options ?? {}, credentialResolved: credential },
-      ...rest,
+      profile: { name: "p", provider: "pi", model: model ?? "faux/faux-a", permissions: perms, options: options ?? {}, credentialResolved: credential },
+      ...rest, ...(toolPolicy ? { toolPolicy } : {}),
     });
     opened.push(s);
     const events: AgentEvent[] = [];
@@ -57,25 +69,52 @@ const userText = (ctx: Parameters<FauxResponseFactory>[0]) => JSON.stringify(ctx
 const lastToolResult = (ctx: Parameters<FauxResponseFactory>[0]) => [...(ctx.messages as unknown as { role: string; isError?: boolean; content: { text?: string }[] }[])].reverse().find((m) => m.role === "toolResult");
 
 describe("policy", () => {
-  test("decide", () => {
-    expect(decide(policy(), "bash", false)).toEqual({ action: "ask" });
-    expect(decide(policy(), "read", false)).toEqual({ action: "allow" });
-    expect(decide(policy({ allowTools: ["Bash"] }), "bash", false)).toEqual({ action: "allow" });
-    expect(decide(policy({ denyTools: ["mcp__evil__*"] }), "mcp__evil__x", false).action).toBe("deny");
-    expect(decide(policy({ level: "locked" }), "write", false).action).toBe("deny");
-    expect(decide(policy({ approval: { mode: "auto-allow", timeoutSec: 1 } }), "bash", false)).toEqual({ action: "allow" });
-    expect(decide(policy({ approval: { mode: "auto-deny", timeoutSec: 1 } }), "bash", false).action).toBe("deny");
-    expect(decide(policy({ approval: { mode: "auto-deny", timeoutSec: 1 } }), "mcp__uniqlaw__notify", true)).toEqual({ action: "allow" });
-    // Background jobs: reading a job's output is read-only; killing can only reach this session's own jobs.
-    expect(decide(policy(), "bash_output", false)).toEqual({ action: "allow" });
-    expect(decide(policy({ approval: { mode: "auto-deny", timeoutSec: 1 } }), "bash_kill", false)).toEqual({ action: "allow" });
-    expect(decide(policy({ denyTools: ["bash_*"] }), "bash_kill", false).action).toBe("deny");
-    expect(decide(policy({ level: "locked" }), "bash_kill", false).action).toBe("deny");
+  test("decide: the last matching rule; default / no match asks for what pi would ask about", () => {
+    const d = (p: PolicyInput, tool: string, input: unknown = {}, bus = false) => decide(policy(p), tool, input, CWD, bus);
+    expect(d({}, "bash", { command: "ls" })).toEqual({ action: "ask" });
+    expect(d({}, "read", { path: "a.txt" })).toEqual({ action: "allow" });
+    expect(d({ rules: [{ rule: "Bash", action: "allow" }] }, "bash", { command: "ls" })).toEqual({ action: "allow" });
+    // Command rules: the last match wins, compound commands are split.
+    const rm = { rules: [{ rule: "*", action: "allow" as const }, { rule: "Bash(rm *)", action: "deny" as const }] };
+    expect(d(rm, "bash", { command: "echo hi" })).toEqual({ action: "allow" });
+    expect(d(rm, "bash", { command: "echo hi && rm -rf x" })).toMatchObject({ action: "deny", reason: expect.stringContaining("deny Bash(rm *)") });
+    // A default rule after an allow / deny hands the request back to the gate (the operator through core).
+    expect(d({ rules: [{ rule: "*", action: "allow" }, { rule: "Bash(git push *)", action: "default" }] }, "bash", { command: "git push origin" }).action).toBe("ask");
+    expect(d({ rules: [{ rule: "*", action: "deny" }, { rule: "Bash", action: "deny" }, { rule: "Bash(git status *)", action: "default" }] }, "bash", { command: "git status" }).action).toBe("ask");
+    expect(d({ rules: [{ rule: "*", action: "deny" }, { rule: "Bash(git status *)", action: "default" }] }, "bash", { command: "git push" }).action).toBe("deny");
+    // Reads: a Read deny with an exception; read-only tools never ask on their own.
+    const vault = { rules: [{ rule: "Read(.uniqlaw/**)", action: "deny" as const }, { rule: "Read(.uniqlaw/settings.json)", action: "default" as const }] };
+    expect(d(vault, "read", { path: ".uniqlaw/gateway.json" }).action).toBe("deny");
+    expect(d(vault, "read", { path: ".uniqlaw/settings.json" }).action).toBe("allow");
+    expect(d(vault, "grep", { pattern: "x" }).action).toBe("allow"); // no path = the cwd: results are filtered
+    expect(d(vault, "grep", { pattern: "x", path: ".uniqlaw" }).action).toBe("deny");
+    expect(d({ rules: [{ rule: "*", action: "deny" }] }, "read", { path: "a.txt" }).action).toBe("deny");
+    // The moderate preset: writes outside the workspace are refused, inside them no rule decides (the gate asks).
+    expect(d({}, "write", { path: "/etc/x", content: "" }).action).toBe("deny");
+    expect(d({}, "write", { path: "in.txt", content: "" }).action).toBe("ask");
+    expect(d({ rules: [{ rule: "Edit", action: "allow" }] }, "write", { path: "in.txt", content: "" }).action).toBe("allow");
+    expect(d({ level: "locked" }, "write", { path: "in.txt" }).action).toBe("deny");
+    expect(d({ rules: [{ rule: "*", action: "deny" }] }, "bash", { command: "ls" }).action).toBe("deny");
+    expect(d({ rules: [{ rule: "*", action: "allow" }] }, "bash", { command: "ls" })).toEqual({ action: "allow" });
+    // MCP rules by server / tool; UniQlaw's own tools never ask unless a rule says so (a deny rule refuses them).
+    expect(d({ rules: [{ rule: "*", action: "allow" }, { rule: "Mcp(evil)", action: "deny" }] }, "mcp__evil__x").action).toBe("deny");
+    expect(d({ rules: [{ rule: "Bash", action: "deny" }] }, "mcp__uniqlaw__notify", {}, true)).toEqual({ action: "allow" });
+    expect(d({ rules: [{ rule: "UniQlaw(cron)", action: "deny" }] }, "cron_save", {}, true).action).toBe("deny");
+    // Background jobs act only on what this session's gated bash calls started.
+    expect(d({}, "bash_output", { job_id: "1" })).toEqual({ action: "allow" });
+    expect(d({ rules: [{ rule: "*", action: "deny" }, { rule: "Bash(rm *)", action: "deny" }] }, "bash_kill", { job_id: "1" })).toEqual({ action: "allow" });
   });
-  test("excludedTools", () => {
-    expect(excludedTools(policy({ level: "locked" })).sort()).toEqual(["bash", "edit", "write"]);
-    expect(excludedTools(policy({ level: "strict", denyTools: ["Write", "mcp__x__*"] })).sort()).toEqual(["bash", "write"]);
-    expect(excludedTools(policy())).toEqual([]);
+  test("whole tools the rules turn off are excluded (the level's preset too)", () => {
+    expect(policyExcludedTools(toolPolicyOf(presetRules("locked"))).sort()).toEqual(["bash", "bash_kill", "bash_output", "edit", "write"]);
+    expect(policyExcludedTools(toolPolicyOf(presetRules("strict"))).sort()).toEqual(["bash", "bash_kill", "bash_output"]);
+    expect(policyExcludedTools(toolPolicyOf(presetRules("moderate")))).toEqual([]);
+  });
+  test("search results: lines under a Read deny dropped, exceptions and default rules kept", () => {
+    const p = policy({ rules: [{ rule: "Read(vault/**)", action: "deny" }, { rule: "Read(vault/ok.txt)", action: "default" }, { rule: "Read(dflt.txt)", action: "default" }] });
+    const out = pathFilterResult(p, "grep", { pattern: "T" }, "vault/a.txt:1: T\nvault/ok.txt:2: T\ndflt.txt:3: T\nb.txt:4: T", CWD);
+    expect(out).toBe("vault/ok.txt:2: T\ndflt.txt:3: T\nb.txt:4: T");
+    expect(pathFilterResult(p, "find", { pattern: "*", path: "vault" }, "a.txt\nok.txt", CWD)).toBe("ok.txt");
+    expect(pathFilterResult(p, "read", { path: "b.txt" }, "x", CWD)).toBeUndefined();
   });
   test("classifyError", () => {
     expect(classifyError("429 Too Many Requests")).toBe("rate_limit");
@@ -94,6 +133,7 @@ describe("tool policy (SessionSpec.toolPolicy)", () => {
     expect(policyBlock(A2A_DEFAULT_TOOL_POLICY, "some_extension_tool")).toContain("not allowed");
     expect(policyBlock({ mode: "deny", groups: ["bash"] }, "some_extension_tool")).toBeUndefined();
     expect(policyBlock({ mode: "deny", groups: ["bash"] }, "mcp__gmail__send")).toContain("not allowed");
+    expect(policyBlock({ mode: "deny", groups: ["bash"], mcp: true }, "mcp__gmail__send")).toBeUndefined(); // the user's MCP servers kept
     expect(policyBlock(undefined, "write")).toBeUndefined(); // no policy: as before
   });
 });
@@ -159,7 +199,7 @@ describe("PiProvider (faux model, real harness)", () => {
     ];
     const results: string[] = [];
     const { open } = harness(steps.map((f): FauxResponseFactory => (ctx, ...rest) => { const r = lastToolResult(ctx); if (r) results.push(`${r.isError ? "ERR" : "OK"}:${r.content.map((c) => c.text).join("")}`); return f(ctx, ...rest); }));
-    const a = await open({ toolPolicy: A2A_DEFAULT_TOOL_POLICY, permissions: { approval: { mode: "auto-allow", timeoutSec: 5 } } });
+    const a = await open({ toolPolicy: A2A_DEFAULT_TOOL_POLICY, permissions: { timeoutSec: 5, rules: [{ rule: "*", action: "allow" }] } });
     await a.s.send({ text: "go", attachments: [] });
     await a.until((e) => e.type === "turn_end");
     expect(a.events.some((e) => e.type === "permission_request")).toBe(false);
@@ -173,8 +213,12 @@ describe("PiProvider (faux model, real harness)", () => {
     writeFileSync(join(CWD, "vault", "gateway.json"), "TOKEN-77");
     writeFileSync(join(CWD, "vault", "settings.json"), "TOKEN-settings");
     writeFileSync(join(CWD, "vault", "logs", "x.txt"), "TOKEN-log");
-    const rules = sessionPathRules([{ path: "vault/**", access: "none" }, { path: "vault/settings.json", access: "write" }, { path: "vault/logs/**", access: "read" }],
-      { channelKey: "tg:1", kind: "chat", profile: "main" }, CWD)!;
+    const table: Rules = [
+      { rule: "Read(vault/**)", action: "deny" }, { rule: "Edit(vault/**)", action: "deny" },
+      { rule: "Read(vault/settings.json)", action: "default" }, { rule: "Edit(vault/settings.json)", action: "default" },
+      { rule: "Read(vault/logs/**)", action: "default" },
+    ];
+    const rules = sessionPathRules(parseRules(table), CWD)!;
     const steps: FauxResponseFactory[] = [
       () => fauxAssistantMessage([fauxToolCall("read", { path: "vault/gateway.json" })], { stopReason: "toolUse" }),
       () => fauxAssistantMessage([fauxToolCall("read", { path: "vault/settings.json" })], { stopReason: "toolUse" }),
@@ -186,7 +230,7 @@ describe("PiProvider (faux model, real harness)", () => {
     const results: string[] = [];
     const { open } = harness(steps.map((f): FauxResponseFactory => (ctx, ...rest) => { const r = lastToolResult(ctx); if (r) results.push(`${r.isError ? "ERR" : "OK"}:${r.content.map((c) => c.text).join("")}`); return f(ctx, ...rest); }));
     // No bash, so pi turns grep / find / ls on.
-    const a = await open({ pathRules: rules, toolPolicy: { mode: "deny", groups: ["bash"] }, permissions: { level: "unrestricted", approval: { mode: "auto-allow", timeoutSec: 5 } } });
+    const a = await open({ pathRules: rules, toolPolicy: { mode: "deny", groups: ["bash"] }, permissions: { level: "unrestricted", timeoutSec: 5, rules: [{ rule: "*", action: "allow" }, ...table] } });
     await a.s.send({ text: "go", attachments: [] });
     await a.until((e) => e.type === "turn_end");
     expect(results[0]).toMatch(/^ERR:.*not accessible/);
@@ -199,6 +243,30 @@ describe("PiProvider (faux model, real harness)", () => {
     expect(results[4]).not.toContain("gateway.json");
   });
 
+  test("rule table live (allow *): deny Bash(rm *) blocks, other bash runs unasked, default Bash(git push *) asks", async () => {
+    const victim = join(CWD, "victim.txt");
+    writeFileSync(victim, "x");
+    const steps: FauxResponseFactory[] = [
+      () => fauxAssistantMessage([fauxToolCall("bash", { command: "echo RAN-OK" })], { stopReason: "toolUse" }),
+      () => fauxAssistantMessage([fauxToolCall("bash", { command: `echo a && rm -f ${victim}` })], { stopReason: "toolUse" }),
+      () => fauxAssistantMessage([fauxToolCall("bash", { command: "git push origin main" })], { stopReason: "toolUse" }),
+      () => fauxAssistantMessage("DONE"),
+    ];
+    const results: string[] = [];
+    const { open } = harness(steps.map((f): FauxResponseFactory => (ctx, ...rest) => { const r = lastToolResult(ctx); if (r) results.push(`${r.isError ? "ERR" : "OK"}:${r.content.map((c) => c.text).join("")}`); return f(ctx, ...rest); }));
+    const a = await open({ options: { bashBackground: false }, permissions: { rules: [{ rule: "*", action: "allow" }, { rule: "Bash(rm *)", action: "deny" }, { rule: "Bash(git push *)", action: "default" }] } });
+    await a.s.send({ text: "go", attachments: [] });
+    const p = await a.until((e) => e.type === "permission_request");
+    expect(p).toMatchObject({ tool: "bash", input: { command: "git push origin main" } });
+    await a.s.respondPermission!((p as { id: string }).id, { behavior: "deny", message: "no push" });
+    await a.until((e) => e.type === "turn_end");
+    expect(a.events.filter((e) => e.type === "permission_request")).toHaveLength(1);
+    expect(results[0]).toContain("RAN-OK");
+    expect(results[1]).toMatch(/^ERR:.*deny Bash\(rm \*\)/);
+    expect(existsSync(victim)).toBe(true);
+    expect(results[2]).toMatch(/^ERR:.*no push/);
+  });
+
   test("tool policy without bash: grep / find / ls are there in its place", async () => {
     writeFileSync(join(CWD, "visible.txt"), "FINDME-pub");
     const steps: FauxResponseFactory[] = [
@@ -209,7 +277,7 @@ describe("PiProvider (faux model, real harness)", () => {
     ];
     const results: string[] = [];
     const { open } = harness(steps.map((f): FauxResponseFactory => (ctx, ...rest) => { const r = lastToolResult(ctx); if (r) results.push(r.content.map((c) => c.text).join("")); return f(ctx, ...rest); }));
-    const a = await open({ toolPolicy: A2A_DEFAULT_TOOL_POLICY, permissions: { approval: { mode: "auto-allow", timeoutSec: 5 } } });
+    const a = await open({ toolPolicy: A2A_DEFAULT_TOOL_POLICY, permissions: { timeoutSec: 5, rules: [{ rule: "*", action: "allow" }] } });
     await a.s.send({ text: "go", attachments: [] });
     await a.until((e) => e.type === "turn_end");
     expect(results).toHaveLength(3);
@@ -222,7 +290,7 @@ describe("PiProvider (faux model, real harness)", () => {
       (ctx) => fauxAssistantMessage(lastToolResult(ctx)?.isError ? "BLOCKED" : "RAN"),
     ];
     const { open } = harness(steps);
-    const a = await open({ permissions: { approval: { mode: "ask-operator", timeoutSec: 0 } } });
+    const a = await open({ permissions: { timeoutSec: 0 } });
     await a.s.send({ text: "go", attachments: [] });
     const p = await a.until((e) => e.type === "permission_request");
     await Bun.sleep(150);
@@ -232,19 +300,19 @@ describe("PiProvider (faux model, real harness)", () => {
     expect(a.events.some((e) => e.type === "text" && e.final === "RAN")).toBe(true);
   });
 
-  test("permission times out to deny; auto-deny never asks; bus tools are not gated", async () => {
+  test("permission times out to deny; deny * never asks; bus tools are not gated", async () => {
     const steps: FauxResponseFactory[] = [
       () => fauxAssistantMessage([fauxToolCall("bash", { command: "echo x" })], { stopReason: "toolUse" }),
       (ctx) => fauxAssistantMessage(lastToolResult(ctx)?.isError ? "BLOCKED" : "RAN"),
     ];
     const { open, faux } = harness(steps);
-    const a = await open({ permissions: { approval: { mode: "ask-operator", timeoutSec: 0.2 } } });
+    const a = await open({ permissions: { timeoutSec: 0.2 } });
     await a.s.send({ text: "go", attachments: [] });
     await a.until((e) => e.type === "turn_end");
     expect(a.events.some((e) => e.type === "text" && e.final === "BLOCKED")).toBe(true);
 
     faux.setResponses(steps);
-    const b = await open({ permissions: { approval: { mode: "auto-deny", timeoutSec: 5 } } });
+    const b = await open({ permissions: { timeoutSec: 5, rules: [{ rule: "*", action: "deny" }] } });
     await b.s.send({ text: "go", attachments: [] });
     await b.until((e) => e.type === "turn_end");
     expect(b.events.some((e) => e.type === "permission_request")).toBe(false);
@@ -255,11 +323,12 @@ describe("PiProvider (faux model, real harness)", () => {
       () => fauxAssistantMessage([fauxToolCall("agents_list", {})], { stopReason: "toolUse" }),
       (ctx) => fauxAssistantMessage(lastToolResult(ctx)!.content.map((c) => c.text).join("")),
     ]);
-    const c = await open({ permissions: { approval: { mode: "auto-deny", timeoutSec: 5 } },
+    const c = await open({ permissions: { timeoutSec: 5 },
       nativeTools: [{ name: "agents_list", description: "list", inputSchema: { type: "object", properties: {} }, handler: async () => { called++; return { text: "[global]" }; } }] });
     await c.s.send({ text: "list", attachments: [] });
     await c.until((e) => e.type === "turn_end");
     expect(called).toBe(1);
+    expect(c.events.some((e) => e.type === "permission_request")).toBe(false);
     expect(c.events.some((e) => e.type === "text" && e.final === "[global]")).toBe(true);
   });
 
@@ -342,7 +411,7 @@ describe("PiProvider (faux model, real harness)", () => {
       () => fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 0.3" })], { stopReason: "toolUse" }),
       (ctx) => { sawSteer = userText(ctx).includes("STEER-NOTE"); return fauxAssistantMessage("FIN"); },
     ]);
-    const b = await open({ permissions: { allowTools: ["bash"] } });
+    const b = await open({ permissions: { rules: [{ rule: "Bash", action: "allow" }] } });
     await b.s.send({ text: "work", attachments: [] });
     await b.until((e) => e.type === "tool_start");
     await b.s.steer!({ text: "STEER-NOTE", attachments: [] });
@@ -452,7 +521,7 @@ describe("system limits (HarnessTax gaps)", () => {
       () => fauxAssistantMessage([fauxToolCall("bash", { command: "echo started; sleep 8" })], { stopReason: "toolUse" }),
       (ctx) => { result = lastToolResult(ctx); return fauxAssistantMessage("done"); },
     ]);
-    const { s, until } = await open({ permissions: { allowTools: ["bash"] }, options: { bashBackground: false, bashTimeoutSec: 1, bashMaxTimeoutSec: 2 } });
+    const { s, until } = await open({ permissions: { rules: [{ rule: "Bash", action: "allow" }] }, options: { bashBackground: false, bashTimeoutSec: 1, bashMaxTimeoutSec: 2 } });
     const t0 = Date.now();
     await s.send({ text: "run", attachments: [] });
     await until((e) => e.type === "turn_end", 6000);
@@ -471,7 +540,7 @@ describe("system limits (HarnessTax gaps)", () => {
       (ctx) => { desc = JSON.stringify(ctx); return fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 8", timeout: 600 })], { stopReason: "toolUse" }); },
       (ctx) => { result = lastToolResult(ctx); return fauxAssistantMessage("done"); },
     ]);
-    const { s, until } = await open({ permissions: { allowTools: ["bash"] }, options: { bashBackground: false, bashTimeoutSec: 1, bashMaxTimeoutSec: 1 } });
+    const { s, until } = await open({ permissions: { rules: [{ rule: "Bash", action: "allow" }] }, options: { bashBackground: false, bashTimeoutSec: 1, bashMaxTimeoutSec: 1 } });
     await s.send({ text: "run", attachments: [] });
     await until((e) => e.type === "turn_end", 6000);
     const text = result!.content.map((c) => c.text).join("");
@@ -590,7 +659,7 @@ describe("background bash jobs in a session", () => {
       () => fauxAssistantMessage("started"),
     ]);
     // bashWakeOnJobEnd off: the note waits for the next input (the wake is tested below).
-    const { s, until, events } = await open({ permissions: { allowTools: ["bash"] }, options: { bashTimeoutSec: 1, bashWakeOnJobEnd: false } });
+    const { s, until, events } = await open({ permissions: { rules: [{ rule: "Bash", action: "allow" }] }, options: { bashTimeoutSec: 1, bashWakeOnJobEnd: false } });
     const t0 = Date.now();
     await s.send({ text: "run it", attachments: [] });
     await until((e) => e.type === "turn_end", 5000);
@@ -633,7 +702,7 @@ describe("background bash jobs in a session", () => {
       () => fauxAssistantMessage("started"),
       (ctx) => { woke = JSON.stringify(msgsOf(ctx).filter((m) => m.role === "user").at(-1)); return fauxAssistantMessage("NO_REPLY"); },
     ]);
-    const { s, until, events } = await open({ permissions: { allowTools: ["bash"] } });
+    const { s, until, events } = await open({ permissions: { rules: [{ rule: "Bash", action: "allow" }] } });
     await s.send({ text: "start it", attachments: [] });
     await until((e) => e.type === "turn_end");
     expect(events.some((e) => e.type === "unsolicited_turn")).toBe(false);
@@ -657,7 +726,7 @@ describe("background bash jobs in a session", () => {
       () => fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 1.6" })], { stopReason: "toolUse" }),
       (ctx) => { sawNote = JSON.stringify(msgsOf(ctx)).includes("[Background jobs: job bg-1"); return fauxAssistantMessage("FIN"); },
     ]);
-    const { s, until, events } = await open({ permissions: { allowTools: ["bash"] } });
+    const { s, until, events } = await open({ permissions: { rules: [{ rule: "Bash", action: "allow" }] } });
     await s.send({ text: "go", attachments: [] });
     await until((e) => e.type === "turn_end", 8000);
     expect(sawNote).toBe(true);
@@ -678,7 +747,7 @@ describe("background bash jobs in a session", () => {
       () => fauxAssistantMessage([fauxToolCall("bash_output", { job_id: "bg-3", wait_seconds: 5 })], { stopReason: "toolUse" }),
       () => fauxAssistantMessage("read it"),
     ]);
-    const { s, until, events } = await open({ permissions: { allowTools: ["bash"] } });
+    const { s, until, events } = await open({ permissions: { rules: [{ rule: "Bash", action: "allow" }] } });
     await s.send({ text: "start", attachments: [] });
     await until((e) => e.type === "unsolicited_turn", 5000);
     await s.send({ text: "HUMAN-STEER-5", attachments: [] });
@@ -698,7 +767,7 @@ describe("background bash jobs in a session", () => {
       () => fauxAssistantMessage("started"),
       () => fauxAssistantMessage("SHOULD-NOT-RUN"),
     ]);
-    const { s, until, events } = await open({ permissions: { allowTools: ["bash"] } });
+    const { s, until, events } = await open({ permissions: { rules: [{ rule: "Bash", action: "allow" }] } });
     await s.send({ text: "start", attachments: [] });
     await until((e) => e.type === "turn_end");
     await Bun.sleep(500); // the job ended; the wake waits for its 1 s batch window

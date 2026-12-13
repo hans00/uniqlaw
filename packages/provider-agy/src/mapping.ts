@@ -1,5 +1,8 @@
 // Pure mapping helpers for the agy adapter (unit-tested).
-import { groupAllowed, pathAccess, pathArgs, type PathRule, type PermissionPolicy, type ProviderCapabilities, type SessionPathRules, type ToolGroup, type ToolPolicy } from "@uniqlaw/core";
+import {
+  decide, groupAllowed, pathArgs, ruleRequest, type Decision, type ParsedRule, type PermissionPolicy, type ProviderCapabilities,
+  type RuleAction, type RuleRequest, type SessionPathRules, type ToolGroup, type ToolPolicy,
+} from "@uniqlaw/core";
 import type { ResolvedCredential } from "@uniqlaw/credentials";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -11,130 +14,55 @@ export const AGY_CAPABILITIES: ProviderCapabilities = {
   resume: "native",         // --conversation <id>
   denyEndsTurn: false,      // headless auto-denies; the turn continues
   modelSwitch: "spawn",     // respawn with --model + --conversation
-  permissionCallback: false,// no control channel on stdin; pre-allow via --settings
+  permissionCallback: false,// no control channel on stdin: the PreToolUse hook decides (hookDecision)
   mcp: "per-process",       // workspace .agents/mcp_config.json (+ stdio shim, identity via env)
   nativeTools: false,
   attachments: [],
   slashCommands: true,
-  toolPolicy: true,         // --settings deny rules + a PreToolUse hook (toolPolicyArgs)
-  pathRules: "tools",       // read_file / write_file deny rules + the PreToolUse hook (pathRuleArgs, hookDecision)
+  toolPolicy: true,         // --settings deny rules + the PreToolUse hook (permissionArgs, hookDecision)
+  pathRules: "tools",       // read_file / write_file deny rules + the hook (pathRuleArgs, hookDecision)
+  liveRules: true,          // the hook runs for every tool call (subagents too) and applies the whole rule table
 };
 
 /** Name of the MCP server the shim registers under (matches gateway prompts). */
 export const MCP_SERVER_NAME = "uniqlaw";
 
-/** Claude-style tool names → agy permission rules. Raw agy rules (`command(...)`, `read_file(...)`,
- *  `write_file(...)`, `url(...)`, `mcp(...)`) pass through unchanged. agy matches commands only
- *  exactly or with `command(*)` — prefix globs like `command(git *)` do not match (M0). */
-export function toAgyRule(tool: string): string | undefined {
-  const t = tool.trim();
-  if (/^(command|read_file|write_file|url|mcp|custom)\(.*\)$/.test(t)) return t;
-  const m = t.match(/^(\w+)(?:\((.*)\))?$/);
-  if (!m) return undefined;
-  const [, name, arg] = m;
-  switch (name!.toLowerCase()) {
-    case "bash": case "shell": case "command": return `command(${arg ?? "*"})`;
-    case "read": case "glob": case "grep": return `read_file(${arg ?? "*"})`;
-    case "write": case "edit": case "multiedit": return `write_file(${arg ?? "*"})`;
-    case "webfetch": return `url(${arg ?? "*"})`;
-    default: return undefined;
-  }
-}
-
 export interface PermissionArgs {
   /** `--settings` JSON (permissions.allow / deny). */
   settings: { permissions: { allow: string[]; deny?: string[] } };
-  /** Extra CLI flags (e.g. --dangerously-skip-permissions, --mode plan). */
+  /** Extra CLI flags (e.g. --mode plan). */
   flags: string[];
-  /** Tools the policy wanted that have no agy equivalent (reported, not enforced). */
-  unmapped: string[];
 }
 
-/** PermissionPolicy → agy flags. agy cannot ask an operator in headless mode, so
- *  "ask-operator" degrades to: pre-allowed list + everything else auto-denied (reported). */
-export function permissionArgs(p: PermissionPolicy): PermissionArgs {
-  const allow = new Set<string>([`mcp(${MCP_SERVER_NAME}/*)`]); // bus tools always reachable
-  const unmapped: string[] = [];
-  for (const t of p.allowTools) { const r = toAgyRule(t); if (r) allow.add(r); else unmapped.push(t); }
-  const deny: string[] = [];
-  for (const t of p.denyTools) { const r = toAgyRule(t); if (r) deny.push(r); else unmapped.push(t); }
-  const flags: string[] = [];
-  if (p.approval.mode === "auto-allow") flags.push("--dangerously-skip-permissions");
-  if (p.level === "locked") flags.push("--mode", "plan");
-  if (p.level === "strict") deny.push("command(*)", "url(*)");
-  return { settings: { permissions: { allow: [...allow], ...(deny.length ? { deny } : {}) } }, flags, unmapped };
-}
-
-// ── Tool policy (SessionSpec.toolPolicy) ─────────────────────────────────────
-// Checked on agy 1.5.25 with headless runs: deny rules beat allow rules (`mcp(*)` deny also blocks an
-// `mcp(uniqlaw/*)` allow) and hold under --dangerously-skip-permissions and in subagents; file rules match a
-// directory (`dir/` relative to a workspace root, or an absolute dir) but not `dir/**`; `search_web`,
-// subagents and other tools have no rule kind, so a workspace `.agents/hooks.json` PreToolUse hook (also
-// verified, its "allow" keeps the rules) denies them by name. An action without a rule that would need a
-// prompt is auto-denied and ends the headless turn, so the hook denies foreign MCP servers softly first.
-
-/** agy built-in tools by group (init `tools` of agy 1.5.25). A tool is allowed only if all its groups are:
- *  browser tools drive a real browser and run page JS (web + bash). Unlisted tools: off in allow mode. */
-export const AGY_TOOL_GROUPS: Record<string, ToolGroup[]> = {
-  ...Object.fromEntries(["read_file", "view_file", "list_dir", "find_by_name", "grep_search", "codebase_search", "view_code_item", "search_files", "read_many_files"].map((t) => [t, ["files.read"]])),
-  ...Object.fromEntries(["write_file", "write_to_file", "edit_file", "replace_file_content", "multi_replace_file_content", "sed_file", "notebook_edit"].map((t) => [t, ["files.write"]])),
-  ...Object.fromEntries(["run_command", "command_status", "send_command_input", "read_terminal", "notebook_execution", "manage_task"].map((t) => [t, ["bash"]])),
-  ...Object.fromEntries(["search_web", "read_url_content"].map((t) => [t, ["web"]])),
-  ...Object.fromEntries(["open_browser_url", "read_browser_page", "list_browser_pages", "execute_browser_javascript", "capture_browser_screenshot",
-    "capture_browser_console_logs", "click_browser_pixel"].map((t) => [t, ["web", "bash"]])),
-  browser_subagent: ["web", "bash", "agents"],
-  ...Object.fromEntries(["invoke_subagent", "define_subagent", "manage_subagents", "run_workflow", "swarm", "send_message", "generate_image"].map((t) => [t, ["agents"]])),
-  schedule: ["cron"],
-  ask_question: ["chat"],
-};
-
-/** Turn plumbing, never denied (no side effects; permission asks are auto-denied headless anyway). */
-const AGY_INTERNAL_TOOLS = new Set(["finish", "wait", "wait_5_seconds", "update_steps", "list_permissions", "ask_permission", "ask_custom_permission"]);
-/** Tools that reach an MCP server named in their `ServerName` argument. */
-const AGY_MCP_TOOLS = new Set(["call_mcp_tool", "list_resources", "read_resource"]);
-
-/** What the PreToolUse hook needs (written next to hooks.json): the tool policy and/or the session's path rules
- *  (settings.pathRules that apply to it, in order). */
-export interface AgyHookPolicy { policy?: ToolPolicy; pathRules?: PathRule[]; cwd: string }
-
-/** Tools that change the files their path arguments name (model-facing names of agy 1.5.30 + init names). */
-const AGY_WRITE_TOOLS = new Set(Object.entries(AGY_TOOL_GROUPS).filter(([, g]) => g.includes("files.write")).map(([t]) => t));
-
-/** PreToolUse decision for one agy tool call (`toolCall` of the hook payload). */
-export function hookDecision(h: AgyHookPolicy, call: { name?: string; args?: Record<string, unknown> }): { decision: "allow" | "deny"; reason?: string } {
-  const name = String(call.name ?? "");
-  const args = call.args ?? {};
-  if (AGY_INTERNAL_TOOLS.has(name)) return { decision: "allow" };
-  // settings.pathRules (docs §20.7): the rules themselves, so exceptions and files created later hold too.
-  if (h.pathRules?.length) {
-    const writes = AGY_WRITE_TOOLS.has(name);
-    for (const p of pathArgs(args)) {
-      const acc = pathAccess(h.pathRules, p, h.cwd);
-      if (acc === "none") return { decision: "deny", reason: `Blocked by settings.pathRules: ${p} is not accessible here.` };
-      if (writes && acc === "read") return { decision: "deny", reason: `Blocked by settings.pathRules: ${p} is read-only here.` };
-    }
-  }
-  return h.policy ? policyDecision(h.policy, name, args) : { decision: "allow" };
-}
-
-function policyDecision(policy: ToolPolicy, name: string, args: Record<string, unknown>): { decision: "allow" | "deny"; reason?: string } {
-  const deny = (why: string) => ({ decision: "deny" as const, reason: `Blocked by this conversation's tool policy: ${why}.` });
-  if (name.startsWith("browser_") && !AGY_TOOL_GROUPS[name]) return policyDecision(policy, "open_browser_url", args);
-  if (AGY_MCP_TOOLS.has(name)) {
-    const server = args.ServerName;
-    return server === MCP_SERVER_NAME ? { decision: "allow" } : deny(`MCP server ${typeof server === "string" ? `"${server}"` : "(none)"} is off (only ${MCP_SERVER_NAME})`);
-  }
-  const groups = AGY_TOOL_GROUPS[name];
-  if (!groups) return policy.mode === "deny" ? { decision: "allow" } : deny(`${name} is not in a granted tool group`);
-  const off = groups.filter((g) => !groupAllowed(policy, g));
-  if (off.length) return deny(`${name} needs ${off.join(", ")}`);
-  return { decision: "allow" };
-}
+// ── Native rules ─────────────────────────────────────────────────────────────
+// Checked on agy 1.5.25 / 1.5.30 with headless runs: deny rules beat allow rules (`mcp(*)` deny also blocks an
+// `mcp(uniqlaw/*)` allow), beat a hook's `auto_approve`, and hold under --dangerously-skip-permissions and in
+// subagents; file rules match a file or directory (relative to a workspace root, or absolute) but not `dir/**`.
 
 /** Rule kinds each group stands for (agy 1.5.25: read_url / execute_url are the URL kinds). */
 const GROUP_RULES: Partial<Record<ToolGroup, string[]>> = {
   bash: ["command(*)"], "files.write": ["write_file(*)"], "files.read": ["read_file(*)"], web: ["read_url(*)"],
 };
+
+/**
+ * Session permissions → agy flags and `--settings` rules. The rule table itself is applied by the PreToolUse hook
+ * (hookDecision); natively only what holds without it: deny rules for the tool groups the rules turn off entirely
+ * (SessionSpec.toolPolicy) and for the compiled paths (pathRuleArgs), so a hook that fails (agy fails open) still
+ * leaves those. `locked` → plan mode. Never --dangerously-skip-permissions, even under an `allow *` rule: it turns the
+ * terminal sandbox off; an allow rule is the hook answering `auto_approve` instead.
+ */
+export function permissionArgs(p: PermissionPolicy, toolPolicy?: ToolPolicy, pathRules?: SessionPathRules): PermissionArgs {
+  const allow = [`mcp(${MCP_SERVER_NAME}/*)`]; // bus tools always reachable
+  const deny = new Set<string>();
+  if (toolPolicy) {
+    for (const [g, rules] of Object.entries(GROUP_RULES) as [ToolGroup, string[]][]) if (!groupAllowed(toolPolicy, g)) for (const r of rules) deny.add(r);
+    // execute_url = acting on a page (browser): needs web and bash, like the browser tools.
+    if (!groupAllowed(toolPolicy, "web") || !groupAllowed(toolPolicy, "bash")) deny.add("execute_url(*)");
+  }
+  for (const r of pathRuleArgs(pathRules)) deny.add(r);
+  const flags = p.level === "locked" ? ["--mode", "plan"] : [];
+  return { settings: { permissions: { allow, ...(deny.size ? { deny: [...deny] } : {}) } }, flags };
+}
 
 /** Compiled path rules → agy deny rules: `none` → read_file + write_file, `read` → write_file. Checked on agy 1.5.30:
  *  an absolute file or directory path in these rules holds for read_file / write_file / edit_file on it (and under
@@ -148,31 +76,102 @@ export function pathRuleArgs(r: SessionPathRules | undefined): string[] {
   return deny;
 }
 
-/** Add the session's path rules to profile- or policy-derived args (deny rules beat allow rules in agy). */
-export function withPathRules<T extends PermissionArgs>(args: T, r: SessionPathRules | undefined): T {
-  const extra = pathRuleArgs(r);
-  if (!extra.length) return args;
-  const deny = [...new Set([...(args.settings.permissions.deny ?? []), ...extra])];
-  return { ...args, settings: { ...args.settings, permissions: { ...args.settings.permissions, deny } } };
+// ── The PreToolUse hook ──────────────────────────────────────────────────────
+// A workspace `.agents/hooks.json` hook (loaded from the --add-dir workspace, also in subagents) runs before agy's
+// own permission check for every tool call. Decisions (agy 1.5.30, headless): `deny` → a tool error, the turn goes
+// on; `auto_approve` → runs without asking (still under the --settings deny rules and in the terminal sandbox), and
+// agy remembers it for similar calls of the conversation; `allow` → agy's normal checks (what would need a prompt is
+// auto-denied and ends the turn); `force_ask` → auto-denied and ends the turn. No operator or judge can be reached
+// from the hook, so what the table leaves to `default` is answered `allow` (reads) or `deny` with a note.
+
+/** agy built-in tools that core's ruleRequest doesn't name (agy 1.5.25 init `tools` + model-facing names). */
+const AGY_AGENT_TOOLS = new Set(["invoke_subagent", "define_subagent", "manage_subagents", "run_workflow", "swarm", "send_message", "generate_image", "browser_subagent"]);
+const AGY_UNIQLAW_TOOLS: Record<string, string> = { schedule: "cron", ask_question: "chat", manage_task: "worker" };
+const AGY_BROWSER_TOOLS = new Set(["open_browser_url", "read_browser_page", "list_browser_pages", "execute_browser_javascript", "capture_browser_screenshot",
+  "capture_browser_console_logs", "click_browser_pixel"]);
+/** Reading a running command's output: no command of its own, so only whole-tool Bash rules apply. */
+const AGY_TERMINAL_READS = new Set(["command_status", "read_terminal"]);
+/** Turn plumbing, never decided (no side effects). */
+const AGY_INTERNAL_TOOLS = new Set(["finish", "wait", "wait_5_seconds", "update_steps", "list_permissions", "ask_permission", "ask_custom_permission"]);
+/** Tools that reach an MCP server named in their `ServerName` argument. */
+const AGY_MCP_TOOLS = new Set(["call_mcp_tool", "list_resources", "read_resource"]);
+
+/** What the PreToolUse hook needs (written next to hooks.json). */
+export interface AgyHookPolicy {
+  /** profile.permissions.rules: the level's preset, then the table rules (last match wins). */
+  rules: ParsedRule[];
+  cwd: string;
+  dirScope?: string[];
+  /** Refuse `run_command` with `BypassSandbox: true`: the table has its own Read / Edit rules that the terminal
+   *  sandbox holds for commands (from the compiled --settings deny rules), and an unsandboxed command would get
+   *  around them. */
+  sandboxOnly?: boolean;
 }
 
-/** Narrow profile-derived args to a tool policy: deny rules for every denied group, no MCP
- *  server but UniQlaw's, and no --dangerously-skip-permissions (it would approve MCP servers we cannot list for a
- *  deny rule); an auto-allow profile gets allow rules for the granted groups instead. */
-export function toolPolicyArgs(base: PermissionArgs, policy: ToolPolicy, cwd: string): PermissionArgs & { hook: AgyHookPolicy } {
-  const skip = base.flags.includes("--dangerously-skip-permissions");
-  const flags = base.flags.filter((f) => f !== "--dangerously-skip-permissions");
-  const isForeignMcp = (r: string) => /^mcp\(/.test(r) && !r.startsWith(`mcp(${MCP_SERVER_NAME}/`);
-  const allow = new Set(base.settings.permissions.allow.filter((r) => !isForeignMcp(r)));
-  const deny = new Set(base.settings.permissions.deny ?? []);
-  for (const [g, rules] of Object.entries(GROUP_RULES) as [ToolGroup, string[]][]) {
-    for (const r of rules) (groupAllowed(policy, g) ? (skip ? allow : undefined) : deny)?.add(r);
+export type AgyHookDecision = { decision: "auto_approve" | "allow" | "deny"; reason?: string };
+
+/** The requests one agy tool call amounts to, in UniQlaw's terms (a browser tool: a fetch that also runs code). */
+export function agyRequests(name: string, args: Record<string, unknown>): RuleRequest[] {
+  if (AGY_MCP_TOOLS.has(name)) {
+    const server = typeof args.ServerName === "string" ? args.ServerName : "";
+    const tool = typeof args.ToolName === "string" ? args.ToolName : name;
+    return [ruleRequest(`mcp__${server}__${tool}`, args)];
   }
-  // execute_url = acting on a page (browser): needs web and bash, like the browser tools.
-  (groupAllowed(policy, "web") && groupAllowed(policy, "bash") ? (skip ? allow : undefined) : deny)?.add("execute_url(*)");
-  const abs = resolve(cwd);
-  for (const r of deny) allow.delete(r);
-  return { settings: { permissions: { allow: [...allow], deny: [...deny] } }, flags, unmapped: base.unmapped, hook: { policy, cwd: abs } };
+  if (AGY_AGENT_TOOLS.has(name)) return [{ tool: "Agent" }];
+  if (AGY_UNIQLAW_TOOLS[name]) return [{ tool: "UniQlaw", name, group: AGY_UNIQLAW_TOOLS[name] }];
+  if (AGY_BROWSER_TOOLS.has(name) || name.startsWith("browser_")) {
+    const url = [args.Url, args.url, args.URL].find((u): u is string => typeof u === "string");
+    return [{ tool: "WebFetch", ...(url ? { url } : {}) }, { tool: "Bash" }];
+  }
+  return [ruleRequest(name, args)];
+}
+
+const STRICT: Record<RuleAction, number> = { allow: 0, default: 1, deny: 2 };
+
+/** PreToolUse decision for one agy tool call (`toolCall` of the hook payload). */
+export function hookDecision(h: AgyHookPolicy, call: { name?: string; args?: Record<string, unknown> }): AgyHookDecision {
+  const name = String(call.name ?? "");
+  const args = call.args ?? {};
+  if (AGY_INTERNAL_TOOLS.has(name)) return { decision: "allow" };
+  if (name === "run_command" && args.BypassSandbox === true && h.sandboxOnly) {
+    return { decision: "deny", reason: "Blocked by this conversation's permission rules: commands must run in the terminal sandbox here (BypassSandbox is not allowed). Run it again without BypassSandbox." };
+  }
+  const ctx = { cwd: h.cwd, ...(h.dirScope ? { dirScope: h.dirScope } : {}), dialect: "unknown" as const };
+  const reqs = agyRequests(name, args);
+  // Paths a tool names besides its own kind of request (run_command's Cwd, a search root): a closed path refuses it.
+  const paths = pathArgs(args);
+  if (paths.length && !reqs.some((r) => r.tool === "Read" || r.tool === "Edit")) reqs.push({ tool: "Read", paths });
+  // The strictest of them decides.
+  let d: Decision = { action: "allow" };
+  for (const r of reqs) {
+    const x = r.tool === "Bash" && (!r.commands || AGY_TERMINAL_READS.has(name)) ? wholeTool(h.rules, "Bash") : decide(h.rules, r, ctx);
+    if (STRICT[x.action] > STRICT[d.action]) d = x;
+  }
+  const why = d.rule ? ` (${d.rule.source})` : "";
+  switch (d.action) {
+    case "deny": return { decision: "deny", reason: `Blocked by this conversation's permission rules${why}.` };
+    case "allow": return { decision: "auto_approve" };
+  }
+  // `default` or no match, and no operator or judge can be asked from here. Reads, web search, reading a running
+  // command's output and UniQlaw's own tools keep agy's normal checks (it doesn't ask about those); the rest is refused
+  // softly here rather than left to agy, which would auto-deny it and end the turn, or let it through on an earlier auto_approve of a
+  // similar command (agy remembers approvals for the conversation).
+  if (AGY_TERMINAL_READS.has(name) || reqs.every((r) => r.tool === "Read" || r.tool === "WebSearch" || r.tool === "UniQlaw")) return { decision: "allow" };
+  return { decision: "deny", reason: `Blocked: no permission rule allows this, and it needs the operator's approval, which agy can't ask for here. Tell the user what you wanted to do.` };
+}
+
+/** The decision of the rules for every request of a tool, by its spec-less rules only (a browser tool: its code). */
+function wholeTool(rules: ParsedRule[], tool: RuleRequest["tool"]): Decision {
+  let d: Decision = { action: "default" };
+  for (const r of rules) if ((r.tool === tool || r.tool === "*") && !r.spec) d = { action: r.action, rule: r };
+  return d;
+}
+
+/** The hook's policy for a session: its rules, and whether commands must stay in the sandbox. */
+export function hookPolicy(p: PermissionPolicy, cwd: string, pathRules?: SessionPathRules): AgyHookPolicy {
+  const own = p.rules.some((r) => !r.preset && (r.tool === "Read" || r.tool === "Edit") && r.spec && r.action === "deny");
+  return { rules: p.rules, cwd: resolve(cwd), ...(p.dirScope?.length ? { dirScope: p.dirScope } : {}),
+    ...(own || pathRules?.compiled.length ? { sandboxOnly: true } : {}) };
 }
 
 /** Credential → agy env. `provider-login` → isolated HOME (config + conversations only:
@@ -223,5 +222,5 @@ export interface DeniedAction { action: string; display_name?: string }
 
 export function deniedNote(denied: DeniedAction[]): string {
   const list = denied.map((d) => d.display_name ? `${d.display_name} (${d.action})` : d.action).join(", ");
-  return `⚠️ Blocked by the permission policy (agy cannot ask for approval in headless mode): ${list}. Add a matching rule to the profile's permissions.allowTools to allow it.`;
+  return `⚠️ Blocked by the permission policy (agy cannot ask for approval in headless mode): ${list}. To allow it, add an "allow" rule for it to .uniqlaw/permissions.json.`;
 }

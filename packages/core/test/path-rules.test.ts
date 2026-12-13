@@ -1,9 +1,11 @@
-// settings.pathRules (docs §20.7): scope, last match wins, path normalisation, compilation to deny-only entries.
+// The path side of permission rules (docs §10.5): Read / Edit rules decided for one path, path normalisation, and
+// compilation to deny-only entries for providers whose native rules or sandbox take only that.
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { compilePathRules, parseSettings, pathAccess, pathArgs, pathRulesBlock, rulesFor, sessionPathRules, type PathRule } from "../src/index.ts";
+import { compilePathRules, decide, parseRules, pathAccess, pathArgs, pathRulesBlock, presetRules, resolvePermissions, parsePermissionsFile, sessionPathRules,
+  type PermissionRule, type SessionPathRules } from "../src/index.ts";
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -17,79 +19,97 @@ function project() {
   return d;
 }
 
-const RECOMMENDED: PathRule[] = [
-  { path: ".uniqlaw/**", access: "none", scope: { kinds: ["a2a"] }, strict: true },
-  { path: ".uniqlaw/**", access: "none", scope: { kinds: ["chat", "cron", "worker"] } },
-  { path: ".uniqlaw/settings.json", access: "write", scope: { kinds: ["chat", "cron", "worker"] } },
-  { path: ".uniqlaw/jobs/**", access: "write", scope: { kinds: ["chat", "cron", "worker"] } },
-  { path: ".uniqlaw/logs/**", access: "read", scope: { kinds: ["chat"] } },
+// The set docs §10.5 suggests for a chat: .uniqlaw closed, settings and jobs editable, logs readable.
+const RECOMMENDED: PermissionRule[] = [
+  { rule: "Read(.uniqlaw/**)", action: "deny" },
+  { rule: "Read(.uniqlaw/settings.json)", action: "default" },
+  { rule: "Edit(.uniqlaw/settings.json)", action: "default" },
+  { rule: "Read(.uniqlaw/jobs/**)", action: "default" },
+  { rule: "Edit(.uniqlaw/jobs/**)", action: "default" },
+  { rule: "Read(.uniqlaw/logs/**)", action: "default" },
+  { rule: "Edit(.uniqlaw/logs/**)", action: "deny" },
 ];
+const session = (rules: PermissionRule[], d: string) => sessionPathRules(parseRules(rules), d)!;
 
-test("none by default; the settings schema takes the recommended set", () => {
-  expect(parseSettings({}).pathRules).toEqual([]);
-  expect(parseSettings({ pathRules: RECOMMENDED }).pathRules).toHaveLength(5);
-  expect(() => parseSettings({ pathRules: [{ path: "x", access: "hidden" }] })).toThrow();
-});
-
-test("scope: kinds, channel-key prefixes, profiles; all given fields must match", () => {
-  const rules: PathRule[] = [
-    { path: "a", access: "none" },
-    { path: "b", access: "none", scope: { channels: ["a2a:anonymous"] } },
-    { path: "c", access: "none", scope: { channels: ["slack:"], kinds: ["chat"] } },
-    { path: "d", access: "none", scope: { profiles: ["main"] } },
-  ];
-  const paths = (channelKey: string, kind: "chat" | "a2a" | "cron" | "worker", profile = "x") => rulesFor(rules, { channelKey, kind, profile }).map((r) => r.path);
-  expect(paths("a2a:anonymous:c1", "a2a")).toEqual(["a", "b"]);
-  expect(paths("a2a:key.ab:c1", "a2a")).toEqual(["a"]);
-  expect(paths("slack:C1", "chat")).toEqual(["a", "c"]);
-  expect(paths("slack:C1", "cron")).toEqual(["a"]);
-  expect(paths("telegram:1", "chat", "main")).toEqual(["a", "d"]);
+test("no path rules: nothing to compile; a whole-tool deny is the tool policy's, not a path rule", () => {
+  const d = project();
+  expect(sessionPathRules([], d)).toBeUndefined();
+  expect(sessionPathRules(parseRules([{ rule: "Edit", action: "deny" }]), d)).toBeUndefined();
+  expect(sessionPathRules(parseRules([{ rule: "Read(x)", action: "allow" }]), d)).toBeUndefined();
+  expect(session([{ rule: "Read(x)", action: "deny", strict: true }], d).strict).toBe(true);
 });
 
 test("last match wins; a path covers what is under it; globs; outside paths untouched", () => {
   const d = project();
-  const chat = rulesFor(RECOMMENDED, { channelKey: "telegram:1", kind: "chat", profile: "main" });
-  expect(pathAccess(chat, ".uniqlaw/gateway.json", d)).toBe("none");
-  expect(pathAccess(chat, ".uniqlaw", d)).toBe("none");
-  expect(pathAccess(chat, ".uniqlaw/settings.json", d)).toBe("write");
-  expect(pathAccess(chat, ".uniqlaw/jobs/new.md", d)).toBe("write");
-  expect(pathAccess(chat, ".uniqlaw/logs/x.log", d)).toBe("read");
-  expect(pathAccess(chat, "notes.txt", d)).toBe("write");
-  const a2a = rulesFor(RECOMMENDED, { channelKey: "a2a:alice:c", kind: "a2a", profile: "main" });
-  expect(pathAccess(a2a, ".uniqlaw/settings.json", d)).toBe("none");
-  expect(pathAccess([{ path: "**/*.pem", access: "none" }], "certs/k.pem", d)).toBe("none");
-  expect(pathAccess([{ path: "**/*.pem", access: "none" }], "certs/k.txt", d)).toBe("write");
+  const s = session(RECOMMENDED, d);
+  expect(pathAccess(s, ".uniqlaw/gateway.json", d)).toBe("none");
+  expect(pathAccess(s, ".uniqlaw", d)).toBe("none");
+  expect(pathAccess(s, ".uniqlaw/settings.json", d)).toBe("write");
+  expect(pathAccess(s, ".uniqlaw/jobs/new.md", d)).toBe("write");
+  expect(pathAccess(s, ".uniqlaw/logs/x.log", d)).toBe("read");
+  expect(pathAccess(s, "notes.txt", d)).toBe("write");
+  const pem = session([{ rule: "Read(**/*.pem)", action: "deny" }], d);
+  expect(pathAccess(pem, "certs/k.pem", d)).toBe("none");
+  expect(pathAccess(pem, "certs/k.txt", d)).toBe("write");
+  // A Read deny closes the path for Edit too (nothing can be written that can't be read).
+  expect(pathAccess(session([{ rule: "Read(secret)", action: "deny" }], d), "secret/a", d)).toBe("none");
 });
 
-test("paths as the tools read them: @ mention, ~, file://, symlinks, absolute", () => {
+test("paths as the tools read them: @ mention, ~, file://, symlinks, absolute, //abs", () => {
   const d = project();
   symlinkSync(join(d, ".uniqlaw"), join(d, "innocent"));
-  const r: PathRule[] = [{ path: ".uniqlaw/**", access: "none" }];
+  const r = session([{ rule: "Read(.uniqlaw/**)", action: "deny" }], d);
   for (const p of ["@.uniqlaw/state.db", "innocent/state.db", `${d}/.uniqlaw/x`, `file://${d}/.uniqlaw/x`]) expect(pathAccess(r, p, d)).toBe("none");
-  expect(pathAccess([{ path: "~/zz-proj/.uniqlaw", access: "none" }], "~/zz-proj/.uniqlaw/settings.json", join(homedir(), "zz-proj"))).toBe("none");
+  const home = join(homedir(), "zz-proj");
+  expect(pathAccess(session([{ rule: "Read(~/zz-proj/.uniqlaw)", action: "deny" }], home), "~/zz-proj/.uniqlaw/settings.json", home)).toBe("none");
+  expect(pathAccess(session([{ rule: `Read(/${d}/.uniqlaw)`, action: "deny" }], "/"), `${d}/.uniqlaw/x`, "/")).toBe("none");
+});
+
+test(":workspace is cwd plus dirScope: the moderate preset lets Edit there and nowhere else", () => {
+  const d = project();
+  const other = mkdtempSync(join(tmpdir(), "uq-paths-extra-"));
+  dirs.push(other);
+  const ctx = { cwd: d, dirScope: [other] };
+  const edit = (p: string) => decide(presetRules("moderate"), { tool: "Edit", paths: [p] }, ctx).action;
+  expect(edit("notes.txt")).toBe("default");
+  expect(edit(join(other, "a"))).toBe("default");
+  expect(edit("/etc/hosts")).toBe("deny");
+  // `Edit(**)` is the whole tool: no path rule to compile (the level is held natively, and by the gate).
+  expect(sessionPathRules(presetRules("moderate"), d, [other])).toBeUndefined();
+  // A path rule under a closed tree with an exception that contains cwd: too wide to list, left to the live checks.
+  expect(session([{ rule: `Edit(${tmpdir()}/**)`, action: "deny" }, { rule: "Edit(:workspace/**)", action: "default" }], d).compiled).toEqual([]);
 });
 
 test("compiled to deny-only entries: a restricted directory with exceptions is expanded into its children", () => {
   const d = project();
-  const chat = rulesFor(RECOMMENDED, { channelKey: "telegram:1", kind: "chat", profile: "main" });
-  const c = compilePathRules(chat, d).map((e) => `${e.path.slice(d.length + 1)}${e.dir ? "/" : ""}:${e.access}`).sort();
+  const c = session(RECOMMENDED, d).compiled.map((e) => `${e.path.slice(d.length + 1)}${e.dir ? "/" : ""}:${e.access}`).sort();
   expect(c).toEqual([".uniqlaw/gateway.json:none", ".uniqlaw/logs/:read", ".uniqlaw/state.db:none"]);
-  const a2a = sessionPathRules(RECOMMENDED, { channelKey: "a2a:alice:c", kind: "a2a", profile: "main" }, d)!;
-  expect(a2a.strict).toBe(true);
-  expect(a2a.compiled.map((e) => [e.path.slice(d.length + 1), e.dir, e.access])).toEqual([[".uniqlaw", true, "none"]]);
-  expect(sessionPathRules([], { channelKey: "a2a:alice:c", kind: "a2a", profile: "main" }, d)).toBeUndefined();
+  const closed = session([{ rule: "Read(.uniqlaw/**)", action: "deny" }], d);
+  expect(closed.compiled.map((e) => [e.path.slice(d.length + 1), e.dir, e.access])).toEqual([[".uniqlaw", true, "none"]]);
   // A glob rule: the matches that exist now.
   writeFileSync(join(d, "k.pem"), "x");
-  expect(compilePathRules([{ path: "*.pem", access: "none" }], d).map((e) => e.path)).toEqual([join(d, "k.pem")]);
+  expect(compilePathRules(session([{ rule: "Read(*.pem)", action: "deny" }], d), d).map((e) => e.path)).toEqual([join(d, "k.pem")]);
+});
+
+test("scoped rules from permissions.json: only the session's rules reach its path rules", () => {
+  const d = project();
+  const f = parsePermissionsFile({ level: "unrestricted", rules: [
+    { rule: "Read(.uniqlaw/**)", action: "deny", scope: { kinds: ["a2a"] }, strict: true },
+    { rule: "Edit(.uniqlaw/**)", action: "deny", scope: { channels: ["slack:"] } },
+  ] });
+  const of = (channelKey: string, kind: "chat" | "a2a") => sessionPathRules(resolvePermissions(f, { channelKey, kind, profile: "main" }).rules, d);
+  expect(of("a2a:alice:c", "a2a")!.strict).toBe(true);
+  expect(pathAccess(of("slack:C1", "chat")!, ".uniqlaw/x", d)).toBe("read");
+  expect(of("tg:1", "chat")).toBeUndefined();
 });
 
 test("the core gate's check: path arguments of a tool call; writes need write access", () => {
   const d = project();
-  const s = sessionPathRules(RECOMMENDED, { channelKey: "telegram:1", kind: "chat", profile: "main" }, d);
+  const s: SessionPathRules = session(RECOMMENDED, d);
   expect(pathArgs({ file_path: "a", pattern: "x", filePath: "b", notebook_path: "c", content: "d" })).toEqual(["a", "b", "c"]);
-  expect(pathRulesBlock(s, { file_path: ".uniqlaw/gateway.json" }, d, false)).toContain("not accessible");
-  expect(pathRulesBlock(s, { file_path: ".uniqlaw/logs/x.log" }, d, false)).toBeUndefined();
-  expect(pathRulesBlock(s, { file_path: ".uniqlaw/logs/x.log" }, d, true)).toContain("read-only");
-  expect(pathRulesBlock(s, { file_path: ".uniqlaw/settings.json" }, d, true)).toBeUndefined();
-  expect(pathRulesBlock(undefined, { file_path: ".uniqlaw/gateway.json" }, d, true)).toBeUndefined();
+  expect(pathRulesBlock(s, [".uniqlaw/gateway.json"], d, false)).toContain("not accessible");
+  expect(pathRulesBlock(s, [".uniqlaw/logs/x.log"], d, false)).toBeUndefined();
+  expect(pathRulesBlock(s, [".uniqlaw/logs/x.log"], d, true)).toContain("read-only");
+  expect(pathRulesBlock(s, [".uniqlaw/settings.json"], d, true)).toBeUndefined();
+  expect(pathRulesBlock(undefined, [".uniqlaw/gateway.json"], d, true)).toBeUndefined();
 });

@@ -1,6 +1,20 @@
 import { describe, expect, test } from "bun:test";
-import { DEFAULT_PERMISSIONS, silentLogger, type AgentEvent } from "@uniqlaw/core";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { DEFAULT_PERMISSIONS, DEFAULT_PERMISSIONS_FILE, parseRules, presetRules, silentLogger, toolPolicyOf, type AgentEvent, type PermissionPolicy, type RuleAction } from "@uniqlaw/core";
 import { OpencodeSession, configContent, errorCode, parseModel, permissionConfig, permissionRules, serveEnv } from "../src/index.ts";
+import { nativeAction, worktreeOf, type PermissionRule } from "../src/native-rules.ts";
+import { decideCall, filterGlob, filterGrep, patchPaths } from "../src/rules-check.ts";
+
+type Rules = { rule: string; action: RuleAction }[];
+/** A session's permissions as core resolves them: the level's preset, then the table rules. */
+const policy = (p: Partial<Omit<PermissionPolicy, "rules">> & { rules?: Rules } = {}): PermissionPolicy => {
+  const level = p.level ?? DEFAULT_PERMISSIONS.level;
+  return { ...DEFAULT_PERMISSIONS, ...p, level, rules: [...presetRules(level), ...parseRules(p.rules ?? [])] };
+};
+const A2A_RULES = parseRules(DEFAULT_PERMISSIONS_FILE.rules);
+/** No .git above it: opencode's worktree is "/". */
+const NOGIT = "/nogit/p";
 import type { OpencodeServer, RawEvent } from "../src/server.ts";
 
 class FakeServer {
@@ -25,15 +39,61 @@ const tick = () => Bun.sleep(5);
 const ses = (o: object) => ({ sessionID: "ses_1", ...o });
 
 describe("mapping", () => {
-  test("permission rules per level, allow/deny lists, bus tools always allowed", () => {
-    const m = permissionRules({ ...DEFAULT_PERMISSIONS, allowTools: ["Read"], denyTools: ["WebFetch"] });
-    expect(m).toContainEqual({ permission: "bash", pattern: "*", action: "ask" });
-    expect(m.at(-3)).toEqual({ permission: "read", pattern: "*", action: "allow" });
-    expect(m.at(-2)).toEqual({ permission: "webfetch", pattern: "*", action: "deny" });
-    expect(m.at(-1)).toEqual({ permission: "uniqlaw_*", pattern: "*", action: "allow" });
-    expect(permissionRules({ ...DEFAULT_PERMISSIONS, level: "locked" })).toContainEqual({ permission: "bash", pattern: "*", action: "deny" });
-    expect(permissionRules({ ...DEFAULT_PERMISSIONS, level: "unrestricted", approval: { mode: "auto-allow", timeoutSec: 1 } })[0])
-      .toEqual({ permission: "*", pattern: "*", action: "allow" });
+  test("base rules: everything asks but reads; allow * / deny * rules; uniqlaw tools always allowed natively", () => {
+    const ask = permissionRules(policy(), { cwd: NOGIT });
+    expect(ask[0]).toEqual({ permission: "*", pattern: "*", action: "ask" });
+    expect(nativeAction(ask, "bash", "ls")).toBe("ask");
+    expect(nativeAction(ask, "read", "x")).toBe("allow");
+    expect(nativeAction(ask, "github_x", "*")).toBe("ask");
+    expect(nativeAction(ask, "uniqlaw_notify", "*")).toBe("allow");
+    const deny = permissionRules(policy({ rules: [{ rule: "*", action: "deny" }] }), { cwd: NOGIT });
+    expect(nativeAction(deny, "bash", "ls")).toBe("deny");
+    expect(nativeAction(deny, "grep", "x")).toBe("deny"); // deny * covers reads too
+    expect(nativeAction(deny, "uniqlaw_notify", "*")).toBe("allow"); // the plugin refuses it (deny * matches UniQlaw)
+    expect(decideCall({ cwd: NOGIT, rules: policy({ rules: [{ rule: "*", action: "deny" }] }).rules }, "uniqlaw_notify", {}).action).toBe("deny");
+    const allow = permissionRules(policy({ level: "unrestricted", rules: [{ rule: "*", action: "allow" }] }), { cwd: NOGIT });
+    expect(allow[0]).toEqual({ permission: "*", pattern: "*", action: "ask" });
+    expect(allow.slice(-2)).toEqual([{ permission: "*", pattern: "*", action: "allow" }, { permission: "uniqlaw_*", pattern: "*", action: "allow" }]);
+    for (const id of ["bash", "edit", "webfetch", "github_x", "external_directory"]) expect(nativeAction(allow, id, "*")).toBe("allow");
+    // The level is preset rules: locked turns whole tools off (opencode then drops them).
+    const locked = permissionRules(policy({ level: "locked" }), { cwd: NOGIT });
+    for (const id of ["bash", "edit", "webfetch", "websearch", "task", "github_x"]) expect(nativeAction(locked, id, "*")).toBe("deny");
+    expect(nativeAction(locked, "external_directory", "*")).toBe("ask"); // restated after Mcp deny (*_*): not denied
+    expect(nativeAction(locked, "uniqlaw_notify", "*")).toBe("allow");
+  });
+  test("table rules in order (last match wins): commands, paths, MCP, UniQlaw groups, default back to asking", () => {
+    const rules = permissionRules(policy({ rules: [
+      { rule: "*", action: "allow" },
+      { rule: "Bash(rm *)", action: "deny" }, { rule: "Bash(git push:*)", action: "default" },
+      { rule: "Read(.uniqlaw/**)", action: "deny" }, { rule: "Read(.uniqlaw/settings.json)", action: "default" },
+      { rule: "Read(secret.txt)", action: "default" },
+      { rule: "Mcp(github)", action: "deny" }, { rule: "Mcp(github/get_issue)", action: "allow" },
+      { rule: "UniQlaw(cron)", action: "deny" },
+    ] }), { cwd: NOGIT });
+    expect(nativeAction(rules, "bash", "rm -rf x")).toBe("deny");
+    expect(nativeAction(rules, "bash", "git push")).toBe("ask"); // default after allow *: asks again
+    // Command rules: opencode doesn't unwrap the way UniQlaw does, so bash is never allowed natively (core decides).
+    expect(nativeAction(rules, "bash", "echo hi")).toBe("ask");
+    expect(nativeAction(rules, "read", "nogit/p/.uniqlaw/gateway.json")).toBe("deny");
+    expect(nativeAction(rules, "read", "nogit/p/.uniqlaw")).toBe("deny");
+    expect(nativeAction(rules, "list", "nogit/p/.uniqlaw")).toBe("deny");
+    expect(nativeAction(rules, "read", "nogit/p/.uniqlaw/settings.json")).toBe("allow");
+    expect(nativeAction(rules, "read", "nogit/p/secret.txt")).toBe("allow"); // default: reads never ask
+    expect(nativeAction(rules, "read", "nogit/p/a.ts")).toBe("allow");
+    expect(nativeAction(rules, "github_create_issue", "*")).toBe("deny");
+    expect(nativeAction(rules, "github_get_issue", "*")).toBe("allow");
+    expect(nativeAction(rules, "uniqlaw_cron_save", "*")).toBe("deny");
+    expect(nativeAction(rules, "uniqlaw_notify", "*")).toBe("allow");
+    // The moderate preset: writes outside the worktree's cwd denied natively when cwd is a subdirectory.
+    const sub = permissionRules(policy(), { cwd: join(import.meta.dir, "..") });
+    expect(nativeAction(sub, "edit", "packages/provider-opencode/src/a.ts")).toBe("ask");
+    expect(nativeAction(sub, "edit", "packages/core/src/a.ts")).toBe("deny");
+  });
+  test("whole-tool deny with a default carve-out, after deny *", () => {
+    const rules = permissionRules(policy({ rules: [{ rule: "*", action: "deny" }, { rule: "Bash", action: "deny" }, { rule: "Bash(git status *)", action: "default" }, { rule: "Bash(git log *)", action: "allow" }] }), { cwd: NOGIT });
+    expect(nativeAction(rules, "bash", "git status")).toBe("ask"); // default: asked natively, core's gate (judge, operator)
+    expect(nativeAction(rules, "bash", "git log -1")).toBe("ask"); // allowed by the table: asked natively, core allows
+    expect(nativeAction(rules, "bash", "ls")).toBe("deny");
   });
   test("models and error codes", () => {
     expect(parseModel("opencode/nemotron")).toEqual({ providerID: "opencode", modelID: "nemotron" });
@@ -149,76 +209,82 @@ describe("turn tracking", () => {
   });
 });
 
-describe("tool policy → permission rules", () => {
-  const last = (rules: { permission: string; pattern: string; action: string }[], permission: string, pattern = "*") =>
-    rules.filter((r) => (r.permission === permission || r.permission === "*") && (r.pattern === pattern || r.pattern === "*")).at(-1)?.action;
-  test("A2A default (allow web + files.read): reads allowed (.uniqlaw too), everything else denied, uniqlaw MCP kept", () => {
-    const rules = permissionRules({ ...DEFAULT_PERMISSIONS, level: "unrestricted", approval: { mode: "auto-allow", timeoutSec: 1 } }, "uniqlaw", { mode: "allow", groups: ["web", "files.read"] });
-    expect(rules[0]).toEqual({ permission: "*", pattern: "*", action: "deny" });
+describe("A2A default and the tool policy", () => {
+  const last = (rules: PermissionRule[], permission: string, pattern = "*") => nativeAction(rules, permission, pattern);
+  test("A2A default (deny *, default Read / WebFetch / WebSearch): reads allowed, web asks, the rest denied, uniqlaw MCP kept", () => {
+    const p = { ...policy(), rules: [...presetRules("moderate"), ...A2A_RULES] };
+    const rules = permissionRules(p, { cwd: NOGIT, toolPolicy: toolPolicyOf(p.rules)! });
     expect(last(rules, "read")).toBe("allow");
-    expect(rules.some((r) => r.pattern.includes(".uniqlaw"))).toBe(false); // no path rules of UniQlaw's own
-    for (const p of ["bash", "edit", "task", "skill", "gmail_send"]) expect(last(rules, p)).toBe("deny");
-    expect(rules.at(-1)).toEqual({ permission: "uniqlaw_*", pattern: "*", action: "allow" });
+    expect(last(rules, "grep")).toBe("allow");
+    expect(last(rules, "webfetch", "https://x")).toBe("ask");
+    for (const id of ["bash", "edit", "task", "skill", "gmail_send", "some_plugin_tool"]) expect(last(rules, id)).toBe("deny");
+    expect(last(rules, "uniqlaw_notify")).toBe("allow");
+    expect(last(rules, "external_directory")).toBe("deny");
   });
-  test("deny mode: only the denied groups and other MCP servers' tools; external_directory keeps the level rule", () => {
-    const rules = permissionRules(DEFAULT_PERMISSIONS, "uniqlaw", { mode: "deny", groups: ["bash"] });
-    expect(last(rules, "bash")).toBe("deny");
-    expect(rules.some((r) => r.permission === "*_*" && r.action === "deny")).toBe(true);
-    expect(rules.filter((r) => r.permission === "external_directory").at(-1)!.action).toBe("ask");
-  });
-  test("the profile's denyTools still win under unrestricted auto-allow; allowTools can't reopen what the policy closes", () => {
-    const perms = { ...DEFAULT_PERMISSIONS, level: "unrestricted" as const, approval: { mode: "auto-allow" as const, timeoutSec: 1 }, denyTools: ["Bash"], allowTools: ["Edit", "gmail_send"] };
-    const rules = permissionRules(perms, "uniqlaw", { mode: "allow", groups: ["bash", "files.read"] });
-    expect(last(rules, "bash")).toBe("deny");
-    expect(last(rules, "read")).toBe("allow");
-    expect(last(rules, "edit")).toBe("deny");
-    expect(last(rules, "gmail_send")).toBe("deny");
-    const cfg = permissionConfig(rules);
-    expect(cfg.bash).toBe("deny");
-    expect(cfg.edit).toBe("deny");
-  });
-  test("config form keeps the order across ids: external_directory comes after *_* in deny mode", () => {
-    const cfg = permissionConfig(permissionRules(DEFAULT_PERMISSIONS, "uniqlaw", { mode: "deny", groups: ["bash"] }));
+  test("the user's MCP servers: cut unless the tool policy keeps them; external_directory restated after *_*", () => {
+    const p = policy({ rules: [{ rule: "Bash", action: "deny" }] });
+    const cut = permissionRules(p, { cwd: NOGIT, toolPolicy: { mode: "deny", groups: ["bash"] } });
+    expect(last(cut, "gmail_send")).toBe("deny");
+    expect(last(cut, "external_directory")).toBe("ask");
+    const kept = permissionRules(p, { cwd: NOGIT, toolPolicy: { mode: "deny", groups: ["bash"], mcp: true } });
+    expect(last(kept, "gmail_send")).toBe("ask");
+    const cfg = permissionConfig(cut);
     const keys = Object.keys(cfg);
-    expect(cfg.external_directory).toBe("ask");
     expect(keys.indexOf("external_directory")).toBeGreaterThan(keys.indexOf("*_*"));
     expect(keys.at(-1)).toBe("uniqlaw_*");
   });
-  test("config form keeps rule order and patterns", () => {
-    const cfg = permissionConfig(permissionRules(DEFAULT_PERMISSIONS, "uniqlaw", { mode: "allow", groups: ["files.read"] }));
-    expect(Object.keys(cfg)[0]).toBe("*");
-    expect(cfg.read).toBe("allow");
-    expect(cfg.bash).toBe("deny");
-    expect(permissionConfig(permissionRules(DEFAULT_PERMISSIONS)).bash).toBe("ask"); // no policy: as before
+  test("config form keeps the decisions of the rule list", () => {
+    const rules = permissionRules(policy({ rules: [{ rule: "*", action: "allow" }, { rule: "Bash(rm *)", action: "deny" }, { rule: "Read(.uniqlaw/**)", action: "deny" }, { rule: "Read(.uniqlaw/settings.json)", action: "default" }] }), { cwd: NOGIT });
+    const cfg = permissionConfig(rules);
+    const flat: PermissionRule[] = Object.entries(cfg).flatMap(([permission, v]) => typeof v === "string"
+      ? [{ permission, pattern: "*", action: v as PermissionRule["action"] }]
+      : Object.entries(v).map(([pattern, action]) => ({ permission, pattern, action: action as PermissionRule["action"] })));
+    for (const [id, pat] of [["bash", "rm -f x"], ["bash", "ls"], ["read", "nogit/p/.uniqlaw/a"], ["read", "nogit/p/.uniqlaw/settings.json"], ["read", "nogit/p/b"], ["edit", "/etc/x"]] as const) {
+      expect(nativeAction(flat, id, pat)).toBe(nativeAction(rules, id, pat));
+    }
   });
 });
 
-describe("path rules (settings.pathRules, docs §20.7)", () => {
-  test("compiled entries → deny patterns (relative to the worktree); grep / glob results in closed paths dropped", async () => {
-    const { pathPatterns } = await import("../src/mapping.ts");
-    const { filterGrep, filterGlob } = await import("../src/path-rules-plugin.ts");
-    const r = { rules: [], strict: false, cwd: "/nogit/p", compiled: [
-      { path: "/nogit/p/.uniqlaw/state.db", dir: false, access: "none" as const },
-      { path: "/nogit/p/.uniqlaw/logs", dir: true, access: "read" as const },
-    ] };
-    expect(pathPatterns(r)).toEqual([
-      { pattern: "nogit/p/.uniqlaw/state.db", access: "none" },
-      { pattern: "nogit/p/.uniqlaw/logs", access: "read" }, { pattern: "nogit/p/.uniqlaw/logs/*", access: "read" },
-    ]);
-    const rules = permissionRules(DEFAULT_PERMISSIONS, "uniqlaw", undefined, r);
-    expect(rules).toContainEqual({ permission: "read", pattern: "nogit/p/.uniqlaw/state.db", action: "deny" });
-    expect(rules).toContainEqual({ permission: "edit", pattern: "nogit/p/.uniqlaw/logs/*", action: "deny" });
-    expect(rules).not.toContainEqual({ permission: "read", pattern: "nogit/p/.uniqlaw/logs/*", action: "deny" });
-    expect(rules.at(-1)!.permission).toBe("uniqlaw_*");
-    const hide = (p: string) => p.includes("/.uniqlaw/") && !p.endsWith("settings.json");
+describe("rules plugin (docs §10.5)", () => {
+  const CWD = join(import.meta.dir, "..", ".work", "unit-plugin");
+  mkdirSync(join(CWD, ".uniqlaw"), { recursive: true });
+  writeFileSync(join(CWD, ".uniqlaw", "settings.json"), "{}");
+  const input = (p: PermissionPolicy) => ({ cwd: CWD, rules: p.rules });
+  const p = policy({ rules: [
+    { rule: "Bash(rm *)", action: "deny" }, { rule: "Bash(git push *)", action: "default" },
+    { rule: "Read(.uniqlaw/**)", action: "deny" }, { rule: "Read(.uniqlaw/settings.json)", action: "default" },
+    { rule: "Mcp(github)", action: "deny" }, { rule: "UniQlaw(cron)", action: "deny" },
+  ] });
+  const c = input(p);
+  test("decides every call live: commands (wrappers unwrapped), paths, MCP and UniQlaw tools", () => {
+    expect(decideCall(c, "bash", { command: "echo a && rm -rf x" }).action).toBe("deny");
+    expect(decideCall(c, "bash", { command: "env rm x" }).action).toBe("deny");
+    expect(decideCall(c, "bash", { command: "echo hi" }).action).toBe("default");
+    expect(decideCall(c, "bash", { command: "git push origin" }).action).toBe("default");
+    expect(decideCall(c, "read", { filePath: join(CWD, ".uniqlaw", "gateway.json") }).action).toBe("deny");
+    expect(decideCall(c, "read", { filePath: ".uniqlaw/settings.json" }).action).toBe("default");
+    expect(decideCall(c, "grep", { pattern: "x" }).action).toBe("default"); // the cwd: results filtered after
+    expect(decideCall(c, "glob", { pattern: "*", path: ".uniqlaw" }).action).toBe("deny");
+    expect(decideCall(c, "apply_patch", { patchText: "*** Begin Patch\n*** Update File: .uniqlaw/x.json\n@@\n-a\n+b\n*** End Patch" }).action).toBe("default"); // Edit, not Read
+    expect(decideCall(c, "github_create_issue", {}).action).toBe("deny");
+    expect(decideCall(c, "uniqlaw_cron_save", {}).action).toBe("deny");
+    expect(decideCall(c, "uniqlaw_notify", {}).action).not.toBe("deny");
+    expect(patchPaths("*** Add File: a.ts\n+x\n*** Delete File: b.ts\n*** Update File: c.ts\n*** Move to: d.ts")).toEqual(["a.ts", "b.ts", "c.ts", "d.ts"]);
+  });
+  test("grep / glob results under a Read deny dropped", () => {
+    const hide = (q: string) => q.includes("/.uniqlaw/") && !q.endsWith("settings.json");
     expect(filterGrep("Found 3 matches\n/p/.uniqlaw/gateway.json:\n  Line 1: t\n\n/p/.uniqlaw/settings.json:\n  Line 2: t\n\n/p/a.ts:\n  Line 3: t\n", hide))
       .toBe("Found 2 matches\n/p/.uniqlaw/settings.json:\n  Line 2: t\n\n/p/a.ts:\n  Line 3: t\n");
     expect(filterGrep("Found 1 matches\n/p/.uniqlaw/gateway.json:\n  Line 1: t\n", hide)).toStartWith("No files found");
     expect(filterGlob("/p/a.txt\n/p/.uniqlaw/x.txt", hide)).toBe("/p/a.txt");
-    // Sessions with rules load the plugin and pass the rules in the serve env; others don't.
-    const spec = (pathRules?: object) => ({ cwd: "/nogit/p", env: {}, profile: { permissions: DEFAULT_PERMISSIONS }, ...(pathRules ? { pathRules } : {}) }) as never;
-    expect((configContent(spec(r)) as { plugin?: string[] }).plugin?.[0]).toEndWith("path-rules-plugin.ts");
-    expect((configContent(spec()) as { plugin?: string[] }).plugin).toBeUndefined();
-    expect(JSON.parse(serveEnv(spec(r), undefined, { stateDir: "/s", userConfig: true, userData: true }, {}).UNIQLAW_PATH_RULES!)).toEqual({ cwd: "/nogit/p", rules: [] });
+  });
+  test("every session loads the plugin, with the rules in the serve env; session rules = config rules", () => {
+    const spec = { cwd: NOGIT, env: {}, profile: { permissions: p } } as never;
+    const cfg = configContent(spec) as { plugin?: string[]; permission: object };
+    expect(cfg.plugin?.[0]).toEndWith("path-rules-plugin.ts");
+    const env = JSON.parse(serveEnv(spec, undefined, { stateDir: "/s", userConfig: true, userData: true }, {}).UNIQLAW_RULES!);
+    expect(env).toMatchObject({ cwd: NOGIT, rules: p.rules });
+    expect(env.native).toBeUndefined();
+    expect(cfg.permission).toEqual(permissionConfig(permissionRules(p, { cwd: NOGIT })));
   });
 });

@@ -64,24 +64,14 @@ export const approvalJudgeSchema = z.object({
   }).prefault({}),
 });
 
-export const permissionSchema = z.object({
-  level: z.enum(["locked", "strict", "moderate", "unrestricted"]).default("moderate"),
-  allowTools: z.array(z.string()).default([]),
-  denyTools: z.array(z.string()).default([]),
-  approval: z.object({
-    mode: z.enum(["ask-operator", "auto-deny", "auto-allow"]).default("ask-operator"),
-    /** Seconds to wait for the operator before denying; 0 = wait indefinitely. */
-    timeoutSec: z.number().int().nonnegative().default(300),
-    judge: approvalJudgeSchema.optional(),
-  }).prefault({}),
-  dirScope: z.array(z.string()).optional(),
-});
+/** A field that moved to `.uniqlaw/permissions.json` (docs §10.5): refused so old restrictions aren't silently dropped. */
+const movedToPermissions = (what: string) => z.unknown().optional().refine((v) => v === undefined, { message: `${what} moved to .uniqlaw/permissions.json (docs §10.5)` });
 
 export const profileSchema = z.object({
   provider: z.string(),
+  permissions: movedToPermissions("profile permissions"),
   model: z.string().optional(),
   credential: z.string().optional(),
-  permissions: permissionSchema.prefault({}),
   /** Prompt fragment files (relative to project dir), appended in order. */
   prompts: z.array(z.string()).optional(),
   /** Provider-specific options. */
@@ -121,26 +111,14 @@ export type GroupMode = z.infer<typeof groupSchema>["mode"];
 
 /** Tool groups a channel can be given (see TOOL_GROUPS in channel-policy.ts for the concrete tools). */
 export const TOOL_GROUP_NAMES = ["chat", "memory", "web", "files.read", "files.write", "bash", "agents", "cron", "worker", "xsession", "notify", "config"] as const;
-const toolGroup = z.enum(TOOL_GROUP_NAMES);
 const channelPolicySchema = z.object({
-  /** Allowed tool groups; "*" = every group, plus UniQlaw plugin tools no group names. MCP servers from the user's own
-   *  provider config are cut by any policy (--strict-mcp-config for Claude Code), "*" included once `deny` makes it a policy. */
-  tools: z.union([z.literal("*"), z.array(toolGroup)]).optional(),
-  /** Groups subtracted from `tools`. */
-  deny: z.array(toolGroup).optional(),
+  tools: movedToPermissions("channels.<key>.tools"),
+  deny: movedToPermissions("channels.<key>.deny"),
+  approval: movedToPermissions("channels.<key>.approval"),
   /** Tool-status message for this chat ("🔧 Bash: ls", edited in place, removed when the turn ends).
    *  auto: only for turns a human message started, and not in group chats. Default: output.toolStatus. */
   toolStatus: z.enum(["on", "off", "auto"]).optional(),
-  /** The approval judge's bar in this chat: it can only make auto-allow harder than the profile's judge config
-   *  (e.g. "a2a": { approval: { allowAbove: 0.95 } } for every inbound A2A caller). Under "defaults" it applies to
-   *  chats only, not to inbound A2A sessions, cron jobs, heartbeat or workers. */
-  approval: z.object({
-    /** P(safe) needed to auto-allow here; used only when above the profile's allowAbove. */
-    allowAbove: z.number().min(0).max(1).optional(),
-    /** Escalate when P(induced) reaches this; used only when below the profile's inducedAbove. */
-    inducedAbove: z.number().min(0).max(1).optional(),
-  }).optional(),
-});
+}).strict();
 export type ChannelPolicyConfig = z.infer<typeof channelPolicySchema>;
 
 /** Web console theme: light/dark/system, a preset palette, an optional accent colour (#rrggbb). */
@@ -193,30 +171,10 @@ export const settingsSchema = z.object({
     cap: z.number().int().positive().default(20),
     dropPolicy: z.enum(["old", "new", "summarize"]).default("summarize"),
   }).prefault({}),
-  /** Per-channel capabilities: what a chat's session may do, keyed by channel key ("telegram:<chatId>",
-   *  "discord:<channelId>", …; a Slack thread key falls back to its channel). "defaults" applies to chats with no
-   *  entry. No "defaults" = every chat keeps all tools (the behavior before this setting existed). Inbound A2A
-   *  conversations are channels too: "a2a" (every caller), "a2a:anonymous", "a2a:key.<fingerprint>"; without an entry
-   *  they get web + files.read, and "defaults" never applies to them. Cron jobs, workers and heartbeat keep their own settings. */
+  /** Per-channel output settings, keyed by channel key (exact key, then shorter `:` prefixes; "defaults" for chats
+   *  with no entry). What a chat may do is in .uniqlaw/permissions.json (docs §10.5). */
   channels: z.record(z.string(), channelPolicySchema).prefault({}),
-  /** Path rules for agents' file tools, one format for every provider (docs §20.7). An ordered list: of the rules that
-   *  apply to a session, the last one matching a path wins. `access`: "none" (no read or write, left out of
-   *  searches), "read", "write" (also what no rule matches). `path`: relative to the session's cwd, absolute or ~/…;
-   *  `*` / `**` globs; a path covers what is under it. `scope` (all given fields must match; none = every session):
-   *  `channels` (session-key prefixes: "a2a", "a2a:anonymous", "telegram:123", "slack:"), `kinds` ("chat", "a2a",
-   *  "cron", "worker"), `profiles`. `strict`: sessions it applies to only open on a provider that enforces path rules
-   *  (others open with a warning). None by default; a shell (`bash`) can get around them except on codex.
-   *  e.g. [{ "path": ".uniqlaw/**", "access": "none", "scope": { "kinds": ["a2a"] }, "strict": true }] */
-  pathRules: z.array(z.object({
-    path: z.string().min(1),
-    access: z.enum(["none", "read", "write"]),
-    scope: z.object({
-      channels: z.array(z.string()).optional(),
-      kinds: z.array(z.enum(["chat", "a2a", "cron", "worker"])).optional(),
-      profiles: z.array(z.string()).optional(),
-    }).optional(),
-    strict: z.boolean().optional(),
-  })).default([]),
+  pathRules: movedToPermissions("settings.pathRules"),
   /** Group chats (multiparty channels). DMs are never gated. */
   groups: groupSchema.extend({
     /** Per-channel overrides, keyed by channel key ("telegram:<chatId>", "discord:<channelId>", "slack:<channel>", …).

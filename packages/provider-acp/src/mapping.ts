@@ -76,9 +76,11 @@ export function capabilitiesFor(o: { steer: boolean; modelSwitch: "live" | "spaw
     nativeTools: false,
     attachments: ["image", "file", "audio"],
     slashCommands: true,
-    // The opencode preset writes SessionSpec.toolPolicy into opencode's permission config; a generic ACP agent has no
-    // way to be told, so it can't serve a restricted channel (A2A only with a2a.unsafeProviders).
-    ...(o.toolPolicy ? { toolPolicy: true, pathRules: "tools" as const } : {}),
+    // The opencode preset gets what the opencode provider gets (docs §10.5): the rule table as opencode permission
+    // rules, and its rules plugin deciding every tool call live. A generic ACP agent has no way to be told: only
+    // what it asks about passes core's gate, so a table rule it would need to enforce is a warning (or, strict, a
+    // refusal) at open.
+    ...(o.toolPolicy ? { toolPolicy: true, pathRules: "tools" as const, liveRules: true } : {}),
   };
 }
 

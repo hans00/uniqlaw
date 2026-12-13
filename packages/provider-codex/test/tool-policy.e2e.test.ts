@@ -4,7 +4,7 @@
 // `UNIQLAW_E2E=1 bun test packages/provider-codex/test/tool-policy.e2e.test.ts`
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { DEFAULT_PERMISSIONS, createLogger, type AgentEvent, type AgentSession, type ToolPolicy } from "@uniqlaw/core";
+import { DEFAULT_PERMISSIONS, createLogger, parseRules, type AgentEvent, type AgentSession, type ToolPolicy } from "@uniqlaw/core";
 import { CodexProvider, configSchema } from "../src/index.ts";
 
 const E2E = process.env.UNIQLAW_E2E === "1";
@@ -37,7 +37,8 @@ const provider = new CodexProvider(configSchema.parse({ codexPath: process.env.C
 const spec = (toolPolicy: ToolPolicy, model = "fake-model", providerSessionId?: string) => ({
   sessionId: `tp-${Date.now().toString(36)}`, cwd: work, instanceId: "tp", env: {}, systemPrompt: { fragments: [] }, toolPolicy, providerSessionId,
   profile: { name: "p", provider: "codex", model, credentialResolved: { kind: "openai-compatible" as const, baseUrl: `http://127.0.0.1:${fake.port}/v1` },
-    permissions: { ...DEFAULT_PERMISSIONS, approval: { mode: "auto-allow" as const, timeoutSec: 5 } }, options: {} },
+    // `allow *` (codex "never"): nothing is asked, so only the sandbox and the tool policy stand in the way.
+    permissions: { ...DEFAULT_PERMISSIONS, rules: [...DEFAULT_PERMISSIONS.rules, ...parseRules([{ rule: "*", action: "allow" }])] }, options: {} },
 });
 
 async function turn(s: AgentSession, steps: (Call | string)[]) {

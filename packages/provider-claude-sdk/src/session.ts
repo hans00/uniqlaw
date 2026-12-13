@@ -1,13 +1,13 @@
 // One UniQlaw session = one long-lived Agent SDK query() in streaming-input mode.
 import { randomUUID } from "node:crypto";
-import { query, type CanUseTool, type PermissionMode, type PermissionResult, type PermissionUpdate, type Query } from "@anthropic-ai/claude-agent-sdk";
+import { query, type CanUseTool, type HookCallback, type PermissionMode, type PermissionResult, type PermissionUpdate, type Query } from "@anthropic-ai/claude-agent-sdk";
 import type {
   AgentEvent, AgentQuestion, AgentSession, Logger, PermissionDecision, ProviderCapabilities, SessionSpec, TurnInput,
 } from "@uniqlaw/core";
 import {
   claudeShellDialects,
   MCP_SERVER_NAME, claudeToolSets, baseChildEnv, claudeEnvForCredential, composeAppendSystemPrompt,
-  mcpToolId, permissionModeFor, nativeMemorySettings,
+  mcpToolId, permissionModeFor, nativeMemorySettings, preToolDecision, preToolHookOutput, rulesHookPolicy,
 } from "@uniqlaw/claude-common";
 import { InputQueue } from "./input.ts";
 import { SdkMapper } from "./mapper.ts";
@@ -29,6 +29,9 @@ export const CLAUDE_SDK_CAPABILITIES: ProviderCapabilities = {
   slashCommands: true,
   toolPolicy: true,
   pathRules: "tools",
+  // A PreToolUse hook callback (claude-common rules-hook.ts) checks every tool call against the rules: canUseTool
+  // alone is only called when Claude would ask.
+  liveRules: true,
 };
 
 export interface ClaudeSdkConfig {
@@ -40,7 +43,7 @@ export interface ClaudeSdkConfig {
 export interface ClaudeSdkProfileOptions {
   /** Default true. false → settingSources ["project","local"] (no user plugins/hooks/skills). */
   userSettings?: boolean;
-  /** Override the pinned permission mode (default derived from PermissionPolicy). */
+  /** Override the pinned permission mode (otherwise always `default`). */
   permissionMode?: string;
 }
 
@@ -75,9 +78,16 @@ export class ClaudeSdkSession implements AgentSession {
       CLAUDE_AGENT_SDK_CLIENT_APP: "uniqlaw",
     };
 
-    const sets = claudeToolSets(policy, spec.toolPolicy, spec.pathRules);
-    const allow = new Set<string>(policy.allowTools);
+    const sets = claudeToolSets(spec.toolPolicy, spec.pathRules);
+    const allow = new Set<string>();
     if (spec.mcp) for (const t of spec.mcp.toolNames) allow.add(mcpToolId(t));
+    // The permission rules (docs §10.5), live: allow / deny decided before Claude's mode for every tool call; no
+    // decision (`default` or no match) leaves it to Claude, and what Claude asks about reaches canUseTool.
+    const rules = rulesHookPolicy(policy, spec.cwd, CLAUDE_SDK_CAPABILITIES.shellDialects);
+    const preToolUse: HookCallback = async (input) => {
+      if (!rules || input.hook_event_name !== "PreToolUse") return {};
+      return preToolHookOutput(preToolDecision(rules, input.tool_name, input.tool_input));
+    };
 
     // "manual" is a TUI-only alias of "default".
     const pinned = permissionModeFor(policy, opts.permissionMode);
@@ -97,6 +107,7 @@ export class ClaudeSdkSession implements AgentSession {
         permissionMode: mode,
         ...(mode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : {}),
         canUseTool,
+        ...(rules ? { hooks: { PreToolUse: [{ hooks: [preToolUse] }] } } : {}),
         ...(sets.tools ? { tools: sets.tools } : {}),
         ...(sets.strictMcp ? { strictMcpConfig: true } : {}),
         ...(allow.size ? { allowedTools: [...allow] } : {}),

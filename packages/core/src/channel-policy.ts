@@ -38,20 +38,17 @@ export const TOOL_GROUPS: Record<ToolGroup, ToolGroupDef> = {
   config: { mcp: ["daemon_restart"], claude: [] },
 };
 
-/** Groups that let a restricted chat reach an unrestricted session or UniQlaw's own config (a cron job in its own
- *  session, a worker, another chat's session, or files such as .uniqlaw/jobs, .uniqlaw/settings.json and
- *  .claude/settings.json hooks): granting one is effectively granting full access. */
-export const ADMIN_TOOL_GROUPS: readonly ToolGroup[] = ["bash", "files.write", "cron", "worker", "xsession"];
-
-/** Groups whose tools are the provider's own (enforced by the provider, not the gateway). */
-const NATIVE_GROUPS = (Object.keys(TOOL_GROUPS) as ToolGroup[]).filter((g) => TOOL_GROUPS[g].claude.length > 0 && g !== "chat" && g !== "xsession");
 
 /**
  * A session's tool policy, handed to the provider in SessionSpec.toolPolicy.
  *  - allow: only the tools of `groups` exist (every other native tool and MCP server is off);
  *  - deny: everything except the tools of `groups`.
  */
-export interface ToolPolicy { mode: "allow" | "deny"; groups: ToolGroup[] }
+export interface ToolPolicy {
+  mode: "allow" | "deny"; groups: ToolGroup[];
+  /** MCP servers other than UniQlaw's (the user's own) stay on. Absent = off, as every policy had it before §10.5. */
+  mcp?: boolean;
+}
 
 /** Settings entry for a channel: exact key, then shorter prefixes (Slack thread → channel), then "defaults". */
 /** The entry for a channel key: the exact key first, then ever shorter `:` prefixes (`slack:dm:U1` → `slack:dm` →
@@ -78,43 +75,6 @@ export function resolveToolStatus(settings: Pick<Settings, "channels" | "output"
   return g === true ? "auto" : g === false ? "off" : g;
 }
 
-/**
- * Effective policy for a chat channel. undefined = unrestricted (no entry and no "defaults": installs from before
- * settings.channels keep every tool). Missing fields of an entry fall back to "defaults", then to "*".
- */
-export function resolveToolPolicy(channels: Settings["channels"], channelKey: string): ToolPolicy | undefined {
-  return policyOf(entryFor(channels, channelKey), channels.defaults);
-}
-
-/** Tool groups an inbound A2A session gets when no settings.channels entry names it: reading only (the web, and the
- *  files of its working directory). Re-exported by a2a-policy.ts. */
-export const A2A_DEFAULT_GROUPS: readonly ToolGroup[] = ["web", "files.read"];
-
-/** policyOf with explicit defaults (inbound A2A: its own default instead of channels.defaults). */
-export function resolveToolPolicyWith(entry: ChannelPolicyConfig | undefined, defaults: ChannelPolicyConfig | undefined): ToolPolicy | undefined {
-  return policyOf(entry, defaults);
-}
-
-/** A channel's judge bar (settings.channels.<key>.approval, exact key then prefixes, then "defaults" for chats only:
- *  `useDefaults` false for inbound A2A sessions, cron jobs, heartbeat and workers, which "defaults" never applies to):
- *  it can only make auto-allow harder than the profile's judge config (a higher allowAbove, a lower inducedAbove). */
-export function channelJudgeBar(channels: Settings["channels"], channelKey: string, base: { allowAbove: number; inducedAbove: number },
-  useDefaults = true): { allowAbove: number; inducedAbove: number } {
-  const a = entryFor(channels, channelKey)?.approval ?? (useDefaults ? channels.defaults?.approval : undefined);
-  return {
-    allowAbove: Math.max(base.allowAbove, a?.allowAbove ?? 0),
-    inducedAbove: Math.min(base.inducedAbove, a?.inducedAbove ?? 1),
-  };
-}
-
-function policyOf(entry: ChannelPolicyConfig | undefined, defaults: ChannelPolicyConfig | undefined): ToolPolicy | undefined {
-  if (!entry && !defaults) return undefined;
-  const tools = entry?.tools ?? defaults?.tools ?? "*";
-  const deny = new Set(entry?.deny ?? defaults?.deny ?? []);
-  if (tools === "*") return deny.size ? { mode: "deny", groups: [...deny] } : undefined;
-  return { mode: "allow", groups: tools.filter((g) => !deny.has(g)) };
-}
-
 /** May a session with this policy call this UniQlaw MCP tool? Unrestricted: yes. Allow mode: only tools a granted
  *  group names (plugin tools no group names are off). Deny mode: anything a denied group does not name. */
 export function mcpToolAllowed(policy: ToolPolicy | undefined, tool: string): boolean {
@@ -127,10 +87,13 @@ export function mcpToolAllowed(policy: ToolPolicy | undefined, tool: string): bo
  *  providers that enforce SessionSpec.toolPolicy themselves look their tools up here (nativeToolGroups), and the
  *  core's hard policy gate does the same for every permission request, whichever provider sent it. */
 const OTHER_NATIVE_TOOLS: Partial<Record<ToolGroup, string[]>> = {
-  web: ["websearch", "webfetch", "web_search", "fetch", "url", "web_fetch", "google_web_search"],
-  "files.read": ["read", "grep", "glob", "find", "ls", "list", "search", "read_file", "list_directory", "read_many_files", "codebase_search", "view_file", "lsp"],
-  "files.write": ["write", "edit", "multiedit", "patch", "apply_patch", "delete", "move", "write_file", "replace", "edit_file", "filechange"],
-  bash: ["bash", "shell", "execute", "command", "run_shell_command", "bash_output", "bash_kill", "commandexecution", "exec"],
+  web: ["websearch", "webfetch", "web_search", "fetch", "url", "web_fetch", "google_web_search", "search_web", "read_url_content"],
+  "files.read": ["read", "grep", "glob", "find", "ls", "list", "search", "read_file", "list_directory", "read_many_files", "codebase_search", "view_file", "lsp",
+    "list_dir", "find_by_name", "grep_search", "view_code_item", "search_files"],
+  "files.write": ["write", "edit", "multiedit", "patch", "apply_patch", "delete", "move", "write_file", "replace", "edit_file", "filechange",
+    "write_to_file", "replace_file_content", "multi_replace_file_content", "sed_file", "notebook_edit"],
+  bash: ["bash", "shell", "execute", "command", "run_shell_command", "bash_output", "bash_kill", "commandexecution", "exec",
+    "run_command", "command_status", "send_command_input", "read_terminal", "notebook_execution"],
   agents: ["task", "agent", "skill", "subagent"],
   chat: ["todowrite", "todoread", "question", "request_user_input"],
 };
@@ -162,14 +125,7 @@ export function groupAllowed(policy: ToolPolicy | undefined, group: ToolGroup): 
   return policy.mode === "allow" ? policy.groups.includes(group) : !policy.groups.includes(group);
 }
 
-/** Does the policy need the provider to restrict its own (native) tools? */
-export function restrictsNativeTools(policy: ToolPolicy | undefined): boolean {
-  if (!policy) return false;
-  return policy.mode === "allow" || policy.groups.some((g) => NATIVE_GROUPS.includes(g));
-}
-
-/** Claude Code flags for a policy: the built-in tools to keep (allow mode → `--tools`) and to disallow. UniQlaw adds
- *  no path rules of its own (e.g. for .uniqlaw): those are the operator's, in the profile's denyTools. */
+/** Claude Code flags for a policy: the built-in tools to keep (allow mode → `--tools`) and to disallow. */
 export function claudeToolLists(policy: ToolPolicy): { tools?: string[]; disallowed: string[] } {
   const names = new Set(policy.groups.flatMap((g) => TOOL_GROUPS[g].claude));
   // ToolSearch loads deferred MCP tools, and it can only load what the gateway lists (already filtered by the policy).
@@ -181,20 +137,10 @@ export function claudeToolLists(policy: ToolPolicy): { tools?: string[]; disallo
   return policy.mode === "allow" ? { tools: [...names], disallowed: [] } : { disallowed: [...names] };
 }
 
-/** Config-load warnings: restricted chats that are granted admin-level groups, and bare ids in the global
- *  groups.allowFrom (they match no one there: an id means different people on different platforms). */
-export function channelPolicyWarnings(settings: Pick<Settings, "channels" | "groups">): string[] {
+/** Config-load warnings: bare ids in the global groups.allowFrom (they match no one there: an id means different
+ *  people on different platforms). */
+export function settingsWarnings(settings: Pick<Settings, "groups">): string[] {
   const out: string[] = [];
-  for (const [key, entry] of Object.entries(settings.channels)) {
-    // Inbound A2A entries fill in from the A2A default (a2a-policy.ts), not from a chat's "defaults".
-    const a2a = key === "a2a" || key.startsWith("a2a:");
-    const policy = key === "defaults" ? policyOf(undefined, entry) : policyOf(entry, a2a ? { tools: [...A2A_DEFAULT_GROUPS] } : settings.channels.defaults);
-    if (!policy) continue;
-    const admin = ADMIN_TOOL_GROUPS.filter((g) => groupAllowed(policy, g));
-    if (admin.length) {
-      out.push(`channels.${key} restricts tools but grants ${admin.join(", ")}: these reach unrestricted sessions or UniQlaw's config, so this chat effectively has full access`);
-    }
-  }
   const bare = settings.groups.allowFrom.filter((a) => !a.includes(":"));
   if (bare.length) out.push(`groups.allowFrom: bare ids (${bare.join(", ")}) match no one in the global list; write them as "<platform>:<id>"`);
   return out;

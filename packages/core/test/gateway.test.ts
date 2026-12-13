@@ -4,13 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { A2A_DEFAULT_TOOL_POLICY, ChannelManager, mcpToolAllowed, McpGateway, StateStore, parseSettings, silentLogger, type Profile } from "../src/index.ts";
+import { DEFAULT_PERMISSIONS, DEFAULT_PERMISSIONS_FILE, ChannelManager, McpGateway, StateStore, parsePermissionsFile, parseSettings, silentLogger, type Profile } from "../src/index.ts";
 import { FakePlatform, FakeProvider } from "./fakes.ts";
 
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => { for (const c of cleanups.splice(0).reverse()) await c(); });
 
-function setup(extra: Record<string, unknown> = {}) {
+function setup(extra: Record<string, unknown> = {}, rules: Record<string, unknown>[] = []) {
   const dir = mkdtempSync(join(tmpdir(), "uq-gw-"));
   const store = new StateStore(join(dir, "state.db"));
   const settings = parseSettings({ profiles: { main: { provider: "fake" } }, queue: { debounceMs: 0 }, ...extra });
@@ -18,11 +18,12 @@ function setup(extra: Record<string, unknown> = {}) {
     s.emit({ type: "text", segmentId: "a", final: `answer to: ${input.text.split("\n").at(-1)}` }, { type: "turn_end", turnId: s.turnId(), reason: "done" });
   });
   const platform = new FakePlatform();
-  const profile: Profile = { name: "main", provider: "fake", permissions: settings.profiles.main!.permissions, options: {} };
+  const profile: Profile = { name: "main", provider: "fake", permissions: DEFAULT_PERMISSIONS, options: {} };
   let mgr!: ChannelManager;
   const gw = new McpGateway(() => mgr, silentLogger);
   gw.start("127.0.0.1", 0);
   mgr = new ChannelManager({ log: silentLogger, settings, store, projectDir: dir, instanceId: "t",
+    permissions: parsePermissionsFile({ ...DEFAULT_PERMISSIONS_FILE, level: "unrestricted", rules: [...DEFAULT_PERMISSIONS_FILE.rules, ...rules] }),
     providers: new Map([["fake", provider]]), platforms: new Map([["tg", platform]]), profiles: new Map([["main", profile]]),
     gatewayFor: (k) => gw.endpointFor(k), systemPrompt: async () => ({ fragments: [] }), providerEnv: async () => ({}) });
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }), () => store.close(), () => gw.stop(), () => mgr.stop());
@@ -71,7 +72,9 @@ test("task_status is only visible to the two sessions involved", async () => {
 });
 
 test("inbound A2A sessions don't get bash/cron/worker/xsession/notify/memory tools from the gateway", async () => {
-  const { gw } = setup({ channels: { "a2a:bob": { tools: "*", deny: ["bash", "cron", "worker", "xsession", "notify", "memory", "chat", "config"] } } });
+  const bob = { channels: ["a2a:bob"] };
+  const { gw } = setup({}, [{ rule: "*", action: "default", scope: bob }, { rule: "Bash", action: "deny", scope: bob },
+    ...["cron", "worker", "xsession", "notify", "memory", "chat", "config"].map((g) => ({ rule: `UniQlaw(${g})`, action: "deny", scope: bob }))]);
   gw.addTools([{ name: "memory_search", description: "m", inputSchema: {}, handler: async () => "MEMORY" },
     { name: "cron_save", description: "c", inputSchema: {}, handler: async () => "saved" },
     { name: "harmless", description: "h", inputSchema: {}, handler: async () => "fine" }]);
@@ -90,11 +93,11 @@ test("inbound A2A sessions don't get bash/cron/worker/xsession/notify/memory too
   expect(text(await a.callTool({ name: "harmless", arguments: {} }))).toBe("fine");
   // Chats still get everything.
   expect(gw.endpointFor("tg:-1")!.toolNames).toContain("cron_save");
-  for (const n of core_denied) expect(mcpToolAllowed(A2A_DEFAULT_TOOL_POLICY, n)).toBe(false);
 });
-test("inbound A2A sessions: a chat's channels.defaults never applies; an a2a entry decides", () => {
-  const { gw, mgr } = setup({ channels: { defaults: { tools: "*" }, "a2a:bob": { tools: "*" } } });
-  expect(mgr.toolPolicy("a2a:alice:ctx")).toEqual(A2A_DEFAULT_TOOL_POLICY);
+test("inbound A2A sessions: rules scoped to chats never apply; an a2a-scoped rule decides", () => {
+  const { gw, mgr } = setup({}, [{ rule: "*", action: "allow", scope: { kinds: ["chat"] } }, { rule: "*", action: "default", scope: { channels: ["a2a:bob"] } }]);
+  expect(mgr.toolPolicy("a2a:alice:ctx")).toEqual({ mode: "allow", groups: ["web", "files.read"], mcp: false });
+  for (const n of core_denied) expect(mgr.toolAllowed("a2a:alice:ctx", n)).toBe(false);
   const names = gw.endpointFor("a2a:alice:ctx")!.toolNames;
   for (const n of core_denied) expect(names).not.toContain(n);
   expect(mgr.toolPolicy("a2a:bob:ctx")).toBeUndefined(); // the operator opened everything to this caller

@@ -12,10 +12,12 @@ import { PairingService } from "./pairing.ts";
 import { ConsoleDevices, prettyConsoleCode } from "./console-devices.ts";
 import { CONSOLE_PLATFORM, ConsolePlatform } from "./console-platform.ts";
 import { ATTACH_CHAT_PREFIX, COMPUTER_CHAT_PREFIX, MAIN_AGENT_PREFIX, COMPUTER_NAME, UPLINK_PLATFORM, splitComputerWorker, type ComputerLink } from "./computers.ts";
-import { byKeyPrefix, mcpToolAllowed, resolveToolPolicy, type ToolPolicy } from "./channel-policy.ts";
-import { rulesFor, type PathRule } from "./path-rules.ts";
+import { byKeyPrefix, type ToolPolicy } from "./channel-policy.ts";
+import { decide, ruleRequest, toolPolicyOf, type ScopeKind } from "./rules.ts";
+import { resolvePermissions, ruleGaps, type PermissionsFile } from "./permissions-file.ts";
+import type { PermissionPolicy } from "./permissions.ts";
 import { BEAT_JOBS, ChatActivity, type ChatActivityInfo } from "./chat-activity.ts";
-import { a2aSessionKey, a2aToolPolicy, isA2ASession } from "./a2a-policy.ts";
+import { a2aSessionKey, isA2ASession } from "./a2a-policy.ts";
 import { formatTimestamp, isPassthroughSlashCommand, renderReplyLine, renderSourceLine } from "./format.ts";
 import { EventEmitter } from "node:events";
 import type { BusMode, RuntimeEvent, TranscriptStore } from "./transcript.ts";
@@ -24,7 +26,7 @@ import { expandHome } from "./credentials.ts";
 import { basename, extname, isAbsolute, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 
-export interface ManagerDeps extends Omit<RuntimeHost, "onTaskResult" | "onUsageLimit" | "platform" | "operatorTargets" | "emit" | "isInternal" | "cwdFor" | "workerOf" | "backgroundTarget" | "toolPolicyFor" | "a2a" | "deferInput"> {
+export interface ManagerDeps extends Omit<RuntimeHost, "onTaskResult" | "onUsageLimit" | "platform" | "operatorTargets" | "emit" | "isInternal" | "cwdFor" | "workerOf" | "backgroundTarget" | "permissionsFor" | "a2a" | "deferInput"> {
   providers: Map<string, AgentProvider>;
   platforms: Map<string, PlatformAdapter>;
   profiles: Map<string, Profile>;
@@ -32,6 +34,8 @@ export interface ManagerDeps extends Omit<RuntimeHost, "onTaskResult" | "onUsage
   transcriber?: Transcriber;
   /** Chat commands plugins add (e.g. /heartbeat); trusted senders only. */
   chatCommands?: ChatCommand[];
+  /** .uniqlaw/permissions.json, parsed (docs §10.5). Absent = each profile's own `permissions` (embeddings, tests). */
+  permissions?: PermissionsFile;
 }
 
 export interface AgentInfo {
@@ -121,7 +125,6 @@ export class ChannelManager {
    *  although their provider can't enforce a tool policy. In memory only: after a restart an A2A session stays
    *  fail-closed (no prompt, no unsafe profiles) until the next inbound request. */
   private a2aPrompt?: string;
-  private a2aUnsafe = new Set<string>();
   private waiters = new Map<string, TaskWaiter>();
   /** Per-chat activity: last human / agent message, recent outreach (heartbeat v2). */
   private activity!: ChatActivity;
@@ -176,8 +179,8 @@ export class ChannelManager {
       isInternal: (k) => this.kindOf(k) === "internal",
       // Inbound A2A sessions run where a chat would (docs §20): their tool policy, not their directory, limits them.
       cwdFor: (k) => deps.store.get(`session-cwd:${k}`),
-      a2a: (k) => isA2ASession(k) ? { unsafeProvider: this.a2aUnsafe.has(this.profileFor(k).name), ...(this.a2aPrompt ? { prompt: this.a2aPrompt } : {}) } : undefined,
-      toolPolicyFor: (k) => this.toolPolicy(k),
+      a2a: (k) => isA2ASession(k) ? { ...(this.a2aPrompt ? { prompt: this.a2aPrompt } : {}) } : undefined,
+      permissionsFor: (k, profile) => this.permissionsFor(k, profile),
       workerOf: (k) => { const m = this.workerMeta(k); return m ? { owner: m.owner } : undefined; },
       deferInput: (k, input) => this.deferInput(k, input),
       releaseDeferred: (ids) => deps.store.deleteDeferred(ids),
@@ -549,12 +552,22 @@ export class ChannelManager {
     return this.targetForChannel(channelKey) ? "chat" : "internal";
   }
 
-  /** Tool policy of a session. Chats: their channel capabilities (settings.channels). Inbound A2A sessions: their
-   *  settings.channels entry over the read-only A2A default (a2a-policy.ts). Internal sessions (cron jobs, heartbeat)
-   *  and workers keep their own settings (unrestricted), also when they post into a chat. */
+  /** The kind a permissions.json scope names this session by (docs §10.5). */
+  scopeKind(channelKey: string): ScopeKind {
+    const k = this.kindOf(channelKey);
+    return k === "internal" || k === "remote" ? "cron" : k; // kindOf never says remote for a session key
+  }
+
+  /** A session's permissions: .uniqlaw/permissions.json for its channel, kind and profile (docs §10.5). */
+  permissionsFor(channelKey: string, profile: Profile = this.profileFor(channelKey)): PermissionPolicy {
+    // Without a permissions file (an embedding, tests): the profile's own policy.
+    if (!this.deps.permissions) return profile.permissions;
+    return resolvePermissions(this.deps.permissions, { channelKey, kind: this.scopeKind(channelKey), profile: profile.name });
+  }
+
+  /** The tools a session's rules turn off entirely (for the gateway's tool list and providers' native flags). */
   toolPolicy(channelKey: string): ToolPolicy | undefined {
-    if (isA2ASession(channelKey)) return a2aToolPolicy(this.deps.settings.channels, channelKey);
-    return this.kindOf(channelKey) === "chat" ? resolveToolPolicy(this.deps.settings.channels, channelKey) : undefined;
+    return toolPolicyOf(this.permissionsFor(channelKey).rules);
   }
 
   profileFor(channelKey: string): Profile {
@@ -565,18 +578,15 @@ export class ChannelManager {
     return p;
   }
 
-  /** Can this profile answer this A2A channel? Its provider enforces the channel's tool policy on its own tools, or the
-   *  policy restricts none of them, or the operator listed the profile in a2a.unsafeProviders. */
-  private a2aProfileUsable(channelKey: string, profile: Profile): boolean {
+  /** Strict rules of this session that the profile's provider can't enforce (docs §10.5). */
+  strictGaps(channelKey: string, profile: Profile = this.profileFor(channelKey)): string[] {
     const caps = this.deps.providers.get(profile.provider)?.capabilities(profile);
-    // A strict path rule for this conversation needs a provider that enforces path rules (unsafeProviders or not).
-    const strict = rulesFor(this.deps.settings.pathRules as PathRule[], { channelKey, kind: "a2a", profile: profile.name }).some((r) => r.strict);
-    if (strict && !caps?.pathRules) return false;
-    if (this.a2aUnsafe.has(profile.name)) return true;
-    // Any policy needs a provider that enforces it: even one that names no native group still turns every MCP
-    // server but UniQlaw's off. No policy at all (tools "*", nothing denied): any provider.
-    if (!this.toolPolicy(channelKey)) return true;
-    return !!caps?.toolPolicy;
+    return ruleGaps(this.permissionsFor(channelKey, profile), caps).filter((r) => r.strict).map((r) => r.source);
+  }
+
+  /** Can this profile answer this A2A channel? Its provider enforces every strict rule that applies. */
+  private a2aProfileUsable(channelKey: string, profile: Profile): boolean {
+    return !this.strictGaps(channelKey, profile).length;
   }
 
   /** A provider's permission hook (claude-tmux `PermissionRequest`): the session's judge stage on structured input.
@@ -861,7 +871,7 @@ export class ChannelManager {
     if (old.name === name) return { changed: false, provider: target.provider };
     // A remote caller drives an A2A channel: its profile must enforce the channel's tool policy, on a switch as at open.
     if (isA2ASession(channelKey) && !this.a2aProfileUsable(channelKey, target)) {
-      throw new Error(`profile "${name}" runs on provider "${target.provider}", which cannot enforce this A2A channel's tool policy (add it to a2a.unsafeProviders to allow it anyway)`);
+      throw new Error(`profile "${name}" runs on provider "${target.provider}", which cannot enforce this A2A channel's strict permission rules`);
     }
     const rt = this.runtime(channelKey);
     if (rt.state === "running" || rt.state === "interrupting") throw new Error("the agent is busy; /stop it first");
@@ -1029,7 +1039,7 @@ export class ChannelManager {
     const override = this.deps.store.get(`group-mode:${channelKey}`) as GroupMode | undefined;
     // allowFrom entries are "<platform>:<id>". In a per-channel entry a bare id means that channel's platform; in the
     // global list a bare id matches no one (it would mean different people on different platforms), so a list of
-    // only bare ids fails closed. channelPolicyWarnings reports them at startup.
+    // only bare ids fails closed. settingsWarnings reports them at startup.
     const allowFrom = entry?.allowFrom ? entry.allowFrom.map((a) => (a.includes(":") ? a : `${parts[0]}:${a}`)) : defaults.allowFrom;
     return { ...defaults, ...platformPolicy, ...entry, allowFrom, ...(override ? { mode: override } : {}) };
   }
@@ -1228,7 +1238,6 @@ export class ChannelManager {
     if (o.hop > this.deps.settings.bus.maxHops) return { ok: false, text: "delegation chain too deep" };
     if (this.draining) return { ok: false, text: "the agent's host is restarting; retry in a minute" };
     this.a2aPrompt = o.prompt || undefined;
-    this.a2aUnsafe = new Set(o.unsafeProviders ?? []);
     const key = a2aSessionKey(o.caller, o.contextId);
     let profile: Profile;
     try { profile = this.profileFor(key); } catch { return { ok: false, text: "the agent is not available" }; }
@@ -1428,7 +1437,11 @@ export class ChannelManager {
     return { kind: lostChat ? "chat" : kind, exists, queued: rt?.queueLength ?? 0, held: !!this.heldBy(channelKey), ephemeral: this.ephemeral.has(channelKey) };
   }
 
-  toolAllowed(channelKey: string, tool: string): boolean { return mcpToolAllowed(this.toolPolicy(channelKey), tool); }
+  /** May this session call this UniQlaw MCP tool? Not when its rules deny it (docs §10.5: `UniQlaw(<group or tool>)`, `*`). */
+  toolAllowed(channelKey: string, tool: string): boolean {
+    const p = this.permissionsFor(channelKey);
+    return decide(p.rules, ruleRequest(`mcp__uniqlaw__${tool}`, undefined), { cwd: this.deps.projectDir }).action !== "deny";
+  }
 
   /** Run one turn in an internal session and return its final reply (no chat sees it). Used by plugins that
    *  need a model's answer, e.g. the dreaming sweep. fresh: start a new provider session first, so earlier

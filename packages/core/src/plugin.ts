@@ -176,8 +176,6 @@ export interface InboundRequest {
   hop: number;
   /** The instance's A2A system prompt (persona files are never given to remote callers). */
   prompt?: string;
-  /** Profiles the operator allows for inbound A2A although their provider can't enforce a tool policy (no `toolPolicy` capability). */
-  unsafeProviders?: string[];
 }
 
 export interface TransportApi {
@@ -185,13 +183,13 @@ export interface TransportApi {
    *  profile is chosen like a chat's (docs §20). Resolves with the answer.
    *  `caller` is the authenticated identity (token name, or "anonymous"); `remote` is a display label. */
   runInbound(o: InboundRequest): Promise<{ ok: boolean; text: string }>;
-  /** Profiles (name + provider; `toolPolicy` = its provider enforces a channel's tool policy on its own tools). */
-  profiles(): { name: string; provider: string; toolPolicy?: boolean }[];
+  /** Profiles (name + provider). */
+  profiles(): { name: string; provider: string }[];
   /** The profile a new inbound conversation from this caller starts on (bindings, as for any channel). */
   inboundProfile(caller: string): string;
-  /** Do a new inbound conversation from this caller's tools have a policy (settings.channels, the A2A default when
-   *  none is set)? Its profile then needs a provider that enforces it. Absent: assumed yes. */
-  inboundHasPolicy?(caller: string): boolean;
+  /** Strict permission rules (permissions.json, docs §10.5) of a new inbound conversation from this caller that its
+   *  profile's provider can't enforce; non-empty = every request would be refused. */
+  inboundStrictGaps?(caller: string): string[];
   /** The agent's identity (settings.identity / IDENTITY.md), read on each call: the Agent Card is built from it. */
   identity?(): { name?: string; description?: string; avatar?: string };
   /** Other UniQlaw instances on this machine that serve A2A: base URLs. */
