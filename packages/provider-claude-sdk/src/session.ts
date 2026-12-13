@@ -28,6 +28,7 @@ export const CLAUDE_SDK_CAPABILITIES: ProviderCapabilities = {
   attachments: ["image", "file"],
   slashCommands: true,
   toolPolicy: true,
+  pathRules: "tools",
 };
 
 export interface ClaudeSdkConfig {
@@ -74,7 +75,7 @@ export class ClaudeSdkSession implements AgentSession {
       CLAUDE_AGENT_SDK_CLIENT_APP: "uniqlaw",
     };
 
-    const sets = claudeToolSets(policy, spec.toolPolicy);
+    const sets = claudeToolSets(policy, spec.toolPolicy, spec.pathRules);
     const allow = new Set<string>(policy.allowTools);
     if (spec.mcp) for (const t of spec.mcp.toolNames) allow.add(mcpToolId(t));
 

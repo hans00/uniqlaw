@@ -36,6 +36,7 @@ export const CLAUDE_TMUX_CAPABILITIES: ProviderCapabilities = {
   attachments: ["image", "file"],
   slashCommands: true,
   toolPolicy: true,
+  pathRules: "tools",
 };
 
 export interface Timings {

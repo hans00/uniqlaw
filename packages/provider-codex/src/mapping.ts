@@ -1,6 +1,9 @@
 // Pure translation helpers: UniQlaw policy/credentials → codex settings,
 // codex items/errors → AgentEvent fields.
-import { expandHome, groupAllowed, resolveSecret, type Credential, type PermissionPolicy, type ToolPolicy } from "@uniqlaw/core";
+import { accessSync, constants } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, relative } from "node:path";
+import { expandHome, groupAllowed, resolveSecret, type CompiledPathRule, type Credential, type PermissionPolicy, type ToolPolicy } from "@uniqlaw/core";
 import type { AskForApproval } from "./protocol/v2/AskForApproval";
 import type { SandboxMode } from "./protocol/v2/SandboxMode";
 import type { SandboxPolicy } from "./protocol/v2/SandboxPolicy";
@@ -10,8 +13,8 @@ export interface CodexPolicy {
   approvalPolicy: AskForApproval;
   sandbox: SandboxMode;
   sandboxPolicy: SandboxPolicy;
-  /** With a tool policy: a permissions profile (thread config `permissions.<id>`, selected by `permissions`) takes
-   *  the place of sandbox/sandboxPolicy (codex refuses both together). */
+  /** With a tool policy or path rules: a permissions profile (thread config `permissions.<id>`, selected by
+   *  `permissions`) takes the place of sandbox/sandboxPolicy (codex refuses both together). */
   profile?: { id: string; config: Record<string, unknown> };
 }
 
@@ -20,10 +23,13 @@ export interface CodexPolicy {
  * safe, and core answers (operator buttons, or auto-deny). auto-allow → "never".
  * The sandbox comes from the security level; approving a command never escalates it.
  */
-export function policyFor(p: PermissionPolicy, cwd: string, toolPolicy?: ToolPolicy): CodexPolicy {
+export function policyFor(p: PermissionPolicy, cwd: string, toolPolicy?: ToolPolicy, pathRules?: CompiledPathRule[]): CodexPolicy {
   const approvalPolicy: AskForApproval = p.approval.mode === "auto-allow" ? "never" : "untrusted";
   const roots = [cwd, ...(p.dirScope ?? [])];
-  const profile = toolPolicy ? { id: PROFILE_ID, config: profileFor(p, toolPolicy) } : undefined;
+  // Path rules need the profile too: without a tool policy it is the one equivalent to the level's legacy sandbox.
+  const profile = toolPolicy || pathRules?.length
+    ? { id: PROFILE_ID, config: withPathRules(toolPolicy ? profileFor(p, toolPolicy) : levelProfile(p), pathRules ?? [], roots) }
+    : undefined;
   switch (p.level) {
     case "locked":
       return { approvalPolicy, sandbox: "read-only", sandboxPolicy: { type: "readOnly", networkAccess: false }, profile };
@@ -55,6 +61,49 @@ export function profileFor(p: PermissionPolicy, toolPolicy: ToolPolicy): Record<
   for (const d of p.dirScope ?? []) fs[d] = access;
   if (write) Object.assign(fs, { ":tmpdir": "write", ":slash_tmp": "write" });
   return { filesystem: fs, network: { enabled: p.level === "moderate" || p.level === "unrestricted" } };
+}
+
+/** The permissions profile equivalent to the legacy sandbox of the level (sessions with path rules but no tool policy):
+ *  locked = read-only; strict / moderate = workspace-write on cwd + dirScope + temp dirs; unrestricted = everything. */
+export function levelProfile(p: PermissionPolicy): Record<string, unknown> {
+  const network = { enabled: p.level === "moderate" || p.level === "unrestricted" };
+  if (p.level === "locked") return { filesystem: { ":root": "read" }, network };
+  if (p.level === "unrestricted") return { filesystem: { ":root": "write" }, network };
+  const fs: Record<string, unknown> = { ":root": "read", ":project_roots": { ".": "write" } };
+  for (const d of p.dirScope ?? []) fs[d] = "write";
+  Object.assign(fs, { ":tmpdir": "write", ":slash_tmp": "write" });
+  return { filesystem: fs, network };
+}
+
+/**
+ * Compiled path rules (docs §20.7) → profile filesystem entries, held by the OS sandbox for every tool and the shell
+ * (checked on codex 0.174, path-rules.e2e.test.ts): `none` → "deny", `read` → "read". Directory and file entries both
+ * work, and so do paths that don't exist yet (codex masks them, so they can't be created). Only ever narrowing: a
+ * `read` entry is added only where the profile already lets the path be read (everything under `:root`; else only
+ * the project roots and dirScope, `roots`), so it never opens a path the profile keeps closed.
+ *
+ * `:root: "write"` (unrestricted) can't carry entries: with any, codex sandboxes `/` as a writable root and bwrap fails
+ * to mask `/.git` & co. ("Can't mkdir /.git"), so no thread starts. Such a profile becomes `:root: "read"` with
+ * write on what the user can write in the usual places: the project roots, dirScope, the home dir and temp dirs.
+ */
+export function withPathRules(profile: Record<string, unknown>, rules: CompiledPathRule[], roots: string[], home = homedir()): Record<string, unknown> {
+  if (!rules.length) return profile;
+  let fs: Record<string, unknown> = { ...(profile.filesystem as Record<string, unknown>) };
+  if (fs[":root"] === "write") {
+    fs = { ...fs, ":root": "read", ":project_roots": { ".": "write" } };
+    for (const d of [...roots.slice(1), ...(writable(home) ? [home] : [])]) fs[d] = "write";
+    Object.assign(fs, { ":tmpdir": "write", ":slash_tmp": "write" });
+  }
+  const readable = (path: string) => ":root" in fs || roots.some((r) => { const rel = relative(r, path); return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel)); });
+  for (const r of rules) {
+    if (r.access === "none") fs[r.path] = "deny";
+    else if (fs[r.path] !== "deny" && readable(r.path)) fs[r.path] = "read";
+  }
+  return { ...profile, filesystem: fs };
+}
+
+function writable(dir: string): boolean {
+  try { accessSync(dir, constants.W_OK); return true; } catch { return false; }
 }
 
 /**

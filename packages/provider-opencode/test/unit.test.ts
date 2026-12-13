@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_PERMISSIONS, silentLogger, type AgentEvent } from "@uniqlaw/core";
-import { OpencodeSession, errorCode, parseModel, permissionConfig, permissionRules, serveEnv } from "../src/index.ts";
+import { OpencodeSession, configContent, errorCode, parseModel, permissionConfig, permissionRules, serveEnv } from "../src/index.ts";
 import type { OpencodeServer, RawEvent } from "../src/server.ts";
 
 class FakeServer {
@@ -190,5 +190,35 @@ describe("tool policy → permission rules", () => {
     expect(cfg.read).toBe("allow");
     expect(cfg.bash).toBe("deny");
     expect(permissionConfig(permissionRules(DEFAULT_PERMISSIONS)).bash).toBe("ask"); // no policy: as before
+  });
+});
+
+describe("path rules (settings.pathRules, docs §20.7)", () => {
+  test("compiled entries → deny patterns (relative to the worktree); grep / glob results in closed paths dropped", async () => {
+    const { pathPatterns } = await import("../src/mapping.ts");
+    const { filterGrep, filterGlob } = await import("../src/path-rules-plugin.ts");
+    const r = { rules: [], strict: false, cwd: "/nogit/p", compiled: [
+      { path: "/nogit/p/.uniqlaw/state.db", dir: false, access: "none" as const },
+      { path: "/nogit/p/.uniqlaw/logs", dir: true, access: "read" as const },
+    ] };
+    expect(pathPatterns(r)).toEqual([
+      { pattern: "nogit/p/.uniqlaw/state.db", access: "none" },
+      { pattern: "nogit/p/.uniqlaw/logs", access: "read" }, { pattern: "nogit/p/.uniqlaw/logs/*", access: "read" },
+    ]);
+    const rules = permissionRules(DEFAULT_PERMISSIONS, "uniqlaw", undefined, r);
+    expect(rules).toContainEqual({ permission: "read", pattern: "nogit/p/.uniqlaw/state.db", action: "deny" });
+    expect(rules).toContainEqual({ permission: "edit", pattern: "nogit/p/.uniqlaw/logs/*", action: "deny" });
+    expect(rules).not.toContainEqual({ permission: "read", pattern: "nogit/p/.uniqlaw/logs/*", action: "deny" });
+    expect(rules.at(-1)!.permission).toBe("uniqlaw_*");
+    const hide = (p: string) => p.includes("/.uniqlaw/") && !p.endsWith("settings.json");
+    expect(filterGrep("Found 3 matches\n/p/.uniqlaw/gateway.json:\n  Line 1: t\n\n/p/.uniqlaw/settings.json:\n  Line 2: t\n\n/p/a.ts:\n  Line 3: t\n", hide))
+      .toBe("Found 2 matches\n/p/.uniqlaw/settings.json:\n  Line 2: t\n\n/p/a.ts:\n  Line 3: t\n");
+    expect(filterGrep("Found 1 matches\n/p/.uniqlaw/gateway.json:\n  Line 1: t\n", hide)).toStartWith("No files found");
+    expect(filterGlob("/p/a.txt\n/p/.uniqlaw/x.txt", hide)).toBe("/p/a.txt");
+    // Sessions with rules load the plugin and pass the rules in the serve env; others don't.
+    const spec = (pathRules?: object) => ({ cwd: "/nogit/p", env: {}, profile: { permissions: DEFAULT_PERMISSIONS }, ...(pathRules ? { pathRules } : {}) }) as never;
+    expect((configContent(spec(r)) as { plugin?: string[] }).plugin?.[0]).toEndWith("path-rules-plugin.ts");
+    expect((configContent(spec()) as { plugin?: string[] }).plugin).toBeUndefined();
+    expect(JSON.parse(serveEnv(spec(r), undefined, { stateDir: "/s", userConfig: true, userData: true }, {}).UNIQLAW_PATH_RULES!)).toEqual({ cwd: "/nogit/p", rules: [] });
   });
 });

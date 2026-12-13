@@ -1,5 +1,6 @@
 // PermissionPolicy → pi tool exclusion + per-call gate decisions (docs §10).
-import { nativeToolAllowed, type PermissionPolicy, type ToolPolicy } from "@uniqlaw/core";
+import { resolve } from "node:path";
+import { nativeToolAllowed, pathAccess, pathRulesBlock, type PermissionPolicy, type SessionPathRules, type ToolPolicy } from "@uniqlaw/core";
 
 /** pi built-in tools that never modify anything (bash_output only reads a background job's log and status). */
 export const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls", "bash_output"]);
@@ -64,4 +65,27 @@ export function policyBlock(policy: ToolPolicy | undefined, tool: string): strin
   if (!policy) return undefined;
   if (!nativeToolAllowed(policy, tool)) return `${tool} is not allowed in this conversation`;
   return undefined;
+}
+
+/** pi built-ins that change the file they name. */
+const WRITE_TOOLS = new Set(["edit", "write"]);
+
+/** Why settings.pathRules refuse this call (a path argument they close), else undefined (docs §20.7). */
+export function pathBlock(r: SessionPathRules | undefined, tool: string, input: unknown, cwd: string): string | undefined {
+  return pathRulesBlock(r, input, cwd, WRITE_TOOLS.has(tool));
+}
+
+/** A recursive grep / find would list or quote what a `none` rule closes: drop those result lines. Returns the
+ *  filtered text, or undefined when nothing was removed. */
+export function pathFilterResult(r: SessionPathRules | undefined, tool: string, input: unknown, text: string, cwd: string): string | undefined {
+  if (!r || (tool !== "grep" && tool !== "find")) return undefined;
+  const root = input && typeof input === "object" && typeof (input as Record<string, unknown>).path === "string" ? (input as Record<string, string>).path : ".";
+  const base = resolve(cwd, root);
+  const lines = text.split("\n");
+  const kept = lines.filter((line) => {
+    // grep: `path:12: text` (match) or `path-12- text` (context); find: the path alone.
+    const p = tool === "grep" ? /^(.*?)(?::\d+: |-\d+- )/.exec(line)?.[1] : line.trim();
+    return !p || pathAccess(r.rules, resolve(base, p), cwd) !== "none";
+  });
+  return kept.length === lines.length ? undefined : kept.join("\n");
 }

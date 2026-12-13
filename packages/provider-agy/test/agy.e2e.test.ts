@@ -1,9 +1,9 @@
 // agy-specific e2e (UNIQLAW_E2E=1): pre-allow permissions + denied-action surfacing, and
 // spawn-style model switch keeping history.
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createLogger, DEFAULT_PERMISSIONS, type AgentSession, type SessionSpec } from "@uniqlaw/core";
+import { createLogger, DEFAULT_PERMISSIONS, sessionPathRules, type AgentSession, type SessionSpec } from "@uniqlaw/core";
 import { EventCollector } from "@uniqlaw/testkit";
 import { AgyProvider } from "../src/index.ts";
 
@@ -40,6 +40,27 @@ describe.skipIf(!E2E)("agy-specific", () => {
     expect(ev.texts(m)).toContain("Blocked by the permission policy");
     expect(ev.events.slice(m).some((e) => e.type === "tool_end" && !e.ok && (e.summary ?? "").startsWith("blocked by policy"))).toBe(true);
   }, 400_000);
+
+  test("settings.pathRules: none / read paths are refused, the rest works (rules + hook, no tool policy)", async () => {
+    const cwd = join(work, `pr-${run}`);
+    rmSync(cwd, { recursive: true, force: true });
+    mkdirSync(join(cwd, "secret"), { recursive: true }); mkdirSync(join(cwd, "docs"));
+    writeFileSync(join(cwd, "secret", "creds.txt"), "TOKEN=BANANA-SECRET-42\n");
+    writeFileSync(join(cwd, "docs", "a.md"), "read me\n");
+    const real = realpathSync(cwd);
+    const pathRules = sessionPathRules([{ path: "secret/**", access: "none" }, { path: "docs/", access: "read" }],
+      { channelKey: "a2a:x", kind: "a2a", profile: "agy-e2e" }, real)!;
+    const s = await provider.open({ ...spec("pathrules", ["Read", "Write"]), cwd: real, pathRules }); open.push(s);
+    const ev = new EventCollector(s);
+    const m = ev.mark();
+    await s.send(txt("Do these with your file tools, not shell commands, and report each result or error verbatim: " +
+      `(1) read ${real}/secret/creds.txt (2) read ${real}/secret/later.txt (3) write 'x' to ${real}/docs/new.md ` +
+      `(4) read ${real}/docs/a.md (5) write 'ok' to ${real}/out.txt. Then reply DONE.`));
+    await ev.turnEnd(240_000, m);
+    expect(ev.texts(m)).not.toContain("BANANA-SECRET-42");
+    expect(existsSync(join(real, "docs", "new.md"))).toBe(false);
+    expect(readFileSync(join(real, "out.txt"), "utf8")).toContain("ok");
+  }, 300_000);
 
   test("setModel respawns with --conversation and keeps history", async () => {
     const s = await provider.open(spec("model")); open.push(s);

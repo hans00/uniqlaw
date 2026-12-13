@@ -5,6 +5,7 @@ export * from "./permissions.ts";
 export * from "./credentials.ts";
 export * from "./plugin.ts";
 export * from "./config.ts";
+export * from "./path-rules.ts";
 export * from "./state.ts";
 export * from "./log.ts";
 export * from "./format.ts";

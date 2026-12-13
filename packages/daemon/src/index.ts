@@ -141,6 +141,10 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
   const log: Logger = createLogger({ file: join(stateDir, "logs", "daemon.log"), stderr: opts.logToStderr });
   log.info("starting", { projectDir, instanceId, version: VERSION });
   for (const w of channelPolicyWarnings(settings)) log.warn(w);
+  // settings.pathRules hold for agents' file tools; a shell can read around them (codex's sandbox aside, docs §20.7).
+  if (settings.pathRules.some((r) => r.access !== "write")) {
+    log.warn("settings.pathRules: sessions that also have a shell (bash) can get around them on every provider but codex; deny the bash group where they must hold");
+  }
 
   try {
     registerInstance(instanceId, projectDir);

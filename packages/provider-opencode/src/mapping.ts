@@ -1,8 +1,10 @@
 // Pure mappings: PermissionPolicy → opencode permission ruleset, model strings,
 // error codes, isolated config/env.
-import { join } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
-import { groupAllowed, type PermissionPolicy, type SessionSpec, type ToolGroup, type ToolPolicy } from "@uniqlaw/core";
+import { groupAllowed, type PermissionPolicy, type SessionPathRules, type SessionSpec, type ToolGroup, type ToolPolicy } from "@uniqlaw/core";
 import { envFor, type ResolvedCredential } from "@uniqlaw/credentials";
 
 export interface PermissionRule { permission: string; pattern: string; action: "allow" | "ask" | "deny" }
@@ -27,7 +29,7 @@ export const OPENCODE_GROUP_PERMISSIONS: Partial<Record<ToolGroup, string[]>> = 
 
 /** Rules are evaluated last-match-wins by opencode, so specific allow/deny go after the level defaults, and a
  *  channel's tool policy (SessionSpec.toolPolicy) after those: what it doesn't grant is denied whatever the level. */
-export function permissionRules(p: PermissionPolicy, mcpServerName = "uniqlaw", policy?: ToolPolicy): PermissionRule[] {
+export function permissionRules(p: PermissionPolicy, mcpServerName = "uniqlaw", policy?: ToolPolicy, pathRules?: SessionPathRules & { cwd?: string }): PermissionRule[] {
   const r = (permission: string, action: PermissionRule["action"], pattern = "*"): PermissionRule => ({ permission, pattern, action });
   const rules: PermissionRule[] = [];
   const granted = (Object.keys(OPENCODE_GROUP_PERMISSIONS) as ToolGroup[]).filter((g) => groupAllowed(policy, g));
@@ -81,10 +83,39 @@ export function permissionRules(p: PermissionPolicy, mcpServerName = "uniqlaw", 
       if (ext) rules.push(ext);
     }
   }
+  // settings.pathRules (docs §20.7), compiled: deny patterns for the tools that name a path.
+  for (const pat of pathPatterns(pathRules)) {
+    for (const id of pat.access === "none" ? ["read", "list", "edit"] : ["edit"]) rules.push(r(id, "deny", pat.pattern));
+  }
   // UniQlaw bus tools never need approval (they are the agent's own control plane).
   rules.push(r(`${mcpServerName}_*`, "allow"));
   return rules;
 }
+
+/** The git worktree root opencode matches path patterns against (the nearest .git above cwd), else "/". */
+function worktreeOf(cwd: string): string {
+  for (let d = resolve(cwd); ; d = dirname(d)) {
+    if (existsSync(join(d, ".git"))) return d;
+    if (dirname(d) === d) return "/";
+  }
+}
+
+/** Compiled path rules → opencode patterns: the path relative to the worktree (as opencode matches it; "*" spans
+ *  "/"), plus "/*" for a directory's contents. */
+export function pathPatterns(r: (SessionPathRules & { cwd?: string }) | undefined): { pattern: string; access: "none" | "read" }[] {
+  if (!r?.compiled.length) return [];
+  const out: { pattern: string; access: "none" | "read" }[] = [];
+  const wt = worktreeOf(r.cwd ?? "/");
+  for (const c of r.compiled) {
+    const rel = relative(wt, c.path).split(sep).join("/");
+    const base = rel && !rel.startsWith("..") ? rel : c.path;
+    for (const p of c.dir ? [base, `${base}/*`] : [base]) out.push({ pattern: p, access: c.access });
+  }
+  return out;
+}
+
+/** The path-rules plugin (path-rules-plugin.ts) as a file URL for the config's `plugin` list. */
+export const pathRulesPluginUrl = () => pathToFileURL(resolve(import.meta.dir, "path-rules-plugin.ts")).href;
 
 export function parseModel(model: string | undefined, fallbackProvider = "opencode"): { providerID: string; modelID: string } | undefined {
   if (!model) return undefined;
@@ -125,6 +156,8 @@ export function serveEnv(spec: SessionSpec, cred: ResolvedCredential | undefined
   const env: Record<string, string> = {
     ...base, ...spec.env, ...(cred ? envFor(cred) : {}),
     OPENCODE_CONFIG_CONTENT: JSON.stringify(configContent),
+    // For the path-rules plugin (path-rules-plugin.ts): the full rules, so files created after start are covered too.
+    ...(spec.pathRules ? { UNIQLAW_PATH_RULES: JSON.stringify({ cwd: spec.cwd, rules: spec.pathRules.rules }) } : {}),
     OPENCODE_DISABLE_AUTOUPDATE: "1",
   };
   if (!iso.userData) {
@@ -164,8 +197,9 @@ export function configContent(spec: SessionSpec, model?: string): object {
     $schema: "https://opencode.ai/config.json",
     autoupdate: false,
     share: "disabled",
-    permission: permissionConfig(permissionRules(spec.profile.permissions, "uniqlaw", spec.toolPolicy)),
+    permission: permissionConfig(permissionRules(spec.profile.permissions, "uniqlaw", spec.toolPolicy, spec.pathRules && { ...spec.pathRules, cwd: spec.cwd })),
   };
+  if (spec.pathRules) cfg.plugin = [pathRulesPluginUrl()];
   if (model) cfg.model = model;
   if (spec.mcp) cfg.mcp = { uniqlaw: { type: "remote", url: spec.mcp.url, enabled: true, oauth: false } };
   return cfg;

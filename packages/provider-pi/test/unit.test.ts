@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type Api, type FauxResponseFactory, type Model } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import {
-  A2A_DEFAULT_TOOL_POLICY, DEFAULT_PERMISSIONS, silentLogger, type AgentEvent, type AgentSession, type Credential, type PermissionPolicy, type SessionSpec,
+  A2A_DEFAULT_TOOL_POLICY, DEFAULT_PERMISSIONS, sessionPathRules, silentLogger, type AgentEvent, type AgentSession, type Credential, type PermissionPolicy, type SessionSpec,
 } from "@uniqlaw/core";
 import { startTestGateway } from "@uniqlaw/testkit";
 import { PiProvider, classifyError, decide, excludedTools } from "../src/index.ts";
@@ -165,6 +165,38 @@ describe("PiProvider (faux model, real harness)", () => {
     expect(a.events.some((e) => e.type === "permission_request")).toBe(false);
     expect(results[0]).toContain("STATE-99"); // UniQlaw adds no path rules of its own
     expect(results[1]).toMatch(/^ERR:/);
+  });
+
+  // "vault", not .uniqlaw: this repo's .gitignore hides .uniqlaw from ripgrep anyway.
+  test("path rules: closed paths refused (writes need write), grep / find results inside them dropped; exceptions stay", async () => {
+    mkdirSync(join(CWD, "vault", "logs"), { recursive: true });
+    writeFileSync(join(CWD, "vault", "gateway.json"), "TOKEN-77");
+    writeFileSync(join(CWD, "vault", "settings.json"), "TOKEN-settings");
+    writeFileSync(join(CWD, "vault", "logs", "x.txt"), "TOKEN-log");
+    const rules = sessionPathRules([{ path: "vault/**", access: "none" }, { path: "vault/settings.json", access: "write" }, { path: "vault/logs/**", access: "read" }],
+      { channelKey: "tg:1", kind: "chat", profile: "main" }, CWD)!;
+    const steps: FauxResponseFactory[] = [
+      () => fauxAssistantMessage([fauxToolCall("read", { path: "vault/gateway.json" })], { stopReason: "toolUse" }),
+      () => fauxAssistantMessage([fauxToolCall("read", { path: "vault/settings.json" })], { stopReason: "toolUse" }),
+      () => fauxAssistantMessage([fauxToolCall("write", { path: "vault/logs/x.txt", content: "y" })], { stopReason: "toolUse" }),
+      () => fauxAssistantMessage([fauxToolCall("grep", { pattern: "TOKEN", path: "." })], { stopReason: "toolUse" }),
+      () => fauxAssistantMessage([fauxToolCall("find", { pattern: "*.json" })], { stopReason: "toolUse" }),
+      () => fauxAssistantMessage("DONE"),
+    ];
+    const results: string[] = [];
+    const { open } = harness(steps.map((f): FauxResponseFactory => (ctx, ...rest) => { const r = lastToolResult(ctx); if (r) results.push(`${r.isError ? "ERR" : "OK"}:${r.content.map((c) => c.text).join("")}`); return f(ctx, ...rest); }));
+    // No bash, so pi turns grep / find / ls on.
+    const a = await open({ pathRules: rules, toolPolicy: { mode: "deny", groups: ["bash"] }, permissions: { level: "unrestricted", approval: { mode: "auto-allow", timeoutSec: 5 } } });
+    await a.s.send({ text: "go", attachments: [] });
+    await a.until((e) => e.type === "turn_end");
+    expect(results[0]).toMatch(/^ERR:.*not accessible/);
+    expect(results[1]).toContain("TOKEN-settings");
+    expect(results[2]).toMatch(/^ERR:.*read-only/);
+    expect(results[3]).toContain("TOKEN-settings");
+    expect(results[3]).toContain("TOKEN-log");
+    expect(results[3]).not.toContain("TOKEN-77");
+    expect(results[4]).toContain("settings.json");
+    expect(results[4]).not.toContain("gateway.json");
   });
 
   test("tool policy without bash: grep / find / ls are there in its place", async () => {

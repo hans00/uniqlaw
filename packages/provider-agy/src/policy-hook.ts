@@ -1,5 +1,5 @@
 // agy PreToolUse hook (workspace .agents/hooks.json): `bun policy-hook.ts <policy.json>`, payload on stdin.
-// agy fails open on hook errors; the --settings deny rules still hold then.
+// Enforces the tool policy and settings.pathRules. agy fails open on hook errors; the --settings deny rules still hold then.
 import { readFileSync } from "node:fs";
 import { hookDecision, type AgyHookPolicy } from "./mapping.ts";
 

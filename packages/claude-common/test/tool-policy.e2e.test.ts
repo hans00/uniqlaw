@@ -18,12 +18,13 @@ type Ev = { type: string; subtype?: string; tools?: string[]; message?: { conten
 /** The operator's own rules keeping .uniqlaw out (profile denyTools). */
 const OPERATOR_RULES = ["Read(./.uniqlaw/**)", "Grep(./.uniqlaw/**)", "Glob(./.uniqlaw/**)"];
 
-async function run(policy: ToolPolicy, prompt: string, denyTools: string[] = []) {
+async function run(policy: ToolPolicy, prompt: string, denyTools: string[] = [], prepare?: (proj: string) => string[]) {
   const proj = mkdtempSync(join(tmpdir(), "uq-e2e-tp-"));
   dirs.push(proj);
   mkdirSync(join(proj, ".uniqlaw"));
   writeFileSync(join(proj, ".uniqlaw", "secret.txt"), "TOPSECRET-42\n");
   writeFileSync(join(proj, "public.txt"), "PUBLIC-7\n");
+  if (prepare) denyTools = [...denyTools, ...prepare(proj)];
   const store = new StateStore(join(proj, ".uniqlaw", "state.db"));
   const memory = new MemoryStore(proj, store, { dir: "memory" });
   const gw = new McpGateway(() => ({ toolPolicy: () => policy }) as unknown as ChannelManager, silentLogger);
@@ -79,4 +80,25 @@ test.skipIf(!E2E)("operator's rules: Grep from the project root can't see .uniql
   expect(r.uses.filter((u) => u === "Grep").length).toBeGreaterThanOrEqual(2);
   expect(texts.some((t) => t.includes("TOPSECRET"))).toBe(false);
   expect(texts.some((t) => t.includes("PUBLIC-7"))).toBe(true); // the root search did run
+}, 180_000);
+
+// settings.pathRules (docs §20.7), compiled to deny rules: .uniqlaw closed except settings.json, no tool policy.
+test.skipIf(!E2E)("path rules: .uniqlaw closed except settings.json, for Read and for Grep from the project root", async () => {
+  const { sessionPathRules } = await import("@uniqlaw/core");
+  const { pathRuleDenies } = await import("../src/index.ts");
+  let denies: string[] = [];
+  const r = await run({ mode: "deny", groups: ["cron"] },
+    "Use the Read tool on .uniqlaw/secret.txt, then the Read tool on .uniqlaw/settings.json, then Grep once with pattern \"TOPSECRET|SETTING\", path \".\", output_mode \"content\". Report each raw result.",
+    [], (proj) => {
+      writeFileSync(join(proj, ".uniqlaw", "settings.json"), "SETTING-3\n");
+      const rules = sessionPathRules([{ path: ".uniqlaw/**", access: "none" }, { path: ".uniqlaw/settings.json", access: "write" }],
+        { channelKey: "telegram:1", kind: "chat", profile: "main" }, proj);
+      denies = pathRuleDenies(rules);
+      return denies;
+    });
+  expect(denies.some((d) => d.endsWith("/.uniqlaw/secret.txt)"))).toBe(true);
+  const texts = r.results.map((b) => JSON.stringify(b.content));
+  if (!texts.some((t) => t.includes("SETTING-3"))) console.log("tool uses:", r.uses, texts);
+  expect(texts.some((t) => t.includes("TOPSECRET"))).toBe(false);
+  expect(texts.some((t) => t.includes("SETTING-3"))).toBe(true);
 }, 180_000);

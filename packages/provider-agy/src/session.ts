@@ -33,7 +33,7 @@ export interface AgySessionOptions {
   /** Per-session workspace dir holding .agents/mcp_config.json (passed via --add-dir). */
   workspaceDir: string;
   mcp?: { url: string; token: string; shimCommand: string[] };
-  /** Tool policy enforced by a PreToolUse hook in the workspace dir (`command` + the policy file path). */
+  /** Tool policy and/or path rules enforced by a PreToolUse hook in the workspace dir (`command` + the policy file path). */
   policyHook?: { command: string[]; policy: AgyHookPolicy };
   settings: object;
   flags: string[];
@@ -137,7 +137,7 @@ export class AgySession implements AgentSession {
       writeFileSync(join(this.o.workspaceDir, ".agents", "hooks.json"), JSON.stringify(
         { "uniqlaw-tool-policy": { PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command, timeout: 10 }] }] } }, null, 2));
     } else {
-      // No policy now: a hook left from a restricted launch of this workspace goes.
+      // No policy or path rules now: a hook left from a restricted launch of this workspace goes.
       for (const f of ["hooks.json", "uniqlaw-tool-policy.json"]) rmSync(join(this.o.workspaceDir, ".agents", f), { force: true });
     }
   }

@@ -168,3 +168,22 @@ test("Claude Code's Bash tool shell: CLAUDE_CODE_SHELL (bash/zsh), else $SHELL (
   expect(claudeShellDialects({ SHELL: "/usr/bin/fish" }, () => null).bash).toBe("bash");
   expect(claudeShellDialects({ SHELL: "/bin/zsh" }, () => null).bash).toBe("zsh");
 });
+
+describe("path rules (settings.pathRules, docs §20.7)", () => {
+  test("compiled entries → deny rules: none closes reads and edits, read closes edits; directories also by /**", async () => {
+    const { pathRuleDenies, buildPermissionArgs: build } = await import("../src/index.ts");
+    const r = { rules: [], strict: false, compiled: [
+      { path: "/p/.uniqlaw/state.db", dir: false, access: "none" as const },
+      { path: "/p/.uniqlaw/logs", dir: true, access: "read" as const },
+      { path: "/p/has space", dir: false, access: "none" as const },
+    ] };
+    const d = pathRuleDenies(r);
+    expect(d).toEqual(expect.arrayContaining(["Read(//p/.uniqlaw/state.db)", "Grep(//p/.uniqlaw/state.db)", "Edit(//p/.uniqlaw/state.db)",
+      "Edit(//p/.uniqlaw/logs)", "Edit(//p/.uniqlaw/logs/**)", "Write(//p/.uniqlaw/logs/**)"]));
+    expect(d.some((x) => x.startsWith("Read(//p/.uniqlaw/logs"))).toBe(false);
+    expect(d.some((x) => x.includes("has space"))).toBe(false); // left to the core gate
+    const args = build(DEFAULT_PERMISSIONS, { pathRules: r });
+    expect(args[args.indexOf("--disallowedTools") + 1]!.split(" ")).toContain("Read(//p/.uniqlaw/state.db)");
+    expect(args).not.toContain("--strict-mcp-config"); // path rules alone are no tool policy
+  });
+});

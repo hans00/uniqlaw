@@ -2,6 +2,7 @@
 // claude-sdk, codex, opencode, acp, agy, pi — implements AgentProvider.
 import type { Credential } from "./credentials.ts";
 import type { PermissionPolicy } from "./permissions.ts";
+import type { SessionPathRules } from "./path-rules.ts";
 import type { ToolPolicy } from "./channel-policy.ts";
 
 export interface ProviderCapabilities {
@@ -36,6 +37,9 @@ export interface ProviderCapabilities {
    *  channel policy restricts native tools (fail closed), inbound A2A included unless the operator opted in with
    *  `a2a.unsafeProviders`; MCP tools are filtered by the gateway either way. */
   toolPolicy?: boolean;
+  /** Enforces SessionSpec.pathRules: "sandbox" also holds for its shell (codex), "tools" for its own file tools only.
+   *  Without it only the core gate applies (permission requests), and a session with a strict rule doesn't open. */
+  pathRules?: "sandbox" | "tools";
 }
 
 /** Named agent configuration (provider + model + prompt + permissions). */
@@ -111,6 +115,9 @@ export interface SessionSpec {
    *  configuration that carries personal context or could undo the tool policy: Claude's settings files (CLAUDE.md,
    *  hooks, plugins, skills, settings `env`) and the profile's extra CLI args; pi's context files (AGENTS.md). */
   remote?: boolean;
+  /** settings.pathRules that apply to this session, resolved and compiled (docs §20.7). Absent = none. A provider
+   *  with the `pathRules` capability enforces them on its own tools. */
+  pathRules?: SessionPathRules;
 }
 
 /** One multiple-choice question an agent asks its human (Claude Code's AskUserQuestion). */

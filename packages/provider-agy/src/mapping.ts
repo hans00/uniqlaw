@@ -1,5 +1,5 @@
 // Pure mapping helpers for the agy adapter (unit-tested).
-import { groupAllowed, type PermissionPolicy, type ProviderCapabilities, type ToolGroup, type ToolPolicy } from "@uniqlaw/core";
+import { groupAllowed, pathAccess, pathArgs, type PathRule, type PermissionPolicy, type ProviderCapabilities, type SessionPathRules, type ToolGroup, type ToolPolicy } from "@uniqlaw/core";
 import type { ResolvedCredential } from "@uniqlaw/credentials";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -17,6 +17,7 @@ export const AGY_CAPABILITIES: ProviderCapabilities = {
   attachments: [],
   slashCommands: true,
   toolPolicy: true,         // --settings deny rules + a PreToolUse hook (toolPolicyArgs)
+  pathRules: "tools",       // read_file / write_file deny rules + the PreToolUse hook (pathRuleArgs, hookDecision)
 };
 
 /** Name of the MCP server the shim registers under (matches gateway prompts). */
@@ -92,23 +93,40 @@ const AGY_INTERNAL_TOOLS = new Set(["finish", "wait", "wait_5_seconds", "update_
 /** Tools that reach an MCP server named in their `ServerName` argument. */
 const AGY_MCP_TOOLS = new Set(["call_mcp_tool", "list_resources", "read_resource"]);
 
-/** What the PreToolUse hook needs (written next to hooks.json). */
-export interface AgyHookPolicy { policy: ToolPolicy; cwd: string }
+/** What the PreToolUse hook needs (written next to hooks.json): the tool policy and/or the session's path rules
+ *  (settings.pathRules that apply to it, in order). */
+export interface AgyHookPolicy { policy?: ToolPolicy; pathRules?: PathRule[]; cwd: string }
+
+/** Tools that change the files their path arguments name (model-facing names of agy 1.5.30 + init names). */
+const AGY_WRITE_TOOLS = new Set(Object.entries(AGY_TOOL_GROUPS).filter(([, g]) => g.includes("files.write")).map(([t]) => t));
 
 /** PreToolUse decision for one agy tool call (`toolCall` of the hook payload). */
 export function hookDecision(h: AgyHookPolicy, call: { name?: string; args?: Record<string, unknown> }): { decision: "allow" | "deny"; reason?: string } {
   const name = String(call.name ?? "");
   const args = call.args ?? {};
+  if (AGY_INTERNAL_TOOLS.has(name)) return { decision: "allow" };
+  // settings.pathRules (docs §20.7): the rules themselves, so exceptions and files created later hold too.
+  if (h.pathRules?.length) {
+    const writes = AGY_WRITE_TOOLS.has(name);
+    for (const p of pathArgs(args)) {
+      const acc = pathAccess(h.pathRules, p, h.cwd);
+      if (acc === "none") return { decision: "deny", reason: `Blocked by settings.pathRules: ${p} is not accessible here.` };
+      if (writes && acc === "read") return { decision: "deny", reason: `Blocked by settings.pathRules: ${p} is read-only here.` };
+    }
+  }
+  return h.policy ? policyDecision(h.policy, name, args) : { decision: "allow" };
+}
+
+function policyDecision(policy: ToolPolicy, name: string, args: Record<string, unknown>): { decision: "allow" | "deny"; reason?: string } {
   const deny = (why: string) => ({ decision: "deny" as const, reason: `Blocked by this conversation's tool policy: ${why}.` });
-  if (name.startsWith("browser_") && !AGY_TOOL_GROUPS[name]) return hookDecision(h, { name: "open_browser_url", args });
+  if (name.startsWith("browser_") && !AGY_TOOL_GROUPS[name]) return policyDecision(policy, "open_browser_url", args);
   if (AGY_MCP_TOOLS.has(name)) {
     const server = args.ServerName;
     return server === MCP_SERVER_NAME ? { decision: "allow" } : deny(`MCP server ${typeof server === "string" ? `"${server}"` : "(none)"} is off (only ${MCP_SERVER_NAME})`);
   }
-  if (AGY_INTERNAL_TOOLS.has(name)) return { decision: "allow" };
   const groups = AGY_TOOL_GROUPS[name];
-  if (!groups) return h.policy.mode === "deny" ? { decision: "allow" } : deny(`${name} is not in a granted tool group`);
-  const off = groups.filter((g) => !groupAllowed(h.policy, g));
+  if (!groups) return policy.mode === "deny" ? { decision: "allow" } : deny(`${name} is not in a granted tool group`);
+  const off = groups.filter((g) => !groupAllowed(policy, g));
   if (off.length) return deny(`${name} needs ${off.join(", ")}`);
   return { decision: "allow" };
 }
@@ -117,6 +135,26 @@ export function hookDecision(h: AgyHookPolicy, call: { name?: string; args?: Rec
 const GROUP_RULES: Partial<Record<ToolGroup, string[]>> = {
   bash: ["command(*)"], "files.write": ["write_file(*)"], "files.read": ["read_file(*)"], web: ["read_url(*)"],
 };
+
+/** Compiled path rules → agy deny rules: `none` → read_file + write_file, `read` → write_file. Checked on agy 1.5.30:
+ *  an absolute file or directory path in these rules holds for read_file / write_file / edit_file on it (and under
+ *  it), and the terminal sandbox, when a command runs in it, applies them as well. */
+export function pathRuleArgs(r: SessionPathRules | undefined): string[] {
+  const deny: string[] = [];
+  for (const c of r?.compiled ?? []) {
+    if (c.access === "none") deny.push(`read_file(${c.path})`);
+    deny.push(`write_file(${c.path})`);
+  }
+  return deny;
+}
+
+/** Add the session's path rules to profile- or policy-derived args (deny rules beat allow rules in agy). */
+export function withPathRules<T extends PermissionArgs>(args: T, r: SessionPathRules | undefined): T {
+  const extra = pathRuleArgs(r);
+  if (!extra.length) return args;
+  const deny = [...new Set([...(args.settings.permissions.deny ?? []), ...extra])];
+  return { ...args, settings: { ...args.settings, permissions: { ...args.settings.permissions, deny } } };
+}
 
 /** Narrow profile-derived args to a tool policy: deny rules for every denied group, no MCP
  *  server but UniQlaw's, and no --dangerously-skip-permissions (it would approve MCP servers we cannot list for a

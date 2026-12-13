@@ -2,7 +2,7 @@
 // default tool policy the operator can widen per caller (settings.channels), fail closed on providers that can't
 // enforce a tool policy, the instance's A2A prompt only, and a judge bar a channel can raise.
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -153,6 +153,29 @@ test("a permission request for a tool the channel doesn't grant is refused befor
   await mgr.runInbound(req());
   const perms = provider.sessions.get("a2a:alice:c1")!.permissions.map((p) => `${p.id}:${p.d.behavior}`).sort();
   expect(perms).toEqual(["p1:deny", "p2:allow"]);
+});
+
+test("settings.pathRules: a strict rule refuses a provider without the capability; the core gate refuses closed paths", async () => {
+  const rules = { pathRules: [{ path: ".uniqlaw/**", access: "none", scope: { kinds: ["a2a"] }, strict: true }] };
+  const refused = setup(true, rules);
+  expect(await refused.mgr.runInbound(req())).toEqual({ ok: false, text: "the agent is not available" });
+  expect(refused.specs()).toHaveLength(0);
+  const { mgr, provider, specs, dir } = setup(true, rules, async (_input, s) => {
+    s.emit({ type: "permission_request", id: "p1", tool: "Read", input: { file_path: ".uniqlaw/gateway.json" }, title: "read" });
+    s.emit({ type: "permission_request", id: "p2", tool: "Read", input: { file_path: "notes.txt" }, title: "read" });
+    await Bun.sleep(30);
+    s.emit({ type: "text", segmentId: "a", final: "done" }, { type: "turn_end", turnId: s.turnId(), reason: "done" });
+  });
+  provider.caps = { ...provider.caps, pathRules: "tools" };
+  await mgr.runInbound(req());
+  const spec = specs()[0] as unknown as { pathRules?: { strict: boolean; compiled: { path: string }[] } };
+  expect(spec.pathRules!.strict).toBe(true);
+  expect(spec.pathRules!.compiled.map((c) => c.path)).toEqual([join(realpathSync(dir), ".uniqlaw")]);
+  const perms = provider.sessions.get("a2a:alice:c1")!.permissions.map((p) => `${p.id}:${p.d.behavior}`).sort();
+  expect(perms).toEqual(["p1:deny", "p2:allow"]);
+  // Out of scope (a chat): no rules at all.
+  await mgr.runtime("tg:1").ensureOpen();
+  expect((specs().at(-1) as unknown as { pathRules?: unknown }).pathRules).toBeUndefined();
 });
 
 test("daemon_restart sits in the config tool group, which the A2A default never grants", () => {

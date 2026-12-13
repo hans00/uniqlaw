@@ -2012,6 +2012,72 @@ check to stop, not for a blanket cap.
 Tests: `core/test/a2a-policy.test.ts`, `claude-common/test/a2a-policy.e2e.test.ts`, pi `unit.test.ts` (tool policy), agy
 `tool-policy.test.ts`, codex `unit.test.ts` and `tool-policy.e2e.test.ts` (UNIQLAW_E2E=1, no API key needed).
 
+### 20.7 Path rules across providers (decided 2026-12-13)
+
+Why: `denyTools` path rules (`Read(./.uniqlaw/**)`) only mean something to Claude Code; pi, opencode, codex and agy
+read `denyTools` as tool names. A path rule written once should hold on every provider that can enforce it.
+
+**Decisions (user, 2026-12-13).** One rule format for every provider; each rule says where it applies; **no rules by
+default** (UniQlaw adds none, `.uniqlaw` included: §20.6). The recommended set below is documentation for operators
+and for agents that help set UniQlaw up. A session whose provider can't enforce rules opens with a warning (the core
+gate still applies); a rule with `strict: true` refuses such a session instead.
+
+**Rule model.** `settings.pathRules`, an ordered list; of the rules that apply to a session, the last one matching a
+path wins (as in `.gitignore`):
+
+```jsonc
+"pathRules": [
+  { "path": ".uniqlaw/**", "access": "none" },                                  // every session
+  { "path": ".uniqlaw/settings.json", "access": "write", "scope": { "kinds": ["chat"] } },
+  { "path": "secrets/", "access": "none", "scope": { "channels": ["a2a", "slack:"] }, "strict": true }
+]
+```
+
+- `access`: `none` (no read, no write, left out of searches) · `read` · `write` (read and write; what no rule matches
+  gets, still subject to the level, tool policy and approvals).
+- `path`: relative to the session's cwd, absolute, or `~/…`; `*` within a segment, `**` across segments; a path also
+  covers what is under it. Paths are compared the way tools read them: a leading `@` dropped, `~` expanded, symlinks
+  resolved, case-insensitively on macOS / Windows.
+- `scope` (all given fields must match; none = every session):
+  - `channels`: session-key prefixes, matched like `bindings.channels` / `settings.channels` (`"a2a"`,
+    `"a2a:anonymous"`, `"telegram:123"`, `"slack:"`);
+  - `kinds`: `chat` · `a2a` · `cron` (scheduled jobs, heartbeat) · `worker`;
+  - `profiles`: profile names.
+- `strict: true`: a session it applies to only opens on a provider that enforces path rules.
+
+**Enforcement.** At session open the applicable rules are resolved once (`SessionSpec.pathRules`) and also *compiled*
+to a deny-only list of concrete paths (`none` / `read`): a rule with exceptions under it (`.uniqlaw/**` none,
+`.uniqlaw/settings.json` write) is expanded against the files that exist, because most providers only take deny
+rules. What is created later under such a rule is caught by the layers that use the rules themselves (core gate, pi,
+opencode plugin, agy hook), not by compiled ones.
+
+| Layer | How | Covers | Doesn't |
+|---|---|---|---|
+| core | the permission gate checks the path arguments of every `permission_request` before auto-allow and the judge | any provider that asks | calls the provider allows without asking |
+| claude-tmux / sdk | compiled list → `Read` / `Grep` / `Glob` / `Edit` / `Write` / `NotebookEdit` deny rules (`//abs`, `//abs/**`) | Read, Edit, Grep, Glob; Grep results drop denied paths (checked on 2.1.322) | Bash |
+| pi | `tool_call` gate on path arguments; `tool_result` drops grep / find lines in `none` paths | built-ins, extensions | bash |
+| opencode / acp preset | compiled list → `read` / `glob` / `grep` / `list` / `edit` deny patterns; a UniQlaw plugin (`tool.execute.after`, checked on 1.19) drops grep / glob results in `none` paths | built-ins | bash |
+| codex | compiled list → permissions-profile entries (`deny` / `read`), held by the OS sandbox; without a tool policy the profile is the level's legacy sandbox rebuilt (unrestricted: `:root` read + write on project, dirScope, home, temp: codex can't mask under a writable `/`) | every tool and the shell: directory and file entries, and paths not yet created (checked on 0.174: `path-rules.e2e.test.ts`, shell / `view_image` / `apply_patch`) | a command run with escalation that an operator approves (outside the sandbox); unrestricted + rules can't write outside those places |
+| agy | compiled list → `read_file(<abs>)` (none) + `write_file(<abs>)` (none, read) deny rules, file or directory (checked on 1.5.30); the PreToolUse hook checks the rules themselves on every path argument, with or without a tool policy | read_file, write_file, edit_file (+ other write tools), subagents; commands in agy's terminal sandbox, which applies the same rules (checked) | bash outside the sandbox (`BypassSandbox`, `--dangerously-skip-permissions`); headless 1.5.30 offers models no grep / list tool, so no search results to filter (a `PostToolUse` `overwriteResult` exists if one appears) |
+| other ACP agents | core gate only | what they ask about | the rest |
+
+Capability `pathRules: "sandbox" | "tools"` (codex: sandbox; the others: tools). Where a rule applies to a session
+with `bash`, every provider but codex can get around it: the startup warnings say so.
+
+**Recommended set** (for `.uniqlaw`, not applied by default):
+
+```jsonc
+"pathRules": [
+  // Remote callers see none of UniQlaw's state: settings, logs, conversations, tokens.
+  { "path": ".uniqlaw/**", "access": "none", "scope": { "kinds": ["a2a"] }, "strict": true },
+  // Chats and jobs: keep tokens and other sessions' state out, settings and jobs editable.
+  { "path": ".uniqlaw/**", "access": "none", "scope": { "kinds": ["chat", "cron", "worker"] } },
+  { "path": ".uniqlaw/settings.json", "access": "write", "scope": { "kinds": ["chat", "cron", "worker"] } },
+  { "path": ".uniqlaw/jobs/**", "access": "write", "scope": { "kinds": ["chat", "cron", "worker"] } },
+  { "path": ".uniqlaw/logs/**", "access": "read", "scope": { "kinds": ["chat"] } }
+]
+```
+
 ## 21. The hub: one place to manage every instance (built 2026-12-13)
 
 Why: one-stop management and configuration of the agents. Each instance's own web console stays, but shows that instance only; the hub is the one place that sees all of them.

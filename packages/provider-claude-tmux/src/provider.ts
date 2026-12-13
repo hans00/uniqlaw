@@ -99,6 +99,7 @@ export class ClaudeTmuxProvider implements AgentProvider {
         // the launch flags (fingerprint below) and a reattached claude is respawned with the new tool list.
         extraAllowed: !spec.mcp ? [] : spec.toolPolicy ? spec.mcp.toolNames.map(mcpToolId) : [`mcp__${MCP_SERVER_NAME}`],
         ...(spec.toolPolicy ? { toolPolicy: spec.toolPolicy } : {}),
+        ...(spec.pathRules ? { pathRules: spec.pathRules } : {}),
       }));
       const append = composeAppendSystemPrompt({
         parts: spec.systemPrompt, permissions: spec.profile.permissions, cwd: spec.cwd, mcpToolNames: spec.mcp?.toolNames,

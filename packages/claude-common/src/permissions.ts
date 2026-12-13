@@ -2,7 +2,7 @@
 // M0 rules: ALWAYS pin --permission-mode (user settings may say "auto"), and
 // ALWAYS disallow the native cross-session tools.
 import { chmodSync, writeFileSync } from "node:fs";
-import { claudeToolLists, dialectOfShell, type PermissionPolicy, type ShellDialect, type ToolPolicy } from "@uniqlaw/core";
+import { claudeToolLists, dialectOfShell, type PermissionPolicy, type SessionPathRules, type ShellDialect, type ToolPolicy } from "@uniqlaw/core";
 
 export const NATIVE_CROSS_SESSION_TOOLS = ["ListAgents", "SendMessage"];
 
@@ -26,6 +26,24 @@ export interface PermissionArgsOptions {
   modeOverride?: string;
   /** Channel capabilities (SessionSpec.toolPolicy). */
   toolPolicy?: ToolPolicy;
+  /** settings.pathRules of the session (SessionSpec.pathRules), compiled. */
+  pathRules?: SessionPathRules;
+}
+
+/** Compiled path rules → Claude Code deny rules (`//` = absolute path; a directory also by `/**`). Read rules also
+ *  cover Grep / Glob, and Claude Code leaves denied paths out of Grep results (checked on 2.1.322); Edit rules cover
+ *  every built-in that edits files. Paths with whitespace can't be written in a space-separated rule list: those are
+ *  left to the core gate. */
+export function pathRuleDenies(r: SessionPathRules | undefined): string[] {
+  const out: string[] = [];
+  for (const c of r?.compiled ?? []) {
+    if (/\s/.test(c.path)) continue;
+    const abs = `/${c.path.replace(/\\/g, "/")}`;
+    const targets = c.dir ? [abs, `${abs}/**`] : [abs];
+    const kinds = c.access === "none" ? ["Read", "Grep", "Glob", "Edit", "Write", "NotebookEdit"] : ["Edit", "Write", "NotebookEdit"];
+    for (const k of kinds) for (const t of targets) out.push(`${k}(${t})`);
+  }
+  return out;
 }
 
 const LOCKED_TOOLS = ["Read", "Grep", "Glob"];
@@ -33,8 +51,8 @@ const LOCKED_TOOLS = ["Read", "Grep", "Glob"];
 /** Built-in tools to keep (undefined = Claude Code's default set) and to deny, from the profile's permission level
  *  and the channel's tool policy. Any channel policy also cuts every MCP server but UniQlaw's (strictMcp): the user's
  *  own servers (browser automation, mail, …) belong to no tool group, so neither mode can grant them. */
-export function claudeToolSets(p: PermissionPolicy, policy?: ToolPolicy): { tools?: string[]; deny: string[]; strictMcp: boolean } {
-  const deny = new Set<string>([...NATIVE_CROSS_SESSION_TOOLS, ...p.denyTools]);
+export function claudeToolSets(p: PermissionPolicy, policy?: ToolPolicy, pathRules?: SessionPathRules): { tools?: string[]; deny: string[]; strictMcp: boolean } {
+  const deny = new Set<string>([...NATIVE_CROSS_SESSION_TOOLS, ...p.denyTools, ...pathRuleDenies(pathRules)]);
   let tools: string[] | undefined = p.level === "locked" ? [...LOCKED_TOOLS] : undefined;
   if (p.level === "strict") for (const t of ["Bash", "WebSearch", "WebFetch"]) deny.add(t);
   if (policy) {
@@ -47,7 +65,7 @@ export function claudeToolSets(p: PermissionPolicy, policy?: ToolPolicy): { tool
 
 export function buildPermissionArgs(p: PermissionPolicy, o: PermissionArgsOptions = {}): string[] {
   const args: string[] = ["--permission-mode", permissionModeFor(p, o.modeOverride)];
-  const sets = claudeToolSets(p, o.toolPolicy);
+  const sets = claudeToolSets(p, o.toolPolicy, o.pathRules);
   const allow = new Set<string>([...p.allowTools, ...(o.extraAllowed ?? [])]);
   if (sets.tools) args.push("--tools", sets.tools.join(","));
   if (sets.strictMcp) args.push("--strict-mcp-config");

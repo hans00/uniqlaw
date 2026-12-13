@@ -78,7 +78,7 @@ export function capabilitiesFor(o: { steer: boolean; modelSwitch: "live" | "spaw
     slashCommands: true,
     // The opencode preset writes SessionSpec.toolPolicy into opencode's permission config; a generic ACP agent has no
     // way to be told, so it can't serve a restricted channel (A2A only with a2a.unsafeProviders).
-    ...(o.toolPolicy ? { toolPolicy: true } : {}),
+    ...(o.toolPolicy ? { toolPolicy: true, pathRules: "tools" as const } : {}),
   };
 }
 

@@ -9,7 +9,8 @@ import type { Settings } from "./config.ts";
 import { sessionLabel, type StateStore } from "./state.ts";
 import type { RuntimeEvent, TranscriptKind, TranscriptStore } from "./transcript.ts";
 import { ModelRouter, agenticSchema } from "./model-router.ts";
-import { channelJudgeBar, groupAllowed, resolveToolStatus, restrictsNativeTools, type ToolPolicy } from "./channel-policy.ts";
+import { channelJudgeBar, groupAllowed, nativeToolGroups, resolveToolStatus, restrictsNativeTools, type ToolPolicy } from "./channel-policy.ts";
+import { pathRulesBlock, sessionPathRules, type PathRule, type PathRuleKind, type SessionPathRules } from "./path-rules.ts";
 import { isA2ASession } from "./a2a-policy.ts";
 import { STREAM_CURSOR } from "./settle.ts";
 import { describeTargets, SessionLedger, type TargetReport } from "./targets.ts";
@@ -333,6 +334,8 @@ export class ChannelRuntime {
   private hookActive = false;
   /** Taint carried from earlier turns (judge.taint.carryTurns / sticky), each with the turns it still applies to. */
   private carriedTaint: (TaintSource & { turnsLeft: number })[] = [];
+  /** settings.pathRules of this session, resolved at open (docs §20.7). */
+  private pathRules: SessionPathRules | undefined;
   /** The agent's last reply a human read (a delivered turn with a human origin): what a short "yes, go on" answers. */
   private lastReply?: string;
   /** What this session created (files, dirs, branches, packages, processes, …), for the judge's target provenance. */
@@ -715,7 +718,16 @@ export class ChannelRuntime {
     const cwd = this.host.cwdFor?.(this.channelKey) ?? this.host.projectDir;
     const worker = this.host.workerOf?.(this.channelKey);
     const a2a = this.host.a2a?.(this.channelKey);
+    const kind: PathRuleKind = a2a ? "a2a" : worker ? "worker" : this.host.isInternal?.(this.channelKey) ? "cron" : "chat";
     try {
+      const pathRules = sessionPathRules(this.host.settings.pathRules as PathRule[], { channelKey: this.channelKey, kind, profile: this.profile.name }, cwd);
+      this.pathRules = pathRules;
+      if (pathRules && !this.capabilities.pathRules) {
+        if (pathRules.strict) {
+          throw new Error(`settings.pathRules has a strict rule for this ${kind === "a2a" ? "A2A channel" : "session"}, but provider "${this.profile.provider}" can't enforce path rules; bind it to a profile whose provider can`);
+        }
+        this.log.warn("settings.pathRules: this provider can't enforce path rules; only permission requests are checked", { provider: this.profile.provider });
+      }
       // Fail closed: a provider that can't restrict its own tools would ignore the channel's policy. Inbound A2A can be
       // let through per profile by the operator (a2a.unsafeProviders).
       // For A2A any policy counts (it also turns other MCP servers off); a chat's only when it
@@ -736,6 +748,7 @@ export class ChannelRuntime {
         }),
         ...(toolPolicy ? { toolPolicy } : {}),
         ...(a2a ? { remote: true } : {}),
+        ...(pathRules ? { pathRules } : {}),
         mcp: gw,
         // UNIQLAW_SESSION: lets `uniqlaw restart` / `reload` run from the agent's shell name the session asking.
         env: { ...(await this.host.providerEnv(this.profile, a2a ? { isolated: true } : undefined)), UNIQLAW_SESSION: this.channelKey },
@@ -1596,6 +1609,13 @@ export class ChannelRuntime {
     if (toolPolicyDenies(toolPolicy, ev.tool)) {
       this.record("permission", `${ev.tool}: deny (channel tool policy)`, { decision: "deny", by: "policy" });
       return this.deny(s, ev, `blocked by policy: this channel does not grant ${ev.tool}`);
+    }
+    // settings.pathRules bind the same way: a path argument they close is refused before auto-allow and the judge.
+    const pathBlock = pathRulesBlock(this.pathRules, ev.input, this.host.cwdFor?.(this.channelKey) ?? this.host.projectDir,
+      nativeToolGroups(ev.tool).includes("files.write"));
+    if (pathBlock) {
+      this.record("permission", `${ev.tool}: deny (path rules)`, { decision: "deny", by: "policy" });
+      return this.deny(s, ev, `blocked by policy: ${pathBlock}`);
     }
     if (mode === "auto-allow") return s.respondPermission(ev.id, { behavior: "allow" }, 1);
     if (mode === "auto-deny") return this.deny(s, ev, "auto-deny policy");

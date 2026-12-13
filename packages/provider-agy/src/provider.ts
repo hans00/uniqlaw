@@ -1,7 +1,7 @@
 import { join, resolve } from "node:path";
 import type { AgentProvider, AgentSession, Logger, Profile, ProviderCapabilities, SessionSpec } from "@uniqlaw/core";
 import { resolveCredential } from "@uniqlaw/credentials";
-import { AGY_CAPABILITIES, credentialEnv, permissionArgs, toolPolicyArgs } from "./mapping.ts";
+import { AGY_CAPABILITIES, credentialEnv, permissionArgs, toolPolicyArgs, withPathRules, type AgyHookPolicy } from "./mapping.ts";
 import { AgySession } from "./session.ts";
 
 export interface AgyProviderConfig {
@@ -14,7 +14,7 @@ export interface AgyProviderConfig {
   isolateHome: boolean;
 }
 
-/** PreToolUse hook that enforces SessionSpec.toolPolicy, run with the current bun. */
+/** PreToolUse hook that enforces SessionSpec.toolPolicy and SessionSpec.pathRules, run with the current bun. */
 export function policyHookCommand(): string[] {
   return [process.execPath, resolve(import.meta.dir, "policy-hook.ts")];
 }
@@ -38,7 +38,11 @@ export class AgyProvider implements AgentProvider {
     for (const w of ce.warnings) this.deps.log.warn(w);
     const base = permissionArgs(spec.profile.permissions);
     const policy = spec.toolPolicy ? toolPolicyArgs(base, spec.toolPolicy, spec.cwd) : undefined;
-    const perm = policy ?? base;
+    // settings.pathRules (docs §20.7): compiled entries → deny rules; the hook checks the rules themselves.
+    const perm = withPathRules(policy ?? base, spec.pathRules);
+    const hook: AgyHookPolicy | undefined = policy || spec.pathRules
+      ? { ...(policy?.hook ?? { cwd: resolve(spec.cwd) }), ...(spec.pathRules ? { pathRules: spec.pathRules.rules } : {}) }
+      : undefined;
     if (perm.unmapped.length) this.deps.log.warn("tools without an agy permission rule (ignored)", { tools: perm.unmapped });
     const slug = spec.sessionId.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 80);
     const fragments = spec.systemPrompt.fragments.map((f) => f.text).join("\n\n");
@@ -54,7 +58,7 @@ export class AgyProvider implements AgentProvider {
       conversationId: spec.providerSessionId,
       workspaceDir: join(this.deps.stateDir, "agy-workspaces", spec.instanceId, slug),
       mcp: spec.mcp ? { url: spec.mcp.url, token: spec.mcp.token, shimCommand: this.cfg.shimCommand ?? defaultShimCommand() } : undefined,
-      ...(policy ? { policyHook: { command: policyHookCommand(), policy: policy.hook } } : {}),
+      ...(hook ? { policyHook: { command: policyHookCommand(), policy: hook } } : {}),
       settings: perm.settings,
       flags: perm.flags,
       extraArgs: this.cfg.extraArgs,

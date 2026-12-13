@@ -24,6 +24,8 @@ export const CODEX_CAPABILITIES: ProviderCapabilities = {
   slashCommands: false,
   // SessionSpec.toolPolicy → thread features, MCP overrides and a permissions profile (mapping.ts policyFor/threadConfig).
   toolPolicy: true,
+  // SessionSpec.pathRules → permissions-profile entries held by the OS sandbox, shell included (mapping.ts withPathRules).
+  pathRules: "sandbox",
 };
 
 export interface CodexSessionInit {

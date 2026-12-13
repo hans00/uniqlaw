@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { DEFAULT_PERMISSIONS, silentLogger, type AgentEvent } from "@uniqlaw/core";
-import { CodexSession, CODEX_CAPABILITIES, credentialSetup, errorCode, policyFor, processArgs, threadConfig, toolFromItem } from "../src/index.ts";
+import { CodexSession, CODEX_CAPABILITIES, credentialSetup, errorCode, policyFor, processArgs, threadConfig, toolFromItem, withPathRules } from "../src/index.ts";
 import type { AppServer } from "../src/rpc.ts";
 
 test("policy mapping by level and approval mode", () => {
@@ -63,6 +63,53 @@ test("tool policy: bash without files.write is a read-only shell; level still de
   // No policy: the legacy sandbox, no profile, no extra features.
   expect(policyFor(DEFAULT_PERMISSIONS, "/w").profile).toBeUndefined();
   expect(Object.keys((threadConfig(undefined, "moderate") as any).features)).toEqual(["memories", "agent_message_board", "wake_on_agent_messages", "send_message_to_user_async"]);
+});
+
+const RULES = [
+  { path: "/w/secret", dir: true, access: "none" as const },
+  { path: "/w/notes.txt", dir: false, access: "none" as const },
+  { path: "/w/ro", dir: true, access: "read" as const },
+];
+
+test("path rules without a tool policy: the level's legacy sandbox as a profile, plus deny / read entries", () => {
+  expect(CODEX_CAPABILITIES.pathRules).toBe("sandbox");
+  const entries = { "/w/secret": "deny", "/w/notes.txt": "deny", "/w/ro": "read" };
+  const mod = policyFor({ ...DEFAULT_PERMISSIONS, dirScope: ["/data"] }, "/w", undefined, RULES);
+  expect(mod.profile).toEqual({ id: "uniqlaw", config: {
+    filesystem: { ":root": "read", ":project_roots": { ".": "write" }, "/data": "write", ":tmpdir": "write", ":slash_tmp": "write", ...entries },
+    network: { enabled: true } } });
+  expect(policyFor({ ...DEFAULT_PERMISSIONS, level: "strict" }, "/w", undefined, RULES).profile!.config.network).toEqual({ enabled: false });
+  expect(policyFor({ ...DEFAULT_PERMISSIONS, level: "locked" }, "/w", undefined, RULES).profile!.config)
+    .toEqual({ filesystem: { ":root": "read", ...entries }, network: { enabled: false } });
+  // The profile goes into the thread config; no tool-policy features or MCP changes.
+  const c = threadConfig(undefined, "moderate", { policy: mod }) as any;
+  expect(c.permissions).toEqual({ uniqlaw: mod.profile!.config });
+  expect(Object.keys(c.features)).toEqual(["memories", "agent_message_board", "wake_on_agent_messages", "send_message_to_user_async"]);
+  expect(c.mcp_servers).toBeUndefined();
+  // No compiled entries (none or only `write` rules): the legacy sandbox as before.
+  expect(policyFor(DEFAULT_PERMISSIONS, "/w", undefined, []).profile).toBeUndefined();
+});
+
+test("path rules: unrestricted's writable :root becomes read + the usual writable places (codex can't mask under a writable /)", () => {
+  const p = policyFor({ ...DEFAULT_PERMISSIONS, level: "unrestricted", dirScope: ["/data"] }, "/w", undefined, RULES);
+  const fs = p.profile!.config.filesystem as Record<string, unknown>;
+  expect(fs).toMatchObject({ ":root": "read", ":project_roots": { ".": "write" }, "/data": "write", ":tmpdir": "write", ":slash_tmp": "write", "/w/secret": "deny" });
+  expect(Object.values(fs).filter((v) => v === "write").length).toBeGreaterThanOrEqual(3); // + home when writable
+  expect(p.profile!.config.network).toEqual({ enabled: true });
+  expect(withPathRules({ filesystem: { ":root": "write" } }, RULES, ["/w"], "/nonexistent-home").filesystem).not.toHaveProperty("/nonexistent-home");
+  // Without rules unrestricted keeps its root write (tool policy) or the legacy full access.
+  const all = { mode: "allow" as const, groups: ["bash" as const, "files.write" as const] };
+  expect((policyFor({ ...DEFAULT_PERMISSIONS, level: "unrestricted" }, "/w", all, []).profile!.config.filesystem as any)[":root"]).toBe("write");
+});
+
+test("path rules only narrow: a read entry never opens what a :minimal profile keeps closed", () => {
+  const rules = [...RULES, { path: "/etc/x", dir: false, access: "read" as const }, { path: "/etc/y", dir: false, access: "none" as const }];
+  const p = policyFor(DEFAULT_PERMISSIONS, "/w", A2A, rules);
+  expect(p.profile!.config.filesystem).toEqual({ ":minimal": "read", ":project_roots": { ".": "read" },
+    "/w/secret": "deny", "/w/notes.txt": "deny", "/w/ro": "read", "/etc/y": "deny" });
+  // With a :root profile a read entry is safe anywhere (it can only take write away).
+  const tp = { mode: "deny" as const, groups: ["web" as const] };
+  expect((policyFor(DEFAULT_PERMISSIONS, "/w", tp, rules).profile!.config.filesystem as any)["/etc/x"]).toBe("read");
 });
 
 test("a session with a profile selects it each turn instead of a sandbox policy", async () => {

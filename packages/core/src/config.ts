@@ -199,6 +199,24 @@ export const settingsSchema = z.object({
    *  conversations are channels too: "a2a" (every caller), "a2a:anonymous", "a2a:key.<fingerprint>"; without an entry
    *  they get web + files.read, and "defaults" never applies to them. Cron jobs, workers and heartbeat keep their own settings. */
   channels: z.record(z.string(), channelPolicySchema).prefault({}),
+  /** Path rules for agents' file tools, one format for every provider (docs §20.7). An ordered list: of the rules that
+   *  apply to a session, the last one matching a path wins. `access`: "none" (no read or write, left out of
+   *  searches), "read", "write" (also what no rule matches). `path`: relative to the session's cwd, absolute or ~/…;
+   *  `*` / `**` globs; a path covers what is under it. `scope` (all given fields must match; none = every session):
+   *  `channels` (session-key prefixes: "a2a", "a2a:anonymous", "telegram:123", "slack:"), `kinds` ("chat", "a2a",
+   *  "cron", "worker"), `profiles`. `strict`: sessions it applies to only open on a provider that enforces path rules
+   *  (others open with a warning). None by default; a shell (`bash`) can get around them except on codex.
+   *  e.g. [{ "path": ".uniqlaw/**", "access": "none", "scope": { "kinds": ["a2a"] }, "strict": true }] */
+  pathRules: z.array(z.object({
+    path: z.string().min(1),
+    access: z.enum(["none", "read", "write"]),
+    scope: z.object({
+      channels: z.array(z.string()).optional(),
+      kinds: z.array(z.enum(["chat", "a2a", "cron", "worker"])).optional(),
+      profiles: z.array(z.string()).optional(),
+    }).optional(),
+    strict: z.boolean().optional(),
+  })).default([]),
   /** Group chats (multiparty channels). DMs are never gated. */
   groups: groupSchema.extend({
     /** Per-channel overrides, keyed by channel key ("telegram:<chatId>", "discord:<channelId>", "slack:<channel>", …).

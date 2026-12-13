@@ -17,6 +17,7 @@ export const OPENCODE_CAPABILITIES: ProviderCapabilities = {
   permissionCallback: true,
   // SessionSpec.toolPolicy becomes session permission rules (mapping.ts permissionRules).
   toolPolicy: true,
+  pathRules: "tools",
   mcp: "per-process",     // MCP is instance-wide → one serve per session
   nativeTools: false,
   attachments: ["image", "file"],

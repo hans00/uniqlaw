@@ -65,7 +65,7 @@ export class CodexProvider implements AgentProvider {
 
   private async openThread(entry: PoolEntry, spec: SessionSpec, opts: { effort?: string }, cred: Awaited<ReturnType<typeof credentialSetup>>): Promise<AgentSession> {
     const log = this.deps.log.child(`codex:${spec.sessionId}`);
-    const policy = policyFor(spec.profile.permissions, spec.cwd, spec.toolPolicy);
+    const policy = policyFor(spec.profile.permissions, spec.cwd, spec.toolPolicy, spec.pathRules?.compiled);
     // A tool policy turns off every MCP server but UniQlaw's: the user's own by name, as configured for this cwd.
     const userMcpServers = spec.toolPolicy
       ? Object.keys((await entry.server.request<{ config: { mcp_servers?: Record<string, unknown> } }>("config/read", { cwd: spec.cwd })).config.mcp_servers ?? {})
