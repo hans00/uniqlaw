@@ -106,6 +106,10 @@ export interface SessionSpec {
   /** false: UniQlaw memory is in use; disable the provider's own memory features if it has any
    *  (Claude Code auto-memory / auto-dream). Undefined/true: leave them as configured. */
   nativeMemory?: boolean;
+  /** An inbound A2A conversation (a remote agent drives it). The provider loads none of the operator's own
+   *  configuration that carries personal context or could undo the tool policy: Claude's settings files (CLAUDE.md,
+   *  hooks, plugins, skills, settings `env`) and the profile's extra CLI args; pi's context files (AGENTS.md). */
+  remote?: boolean;
 }
 
 /** One multiple-choice question an agent asks its human (Claude Code's AskUserQuestion). */

@@ -700,7 +700,7 @@ export class A2ATransport implements Transport {
       const name = api.inboundProfile(caller);
       const p = known.get(name);
       if (!p) throw new Error(`a2a: inbound conversations${caller === "anonymous" ? "" : ` from "${caller}"`} are bound to unknown profile "${name}"`);
-      if (!p.toolPolicy && !this.cfg.unsafeProviders.includes(name)) {
+      if (!p.toolPolicy && !this.cfg.unsafeProviders.includes(name) && (api.inboundHasPolicy?.(caller) ?? true)) {
         throw new Error(`a2a: inbound conversations${caller === "anonymous" ? "" : ` from "${caller}"`} are bound to profile "${name}", whose provider "${p.provider}" cannot enforce their tool policy; bind them to another profile with bindings.channels["a2a"], or add "${name}" to a2a.unsafeProviders to accept the risk`);
       }
     }

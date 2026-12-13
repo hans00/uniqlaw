@@ -1983,6 +1983,16 @@ check to stop, not for a blanket cap.
 - Also fixed: codex `tools.web_search=false` did nothing in 0.174, so the `strict` / `locked` levels now set
   `web_search = "disabled"`.
 - Kept: the A2A prompt instead of the operator's persona, brand and memory; no operator `env`; native memory only with `memory`.
+- Kept too (`SessionSpec.remote`): no operator configuration that carries personal context. Claude loads no settings
+  files (`--setting-sources ""` / `settingSources: []`: no user or project CLAUDE.md, hooks, plugins, skills, settings
+  `env`) and no profile `extraArgs`. Checked on real claude: without the flag, `-p` quotes the operator's global
+  CLAUDE.md. pi loads no context files (AGENTS.md).
+- Any A2A policy needs a provider with `toolPolicy` (or `a2a.unsafeProviders`), also a deny-mode one that names no
+  native group: a policy always keeps `.uniqlaw` unreadable and other MCP servers off. Only `tools: "*"` with nothing
+  denied (no policy) runs on any provider; the transport's startup check asks the same (`inboundHasPolicy`).
+- `.uniqlaw` paths are compared the way tools read them: a leading `@` dropped, `~` expanded, symlinks followed,
+  case-insensitively on macOS / Windows.
+- `channels.defaults.approval` applies to chats only, not to A2A, cron jobs, heartbeat or workers.
 
 **Per provider** (`toolPolicy`):
 
@@ -1990,7 +2000,7 @@ check to stop, not for a blanket cap.
 |---|---|---|---|
 | claude-tmux / claude-sdk | `--tools` / `--disallowedTools` / `--strict-mcp-config` (§10.3) | real claude: init lists only read/web built-ins and `uniqlaw` | — |
 | pi | `excludeTools` + the `tool_call` gate (every built-in, extension and MCP call); path arguments into `.uniqlaw` refused; a recursive grep skips `.uniqlaw` (`!.uniqlaw` glob) and grep/find result lines inside it are dropped (`tool_result`); without bash, grep/find/ls are turned on in its place; skills only with `agents` | faux-model harness test | — |
-| opencode | session permission rules (`*` deny first in allow mode; `.uniqlaw` patterns, matched against the path relative to the worktree, `/` outside git) | real opencode + free model: read ok, `.uniqlaw` read and writes refused, no bash | — |
+| opencode | session permission rules (`*` deny first in allow mode; `.uniqlaw` patterns, matched against the path relative to the worktree, `/` outside git) | real opencode + free model: read ok, `.uniqlaw` read and writes refused, no bash | ⚠️ a grep from `.` returns `.uniqlaw` contents (permission patterns match the search pattern, not the files found; opencode's grep searches hidden files) — open, see review follow-up |
 | acp (opencode preset) | the same rules in `OPENCODE_CONFIG_CONTENT` (object form, key order kept) | real `opencode acp`: same results | a generic ACP agent can't be told: no `toolPolicy` |
 | codex | per-thread config only (a thread's `features` table overrides process `--disable` flags): a codex permissions profile (`permissions: "uniqlaw"`) instead of `sandbox` / `sandboxPolicy`, with `.uniqlaw` denied and the project read-only without `files.write` (the profile also binds execpolicy-allowed commands, which the legacy sandbox let through); no shell without `bash`; `web_search = "disabled"`; no sub-agents without `agents`; plugins, apps, computer/browser use and the user's own MCP servers off (checked after thread start: fail closed) | real codex 0.174 against a fake Responses API (`tool-policy.e2e.test.ts`) | `files.read` without `bash` is only `view_image`: codex reads text through its shell, so the A2A default reads no text files on codex; `apply_patch` stays (refused by the read-only profile and the core gate); an escalated command an operator approves runs outside the sandbox |
 | agy | `--settings` deny rules per group (`command(*)`, `write_file(*)`, `read_file(*)`, `read_url(*)`, `execute_url(*)`, `.uniqlaw` directory rules); no `--dangerously-skip-permissions` under a policy; a PreToolUse hook in the session workspace (`.agents/hooks.json`, outside the project) denies what no rule kind covers (`search_web`, sub-agents, `schedule`, browser, foreign MCP) | real agy 1.5.25 headless, auto-allow profile | a failing hook counts as allow (rules still stop commands, writes, `.uniqlaw`, foreign MCP); `read_url` / `execute_url` rules unverified (no URL tool was offered) |

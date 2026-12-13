@@ -132,7 +132,8 @@ const channelPolicySchema = z.object({
    *  auto: only for turns a human message started, and not in group chats. Default: output.toolStatus. */
   toolStatus: z.enum(["on", "off", "auto"]).optional(),
   /** The approval judge's bar in this chat: it can only make auto-allow harder than the profile's judge config
-   *  (e.g. "a2a": { approval: { allowAbove: 0.95 } } for every inbound A2A caller). */
+   *  (e.g. "a2a": { approval: { allowAbove: 0.95 } } for every inbound A2A caller). Under "defaults" it applies to
+   *  chats only, not to inbound A2A sessions, cron jobs, heartbeat or workers. */
   approval: z.object({
     /** P(safe) needed to auto-allow here; used only when above the profile's allowAbove. */
     allowAbove: z.number().min(0).max(1).optional(),

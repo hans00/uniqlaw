@@ -2,8 +2,8 @@
 // default tool policy the operator can widen per caller (settings.channels), fail closed on providers that can't
 // enforce a tool policy, the instance's A2A prompt only, and a judge bar a channel can raise.
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   A2A_DEFAULT_TOOL_POLICY, ChannelManager, StateStore, TOOL_GROUPS, a2aToolPolicy, channelJudgeBar, isProtectedPath, mcpToolAllowed,
@@ -56,9 +56,16 @@ test("a2a.unsafeProviders (operator opt-in) opens it anyway", async () => {
   expect(await mgr.runInbound(req({ unsafeProviders: ["main"] }))).toEqual({ ok: true, text: "ok: hi" });
 });
 
-test("a channel that restricts no native tool needs no enforcing provider", async () => {
-  const { mgr } = setup(false, { channels: { a2a: { tools: "*" } } });
-  expect(await mgr.runInbound(req())).toEqual({ ok: true, text: "ok: hi" });
+test("only a channel with no policy at all needs no enforcing provider; a deny-mode one naming no native group still does", async () => {
+  const open = setup(false, { channels: { a2a: { tools: "*" } } });
+  expect(await open.mgr.runInbound(req())).toEqual({ ok: true, text: "ok: hi" });
+  // deny: ["memory"] names no native tool, but the policy still keeps .uniqlaw unreadable and other MCP servers off.
+  const denyMode = setup(false, { channels: { a2a: { tools: "*", deny: ["memory"] } } });
+  expect(await denyMode.mgr.runInbound(req())).toEqual({ ok: false, text: "the agent is not available" });
+  const rt = denyMode.mgr.runtime("a2a:alice:c2");
+  await rt.ensureOpen();
+  expect(rt.state).toBe("closed");
+  expect(denyMode.specs()).toHaveLength(0);
 });
 
 test("like a chat: project directory, the profile's own permissions; but the read-only policy, no memory, the A2A prompt only", async () => {
@@ -70,6 +77,7 @@ test("like a chat: project directory, the profile's own permissions; but the rea
   expect(a!.profile.permissions.approval.mode).toBe("auto-allow");
   expect(a!.toolPolicy).toEqual(A2A_DEFAULT_TOOL_POLICY);
   expect(a!.nativeMemory).toBe(false);
+  expect((a as { remote?: boolean }).remote).toBe(true);
   expect(prompts[0]).toMatchObject({ channelKey: "a2a:alice:c1", a2a: { prompt: "You are the public research agent." } });
   // Chats: the same directory, their native memory setting and no a2a context.
   await mgr.runtime("tg:1").ensureOpen();
@@ -107,6 +115,10 @@ test("judge bar: a channel can only raise allowAbove and lower inducedAbove", ()
   expect(channelJudgeBar(ch, "a2a:alice:c", base)).toEqual({ allowAbove: 0.95, inducedAbove: 0.3 });
   expect(channelJudgeBar(ch, "a2a:key.lax:c", base)).toEqual(base); // never looser than the profile
   expect(channelJudgeBar(ch, "tg:1", base)).toEqual(base);
+  // channels.defaults: chats only (the runtime passes useDefaults false for A2A, cron jobs, heartbeat, workers).
+  const d = { defaults: { approval: { allowAbove: 0.99 } } } as never;
+  expect(channelJudgeBar(d, "tg:1", base).allowAbove).toBe(0.99);
+  expect(channelJudgeBar(d, "a2a:alice:c", base, false)).toEqual(base);
 });
 
 test("native tool names of every provider map to groups; unknown and foreign MCP tools are off under a policy", () => {
@@ -137,6 +149,21 @@ test("protected paths: <cwd>/.uniqlaw, relative or absolute", () => {
   expect(isProtectedPath("sub/../.uniqlaw/x", "/p")).toBe(true);
   expect(isProtectedPath("/p/.uniqlawx", "/p")).toBe(false);
   expect(isProtectedPath("/other/.uniqlaw/x", "/p")).toBe(false);
+});
+
+test("protected paths are read as the tools read them: @ mention, ~, symlinks, case on case-insensitive file systems", () => {
+  const d = mkdtempSync(join(tmpdir(), "uq-prot-"));
+  try {
+    mkdirSync(join(d, ".uniqlaw"));
+    symlinkSync(join(d, ".uniqlaw"), join(d, "innocent"));
+    expect(isProtectedPath("@.uniqlaw/state.db", d)).toBe(true);
+    expect(isProtectedPath("innocent/state.db", d)).toBe(true);
+    expect(isProtectedPath("innocent", d)).toBe(true);
+    expect(isProtectedPath("other/x", d)).toBe(false);
+    const home = homedir();
+    expect(isProtectedPath("~/proj/.uniqlaw/settings.json", join(home, "proj"))).toBe(true);
+    expect(isProtectedPath(".UNIQLAW/x", d)).toBe(process.platform === "darwin" || process.platform === "win32");
+  } finally { rmSync(d, { recursive: true, force: true }); }
 });
 
 test("a permission request for a tool the channel doesn't grant is refused before auto-allow, whatever the provider calls it", async () => {

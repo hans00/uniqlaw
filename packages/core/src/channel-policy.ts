@@ -3,7 +3,9 @@
 // that declare `toolPolicy` translate SessionSpec.toolPolicy into their own flags (claude-common for Claude Code).
 import type { ChannelPolicyConfig, Settings } from "./config.ts";
 import { TOOL_GROUP_NAMES } from "./config.ts";
-import { isAbsolute, relative, resolve } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 export type ToolGroup = (typeof TOOL_GROUP_NAMES)[number];
 
@@ -102,10 +104,12 @@ export function resolveToolPolicyWith(entry: ChannelPolicyConfig | undefined, de
   return policyOf(entry, defaults);
 }
 
-/** A channel's judge bar (settings.channels.<key>.approval, exact key then prefixes, then "defaults"): it can only
- *  make auto-allow harder than the profile's judge config (a higher allowAbove, a lower inducedAbove). */
-export function channelJudgeBar(channels: Settings["channels"], channelKey: string, base: { allowAbove: number; inducedAbove: number }): { allowAbove: number; inducedAbove: number } {
-  const a = entryFor(channels, channelKey)?.approval ?? channels.defaults?.approval;
+/** A channel's judge bar (settings.channels.<key>.approval, exact key then prefixes, then "defaults" for chats only:
+ *  `useDefaults` false for inbound A2A sessions, cron jobs, heartbeat and workers, which "defaults" never applies to):
+ *  it can only make auto-allow harder than the profile's judge config (a higher allowAbove, a lower inducedAbove). */
+export function channelJudgeBar(channels: Settings["channels"], channelKey: string, base: { allowAbove: number; inducedAbove: number },
+  useDefaults = true): { allowAbove: number; inducedAbove: number } {
+  const a = entryFor(channels, channelKey)?.approval ?? (useDefaults ? channels.defaults?.approval : undefined);
   return {
     allowAbove: Math.max(base.allowAbove, a?.allowAbove ?? 0),
     inducedAbove: Math.min(base.inducedAbove, a?.inducedAbove ?? 1),
@@ -162,12 +166,37 @@ export function nativeToolAllowed(policy: ToolPolicy | undefined, tool: string):
   return policy.mode === "allow" ? groups.some((g) => policy.groups.includes(g)) : !groups.some((g) => policy.groups.includes(g));
 }
 
+/** The real path of `p`, through symlinks, for a path that may not exist yet (its nearest existing ancestor is
+ *  resolved and the rest appended). */
+function realPathish(p: string): string {
+  let head = p;
+  const tail: string[] = [];
+  while (!existsSync(head)) {
+    const up = dirname(head);
+    if (up === head) return p;
+    tail.unshift(basename(head));
+    head = up;
+  }
+  try { return join(realpathSync(head), ...tail); } catch { return p; }
+}
+
+/** macOS and Windows file systems are case-insensitive by default: `.UNIQLAW` is the same directory there. */
+const CASE_INSENSITIVE_FS = process.platform === "darwin" || process.platform === "win32";
+
 /** Is a path (as a tool was given it, relative to cwd or absolute) inside UniQlaw's protected state (<cwd>/.uniqlaw)?
- *  Providers that enforce toolPolicy refuse reads of it, as PROTECTED_READ_RULES does for Claude Code. */
+ *  Providers that enforce toolPolicy refuse reads of it, as PROTECTED_READ_RULES does for Claude Code. The path is
+ *  read the way agents' tools read it: a leading `@` (pi's file mention) dropped, `~` expanded, symlinks followed,
+ *  and compared case-insensitively where the file system is. */
 export function isProtectedPath(path: string, cwd: string): boolean {
-  const rel = relative(resolve(cwd), resolve(cwd, path));
+  let p = path.trim().replace(/^@/, "");
+  if (p === "~" || p.startsWith("~/") || p.startsWith("~\\")) p = join(homedir(), p.slice(1));
+  const fold = (x: string) => CASE_INSENSITIVE_FS ? x.toLowerCase() : x;
+  const root = fold(realPathish(resolve(cwd)));
+  const target = fold(realPathish(resolve(cwd, p)));
+  const rel = relative(root, target);
   if (rel.startsWith("..") || isAbsolute(rel)) return false;
-  return rel === ".uniqlaw" || rel.startsWith(".uniqlaw/") || rel.startsWith(".uniqlaw\\");
+  const name = fold(".uniqlaw");
+  return rel === name || rel.startsWith(`${name}/`) || rel.startsWith(`${name}\\`);
 }
 
 export function groupAllowed(policy: ToolPolicy | undefined, group: ToolGroup): boolean {

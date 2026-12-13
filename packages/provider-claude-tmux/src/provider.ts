@@ -119,7 +119,10 @@ export class ClaudeTmuxProvider implements AgentProvider {
         ...(hookUrl ? { permissionHook: { url: hookUrl, timeoutSec: Math.ceil(judge!.timeoutMs / 1000) + 5, file: settingsFile } } : {}) }));
       // Judge off now: a settings file left from a judge-on launch (it holds the hook token) goes.
       if (!hookUrl) rmSync(settingsFile, { force: true });
-      if (opts.extraArgs?.length) argv.push(...opts.extraArgs);
+      // A remote-driven (A2A) session loads no settings files (no CLAUDE.md, hooks, plugins, skills, settings env;
+      // the --settings file above still applies), and operator extras could re-add them or MCP servers.
+      if (spec.remote) argv.push("--setting-sources", "");
+      else if (opts.extraArgs?.length) argv.push(...opts.extraArgs);
       return argv;
     };
     const launchFile = join(dir, "launch.sha");

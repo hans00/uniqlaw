@@ -189,6 +189,9 @@ export interface TransportApi {
   profiles(): { name: string; provider: string; toolPolicy?: boolean }[];
   /** The profile a new inbound conversation from this caller starts on (bindings, as for any channel). */
   inboundProfile(caller: string): string;
+  /** Do a new inbound conversation from this caller's tools have a policy (settings.channels, the A2A default when
+   *  none is set)? Its profile then needs a provider that enforces it. Absent: assumed yes. */
+  inboundHasPolicy?(caller: string): boolean;
   /** The agent's identity (settings.identity / IDENTITY.md), read on each call: the Agent Card is built from it. */
   identity?(): { name?: string; description?: string; avatar?: string };
   /** Other UniQlaw instances on this machine that serve A2A: base URLs. */

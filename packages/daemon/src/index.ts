@@ -368,6 +368,7 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
       await t.start({
         runInbound: (o) => manager.runInbound(o),
         inboundProfile: (caller) => manager.bindingProfile(a2aSessionKey(caller, "")),
+        inboundHasPolicy: (caller) => !!manager.toolPolicy(a2aSessionKey(caller, "")),
         identity: () => identityFrom(projectDir, stateDir),
         // Same user, same machine: other instances that serve A2A (a2a_discover). The A2A server binds 127.0.0.1 by default.
         localA2A: () => listInstances().filter((r) => r.instanceId !== instanceId && r.transportPorts?.a2a)

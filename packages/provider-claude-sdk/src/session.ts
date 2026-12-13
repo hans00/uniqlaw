@@ -90,7 +90,8 @@ export class ClaudeSdkSession implements AgentSession {
         ...(spec.profile.model ? { model: spec.profile.model } : {}),
         ...(spec.providerSessionId ? { resume: spec.providerSessionId } : { sessionId: this.providerSessionId }),
         includePartialMessages: true,
-        settingSources: opts.userSettings === false ? ["project", "local"] : ["user", "project", "local"],
+        // A remote-driven (A2A) session loads no settings files: no CLAUDE.md, hooks, plugins, skills or settings env.
+        settingSources: spec.remote ? [] : opts.userSettings === false ? ["project", "local"] : ["user", "project", "local"],
         ...nativeMemorySettings(spec.nativeMemory),
         permissionMode: mode,
         ...(mode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : {}),
@@ -106,8 +107,8 @@ export class ClaudeSdkSession implements AgentSession {
         ...(spec.mcp ? { mcpServers: { [MCP_SERVER_NAME]: { type: "http", url: spec.mcp.url, alwaysLoad: true } } } : {}),
         env,
         ...(this.cfg.claudePath ? { pathToClaudeCodeExecutable: this.cfg.claudePath } : {}),
-        ...(this.cfg.extraArgs ? { extraArgs: this.cfg.extraArgs } : {}),
-        // Remote-driven session: no built-in tools, no settings files, no MCP server but UniQlaw's (last: wins).
+        // Operator extras could re-add settings sources or MCP servers: not for a remote-driven (A2A) session.
+        ...(this.cfg.extraArgs && !spec.remote ? { extraArgs: this.cfg.extraArgs } : {}),
         stderr: (d: string) => this.log.debug("claude stderr", { d: d.slice(0, 500) }),
       },
     });

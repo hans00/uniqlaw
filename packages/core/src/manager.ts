@@ -12,7 +12,7 @@ import { PairingService } from "./pairing.ts";
 import { ConsoleDevices, prettyConsoleCode } from "./console-devices.ts";
 import { CONSOLE_PLATFORM, ConsolePlatform } from "./console-platform.ts";
 import { ATTACH_CHAT_PREFIX, COMPUTER_CHAT_PREFIX, MAIN_AGENT_PREFIX, COMPUTER_NAME, UPLINK_PLATFORM, splitComputerWorker, type ComputerLink } from "./computers.ts";
-import { byKeyPrefix, mcpToolAllowed, resolveToolPolicy, restrictsNativeTools, type ToolPolicy } from "./channel-policy.ts";
+import { byKeyPrefix, mcpToolAllowed, resolveToolPolicy, type ToolPolicy } from "./channel-policy.ts";
 import { BEAT_JOBS, ChatActivity, type ChatActivityInfo } from "./chat-activity.ts";
 import { a2aSessionKey, a2aToolPolicy, isA2ASession } from "./a2a-policy.ts";
 import { formatTimestamp, isPassthroughSlashCommand, renderReplyLine, renderSourceLine } from "./format.ts";
@@ -568,7 +568,9 @@ export class ChannelManager {
    *  policy restricts none of them, or the operator listed the profile in a2a.unsafeProviders. */
   private a2aProfileUsable(channelKey: string, profile: Profile): boolean {
     if (this.a2aUnsafe.has(profile.name)) return true;
-    if (!restrictsNativeTools(this.toolPolicy(channelKey))) return true;
+    // Any policy needs a provider that enforces it: even one that names no native group still keeps .uniqlaw
+    // unreadable and every MCP server but UniQlaw's off. No policy at all (tools "*", nothing denied): any provider.
+    if (!this.toolPolicy(channelKey)) return true;
     return !!this.deps.providers.get(profile.provider)?.capabilities(profile).toolPolicy;
   }
 

@@ -99,7 +99,7 @@ export interface AgyHookPolicy { policy: ToolPolicy; cwd: string }
 export function hookDecision(h: AgyHookPolicy, call: { name?: string; args?: Record<string, unknown> }): { decision: "allow" | "deny"; reason?: string } {
   const name = String(call.name ?? "");
   const args = call.args ?? {};
-  const deny = (why: string) => ({ decision: "deny" as const, reason: `Blocked by this chat's tool policy: ${why}.` });
+  const deny = (why: string) => ({ decision: "deny" as const, reason: `Blocked by this conversation's tool policy: ${why}.` });
   if (name.startsWith("browser_") && !AGY_TOOL_GROUPS[name]) return hookDecision(h, { name: "open_browser_url", args });
   if (AGY_MCP_TOOLS.has(name)) {
     const server = args.ServerName;

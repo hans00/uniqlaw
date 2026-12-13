@@ -86,6 +86,15 @@ test("fail closed: callers bound to a profile whose provider can't isolate them 
   t3.stop();
 });
 
+test("callers whose channel has no tool policy at all (settings.channels a2a: tools \"*\") may use any provider, as the core accepts", async () => {
+  const t = new A2ATransport(a2aConfigSchema.parse({ serve: true }), silentLogger);
+  await t.start({ ...api([{ name: "main", provider: "acp", toolPolicy: false }]), inboundHasPolicy: () => false });
+  stops.push(() => t.stop());
+  const t2 = new A2ATransport(a2aConfigSchema.parse({ serve: true }), silentLogger);
+  await expect(t2.start({ ...api([{ name: "main", provider: "acp", toolPolicy: false }]), inboundHasPolicy: () => true })).rejects.toThrow(/cannot enforce/);
+  t2.stop();
+});
+
 test("a2a.unsafeProviders: started with a loud warning, and the opt-in reaches runInbound", async () => {
   const { log, warns } = capturingLogger();
   const calls: Inbound[] = [];

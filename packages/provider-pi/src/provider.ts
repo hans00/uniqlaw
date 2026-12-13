@@ -292,7 +292,8 @@ class PiAgentSession implements AgentSession {
       noSkills: !skills,
       additionalSkillPaths: skills ? a.opts.skillPaths : [],
       ...(skills ? {} : { skillsOverride: (base: { skills: unknown[] }) => ({ ...base, skills: [] }) }),
-      noContextFiles: !a.opts.contextFiles,
+      // A remote-driven (A2A) session gets none of the operator's context files (AGENTS.md / CLAUDE.md).
+      noContextFiles: !a.opts.contextFiles || !!spec.remote,
     } as never);
     // Always decide project trust explicitly: without a resolver pi loads .pi/ resources (M0 #6).
     await resourceLoader.reload({ resolveProjectTrust: async () => a.opts.trustProject });

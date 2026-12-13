@@ -1,6 +1,6 @@
 // An inbound A2A session (the read-only default tool policy, native memory off as core decides) → the claude launch
 // command: only the granted built-in tools, only UniQlaw's MCP server, no reads of .uniqlaw; otherwise like a chat
-// (settings sources, extraArgs, the project path). Uses a fake tmux.
+// (the project path), except that it loads none of the operator's settings files or extraArgs. Uses a fake tmux.
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -41,7 +41,7 @@ async function launch(isolated: boolean, judge?: "off" | "shadow", keepState?: s
         ...(judge ? { judge: { provider: "fake", mode: judge, allowAbove: 0.8, timeoutMs: 5000, audit: true } } : {}) } } },
     systemPrompt: { fragments: [{ id: "p", text: "PUBLIC PROMPT" }] },
     mcp: { url: "http://127.0.0.1:1/mcp/x", token: "x", toolNames: [], permissionHookUrl: "http://127.0.0.1:1/hook/x/permission" },
-    nativeMemory: !isolated, ...(isolated ? { toolPolicy: A2A_DEFAULT_TOOL_POLICY } : {}) };
+    nativeMemory: !isolated, ...(isolated ? { toolPolicy: A2A_DEFAULT_TOOL_POLICY, remote: true } : {}) };
   const s = await p.open(spec);
   sessionsOpen.push(s);
   if (!attached) s.detach?.();
@@ -50,15 +50,15 @@ async function launch(isolated: boolean, judge?: "off" | "shadow", keepState?: s
   return { argv: tmux.argv, flag, prompt, state, session: s };
 }
 
-test("A2A default policy: read-only built-in tools, --strict-mcp-config, no .uniqlaw reads, memory off; the operator's settings and extraArgs stay", async () => {
+test("A2A default policy: read-only built-in tools, --strict-mcp-config, no .uniqlaw reads, memory off; no operator settings files or extraArgs", async () => {
   const { argv, flag, prompt } = await launch(true);
   expect(flag("--tools")!.split(",").sort()).toEqual(["Glob", "Grep", "LSP", "NotebookRead", "Read", "WebFetch", "WebSearch"]);
   expect(argv).toContain("--strict-mcp-config");
   expect(argv).toContain("--mcp-config");
-  expect(argv).not.toContain("--setting-sources");
+  expect(flag("--setting-sources")).toBe("");
   expect(flag("--disallowedTools")!.split(" ")).toEqual(expect.arrayContaining(["Read(./.uniqlaw/**)"]));
   expect(flag("--settings")).toBe('{"autoMemoryEnabled":false,"autoDreamEnabled":false}');
-  expect(argv).toContain("--add-dir");
+  expect(argv).not.toContain("--add-dir");
   expect(prompt).toContain("PUBLIC PROMPT");
 });
 

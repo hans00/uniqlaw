@@ -54,6 +54,16 @@ export class CodexProvider implements AgentProvider {
     const env = { ...base, ...spec.env, ...cred.env };
     const args = [...processArgs(), ...cred.configArgs, ...this.cfg.extraArgs];
     const entry = await this.process(args, env, spec.cwd);
+    try {
+      return await this.openThread(entry, spec, opts, cred);
+    } catch (e) {
+      // No thread was added: a process this open started (or an idle one it reused) must not stay up forever.
+      this.armIdle(entry);
+      throw e;
+    }
+  }
+
+  private async openThread(entry: PoolEntry, spec: SessionSpec, opts: { effort?: string }, cred: Awaited<ReturnType<typeof credentialSetup>>): Promise<AgentSession> {
     const log = this.deps.log.child(`codex:${spec.sessionId}`);
     const policy = policyFor(spec.profile.permissions, spec.cwd, spec.toolPolicy);
     // A tool policy turns off every MCP server but UniQlaw's: the user's own by name, as configured for this cwd.
@@ -91,7 +101,7 @@ export class CodexProvider implements AgentProvider {
       const left = await this.liveMcpServers(entry, threadId).catch((e) => [`(status unavailable: ${e instanceof Error ? e.message : String(e)})`]);
       if (left.length) {
         await entry.server.request("thread/unsubscribe", { threadId }).catch(() => {});
-        throw new Error(`codex: MCP servers other than UniQlaw's are still on under the chat's tool policy: ${left.join(", ")}`);
+        throw new Error(`codex: MCP servers other than UniQlaw's are still on under this conversation's tool policy: ${left.join(", ")}`);
       }
     }
     clearTimeout(entry.idleTimer);
@@ -151,6 +161,11 @@ export class CodexProvider implements AgentProvider {
 
   private release(entry: PoolEntry, s: CodexSession) {
     if (entry.threads.get(s.threadId) === s) entry.threads.delete(s.threadId);
+    this.armIdle(entry);
+  }
+
+  /** A process with no thread left is killed after idleKillMs (unless a thread arrives first). */
+  private armIdle(entry: PoolEntry) {
     if (entry.threads.size === 0) {
       clearTimeout(entry.idleTimer);
       entry.idleTimer = setTimeout(() => {

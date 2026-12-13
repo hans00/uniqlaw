@@ -4,7 +4,7 @@
   "bus.maxPending": "Async agent_ask / agent_trigger / worker_start tasks one session may have outstanding at once (bounds fan-out).",
   "bus.maxRounds": "Async agent_ask results that may drive a session in a row (result → ask → result …) before a human message resets the count. Results don't deepen the hop, so this is what bounds such rounds.",
   "channels": "Per-channel capabilities: what a chat's session may do, keyed by channel key (\"telegram:<chatId>\", \"discord:<channelId>\", …; a Slack thread key falls back to its channel). \"defaults\" applies to chats with no entry. No \"defaults\" = every chat keeps all tools (the behavior before this setting existed). Inbound A2A conversations are channels too: \"a2a\" (every caller), \"a2a:anonymous\", \"a2a:key.<fingerprint>\"; without an entry they get web + files.read, and \"defaults\" never applies to them. Cron jobs, workers and heartbeat keep their own settings.",
-  "channels.*.approval": "The approval judge's bar in this chat: it can only make auto-allow harder than the profile's judge config (e.g. \"a2a\": { approval: { allowAbove: 0.95 } } for every inbound A2A caller).",
+  "channels.*.approval": "The approval judge's bar in this chat: it can only make auto-allow harder than the profile's judge config (e.g. \"a2a\": { approval: { allowAbove: 0.95 } } for every inbound A2A caller). Under \"defaults\" it applies to chats only, not to inbound A2A sessions, cron jobs, heartbeat or workers.",
   "channels.*.approval.allowAbove": "P(safe) needed to auto-allow here; used only when above the profile's allowAbove.",
   "channels.*.approval.inducedAbove": "Escalate when P(induced) reaches this; used only when below the profile's inducedAbove.",
   "channels.*.deny": "Groups subtracted from `tools`.",

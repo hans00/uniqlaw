@@ -718,7 +718,9 @@ export class ChannelRuntime {
     try {
       // Fail closed: a provider that can't restrict its own tools would ignore the channel's policy. Inbound A2A can be
       // let through per profile by the operator (a2a.unsafeProviders).
-      if (restrictsNativeTools(toolPolicy) && !this.capabilities.toolPolicy && !a2a?.unsafeProvider) {
+      // For A2A any policy counts (it also keeps .uniqlaw unreadable and other MCP servers off); a chat's only when it
+      // limits native tools.
+      if ((a2a ? !!toolPolicy : restrictsNativeTools(toolPolicy)) && !this.capabilities.toolPolicy && !a2a?.unsafeProvider) {
         throw new Error(`settings.channels limits this ${a2a ? "A2A channel" : "chat"}'s tools, but provider "${this.profile.provider}" can't restrict its own tools; `
           + `bind it to a profile whose provider can, or allow every native tool group here${a2a ? ` (or add "${this.profile.name}" to a2a.unsafeProviders)` : ""}`);
       }
@@ -733,6 +735,7 @@ export class ChannelRuntime {
           ...(a2a ? { a2a: { ...(a2a.prompt ? { prompt: a2a.prompt } : {}) } } : {}),
         }),
         ...(toolPolicy ? { toolPolicy } : {}),
+        ...(a2a ? { remote: true } : {}),
         mcp: gw,
         // UNIQLAW_SESSION: lets `uniqlaw restart` / `reload` run from the agent's shell name the session asking.
         env: { ...(await this.host.providerEnv(this.profile, a2a ? { isolated: true } : undefined)), UNIQLAW_SESSION: this.channelKey },
@@ -1856,8 +1859,10 @@ export class ChannelRuntime {
     if (!cfg || cfg.mode === "off") return undefined;
     const id = crypto.randomUUID();
     const kind = bindingKind(this.sessionKinds());
+    // channels.defaults is for chats: not inbound A2A, cron jobs, heartbeat or workers (as for the tool policy).
+    const chat = !isA2ASession(this.channelKey) && !this.host.isInternal?.(this.channelKey) && !this.host.workerOf?.(this.channelKey);
     const bar = channelJudgeBar(this.host.settings.channels, this.channelKey,
-      { allowAbove: thresholdFor(cfg), inducedAbove: cfg.inducedAbove ?? DEFAULT_INDUCED_ABOVE });
+      { allowAbove: thresholdFor(cfg), inducedAbove: cfg.inducedAbove ?? DEFAULT_INDUCED_ABOVE }, chat);
     const threshold = bar.allowAbove;
     const cwd = this.host.cwdFor?.(this.channelKey) ?? this.host.projectDir;
     const toolPolicy = this.host.toolPolicyFor?.(this.channelKey);
