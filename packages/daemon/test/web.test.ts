@@ -150,9 +150,20 @@ test("CSRF / rebinding: browsers and proxied requests are never local-trusted; c
   expect((await fetch(`${base}/api/agents`, { headers: { "sec-fetch-site": "none", "sec-fetch-mode": "navigate" } })).status).toBe(401);
   // DNS rebinding: a non-loopback Host name.
   expect((await fetch(`${base}/api/agents`, { headers: { host: "rebind.example:80" } })).status).toBe(401);
-  // Through a local reverse proxy.
+  // Through a reverse proxy on this machine (web.trustedProxies: loopback by default): the caller is the one it names.
   expect((await fetch(`${base}/api/agents`, { headers: { "x-forwarded-for": "203.0.113.9" } })).status).toBe(401);
   expect((await fetch(`${base}/api/agents`, { headers: { forwarded: "for=203.0.113.9" } })).status).toBe(401);
+  expect((await fetch(`${base}/api/agents`, { headers: { "x-real-ip": "203.0.113.9" } })).status).toBe(401);
+  expect((await fetch(`${base}/api/agents`, { headers: { "x-forwarded-for": "203.0.113.9, 127.0.0.1" } })).status).toBe(401);
+  expect((await fetch(`${base}/api/agents`, { headers: { "x-forwarded-for": "127.0.0.1" } })).status).toBe(200);
+});
+
+test("web.trustedProxies: headers from a connection that is not a trusted proxy are ignored", async () => {
+  const d = await start(project({ web: { trustedProxies: [] } }));
+  // Nothing is trusted: the loopback connection is the caller, whatever it says (an unlisted proxy there is the
+  // operator's to answer for).
+  expect((await fetch(`http://127.0.0.1:${d.webPort}/api/agents`, { headers: { "x-forwarded-for": "203.0.113.9" } })).status).toBe(200);
+  await expect(start(project({ web: { trustedProxies: ["nope"] } }))).rejects.toThrow(/trustedProxies/);
 });
 
 test("web.localTrust: false — even the CLI needs a credential", async () => {
@@ -382,12 +393,20 @@ test("hub (docs §21): its own sign-in; local instances via the machine secret, 
   expect((await fetch(`${A}/api/hub/instances`)).status).toBe(404);
   expect((await fetch(`${A}/i/x/api/agents`)).status).toBe(404);
 
-  // The hub's own sign-in: a browser pairs, the CLI (local, not a browser) approves; the cookie is the hub's own.
+  // The hub's own sign-in: a browser pairs, the CLI approves; the cookie is the hub's own.
   const browser = { origin: H, "sec-fetch-site": "same-origin", "content-type": "application/json" };
   expect((await fetch(`${H}/api/hub/instances`, { headers: browser })).status).toBe(401);
   const req = await (await fetch(`${H}/api/console/pair`, { method: "POST", headers: browser, body: JSON.stringify({ name: "Laptop" }) })).json() as { requestId: string; pollToken: string; code: string };
-  expect((await (await fetch(`${H}/api/console/devices`)).json() as { pending: { code: string }[] }).pending[0]!.code).toBe(req.code);
-  expect((await fetch(`${H}/api/console/devices`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "approve", code: req.code }) })).status).toBe(200);
+  // Being on this machine is not enough (other users' processes are too): the CLI shows the token in the hub's
+  // runtime.json, which only this user can read.
+  expect((await fetch(`${H}/api/console/devices`)).status).toBe(401);
+  expect((await fetch(`${H}/i/${aId}/api/agents`)).status).toBe(401);
+  const rtFile = join(hubDir, "runtime.json");
+  expect(statSync(rtFile).mode & 0o777).toBe(0o600);
+  const cli = { authorization: `Bearer ${(JSON.parse(readFileSync(rtFile, "utf8")) as { token: string }).token}` };
+  expect((await fetch(`${H}/api/console/devices`, { headers: { authorization: "Bearer uqh_nope" } })).status).toBe(401);
+  expect((await (await fetch(`${H}/api/console/devices`, { headers: cli })).json() as { pending: { code: string }[] }).pending[0]!.code).toBe(req.code);
+  expect((await fetch(`${H}/api/console/devices`, { method: "POST", headers: { ...cli, "content-type": "application/json" }, body: JSON.stringify({ action: "approve", code: req.code }) })).status).toBe(200);
   const polled = await fetch(`${H}/api/console/pair/poll`, { method: "POST", headers: browser, body: JSON.stringify({ requestId: req.requestId, pollToken: req.pollToken }) });
   const cookie = polled.headers.get("set-cookie")!;
   expect(cookie).toStartWith("uq_hub=");

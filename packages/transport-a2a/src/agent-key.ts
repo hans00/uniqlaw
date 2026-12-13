@@ -6,7 +6,8 @@ import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sig
 
 /** Agent Card extension carrying the agent's public key ({ kty, crv, x } as JWK). */
 export const AGENT_KEY_EXTENSION = "https://uniqlaw.dev/a2a/agent-key/v1";
-const TTL_S = 300;
+/** Short: a token handed to an agent that is not who its card says could be replayed to the real one meanwhile. */
+const TTL_S = 60;
 const SKEW_S = 60;
 
 const b64u = (b: Buffer | string) => Buffer.from(b).toString("base64url");

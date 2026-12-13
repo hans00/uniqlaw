@@ -11,8 +11,9 @@ import {
   type AgentProvider, type Credential, type Logger, type PlatformAdapter, type PluginContext, type PluginDef,
   type Profile, type Scheduler, type SecretRef, type Settings, type SessionContext, type SystemPromptParts, type Transcriber, type Transport,
 } from "@uniqlaw/core";
-import { acquireLock, claim, deriveInstanceId, listInstances, registerInstance, stateDirOf, writeRuntime } from "./instance.ts";
+import { acquireLock, claim, deriveInstanceId, listInstances, registerInstance, stateDirOf, transportAddr, writeRuntime } from "./instance.ts";
 import { identityFrom, startApi } from "./api.ts";
+import { migrateHubRemotes } from "./hub.ts";
 import { NodeHub } from "./nodes.ts";
 import { NodeUplink, readNodeConfig, type NodeConfig } from "./node-uplink.ts";
 import { NodePairing } from "./node-pair.ts";
@@ -143,6 +144,7 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
 
   try {
     registerInstance(instanceId, projectDir);
+    try { migrateHubRemotes(stateDir, log); } catch (e) { log.warn("hub: moving remote instances failed", { e: String(e) }); }
     const store = new StateStore(join(stateDir, "state.db"));
     cleanups.push(() => store.close());
 
@@ -369,7 +371,7 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
         identity: () => identityFrom(projectDir, stateDir),
         // Same user, same machine: other instances that serve A2A (a2a_discover). The A2A server binds 127.0.0.1 by default.
         localA2A: () => listInstances().filter((r) => r.instanceId !== instanceId && r.transportPorts?.a2a)
-          .map((r) => ({ instance: r.instanceId, url: `http://127.0.0.1:${r.transportPorts!.a2a}` })),
+          .map((r) => ({ instance: r.instanceId, url: `http://${transportAddr(r, "a2a")}` })),
         kv: { get: (k) => store.get(`transport:${name}:${k}`), set: (k, v) => store.set(`transport:${name}:${k}`, v) },
         notify: (text) => manager.notifyOperators(text),
         profiles: () => [...profiles.values()].map((p) => ({ name: p.name, provider: p.provider,
@@ -390,7 +392,7 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
       const cronDir = (settings.plugins.cron as { dir?: string } | undefined)?.dir ?? ".uniqlaw/jobs";
       const api = startApi({ manager, store, instanceId, nodes, uplink: () => uplink, pairing,
         modelProxy: (req, rest, deviceId) => mainModelProxy(req, rest, { settings, computer: nodes.nameOf(deviceId) ?? deviceId, log: log.child("model-proxy") }),
-        host: settings.web.host, port: settings.web.port, log: log.child("api"), version: VERSION, token, localTrust: settings.web.localTrust, restart,
+        host: settings.web.host, port: settings.web.port, log: log.child("api"), version: VERSION, token, localTrust: settings.web.localTrust, trustedProxies: settings.web.trustedProxies, restart,
         sessionForToken: (t) => gateway.sessionForToken(t),
         logFile: join(stateDir, "logs", "daemon.log"), jobsDir: resolve(projectDir, cronDir), timezone: settings.timezone,
         projectDir, stateDir, checkPlugin: (name, cfg) => checkPluginConfig(name, cfg, projectDir),
@@ -414,9 +416,10 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
 
     cleanups.push(() => restart.stop());
     const transportPorts: Record<string, number> = {};
-    for (const t of transports.values()) Object.assign(transportPorts, t.ports?.() ?? {});
+    const transportHosts: Record<string, string> = {};
+    for (const t of transports.values()) { Object.assign(transportPorts, t.ports?.() ?? {}); Object.assign(transportHosts, t.hosts?.() ?? {}); }
     writeRuntime(projectDir, { pid: process.pid, instanceId, projectDir, startedAt: Date.now(), webPort, ...(webPort ? { webHost: settings.web.host } : {}), gatewayPort,
-      ...(Object.keys(transportPorts).length ? { transportPorts } : {}), version: VERSION });
+      ...(Object.keys(transportPorts).length ? { transportPorts } : {}), ...(Object.keys(transportHosts).length ? { transportHosts } : {}), version: VERSION });
     log.info("ready", { webPort, gatewayPort, platforms: [...platforms.keys()], providers: [...providers.keys()], schedulers: [...schedulers.keys()] });
 
     // Take over from the previous process only now (runtime.json is written, the restarting parent has acked):

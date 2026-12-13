@@ -1,12 +1,13 @@
 // Local HTTP API + web console. 127.0.0.1 by default. Who may call it (docs §17):
 //  - admin: web.token (Bearer or `uq_token` cookie);
 //  - device: a paired browser (`uq_dev` cookie, or Bearer uqd_…);
-//  - local: without web.token, a non-browser caller on loopback (the CLI, curl) — web.localTrust.
+//  - local: without web.token, a non-browser caller on this machine (the CLI, curl) — web.localTrust. Behind a
+//    reverse proxy the caller is the address the proxy reports, if it is one of web.trustedProxies.
 // Browser requests from another origin are refused before auth (CSRF). /api/send and /api/trigger stay v2-compatible.
 import { timingSafeEqual } from "node:crypto";
 import { existsSync, statSync, openSync, readSync, closeSync, readFileSync, readdirSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
-import { parseWhen, themeSchema, type ChannelManager, type ConsoleDevice, type Logger, type RestartCoordinator, type RestartKind, type RuntimeEvent, type StateStore } from "@uniqlaw/core";
+import { DEFAULT_TRUSTED_PROXIES, clientAddress, parseWhen, themeSchema, trustedProxyMatcher, type ChannelManager, type ConsoleDevice, type Logger, type RestartCoordinator, type RestartKind, type RuntimeEvent, type StateStore } from "@uniqlaw/core";
 import { defaultJobTarget, deleteJob, isValidCron, isValidJobName, loadJobs, nextMatch, saveJob, type Job } from "@uniqlaw/scheduler";
 import { consoleAssets } from "@uniqlaw/console";
 import { avatarImage, loadIdentity, type IdentityFields } from "./identity.ts";
@@ -42,6 +43,8 @@ export interface ApiOptions {
   token?: string;
   /** web.localTrust: without a token, trust non-browser loopback callers (default true). */
   localTrust?: boolean;
+  /** web.trustedProxies (default: loopback). */
+  trustedProxies?: string[];
   logFile: string;
   /** Absolute cron jobs dir. */
   jobsDir: string;
@@ -140,13 +143,11 @@ export function crossSiteRefusal(req: Request): string | undefined {
   return undefined;
 }
 
-const PROXY_HEADERS = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip"];
-
-/** A non-browser caller on this machine, talking to us directly (not through a proxy, not via a rebound name). */
-export function isLocalCaller(req: Request, peer: string | undefined) {
-  if (!peer || !isLoopback(peer)) return false;
+/** A non-browser caller on this machine (not via a rebound name). `client` is the caller's address: the connection's,
+ *  or the one a trusted proxy reports (clientAddress). */
+export function isLocalCaller(req: Request, client: string | undefined) {
+  if (!client || !isLoopback(client)) return false;
   if (fromBrowser(req)) return false;
-  if (PROXY_HEADERS.some((h) => req.headers.has(h))) return false;
   const host = req.headers.get("host");
   return !host || isLoopback(hostnameOf(host));
 }
@@ -193,7 +194,9 @@ export function startApi(o: ApiOptions) {
   const json = (v: unknown, status = 200, headers?: Record<string, string>) => Response.json(v, { status, ...(headers ? { headers } : {}) });
 
   let server: ReturnType<typeof Bun.serve>;
-  const peerOf = (req: Request) => server?.requestIP(req)?.address;
+  const trusted = trustedProxyMatcher(o.trustedProxies ?? DEFAULT_TRUSTED_PROXIES);
+  /** The caller's address (behind a trusted proxy: the one it reports). */
+  const peerOf = (req: Request) => clientAddress(server?.requestIP(req)?.address, (h) => req.headers.get(h), trusted);
 
   /** Who is calling, or undefined. */
   const identify = (req: Request): Principal | undefined => {

@@ -20,7 +20,7 @@ async function instance(id: string, cfg: Record<string, unknown> = {}) {
   const t = new A2ATransport(a2aConfigSchema.parse({ serve: true, transports: ["JSONRPC", "HTTP+JSON", "GRPC"], discovery: { lan: false }, ...cfg, auth: { signed: "open", ...(cfg.auth as object ?? {}) } }), silentLogger);
   await t.start(api);
   stops.push(() => t.stop());
-  const info = { pid: process.pid, instanceId: id, projectDir: `/p/${id}`, transportPorts: t.ports?.() ?? {}, version: "test" } as unknown as RuntimeInfo;
+  const info = { pid: process.pid, instanceId: id, projectDir: `/p/${id}`, transportPorts: t.ports?.() ?? {}, transportHosts: t.hosts?.() ?? {}, version: "test" } as unknown as RuntimeInfo;
   return { t, calls, info };
 }
 
@@ -77,23 +77,39 @@ test("without --names every local instance that serves A2A is reachable by its i
   expect((await fetch(`${h.url}/.well-known/agent-card.json`)).status).toBe(404); // no default
 });
 
-test("beyond loopback the hub serves only instances with tokens; auth stays with the instance", async () => {
+test("to callers not on this machine the hub serves only instances with tokens, whatever it binds or fronts it; auth stays with the instance", async () => {
   const anon = await instance("anon");
   const locked = await instance("locked", { auth: { bearerTokens: [{ name: "peer", token: { env: "UQ_HUB_TOKEN" } }] } });
-  const h = await hub([anon.info, locked.info], {}, "0.0.0.0");
-  const local = h.url.replace("0.0.0.0", "127.0.0.1");
-  const rpc = (name: string, headers: Record<string, string> = {}) => fetch(`${local}/a2a/${name}`, { method: "POST",
+  // On loopback, behind a reverse proxy on this machine (a trusted proxy by default) that names the caller.
+  const h = await hub([anon.info, locked.info]);
+  const far = { "x-forwarded-for": "203.0.113.9" };
+  const rpc = (name: string, headers: Record<string, string> = {}) => fetch(`${h.url}/a2a/${name}`, { method: "POST",
     headers: { "content-type": "application/json", "A2A-Version": "1.0", ...headers },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "SendMessage", params: { message: { messageId: "m", role: "ROLE_USER", parts: [{ text: "x" }] } } }) });
-  expect((await fetch(`${local}/a2a/anon/.well-known/agent-card.json`)).status).toBe(404);
-  expect((await rpc("anon")).status).toBe(404);
+  expect((await fetch(`${h.url}/a2a/anon/.well-known/agent-card.json`, { headers: far })).status).toBe(404);
+  expect((await rpc("anon", far)).status).toBe(404);
+  expect((await rpc("anon", { forwarded: "for=unknown" })).status).toBe(404); // unknown is not here
   expect(anon.calls).toEqual([]);
-  expect((await fetch(`${local}/a2a/locked/.well-known/agent-card.json`)).status).toBe(200);
-  const denied = await rpc("locked");
+  // A caller on this machine reaches it (the instance's own rule: unsigned callers here are let in).
+  expect((await rpc("anon")).status).toBe(200);
+  expect(anon.calls).toEqual(["x"]);
+  expect((await fetch(`${h.url}/a2a/locked/.well-known/agent-card.json`, { headers: far })).status).toBe(200);
+  const denied = await rpc("locked", far);
   expect(denied.status).toBe(401);
   expect(denied.headers.get("www-authenticate")).toBe("Bearer");
-  expect((await rpc("locked", { authorization: "Bearer hub-secret" })).status).toBe(200);
+  expect((await rpc("locked", { ...far, authorization: "Bearer hub-secret" })).status).toBe(200);
   expect(locked.calls).toEqual(["x"]);
+  // Bound beyond loopback the rule is the same, and a caller's own X-Forwarded-For is not believed there.
+  const open = await hub([anon.info], {}, "0.0.0.0");
+  expect((await fetch(`${open.url.replace("0.0.0.0", "127.0.0.1")}/a2a/anon/.well-known/agent-card.json`)).status).toBe(200);
+  expect((await fetch(`${open.url.replace("0.0.0.0", "127.0.0.1")}/a2a/anon/.well-known/agent-card.json`, { headers: far })).status).toBe(404);
+});
+
+test("an instance whose A2A port is bound to an address other than loopback is reached there", async () => {
+  const a = await instance("bound", { host: "127.0.0.2", auth: { unsigned: "reject" } });
+  expect(a.info.transportHosts).toEqual({ a2a: "127.0.0.2", "a2a-grpc": "127.0.0.2" });
+  const h = await hub([a.info]);
+  expect(await (await client(`${h.url}/a2a/bound`, "JSONRPC")).ask({ from: "tg:1", message: "there", hop: 1 })).toEqual({ ok: true, text: "bound: there" });
 });
 
 test("invalid names are refused", async () => {
@@ -102,7 +118,8 @@ test("invalid names are refused", async () => {
 
 test("gRPC through the hub: the card's GRPC interface is the hub's with tenant = name; the tenant routes; auth stays with the instance", async () => {
   const a = await instance("alpha");
-  const b = await instance("beta", { auth: { signed: "approve", bearerTokens: [{ name: "peer", token: { env: "UQ_HUB_TOKEN" } }] } });
+  // trustLocal off: through the hub this test's client is on this machine, which beta does not take as a credential.
+  const b = await instance("beta", { auth: { signed: "approve", trustLocal: false, bearerTokens: [{ name: "peer", token: { env: "UQ_HUB_TOKEN" } }] } });
   const h = await hub([a.info, b.info], { grpcPort: 0, grpcPublicHost: "127.0.0.1" });
   expect(h.grpcPort).toBeGreaterThan(0);
   const card = await (await fetch(`${h.url}/a2a/alpha/.well-known/agent-card.json`)).json() as { supportedInterfaces: { url: string; protocolBinding: string; tenant: string }[] };

@@ -1,6 +1,7 @@
 // `.uniqlaw/settings.json` schema. Plugin sections (`plugins.<name>`) are validated
 // by each plugin's own configSchema; everything else is validated here.
 import { z } from "zod";
+import { trustedProxiesIssue } from "./net.ts";
 
 const secretRef = z.union([
   z.object({ env: z.string() }),
@@ -311,9 +312,13 @@ export const settingsSchema = z.object({
     /** Admin secret (Bearer header or `uq_token` cookie). Optional: browsers pair as devices (docs §17); the
      *  token also lets a new console approve itself. When set, every caller must present it or a device token. */
     token: secretRef.optional(),
-    /** Without `token`: trust non-browser callers on loopback (the CLI, curl from an agent). Never browsers
-     *  (they send Origin / Sec-Fetch-*), never requests through a proxy (Forwarded / X-Forwarded-*). */
+    /** Without `token`: trust non-browser callers on this machine (the CLI, curl from an agent). Never browsers (they
+     *  send Origin / Sec-Fetch-*); behind a reverse proxy, the caller is the address it reports (trustedProxies). */
     localTrust: z.boolean().default(true),
+    /** Reverse proxies whose Forwarded / X-Forwarded-For / X-Real-IP headers name the caller: "loopback", an address
+     *  or a CIDR. From anyone else those headers are ignored. A trusted proxy that sends none of them is taken as the
+     *  caller: one on loopback must send them, or everyone it forwards counts as this machine. */
+    trustedProxies: z.array(z.string()).default(["loopback"]).superRefine((l, ctx) => { const m = trustedProxiesIssue(l); if (m) ctx.addIssue({ code: "custom", message: m }); }),
     /** Console look for browsers that have not picked their own (docs §17 M3). */
     theme: themeSchema.prefault({}),
   }).prefault({}),

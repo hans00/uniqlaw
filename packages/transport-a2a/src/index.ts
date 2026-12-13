@@ -12,7 +12,7 @@ import { ClientFactory, DefaultAgentCardResolver, JsonRpcTransportFactory, RestT
 import { handleRest } from "./rest.ts";
 export { startGrpcHub, type GrpcRoute } from "./grpc-hub.ts";
 import { startGrpcServer } from "./grpc.ts";
-import { definePlugin, resolveSecret, type A2ACardInfo, type A2APeer, type DiscoveredAgent, type Logger, type RemoteAgent, type RemoteDirectory, type SecretRef, type Transport, type TransportApi } from "@uniqlaw/core";
+import { DEFAULT_TRUSTED_PROXIES, clientAddress, definePlugin, isLoopbackAddr, resolveSecret, trustedProxiesIssue, trustedProxyMatcher, type A2ACardInfo, type A2APeer, type DiscoveredAgent, type Logger, type RemoteAgent, type RemoteDirectory, type SecretRef, type Transport, type TransportApi } from "@uniqlaw/core";
 import { cardKey, keyExtension, loadAgentKey, looksSigned, signCall, verifyCall, type AgentKey, type CallerClaims } from "./agent-key.ts";
 import { candidateUrls, startLan, type Lan, type LanService } from "./lan.ts";
 
@@ -51,11 +51,12 @@ const a2aConfigObject = z.object({
      *  accepted" (A2A `rejected`) until the operator allows it (`/a2a allow <id>`, `uniqlaw a2a allow`, the console);
      *  the operators are told once. open: accepted. */
     signed: z.enum(["approve", "open"]).default("approve"),
-    /** Callers without a signature. open: accepted as "anonymous" (all of them the same caller); reject; token: only
-     *  with one of bearerTokens. Default: token when bearerTokens are set, else open when serving on loopback, else reject
-     *  (open is refused beyond loopback). */
+    /** Callers without a signature. open: accepted as "anonymous" (all of them the same caller) when they are on this
+     *  machine, refused otherwise; reject; token: only with one of bearerTokens. Default: token when bearerTokens are
+     *  set, else open when serving on loopback, else reject (open is refused beyond loopback). */
     unsigned: z.enum(["open", "reject", "token"]).optional(),
-    /** Signed callers on this machine (loopback, not through the hub) are accepted without asking. */
+    /** Signed callers on this machine are accepted without asking. Through the hub or a trusted proxy, the caller is
+     *  the address it reports (trustedProxies). */
     trustLocal: z.boolean().default(true),
     /** Bearer tokens for unsigned callers; the caller is identified as `token#<index>` (or the entry's name). Names are
      *  the caller's identity (and the `a2a:<name>` binding key), so they must be unique and must not look like a
@@ -86,6 +87,10 @@ const a2aConfigObject = z.object({
     /** Transport preference when the remote card offers several (default: the card's own order). */
     preferredTransports: z.array(z.enum(["JSONRPC", "HTTP+JSON", "GRPC"])).optional(),
   })).prefault({}),
+  /** Reverse proxies (and `uniqlaw hub`) whose Forwarded / X-Forwarded-For / X-Real-IP headers name the caller:
+   *  "loopback", an address or a CIDR. From anyone else those headers are ignored. A trusted proxy that sends none of
+   *  them is taken as the caller: one on loopback must send them, or everyone it forwards counts as this machine. */
+  trustedProxies: z.array(z.string()).default(["loopback"]).superRefine((l, ctx) => { const m = trustedProxiesIssue(l); if (m) ctx.addIssue({ code: "custom", message: m }); }),
   /** Bindings served for exposed profiles, in card preference order. */
   transports: z.array(z.enum(["JSONRPC", "HTTP+JSON", "GRPC"])).min(1).default(["JSONRPC"]),
   /** gRPC port when "GRPC" is enabled (0 = auto). */
@@ -217,8 +222,9 @@ class A2ARemote implements RemoteAgent {
   private contexts = new Map<string, string>(); // calling session → contextId (conversation continuity)
   /** The remote's key (from its card): a signed call is addressed to it. */
   private aud?: string;
-  /** `denied(url, key)`: a2a.deny, checked again once the card names the agent's key. */
-  constructor(private short: string, private cfg: RemoteConfig, private log: Logger, private signer?: Signer, private denied?: (url: string, key?: string) => boolean) {
+  /** `refuse(url, key)`: why this agent is not called (a2a.deny, or its key is known to be served elsewhere), checked
+   *  again once the card names the agent's key. */
+  constructor(private short: string, private cfg: RemoteConfig, private log: Logger, private signer?: Signer, private refuse?: (url: string, key?: string) => string | undefined) {
     this.name = `a2a:${short}`;
   }
   get description() { return this.cfg.description; }
@@ -247,7 +253,8 @@ class A2ARemote implements RemoteAgent {
       // prefix (an agent behind the hub at /<name>, or behind a proxy) and would read another agent's card.
       const card = await resolver.resolve(cardUrlOf(this.cfg.url), "");
       this.aud = cardKey(card as unknown as Record<string, unknown>);
-      if (this.denied?.(this.cfg.url, this.aud)) throw new Error(`a2a.deny names this agent (${this.aud ?? this.cfg.url})`);
+      const refused = this.refuse?.(this.cfg.url, this.aud);
+      if (refused) throw new Error(refused);
       const transports: TransportFactory[] = [new JsonRpcTransportFactory({ fetchImpl }), new RestTransportFactory({ fetchImpl })];
       const offersGrpc = ((card as { supportedInterfaces?: { protocolBinding: string }[] }).supportedInterfaces ?? []).some((i) => i.protocolBinding === "GRPC");
       if (offersGrpc) {
@@ -314,10 +321,16 @@ const PEERS_KEY = "a2a-peers";
 const KNOWN_KEY = "a2a-known";
 const KEY_KEY = "a2a-agent-key";
 const LOCAL_TTL_MS = 30_000;
-/** Callers waiting at once; beyond it a new key is refused without being recorded (keys cost nothing to make). */
+/** Callers waiting at once; beyond it a new key is refused without being recorded (keys cost nothing to make), and the
+ *  operators are told (at most hourly). A waiting caller is forgotten a day after it first called (asked again then). */
 const MAX_PENDING = 20;
+const PENDING_TTL_MS = 24 * 3600_000;
+/** Callers accepted by a rule (signed "open", trustLocal) kept at most; the least recently seen go first. The
+ *  operator's own answers are never dropped. */
+const MAX_AUTO_PEERS = 500;
+/** lastSeen of a known caller is written at most this often (not on every call). */
+const SEEN_WRITE_MS = 10 * 60_000;
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "agent";
-const isLoopbackAddr = (a: string | undefined) => !!a && (a.startsWith("127.") || a === "::1" || a.startsWith("::ffff:127."));
 
 export class A2ATransport implements Transport {
   private server?: ReturnType<typeof Bun.serve>;
@@ -338,7 +351,7 @@ export class A2ATransport implements Transport {
   /** One remote object per URL, and the name it got (stable while the process runs). */
   private byUrl = new Map<string, A2ARemote>();
   constructor(private cfg: A2AConfig, private log: Logger, private projectDir = process.cwd(), private fetcher: typeof fetch = fetch) {
-    this.remotes = Object.entries(cfg.remotes).map(([n, r]) => new A2ARemote(n, r, log.child(`remote:${n}`), (aud) => this.sign(aud), (url, key) => this.denied(url, key)));
+    this.remotes = Object.entries(cfg.remotes).map(([n, r]) => new A2ARemote(n, r, log.child(`remote:${n}`), (aud) => this.sign(aud), (url, key) => this.refusal(url, key)));
   }
 
   get port() { return this.server?.port; }
@@ -351,6 +364,11 @@ export class A2ATransport implements Transport {
     if (this.server?.port) out.a2a = this.server.port;
     if (this.grpc?.port) out["a2a-grpc"] = this.grpc.port;
     return out;
+  }
+  hosts(): Record<string, string> {
+    const h = this.cfg.host;
+    if (isLoopback(h)) return {};
+    return { ...(this.server?.port ? { a2a: h } : {}), ...(this.grpc?.port ? { "a2a-grpc": h } : {}) };
   }
   endpoints(): string[] {
     if (!this.server?.port) return [];
@@ -375,26 +393,43 @@ export class A2ATransport implements Transport {
   private loadPeers(): Record<string, A2APeer> { try { return JSON.parse(this.api?.kv?.get(PEERS_KEY) ?? "{}") as Record<string, A2APeer>; } catch { return {}; } }
   private savePeers(p: Record<string, A2APeer>) { this.api?.kv?.set(PEERS_KEY, JSON.stringify(p)); }
 
+  private fullToldAt = 0;
+
   /** A signed caller: recorded; its status says whether it is answered. */
   private peerSeen(c: CallerClaims, local: boolean): A2APeer {
     const all = this.loadPeers();
     const now = Date.now();
+    let changed = false;
+    for (const [id, x] of Object.entries(all)) {
+      if (x.status === "pending" && now - x.firstSeen > PENDING_TTL_MS) { delete all[id]; changed = true; }
+    }
     let p = all[c.fp];
     const fresh = !p;
     const autoAllow = this.cfg.auth.signed === "open" || (local && this.cfg.auth.trustLocal);
     if (fresh && !autoAllow && Object.values(all).filter((x) => x.status === "pending").length >= MAX_PENDING) {
+      if (changed) this.savePeers(all);
       this.log.warn("a2a: too many callers waiting to be allowed; a new one is refused unrecorded", { id: c.fp, name: c.name });
+      if (now - this.fullToldAt > 3600_000) {
+        this.fullToldAt = now;
+        void this.api?.notify?.(`🔗 A2A: ${MAX_PENDING} callers are waiting to be allowed, so new ones are refused without being listed (each waits a day at most). Review them: /a2a`)
+          .catch((e) => this.log.warn("a2a: notify failed", { e: String(e) }));
+      }
       return { id: c.fp, name: c.name, status: "pending", firstSeen: now, lastSeen: now };
     }
     p ??= { id: c.fp, name: c.name, status: "pending", firstSeen: now, lastSeen: now };
+    if (fresh || p.name !== c.name || (c.url && p.url !== c.url) || now - p.lastSeen > SEEN_WRITE_MS) changed = true;
     p.name = c.name; p.lastSeen = now;
     if (c.url) p.url = c.url;
     if (p.status === "pending") {
-      if (this.cfg.auth.signed === "open") { p.status = "allowed"; p.by = "open"; }
-      else if (local && this.cfg.auth.trustLocal) { p.status = "allowed"; p.by = "local"; }
+      if (this.cfg.auth.signed === "open") { p.status = "allowed"; p.by = "open"; changed = true; }
+      else if (local && this.cfg.auth.trustLocal) { p.status = "allowed"; p.by = "local"; changed = true; }
     }
     all[c.fp] = p;
-    this.savePeers(all);
+    if (fresh && p.by !== "operator") {
+      const auto = Object.values(all).filter((x) => x.status === "allowed" && x.by !== "operator").sort((a, b) => a.lastSeen - b.lastSeen);
+      for (const x of auto.slice(0, Math.max(0, auto.length - MAX_AUTO_PEERS))) delete all[x.id];
+    }
+    if (changed) this.savePeers(all);
     if (fresh && p.status === "pending") {
       this.log.info("a2a: new caller waiting to be allowed", { id: p.id, name: p.name, url: p.url });
       void this.api?.notify?.(`🔗 A2A: "${p.name}" (${p.id}${p.url ? `, ${p.url}` : ""}) wants to talk to this agent. It is told "not accepted" until you answer.\nAllow: /a2a allow ${p.id} · Block: /a2a block ${p.id}`)
@@ -415,8 +450,13 @@ export class A2ATransport implements Transport {
 
   // ── who calls ──
 
-  /** Is the request from this machine, directly (the hub marks what it forwards)? */
-  private isLocal(addr: string | undefined, forwarded: boolean) { return !forwarded && isLoopbackAddr(addr); }
+  /** Is the caller on this machine? `peer` is the connection's address; behind a trusted proxy (the hub too) the
+   *  caller is the address it reports. */
+  private isLocal(peer: string | undefined, header: (name: string) => string | null | undefined) {
+    this.trusted ??= trustedProxyMatcher(this.cfg.trustedProxies ?? DEFAULT_TRUSTED_PROXIES);
+    return isLoopbackAddr(clientAddress(peer, header, this.trusted));
+  }
+  private trusted?: (addr: string | undefined) => boolean;
 
   private authenticate(authorization: string | null | undefined, local: boolean): Who {
     const tok = authorization?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim();
@@ -439,10 +479,18 @@ export class A2ATransport implements Transport {
       const hit = this.tokens.find((t) => timingSafeEqual(t.token, tok));
       return hit ? { ok: true, name: hit.name } : { ok: false };
     }
-    return this.unsigned === "open" ? { ok: true } : { ok: false };
+    // open: callers on this machine only, whatever host is bound (a proxy or the hub may front a loopback one).
+    return this.unsigned === "open" && local ? { ok: true } : { ok: false };
   }
 
   // ── agents reachable from here ──
+
+  /** Why an agent is not called: a2a.deny names it, or its card claims a key known to be served elsewhere. */
+  private refusal(url: string, key?: string): string | undefined {
+    if (this.denied(url, key)) return `a2a.deny names this agent (${key ?? url})`;
+    const elsewhere = this.pinnedElsewhere(key, url);
+    return elsewhere ? `the Agent Card at ${baseOf(url)} claims the key of the agent at ${elsewhere} (${key}): not called` : undefined;
+  }
 
   /** a2a.deny for an agent. */
   private denied(url: string, key?: string): boolean {
@@ -498,21 +546,62 @@ export class A2ATransport implements Transport {
     }
   }
 
+  /** Where each key is known to be served, from sources other than the LAN: settings remotes (once their card was
+   *  read), agents remembered with a2a_connect, and allowed callers (who proved the key and said where they are). A
+   *  card proves nothing about its key (anyone can copy a public key into theirs): an agent found on the LAN whose
+   *  key is pinned to another address is not that agent. */
+  private pins(known: Found[], callers: Found[]): Map<string, Set<string>> {
+    const pins = new Map<string, Set<string>>();
+    const pin = (key: string | undefined, url: string) => { if (key) (pins.get(key) ?? pins.set(key, new Set()).get(key)!).add(originOf(url)); };
+    for (const r of this.remotes) pin(r.key, r.endpoint);
+    for (const f of [...known, ...callers]) pin(f.key, f.url);
+    return pins;
+  }
+
+  /** Some other address is where this key is known to be served (see pins). */
+  private pinnedElsewhere(key: string | undefined, url: string): string | undefined {
+    if (!key) return undefined;
+    const known = this.loadKnown();
+    const at = this.pins(known, this.callersFound()).get(key);
+    return at && !at.has(originOf(url)) ? [...at][0] : undefined;
+  }
+
+  private callersFound(): Found[] {
+    // Allowed callers that said where they are served can be asked back.
+    return Object.values(this.loadPeers()).filter((p) => p.status === "allowed" && p.url)
+      .map((p): Found => ({ url: p.url!, name: p.name, key: p.id, source: "known" }));
+  }
+
+  private toldConflict = new Set<string>();
+
   /** Everything found or remembered, one entry per agent (by key, else URL), this machine first; denied ones out. */
   private found(): Found[] {
     void this.refreshLocal();
     const known = this.loadKnown();
-    // Allowed callers that said where they are served can be asked back.
-    const callers = Object.values(this.loadPeers()).filter((p) => p.status === "allowed" && p.url)
-      .map((p): Found => ({ url: p.url!, name: p.name, key: p.id, source: "known" }));
+    const callers = this.callersFound();
+    const pins = this.pins(known, callers);
+    // On the LAN, a key that is pinned elsewhere, or claimed at two addresses, names no one we can tell apart.
+    const lanAt = new Map<string, Set<string>>();
+    for (const f of this.lanFound.values()) if (f.key) (lanAt.get(f.key) ?? lanAt.set(f.key, new Set()).get(f.key)!).add(originOf(f.url));
+    const lan = [...this.lanFound.values()].filter((f) => {
+      if (!f.key) return true;
+      const pinned = pins.get(f.key);
+      const clash = pinned ? !pinned.has(originOf(f.url)) : lanAt.get(f.key)!.size > 1;
+      if (clash && !this.toldConflict.has(`${f.key} ${f.url}`)) {
+        this.toldConflict.add(`${f.key} ${f.url}`);
+        this.log.warn("a2a: an agent on the LAN claims a key that is served elsewhere: not listed", { key: f.key, url: f.url, ...(pinned ? { knownAt: [...pinned] } : {}) });
+      }
+      return !clash;
+    });
     const out: Found[] = [];
     const seen = new Set<string>();
-    for (const f of [...this.local.values(), ...this.lanFound.values(), ...known, ...callers]) {
+    for (const f of [...this.local.values(), ...known, ...callers, ...lan]) {
       const id = f.key ?? originOf(f.url);
       if (seen.has(id) || seen.has(originOf(f.url)) || this.denied(f.url, f.key)) continue;
       seen.add(id); seen.add(originOf(f.url));
-      // Found again (here or on the LAN) after a2a_connect remembered it with a token: keep that token.
-      const saved = f.bearer ? undefined : known.find((k) => k.bearer && ((f.key && k.key === f.key) || originOf(k.url) === originOf(f.url)));
+      // Found again at the address a2a_connect remembered it at, with a token: keep that token (never for a match
+      // by key alone: the key in a card proves nothing).
+      const saved = f.bearer ? undefined : known.find((k) => k.bearer && originOf(k.url) === originOf(f.url));
       out.push(saved ? { ...f, bearer: saved.bearer } : f);
     }
     return out;
@@ -527,7 +616,7 @@ export class A2ATransport implements Transport {
     let n = slug(f.name);
     for (let i = 2; taken.has(`a2a:${n}`); i++) n = `${slug(f.name)}-${i}`;
     r = new A2ARemote(n, { url: f.url, ...(f.description ? { description: f.description } : {}), ...(f.bearer ? { bearer: f.bearer as RemoteConfig["bearer"] } : {}) },
-      this.log.child(`remote:${n}`), (aud) => this.sign(aud), (url, key) => this.denied(url, key));
+      this.log.child(`remote:${n}`), (aud) => this.sign(aud), (url, key) => this.refusal(url, key));
     this.byUrl.set(at, r);
     return r;
   }
@@ -558,6 +647,8 @@ export class A2ATransport implements Transport {
         const card = await readAgentCard(base, self.fetcher);
         if (self.denied(base, card.key)) throw new Error(`a2a.deny names ${base}`);
         if (card.key && card.key === self.key?.fp) throw new Error("that is this agent");
+        const elsewhere = self.pinnedElsewhere(card.key, base);
+        if (elsewhere) throw new Error(`the Agent Card at ${base} claims the key of the agent at ${elsewhere} (${card.key}): not connected`);
         const known = self.loadKnown().filter((k) => originOf(k.url) !== originOf(base));
         const f: Found = { url: base, name: name ?? card.name, description: card.description, ...(card.key ? { key: card.key } : {}), source: "known", ...(bearer ? { bearer } : {}) };
         self.saveKnown([...known, f]);
@@ -614,14 +705,14 @@ export class A2ATransport implements Transport {
       }
     }
     if (this.unsigned === "open") {
-      this.log.warn("a2a: unsigned callers are accepted (auth.unsigned \"open\", loopback only): every local process without a key is the same caller \"anonymous\"", { host: this.cfg.host });
+      this.log.warn("a2a: unsigned callers on this machine are accepted (auth.unsigned \"open\"): every local process without a key is the same caller \"anonymous\"", { host: this.cfg.host });
     }
 
     this.server = Bun.serve({ hostname: this.cfg.host, port: this.cfg.port, idleTimeout: 255, fetch: (req, server) => this.handle(req, server.requestIP(req)?.address) });
     let grpcHandler: DefaultRequestHandler | undefined;
     if (this.cfg.transports.includes("GRPC")) {
       this.grpc = await startGrpcServer({ host: this.cfg.host, port: this.cfg.grpcPort, handler: () => grpcHandler!,
-        auth: { check: (a, peer, forwarded) => this.authenticate(a, this.isLocal(peer, forwarded)) } });
+        auth: { check: (a, peer, header) => this.authenticate(a, this.isLocal(peer, header)) } });
     }
     // A token is asked for unless unsigned callers are let in: a UniQlaw agent's own signed one, or a configured one.
     const asks = this.unsigned !== "open";
@@ -673,8 +764,7 @@ export class A2ATransport implements Transport {
   }
 
   private auth(req: Request, addr: string | undefined): Who {
-    const forwarded = req.headers.has("forwarded") || req.headers.has("x-forwarded-for");
-    return this.authenticate(req.headers.get("authorization"), this.isLocal(addr, forwarded));
+    return this.authenticate(req.headers.get("authorization"), this.isLocal(addr, (h) => req.headers.get(h)));
   }
 
   /** 401 for missing or invalid credentials; undefined = allowed (or answered as refused by the executor). */

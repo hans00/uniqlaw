@@ -200,6 +200,8 @@ test("A2A sessions from before docs §20 move to their channel key once, keeping
   expect(store.getSession("a2a:helper:alice:old")).toBeUndefined();
   expect(store.getSession("a2a:alice:old")).toMatchObject({ profile: "helper", providerSessionId: "p-1" });
   expect(mgr.profileFor("a2a:alice:old").name).toBe("helper");
+  // Its provider session lives in the old key's directory: it stays there, or resuming it would find nothing.
+  expect(mgr.cwdOf("a2a:alice:old")).toBe(core.a2aSessionDir("t", "a2a:helper:alice:old"));
   expect(store.get("a2a-keys")).toBe("v2");
 });
 

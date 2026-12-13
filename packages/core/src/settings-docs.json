@@ -65,9 +65,10 @@
   "transcription.when": "unsupported: only when the session's provider can't take audio itself; always: every voice/audio attachment.",
   "turn.stallMaxSec": "Hard ceiling: abandon a turn after this long with no provider events even if it still looks alive (a hung tool call keeps a spinner going). 0 = no ceiling.",
   "turn.stallTimeoutSec": "Check a turn after this long with no provider events (0 = off). It is abandoned only if there is no liveness signal either: no tool call in flight, and the provider (if it reports liveness) is not busy and saw no activity in this window. Paused while a permission/input request waits for a human.",
-  "web.localTrust": "Without `token`: trust non-browser callers on loopback (the CLI, curl from an agent). Never browsers (they send Origin / Sec-Fetch-*), never requests through a proxy (Forwarded / X-Forwarded-*).",
+  "web.localTrust": "Without `token`: trust non-browser callers on this machine (the CLI, curl from an agent). Never browsers (they send Origin / Sec-Fetch-*); behind a reverse proxy, the caller is the address it reports (trustedProxies).",
   "web.theme": "Console look for browsers that have not picked their own (docs §17 M3).",
   "web.token": "Admin secret (Bearer header or `uq_token` cookie). Optional: browsers pair as devices (docs §17); the token also lets a new console approve itself. When set, every caller must present it or a device token.",
+  "web.trustedProxies": "Reverse proxies whose Forwarded / X-Forwarded-For / X-Real-IP headers name the caller: \"loopback\", an address or a CIDR. From anyone else those headers are ignored. A trusted proxy that sends none of them is taken as the caller: one on loopback must send them, or everyone it forwards counts as this machine.",
   "workers": "Worker sessions: other coding agents a session can start in a chosen directory (worker_start).",
   "workers.profiles": "Profiles a worker may use. Empty = any profile.",
   "workers.roots": "Directories a worker may run in (it may also use any subdirectory). `~` is expanded. Empty = the project directory only."

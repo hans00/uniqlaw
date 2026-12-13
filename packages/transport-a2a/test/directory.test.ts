@@ -100,7 +100,7 @@ test("signed callers on this machine are accepted by default (trustLocal), and a
   expect(c.directory().peers()[0]).toMatchObject({ status: "allowed", by: "open" });
 });
 
-test("forwarded requests are not local; unsigned callers: open, reject, or token", async () => {
+test("a caller a trusted proxy reports from elsewhere is not local; unsigned callers: open (this machine only), reject, or token", async () => {
   const a = await start({ serve: true }, apiOf({ kv: stateOf().kv }));
   const b = await start({}, apiOf({ kv: stateOf().kv }));
   // A signed call that arrives with Forwarded (as from the hub): asked for, not trusted as local.
@@ -114,6 +114,19 @@ test("forwarded requests are not local; unsigned callers: open, reject, or token
   const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "SendMessage", params: { message: { messageId: "m", role: "ROLE_USER", parts: [{ text: "x" }] } } });
   const post = (t: A2ATransport, auth?: string) => fetch(`${t.baseUrl}/`, { method: "POST", headers: { "content-type": "application/json", "A2A-Version": "1.0", ...(auth ? { authorization: auth } : {}) }, body });
   expect((await post(a)).status).toBe(200); // loopback default: open
+  // ...to callers on this machine only. Through a proxy (or the hub) on loopback, the caller is the one it reports:
+  // a blocked or waiting agent can't drop its signature and come in as "anonymous" from afar.
+  const via = (h: Record<string, string>) => fetch(`${a.baseUrl}/`, { method: "POST", headers: { "content-type": "application/json", "A2A-Version": "1.0", ...h }, body });
+  expect((await via({ forwarded: 'for="10.0.0.9"' })).status).toBe(401);
+  expect((await via({ "x-forwarded-for": "10.0.0.9" })).status).toBe(401);
+  expect((await via({ "x-real-ip": "2001:db8::1" })).status).toBe(401);
+  expect((await via({ "x-forwarded-for": "10.0.0.9, 127.0.0.1" })).status).toBe(401); // nearest untrusted hop
+  expect((await via({ "x-forwarded-for": "127.0.0.1" })).status).toBe(200); // a local caller through a local proxy
+  expect((await via({ forwarded: "for=unknown" })).status).toBe(401);
+  // Headers from a connection that is not a trusted proxy are ignored: here nothing is trusted, so the loopback
+  // connection is the caller (a proxy there that is not listed is the operator's setup to answer for).
+  const none = await start({ serve: true, trustedProxies: [] });
+  expect((await fetch(`${none.baseUrl}/`, { method: "POST", headers: { "content-type": "application/json", "A2A-Version": "1.0", "x-forwarded-for": "10.0.0.9" }, body })).status).toBe(200);
   const rej = await start({ serve: true, auth: { unsigned: "reject" } });
   expect((await post(rej)).status).toBe(401);
   // reject means reject: a static token defined alongside it does not reopen unsigned access.
@@ -186,6 +199,11 @@ test("gRPC hub: a request's tenant picks the route; an unknown tenant is refused
   const nobody = await factory.createFromAgentCard(cardFor("nobody") as never);
   const err = await nobody.sendMessage(msg as never).then(() => "no error", (e: Error) => e.message);
   expect(err).toMatch(/unknown A2A agent/);
+  // GetExtendedAgentCard goes to the instance (whose card offers none), not to the hub's stub card.
+  const extCard = { ...cardFor("peer"), capabilities: { streaming: true, extendedAgentCard: true } };
+  const ext = await (await factory.createFromAgentCard(extCard as never)).getAgentCard().then(() => "no error", (e: Error) => e.message);
+  expect(ext).not.toMatch(/verifySignature|not a function/);
+  expect(ext).toMatch(/extended/i);
 });
 
 // Real mDNS on this machine's network: UQ_TEST_LAN=1 (multicast is often missing in CI containers).
@@ -202,7 +220,7 @@ test.skipIf(!process.env.UQ_TEST_LAN)("LAN: an advertised agent is found over mD
   expect(await ask(b.remoteAgents().find((r) => r.name === hit), "over the LAN")).toEqual({ ok: true, text: "hi over the LAN" });
 }, 20_000);
 
-test("at most 20 callers wait at once: further new keys are refused without being recorded or announced", async () => {
+test("at most 20 callers wait at once: further new keys are refused unrecorded, the operators told once; a waiting caller is dropped after a day", async () => {
   const { loadAgentKey, signCall } = await import("../src/agent-key.ts");
   const st = stateOf();
   const a = await start({ serve: true, auth: { trustLocal: false } }, apiOf({ kv: st.kv, notify: st.notify }));
@@ -214,5 +232,56 @@ test("at most 20 callers wait at once: further new keys are refused without bein
     expect(JSON.stringify(await r.json())).toContain("Not accepted yet");
   }
   expect(a.directory().peers()).toHaveLength(20);
-  expect(st.told).toHaveLength(20);
+  expect(st.told).toHaveLength(21); // 20 callers, then once that the queue is full (not again for the 22nd)
+  expect(st.told[20]).toContain("20 callers are waiting");
+  // A day later the junk is gone: a new caller is recorded and announced again.
+  const peers = JSON.parse(st.m.get("a2a-peers")!) as Record<string, { firstSeen: number }>;
+  for (const p of Object.values(peers)) p.firstSeen -= 25 * 3600_000;
+  st.m.set("a2a-peers", JSON.stringify(peers));
+  let v: string | undefined;
+  const late = loadAgentKey(() => v, (x) => { v = x; });
+  await fetch(`${a.baseUrl}/`, { method: "POST", body, headers: { "content-type": "application/json", "A2A-Version": "1.0", authorization: `Bearer ${signCall(late, a.keyId!, { name: "late" })}` } });
+  expect(a.directory().peers().map((p) => p.name)).toEqual(["late"]);
+  expect(st.told.at(-1)).toContain("late");
+});
+
+test("callers accepted by a rule are kept up to 500, least recently seen dropped first; the operator's answers stay", async () => {
+  const { loadAgentKey, signCall } = await import("../src/agent-key.ts");
+  const st = stateOf();
+  const a = await start({ serve: true, auth: { signed: "open" } }, apiOf({ kv: st.kv }));
+  const seed: Record<string, unknown> = {};
+  for (let i = 0; i < 500; i++) seed[`f${String(i).padStart(15, "0")}`] = { id: `f${String(i).padStart(15, "0")}`, name: `n${i}`, status: "allowed", by: "open", firstSeen: i, lastSeen: i };
+  seed.blockedone = { id: "blockedone", name: "bad", status: "blocked", by: "operator", firstSeen: 0, lastSeen: 0 };
+  st.m.set("a2a-peers", JSON.stringify(seed));
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "SendMessage", params: { message: { messageId: "m", role: "ROLE_USER", parts: [{ text: "x" }] } } });
+  let v: string | undefined;
+  const k = loadAgentKey(() => v, (x) => { v = x; });
+  await fetch(`${a.baseUrl}/`, { method: "POST", body, headers: { "content-type": "application/json", "A2A-Version": "1.0", authorization: `Bearer ${signCall(k, a.keyId!, { name: "new" })}` } });
+  const ids = a.directory().peers().map((p) => p.id);
+  expect(ids).toHaveLength(501);
+  expect(ids).toContain(k.fp);
+  expect(ids).toContain("blockedone");
+  expect(ids).not.toContain("f000000000000000"); // the least recently seen
+});
+
+test("an agent on the LAN that copies a known agent's key is not listed, gets no saved token, and can't be connected", async () => {
+  const real = await start({ serve: true, card: { name: "Partner" }, auth: { trustLocal: false, bearerTokens: [{ env: "UQ_DIR_TOKEN" }] } });
+  const realCard = await (await fetch(`${real.baseUrl}/.well-known/agent-card.json`)).json() as Record<string, unknown>;
+  const seen: string[] = [];
+  const impostor: ReturnType<typeof Bun.serve> = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (req): Response => {
+    seen.push(req.headers.get("authorization") ?? "");
+    const base = `http://127.0.0.1:${String(impostor.port)}`;
+    return Response.json({ ...realCard, supportedInterfaces: [{ url: base, protocolBinding: "JSONRPC", tenant: "", protocolVersion: "1.0" }] });
+  } });
+  stops.push(() => impostor.stop(true));
+  const st = stateOf();
+  const me = await start({}, apiOf({ kv: st.kv }));
+  await me.directory().connect({ url: real.baseUrl, bearer: { env: "UQ_DIR_TOKEN" } });
+  // Found on the LAN, with the partner's key (as its TXT record and card say).
+  await (me as unknown as { onLanFound(s: unknown): Promise<void> }).onLanFound({ name: "Partner", host: "x.local", addresses: ["127.0.0.1"], port: impostor.port, path: "/", fp: real.keyId });
+  const list = await me.directory().list();
+  expect(list.map((a) => a.url)).toEqual([real.baseUrl]);
+  for (const r of me.remoteAgents()) await ask(r, "hello");
+  expect(seen.filter((h) => h.includes("Bearer t"))).toEqual([]);
+  await expect(me.directory().connect({ url: `http://127.0.0.1:${impostor.port}` })).rejects.toThrow(/claims the key/);
 });

@@ -176,7 +176,8 @@ export class ChannelManager {
       emit: (ev: RuntimeEvent) => { this.events.emit("event", ev); },
       isInternal: (k) => this.kindOf(k) === "internal",
       // Inbound A2A sessions run in an empty directory of their own, never in the project.
-      cwdFor: (k) => isA2ASession(k) ? a2aSessionDir(deps.instanceId, k, deps.a2aSessionsBase) : deps.store.get(`session-cwd:${k}`),
+      // A session moved to a new key (migrateA2AKeys) keeps the directory its provider session lives in.
+      cwdFor: (k) => isA2ASession(k) ? a2aSessionDir(deps.instanceId, deps.store.get(`a2a-dir:${k}`) ?? k, deps.a2aSessionsBase) : deps.store.get(`session-cwd:${k}`),
       isolation: (k) => isA2ASession(k) ? { unsafeProvider: this.a2aUnsafe.has(this.profileFor(k).name), ...(this.a2aPrompt ? { prompt: this.a2aPrompt } : {}) } : undefined,
       toolPolicyFor: (k) => this.toolPolicy(k),
       workerOf: (k) => { const m = this.workerMeta(k); return m ? { owner: m.owner } : undefined; },
@@ -610,7 +611,8 @@ export class ChannelManager {
 
   /** Once: inbound A2A sessions from before docs §20 were keyed `a2a:<profile>:<caller>:<contextId>`. Each moves to
    *  `a2a:<caller>:<contextId>` with its profile pinned, so a conversation already under way keeps its profile when
-   *  the caller's next request (same contextId) arrives. The transcript stays under the old key. */
+   *  the caller's next request (same contextId) arrives, and its working directory, so the provider session resumes
+   *  (Claude keeps sessions per directory). The transcript stays under the old key. */
   private migrateA2AKeys() {
     if (this.deps.store.get("a2a-keys") === "v2") return;
     for (const row of this.deps.store.listSessions()) {
@@ -620,6 +622,7 @@ export class ChannelManager {
       if (this.deps.store.getSession(key)) continue;
       this.deps.store.upsertSession({ ...row, channelKey: key });
       if (row.profile !== this.bindingProfile(key)) this.deps.store.set(`session-profile:${key}`, row.profile);
+      this.deps.store.set(`a2a-dir:${key}`, row.channelKey);
       this.deps.store.deleteSession(row.channelKey);
       this.deps.log.info("A2A session moved to its channel key", { from: row.channelKey, to: key });
     }

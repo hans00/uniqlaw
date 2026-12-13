@@ -45,13 +45,15 @@ const USAGE = `uniqlaw <command> [options]
   send     <target> <text...> [--project DIR]  post text to a chat (e.g. telegram:<chatId>); text that starts
                                                with "-": put -- before it
   trigger  <target> <prompt...> [--project DIR] make a session answer its own chat (-- as for send)
-  hub      [--host H] [--port N] [--public-url URL] [--a2a] [--names NAME=INSTANCE,…] [--default NAME] [--grpc-port N] [--grpc-public-host H]
+  hub      [--host H] [--port N] [--public-url URL] [--trusted-proxies A,B] [--a2a] [--names NAME=INSTANCE,…] [--default NAME] [--grpc-port N] [--grpc-public-host H]
                                                one web console for every instance on this machine and the remote ones
                                                paired to it (default port 4180), with its own sign-in: browsers pair,
                                                approved with "hub approve". --a2a: also an A2A address for instances
                                                whose own port should stay private: /a2a/<name>/… goes to that instance
                                                (INSTANCE: instance id or project dir; default: every instance that
-                                               serves A2A, by id); beyond loopback, only instances that check callers
+                                               serves A2A, by id); to callers not on this machine, only instances that
+                                               check callers. --trusted-proxies: reverse proxies whose X-Forwarded-For
+                                               names the caller ("loopback" (default), addresses, CIDRs)
   hub      approve <code> | deny <code> | devices | revoke <id>   browsers asking to sign in to the hub
   profile  <channelKey> [<profile>|reset]      show or switch a channel's profile, as /profile does in a chat
                                                (any channel, e.g. a2a:<caller>:<contextId>)
@@ -108,7 +110,7 @@ const COMMAND_FLAGS: Record<string, string[]> = {
   reload: ["reason", "now", "cancel", "from", "json", "in", "at", "graceful"],
   restart: ["reason", "now", "cancel", "from", "json", "in", "at", "graceful"],
   status: [], ls: [], send: [], trigger: [], pairing: [], console: [], workers: [],
-  worker: ["profile", "cwd", "forget", "computer"], attach: [], release: [], profile: [], a2a: [], hub: ["host", "port", "public-url", "a2a", "names", "default", "grpc-port", "grpc-public-host"], "mcp-shim": [],
+  worker: ["profile", "cwd", "forget", "computer"], attach: [], release: [], profile: [], a2a: [], hub: ["host", "port", "public-url", "trusted-proxies", "a2a", "names", "default", "grpc-port", "grpc-public-host"], "mcp-shim": [],
   node: ["name", "allow-insecure"], computers: [],
 };
 
@@ -619,9 +621,11 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
       if (action && action !== "run") {
         const rt = readHubRuntime();
         if (!rt) throw new Error("the hub is not running (start it with `uniqlaw hub`)");
-        const at = ["0.0.0.0", "::", "localhost"].includes(rt.host) || rt.host.startsWith("127.") || rt.host === "::1" ? "127.0.0.1" : rt.host;
-        const call = async (body?: unknown) => (await (await fetch(`http://${at.includes(":") ? `[${at}]` : at}:${rt.port}/api/console/devices`, body === undefined ? {} : {
-          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).json()) as Record<string, unknown>;
+        const at = ["0.0.0.0", "::", ""].includes(rt.host) ? "127.0.0.1" : rt.host;
+        // runtime.json is this user's only (0600): its token is what tells the hub this is its CLI.
+        const auth = { authorization: `Bearer ${rt.token}` };
+        const call = async (body?: unknown) => (await (await fetch(`http://${at.includes(":") ? `[${at}]` : at}:${rt.port}/api/console/devices`, body === undefined ? { headers: auth } : {
+          method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(body) })).json()) as Record<string, unknown>;
         if (action === "devices") {
           const r = await call();
           if (!r.ok) throw new Error(String(r.error));
@@ -655,6 +659,7 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
         ...(typeof flags.host === "string" ? { host: flags.host } : {}),
         ...(typeof flags.port === "string" ? { port: Number(flags.port) } : {}),
         ...(typeof flags["public-url"] === "string" ? { publicUrl: flags["public-url"] } : {}),
+        ...(typeof flags["trusted-proxies"] === "string" ? { trustedProxies: flags["trusted-proxies"].split(",").map((x) => x.trim()).filter(Boolean) } : {}),
         ...(a2a ? { a2a: {
           ...(typeof flags["grpc-port"] === "string" ? { grpcPort: Number(flags["grpc-port"]) } : {}),
           ...(typeof flags["grpc-public-host"] === "string" ? { grpcPublicHost: flags["grpc-public-host"] } : {}),

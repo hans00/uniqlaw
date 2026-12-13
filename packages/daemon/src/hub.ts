@@ -6,7 +6,7 @@
 // - Remote instances are added by URL and paired once like any non-browser client (docs §17 M1); their device
 //   token stays here (`<XDG_STATE_HOME>/uniqlaw/hub/hub-remotes.json`, 0600) and never reaches the browser.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import type { Logger } from "@uniqlaw/core";
@@ -18,6 +18,8 @@ export const VIA_ID_HEADER = "x-uniqlaw-via-id";
 export const VIA_NAME_HEADER = "x-uniqlaw-via-name";
 
 const secretPath = () => join(claimsDir(), "..", "hub.secret");
+/** `uniqlaw hub`'s own state: runtime.json, state.db (its paired browsers), hub-remotes.json. */
+export const hubStateDir = () => join(claimsDir(), "..", "hub");
 
 /** The machine-local hub secret, created on first use. */
 export function hubSecret(create = true): string | undefined {
@@ -63,6 +65,22 @@ export function normalizeUrl(raw: string): string {
   return `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, "")}`;
 }
 
+/** Once, at a daemon's start: remote instances paired through its console when the hub lived in the daemon
+ *  (`<project>/.uniqlaw/hub-remotes.json`) move to the hub's own list, so their device tokens keep working. */
+export function migrateHubRemotes(daemonStateDir: string, log: Logger, hubDir = hubStateDir()): void {
+  const old = join(daemonStateDir, "hub-remotes.json");
+  if (!existsSync(old)) return;
+  let moved: Remote[];
+  try { moved = JSON.parse(readFileSync(old, "utf8")) as Remote[]; } catch (e) { log.warn("hub: old hub-remotes.json unreadable, left in place", { file: old, e: String(e) }); return; }
+  const hub = new Hub({ stateDir: hubDir, name: "", log });
+  const have = hub.remotes();
+  const added = moved.filter((r) => r && typeof r.id === "string" && typeof r.token === "string" && !have.some((h) => h.id === r.id));
+  mkdirSync(hubDir, { recursive: true, mode: 0o700 });
+  if (added.length) hub.save([...have, ...added]);
+  rmSync(old, { force: true });
+  log.info("hub: remote instances moved to `uniqlaw hub`", { count: added.length, to: join(hubDir, "hub-remotes.json") });
+}
+
 export class Hub {
   private pairings = new Map<string, Pairing>();
   private readonly file: string;
@@ -75,6 +93,8 @@ export class Hub {
   remotes(): Remote[] {
     try { return JSON.parse(readFileSync(this.file, "utf8")) as Remote[]; } catch { return []; }
   }
+  /** Replace the remote list (0600). */
+  save(list: Remote[]) { this.saveRemotes(list); }
   private saveRemotes(list: Remote[]) {
     mkdirSync(this.o.stateDir, { recursive: true });
     const tmp = `${this.file}.tmp-${process.pid}`;

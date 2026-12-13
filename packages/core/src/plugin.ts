@@ -208,6 +208,8 @@ export interface Transport {
   directory?(): RemoteDirectory;
   /** Actual listening ports after start() (published in runtime.json), e.g. { a2a: 41234, "a2a-grpc": 41235 }. */
   ports?(): Record<string, number>;
+  /** The host each of those ports is bound to, where it isn't loopback (published too, so others connect there). */
+  hosts?(): Record<string, string>;
   /** URLs other agents reach this instance at (the console maps remote agents to the instances behind them). */
   endpoints?(): string[];
 }

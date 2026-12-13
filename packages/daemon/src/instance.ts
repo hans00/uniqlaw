@@ -16,7 +16,19 @@ export interface RuntimeInfo {
   gatewayPort?: number;
   /** Ports opened by transport plugins (A2A HTTP / gRPC …). */
   transportPorts?: Record<string, number>;
+  /** Their bound hosts, where not loopback (others connect there, or to 127.0.0.1 for a wildcard). */
+  transportHosts?: Record<string, string>;
   version: string;
+}
+
+const WILDCARD = new Set(["", "0.0.0.0", "::", "[::]"]);
+/** `host:port` for connecting to an instance's transport port from this machine; undefined when it has none. */
+export function transportAddr(r: RuntimeInfo, name: string): string | undefined {
+  const port = r.transportPorts?.[name];
+  if (!port) return undefined;
+  const raw = r.transportHosts?.[name];
+  const h = raw && !WILDCARD.has(raw) ? raw.replace(/^\[|\]$/g, "") : "127.0.0.1";
+  return `${h.includes(":") ? `[${h}]` : h}:${port}`;
 }
 
 export function stateDirOf(projectDir: string) { return join(resolve(projectDir), ".uniqlaw"); }
