@@ -6,7 +6,7 @@ import type { DefaultRequestHandler } from "@a2a-js/sdk/server";
 export interface GrpcAuth {
   /** Who calls: ok false = unauthenticated; refused = answered "not accepted" (docs §20.5). `peer` is the remote
    *  address; `header` reads the call's metadata (`forwarded` from the hub, believed from a trusted proxy). */
-  check(authorization: string | undefined, peer: string | undefined, header: (name: string) => string | undefined): { ok: boolean; name?: string; label?: string; refused?: string };
+  check(authorization: string | undefined, peer: string | undefined, header: (name: string) => string | undefined): { ok: boolean; name?: string; label?: string; refused?: string; trusted?: boolean };
 }
 
 import { peerAddress } from "./grpc-hub.ts";
@@ -28,8 +28,8 @@ export async function startGrpcServer(o: { host: string; port: number; handler: 
         throw err;
       }
       return r.name
-        ? { isAuthenticated: true, userName: r.name, ...(r.label ? { label: r.label } : {}), ...(r.refused ? { refused: r.refused } : {}) }
-        : { isAuthenticated: false, userName: "" };
+        ? { isAuthenticated: true, userName: r.name, ...(r.label ? { label: r.label } : {}), ...(r.refused ? { refused: r.refused } : {}), ...(r.trusted ? { trusted: true } : {}) }
+        : { isAuthenticated: false, userName: "", ...(r.trusted ? { trusted: true } : {}) };
     },
   }) as never);
   const port = await new Promise<number>((res, rej) =>

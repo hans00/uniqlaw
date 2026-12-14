@@ -17,7 +17,7 @@ const LEVELS: { id: string; label: string; desc: string }[] = [
   { id: "locked", label: N("Locked"), desc: N("Denies editing, shell, web, MCP and agent tools, except what a rule below allows.") },
 ];
 const ACTIONS: { id: Rule["action"]; label: string }[] = [{ id: "allow", label: N("Allow") }, { id: "deny", label: N("Deny") }, { id: "default", label: N("Ask (judge, then operator)") }];
-const KINDS: { id: string; label: string }[] = [{ id: "chat", label: N("Chats") }, { id: "a2a", label: N("A2A") }, { id: "cron", label: N("Cron & heartbeat") }, { id: "worker", label: N("Workers") }];
+const KINDS: { id: string; label: string }[] = [{ id: "chat", label: N("Chats") }, { id: "a2a", label: N("A2A") }, { id: "a2a-trusted", label: N("A2A (trusted)") }, { id: "cron", label: N("Cron & heartbeat") }, { id: "worker", label: N("Workers") }];
 const EXAMPLES = ["Bash(git status)", "Bash(bash scripts/run.sh)", "Bash(npm run *)", "Edit(:workspace/**)", "Read(~/notes/**)", "WebFetch(domain:github.com)", "Mcp(server/tool)", "Agent"];
 
 const rulesOf = (o: Obj): Rule[] => (Array.isArray(o.rules) ? o.rules as Rule[] : []);

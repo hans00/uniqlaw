@@ -99,6 +99,7 @@ export default {
   "Use https for anything outside your own network: the hub sends its device token to that address on every request.": "自己网络以外的地址请用 https：hub 每次请求都会把设备 token 发送到那个地址。",
   "Workers": "Worker",
   "Cron & heartbeat": "定时任务与心跳",
+  "A2A (trusted)": "A2A（受信任）",
   "A2A": "A2A",
   "working": "工作中",
   "stopping": "停止中",

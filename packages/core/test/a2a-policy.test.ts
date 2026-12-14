@@ -174,3 +174,30 @@ test("daemon_restart sits in the config tool group, which the A2A default never 
   }
   expect(mcpToolAllowed({ mode: "allow", groups: ["config"] }, "daemon_restart")).toBe(true);
 });
+
+test("trusted callers (a2a-trusted) can talk to other agents by default; strangers stay read-only; trust is just a scope", () => {
+  const trusted = (f: Record<string, unknown>) => resolvePermissions(parsePermissionsFile(f), { channelKey: "a2a:alice:c", kind: "a2a-trusted", profile: "main" });
+  const p = toolPolicyOf(trusted(DEFAULT_PERMISSIONS_FILE).rules)!;
+  for (const t of ["agents_list", "agent_ask", "task_status", "a2a_discover"]) expect(mcpToolAllowed(p, t)).toBe(true);
+  for (const t of ["memory_search", "cron_save", "daemon_restart"]) expect(mcpToolAllowed(p, t)).toBe(false);
+  expect(decide(trusted(DEFAULT_PERMISSIONS_FILE).rules, ruleRequest("mcp__uniqlaw__agent_ask", {}), { cwd: "/p" }).action).toBe("allow");
+  expect(decide(trusted(DEFAULT_PERMISSIONS_FILE).rules, ruleRequest("mcp__uniqlaw__a2a_connect", {}), { cwd: "/p" }).action).not.toBe("allow");
+  // a strange caller keeps the old default
+  expect(mcpToolAllowed(a2aPolicy(DEFAULT_PERMISSIONS_FILE, "a2a:bob:c")!, "agent_ask")).toBe(false);
+  // the operator's own rules for `a2a` still apply to trusted callers, and later rules win
+  const mine = trusted(file([{ rule: "UniQlaw(xsession)", action: "deny", scope: { kinds: ["a2a"] } }]));
+  expect(mcpToolAllowed(toolPolicyOf(mine.rules)!, "agent_ask")).toBe(false);
+});
+
+test("a caller whose trust changes gets its next message in a session opened under the new scope", async () => {
+  const { mgr, specs } = setup(true, DEFAULT_PERMISSIONS_FILE);
+  const policy = (i: number) => specs()[i]!.toolPolicy as { groups: string[] };
+  await mgr.runInbound(req({ trusted: false }));
+  expect(policy(0).groups).not.toContain("xsession");
+  await mgr.runInbound(req({ trusted: true }));
+  expect(specs().length).toBe(2);
+  expect(policy(1).groups).toContain("xsession");
+  await mgr.runInbound(req({ trusted: false })); // withdrawn: reopened without
+  expect(specs().length).toBe(3);
+  expect(policy(2).groups).not.toContain("xsession");
+});

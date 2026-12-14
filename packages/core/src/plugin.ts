@@ -170,6 +170,8 @@ export interface InboundRequest {
   caller: string;
   /** Display label for the caller. */
   remote: string;
+  /** The operator vouches for this caller (token, this machine, an allowed key): scope kind `a2a-trusted` (docs §20.8). */
+  trusted?: boolean;
   contextId: string;
   taskId: string;
   text: string;

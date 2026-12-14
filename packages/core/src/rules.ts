@@ -8,7 +8,8 @@ import { analyzeShell, shellQuote, type ShellDialect } from "./shell.ts";
 import { normalizePath, pathMatches } from "./path-rules.ts";
 
 export type RuleAction = "allow" | "deny" | "default";
-export type ScopeKind = "chat" | "a2a" | "cron" | "worker";
+/** `a2a-trusted`: an inbound A2A conversation of a caller the operator vouches for; scopes naming `a2a` match it too. */
+export type ScopeKind = "chat" | "a2a" | "a2a-trusted" | "cron" | "worker";
 export interface RuleScope { channels?: string[]; kinds?: ScopeKind[]; profiles?: string[] }
 
 /** A rule as written in permissions.json. */
@@ -63,7 +64,7 @@ function keyMatches(prefix: string, key: string): boolean {
 
 export function scopeMatches(sc: RuleScope | undefined, s: { channelKey: string; kind: ScopeKind; profile: string }): boolean {
   if (!sc) return true;
-  if (sc.kinds?.length && !sc.kinds.includes(s.kind)) return false;
+  if (sc.kinds?.length && !sc.kinds.includes(s.kind) && !(s.kind === "a2a-trusted" && sc.kinds.includes("a2a"))) return false;
   if (sc.profiles?.length && !sc.profiles.includes(s.profile)) return false;
   if (sc.channels?.length && !sc.channels.some((p) => keyMatches(p, s.channelKey))) return false;
   return true;
