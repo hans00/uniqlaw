@@ -21,11 +21,11 @@ const until = async (cond: () => boolean, ms = 4000) => {
 
 const ANSWER = "Running the tests now.\n\nAll tests pass.";
 
-function setup(o: { askTimeoutSec?: number; queueMode?: "queue" | "steer" } = {}) {
+function setup(o: { askTimeoutSec?: number; queueMode?: "queue" | "steer"; maxPending?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "uq-detach-"));
   const store = new StateStore(join(dir, "state.db"));
   const settings = parseSettings({ profiles: { main: { provider: "fake" } }, output: { toolStatus: false },
-    queue: { debounceMs: 0, mode: o.queueMode ?? "queue" }, bus: { askTimeoutSec: o.askTimeoutSec ?? 600 } });
+    queue: { debounceMs: 0, mode: o.queueMode ?? "queue" }, bus: { askTimeoutSec: o.askTimeoutSec ?? 600, ...(o.maxPending ? { maxPending: o.maxPending } : {}) } });
   const gate: { release?: () => void } = {};
   const script: Script = async (input, s) => {
     if (input.text.includes("long job")) {
@@ -140,4 +140,21 @@ test("agent_ask over MCP: a caller that hangs up on the blocking call still gets
   gate.release!();
   await until(() => results(provider).length > 0);
   expect(results(provider).map(([id]) => id)).toEqual([taskId]);
+});
+
+test("blocking asks count against bus.maxPending, so ones that keep timing out can't pile up async tasks", async () => {
+  // Was: a blocking ask was admitted without the maxPending check, and its slot was only taken when it stopped
+  // waiting, so a session could pass the limit by asking with wait=true and letting each one time out.
+  const { mgr, provider, gate } = setup({ askTimeoutSec: 1, maxPending: 1 });
+  const first = await mgr.ask("tg:-1", "tg:-2", "long job", true);
+  expect(first.detachedAfterSec).toBeDefined();
+  await expect(mgr.ask("tg:-1", "tg:-3", "another long job", true)).rejects.toThrow(/too many outstanding/);
+  await expect(mgr.ask("tg:-1", "tg:-3", "another long job", false)).rejects.toThrow(/too many outstanding/);
+
+  gate.release!(); // the first one's answer is delivered: its slot is free again
+  await until(() => results(provider).length > 0);
+  const quick = await mgr.ask("tg:-1", "tg:-3", "quick", true);
+  expect(quick.result).toEqual({ ok: true, text: "noted" });
+  // A blocking ask answered in time gives its slot back.
+  expect((await mgr.ask("tg:-1", "tg:-3", "quick again", true)).result).toEqual({ ok: true, text: "noted" });
 });

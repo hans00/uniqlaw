@@ -499,7 +499,7 @@ export class ChannelManager {
     if (by) throw new Error(`${to} is being driven by a human (${by}); try again after they detach`);
     const hop = this.checkHop(from, atHop);
     const rounds = wait ? this.nextRounds(from) : this.checkRounds(from);
-    const fan = this.admitFanOut(from, !wait);
+    const fan = this.admitFanOut(from, true); // a blocking ask too: it may stop waiting and go on as async (awaitAnswer)
     const { chain } = fan;
     const taskId = crypto.randomUUID();
     this.deps.store.createTask({ taskId, fromSession: from, toSession: to, mode: "ask", request: message });
@@ -522,7 +522,7 @@ export class ChannelManager {
     this.deps.store.updateTask(taskId, "working");
     this.bus(from, to, "worker", taskId);
     if (!done) return { taskId };
-    return this.awaitAnswer(taskId, done, from, to, { hop: hop - 1, rounds, chain }, waitFor);
+    return this.awaitAnswer(taskId, done, from, to, { hop: hop - 1, rounds, chain }, fan.release, waitFor);
   }
 
   /** A computer reports a task's outcome (a live event, or its answer to task.get after a reconnect). Results of
@@ -1210,7 +1210,8 @@ export class ChannelManager {
     // A blocking ask that would only be answered after the restart: refuse now instead of hanging the caller.
     if (wait && this.draining && !this.isBusy(from)) throw new Error("UniQlaw is restarting; ask again in a moment (or use wait=false: it runs after the restart)");
     const rounds = wait ? this.nextRounds(from) : this.checkRounds(from);
-    const fan = this.admitFanOut(from, !wait);
+    // A blocking ask counts too (bus.maxPending) unless it waits to the end: it may go on as async (awaitAnswer).
+    const fan = this.admitFanOut(from, !wait || !extra.untimed);
     const { chain } = fan;
     const taskId = crypto.randomUUID();
     this.deps.store.createTask({ taskId, fromSession: from, toSession: target, mode: "ask", request: message });
@@ -1229,7 +1230,7 @@ export class ChannelManager {
     this.bus(from, target, busMode, taskId);
     if (!done) return { taskId };
     if (extra.untimed) return { taskId, result: await done };
-    return this.awaitAnswer(taskId, done, from, target, { hop: hop - 1, rounds, chain }, extra.wait);
+    return this.awaitAnswer(taskId, done, from, target, { hop: hop - 1, rounds, chain }, fan.release, extra.wait);
   }
 
   /** The rounds a result would carry back to `from` (checkRounds without the limit): a blocking ask records it in
@@ -1255,8 +1256,10 @@ export class ChannelManager {
    *  message like a wait=false ask's, and so does the answer of a later ask that joins its turn (merged asks point
    *  to this task: "result delivered there"). Before, the answer resolved a promise nobody awaited any more and
    *  was only to be found with task_status. */
+  /** `release` frees the asker's bus.maxPending slot, which a blocking ask takes when it is admitted (so asks that
+   *  keep stopping waiting can't pile up past the limit): when the answer is in, here or as a message. */
   private awaitAnswer(taskId: string, done: Promise<{ ok: boolean; text: string }>, from: string, to: string,
-    at: { hop: number; rounds: number; chain: string }, w: AskWait = {}): Promise<AskResult> {
+    at: { hop: number; rounds: number; chain: string }, release: () => void, w: AskWait = {}): Promise<AskResult> {
     const ms = Math.min(this.deps.settings.bus.askTimeoutSec * 1000, w.ms ?? Infinity);
     const sync = this.waiters.get(taskId);
     const started = Date.now();
@@ -1265,20 +1268,20 @@ export class ChannelManager {
       const detach = () => {
         stop();
         if (!sync || this.waiters.get(taskId) !== sync) return; // answered meanwhile: `done` settles it
-        this.waiters.set(taskId, this.asyncWaiter("ask", from, to, taskId, at, this.holdSlot(from)));
+        this.waiters.set(taskId, this.asyncWaiter("ask", from, to, taskId, at, release));
         this.deps.log.info("blocking ask stopped waiting; its answer will be delivered as a message", { taskId, from, to, aborted: !!w.signal?.aborted });
         resolve({ taskId, detachedAfterSec: Math.round((Date.now() - started) / 1000) });
       };
       const timer = setTimeout(detach, ms);
       if (w.signal?.aborted) detach(); else w.signal?.addEventListener("abort", detach, { once: true });
-      void done.then((result) => { stop(); resolve({ taskId, result }); });
+      void done.then((result) => { stop(); release(); resolve({ taskId, result }); });
     });
   }
 
   private async askRemote(from: string, remote: RemoteAgent, message: string, wait: boolean, atHop?: number, waitFor?: AskWait) {
     const hop = this.checkHop(from, atHop);
     const rounds = wait ? this.nextRounds(from) : this.checkRounds(from);
-    const fan = this.admitFanOut(from, !wait);
+    const fan = this.admitFanOut(from, !wait || !!waitFor?.ms || !!waitFor?.signal); // one that may go on as async counts
     const { chain } = fan;
     const taskId = crypto.randomUUID();
     this.deps.store.createTask({ taskId, fromSession: from, toSession: remote.name, mode: "ask", request: message });
@@ -1290,7 +1293,7 @@ export class ChannelManager {
     const deliver = (release: () => void) => void run.then((r) => { release(); this.deliverAsyncResult(from, remote.name, taskId, { hop: hop - 1, rounds, chain }, r); });
     if (!wait) { deliver(fan.release); return { taskId }; }
     // A remote ask has no timeout of its own; a caller that can't hold it (AskWait) gets its answer as a message.
-    if (!waitFor?.ms && !waitFor?.signal) return { taskId, result: await run };
+    if (!waitFor?.ms && !waitFor?.signal) return { taskId, result: await run }; // admitted without a slot
     const started = Date.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const gaveUp = new Promise<"detach">((r) => {
@@ -1299,8 +1302,8 @@ export class ChannelManager {
     });
     const first = await Promise.race([run, gaveUp]);
     clearTimeout(timer);
-    if (first !== "detach") return { taskId, result: first };
-    deliver(this.holdSlot(from));
+    if (first !== "detach") { fan.release(); return { taskId, result: first }; }
+    deliver(fan.release);
     return { taskId, detachedAfterSec: Math.round((Date.now() - started) / 1000) };
   }
 

@@ -411,7 +411,9 @@ The contract tests must include "two sessions with MCP attached at the same time
 - Fan-out is bounded too, since rounds and hops only bound depth (a turn that fires two asks on every result would
   otherwise reach 2^maxRounds turns):
   - `bus.maxPending` (default 8): async `agent_ask` / `agent_trigger` / `worker_start` tasks one session may have
-    outstanding; the next one is refused until a result comes back. Waiting asks don't count.
+    outstanding; the next one is refused until a result comes back. A waiting ask counts too while it waits (it may
+    stop waiting and go on as async, see `wait=true`), and frees its slot when answered; only an internal ask that
+    always waits to the end (a computer's ask to the main daemon) doesn't count.
   - `bus.maxChainTasks` (default 50): every delegation call (waiting or not) is charged to a chain, across all the
     sessions it reaches. A human message starts a chain; peer inputs and results carry it; a turn with neither (cron,
     heartbeat, A2A) starts its own. Once used up, further calls in that chain are refused.
