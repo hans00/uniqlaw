@@ -348,7 +348,14 @@ interface Envelope {
 | `task_status(taskId)` / `task_cancel(taskId)` | Query or cancel work sent out with `agent_ask` (status includes elapsed time and live progress; see below) | — |
 
 How `agent_ask` replies:
-- `wait=true`: the tool blocks until the target's turn ends, then returns the result. Suitable for short tasks; has a timeout.
+- `wait=true`: the tool blocks until the target's turn ends, then returns the result. Suitable for short tasks. It waits
+  at most `bus.askTimeoutSec`, and over MCP at most 240 s (the gateway's HTTP server drops a silent request at 255 s,
+  and clients have their own request timeouts), and only while the caller waits (its client can cancel the call or
+  hang up). Then the task is **not** dropped: it goes on as a `wait=false` one. The tool returns
+  `{ taskId, status: "working", note }` (the note says the answer will arrive as a new message), and when the target
+  finishes, the result is delivered as below. A later ask merged into its turn points to it ("result delivered there",
+  see below) and so gets the answer through it. Before, the answer resolved a wait nobody held any more and was only
+  to be found with `task_status`. `worker_start` with `wait=true` does the same.
 - `wait=false`: returns a `taskId` immediately. When the target finishes, core opens an
   `origin=peer` turn in your session and delivers the result; if you are currently running, it is handled per the steer capability.
   This does not depend on any provider's "background notification" feature.
