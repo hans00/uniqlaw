@@ -44,6 +44,8 @@ export interface LedgerOptions {
 export class SessionLedger {
   readonly startedAt: number;
   private items = new Map<string, { at: number; existedBefore?: boolean }>();
+  /** Paths an observed action wrote, replaced or deleted (an Edit of an existing file included): their content is not what the operator left. */
+  private written = new Set<string>();
   /** Where files' content came from (copies, unpacking, downloads): `derivedFrom` on path targets. */
   readonly lineage = new Lineage();
   constructor(startedAt = Date.now(), private readonly opts: LedgerOptions = {}) { this.startedAt = startedAt; }
@@ -65,6 +67,8 @@ export class SessionLedger {
       if (dirname(cur) === cur) return false;
     }
   }
+  /** A path this session wrote to at any point (created, modified, deleted), by resolved real path. */
+  writtenPath(abs: string): boolean { return this.written.has(normPath(realish(abs))); }
   /** How many recorded created paths lie under `abs`. */
   createdInside(abs: string): number {
     const p = normPath(realish(abs)) + "/";
@@ -88,6 +92,7 @@ export class SessionLedger {
     }
     for (const t of extractRaw(tool, input, cwd).targets) {
       if (t.remote || t.unresolved) continue;
+      if (t.kind === "path" && (t.effect === "create" || t.effect === "modify" || t.effect === "delete")) this.written.add(normPath(realish(absPath(t.id, cwd))));
       if (t.kind === "path" && t.effect === "create") { const abs = absPath(t.id, cwd); this.record("path", abs, existsSync(abs)); }
       // A ref counts as created only if it did not exist before (checkout -B / branch -f on an existing ref resets it).
       else if (t.kind === "git-ref" && t.effect === "create") { if (!refExists(t.id, cwd)) this.record("git-ref", t.id); }

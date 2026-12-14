@@ -1896,7 +1896,10 @@ export class ChannelRuntime {
     const taint = await this.taintBefore(own?.id);
     const { altered, gaps, ...input } = buildJudgeInput({ tool: ev.tool, input: ev.input, policy, cwd, sessionKind: kind, dialect,
       ...(human ? { humanRequest: human } : {}), ...(human && this.lastReply ? { previousAgentMessage: this.lastReply } : {}), ...(attachments.length ? { humanAttachments: attachments } : {}), ...(scheduled ? { scheduledTask: scheduled } : {}), ...(trace ? { trace } : {}), ...(targets ? { targets } : {}), ...(taint ? { taint } : {}) });
-    const scriptUnknown = (p: string) => { const abs = resolve(cwd, p.replace(/^~(?=\/|$)/, homedir())); return !existsSync(abs) || this.ledger.createdPath(abs); };
+    // A script file named by a literal path is vouched for only when it exists and nothing this session did wrote it:
+    // not an earlier action (ledger: created, modified, deleted), not this request itself (its own write targets).
+    const writing = new Set((targets?.targets ?? []).filter((t) => t.kind === "path" && (t.effect === "create" || t.effect === "modify" || t.effect === "delete")).map((t) => resolve(cwd, t.id)));
+    const scriptUnknown = (p: string) => { const abs = resolve(cwd, p.replace(/^~(?=\/|$)/, homedir())); return !existsSync(abs) || this.ledger.createdPath(abs) || this.ledger.writtenPath(abs) || writing.has(abs); };
     const blockers = allowBlockers({ tool: ev.tool, input: ev.input, structured, altered, policy, dialect, scriptUnknown });
     if (ev.options?.length && onceOption(ev.options) === undefined) blockers.push("no-once-option");
     let judge: ApprovalJudge | undefined;

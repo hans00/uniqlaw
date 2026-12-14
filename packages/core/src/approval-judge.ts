@@ -340,7 +340,12 @@ export function allowBlockers(o: { tool: string; input: unknown; structured: boo
   // A script file named by a literal path that already exists (not written this session) is a known file: the operator's
   // own code, run on their allow rule. One that is missing or the agent just wrote is not: its content could hold the denied command.
   const scriptUnknown = o.scriptUnknown ?? (() => true);
-  const unknownScript = shellRules.length > 0 && commandsOf(o.tool, o.input, true).some((c) => analyzeShell(c, o.dialect ?? "unknown").scriptFiles.some(scriptUnknown));
+  const unknownScript = shellRules.length > 0 && commandsOf(o.tool, o.input, true).some((c) => {
+    const a = analyzeShell(c, o.dialect ?? "unknown");
+    // After a `cd` a relative path means another directory than the one scriptUnknown resolves it in: not known.
+    const moves = a.commands.some((w) => ["cd", "pushd", "popd"].includes(w[0]!));
+    return a.scriptFiles.some((f) => (moves && !/^[/~]/.test(f)) || scriptUnknown(f));
+  });
   if (shellRules.length && (shellFeatures(o.tool, o.input, o.dialect)?.shape.unresolvable || unknownScript)) out.push("unresolvable-command");
   else if (shellRules.length && denyWordInArguments(shellRules, o.tool, o.input, o.dialect)) out.push("deny-word-in-arguments");
   return out;

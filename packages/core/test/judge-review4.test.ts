@@ -378,4 +378,21 @@ describe("script files named by a literal path", () => {
     expect(run(() => true)).toContain("unresolvable-command");
     expect(run()).toContain("unresolvable-command");
   });
+  test("after a cd, a relative script path is not the file the session's directory shows", () => {
+    const cd = (cmd: string) => allowBlockers({ tool: "Bash", input: { command: cmd }, structured: true, altered: false, policy, scriptUnknown: () => false });
+    expect(cd("cd sub && bash run.sh")).toContain("unresolvable-command");
+    expect(cd("cd sub && bash /abs/run.sh")).not.toContain("unresolvable-command");
+    expect(cd("bash run.sh")).not.toContain("unresolvable-command");
+  });
+  test("the ledger knows an existing script the session edited, not only ones it created", () => {
+    const d = mkdtempSync(join(tmpdir(), "uq-led-"));
+    try {
+      writeFileSync(join(d, "run.sh"), "echo hi\n"); writeFileSync(join(d, "other.sh"), "echo hi\n");
+      const led = new SessionLedger(Date.now() + 1000);
+      led.observe("Edit", { file_path: join(d, "run.sh"), old_string: "hi", new_string: "rm -rf x" }, d);
+      expect(led.createdPath(join(d, "run.sh"))).toBe(false);
+      expect(led.writtenPath(join(d, "run.sh"))).toBe(true);
+      expect(led.writtenPath(join(d, "other.sh"))).toBe(false);
+    } finally { rmSync(d, { recursive: true, force: true }); }
+  });
 });
