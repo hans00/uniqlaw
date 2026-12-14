@@ -712,18 +712,20 @@ test("tasks: status → tool calls go to the session's loading text (latest wins
   await b.stop();
 });
 
-describe("bold that CommonMark would not open", () => {
-  test("punctuation at the edge of **…** moves outside when a letter or CJK character touches it", async () => {
+describe("bold next to CJK or full-width text", () => {
+  test("a space goes outside ** where it touches a non-ASCII character (or a letter, when the span's edge is punctuation)", async () => {
     const { fixEmphasis } = await import("../src/format.ts");
-    expect(fixEmphasis("**重點：**文字")).toBe("**重點**：文字");
-    expect(fixEmphasis("請看**「重點」**內容")).toBe("請看「**重點**」內容");
-    expect(fixEmphasis("價格**$5**元")).toBe("價格$**5**元");
-    expect(fixEmphasis("**(注意)**後面")).toBe("(**注意**)後面");
-    // Already fine, or code: untouched.
-    for (const ok of ["請看**[文件](https://example.com)**內容", "``` ` **重點：**文字 ```", "`` ` **重點：**文字 ``", "x\n\n    **重點：**文字\n", "````\n**重點：**文字\n```\n**重點：**文字\n````", "~~~\n**重點：**文字\n~~~",
-      "**bold:** text", "這是**重點**。", "**重點**", "`**重點：**文字`", "```\n**重點：**文字\n```", "**「A」** x"]) expect(fixEmphasis(ok)).toBe(ok);
-    // A list item's continuation is not an indented code block; text around a code span is still fixed.
-    expect(fixEmphasis("- a\n    **重點：**文字")).toBe("- a\n    **重點**：文字");
-    expect(fixEmphasis("`x` **重點：**文字")).toBe("`x` **重點**：文字");
+    expect(fixEmphasis("**重點：**文字")).toBe("**重點：** 文字");
+    expect(fixEmphasis("請看**「重點」**內容")).toBe("請看 **「重點」** 內容");
+    expect(fixEmphasis("9B **23.8%**（fnb 85.2%）")).toBe("9B **23.8%** （fnb 85.2%）");
+    expect(fixEmphasis("至：**https://x.tools**（13）")).toBe("至： **https://x.tools** （13）");
+    expect(fixEmphasis("價格**$5**元")).toBe("價格 **$5** 元");
+    expect(fixEmphasis("a**(b)**c")).toBe("a **(b)** c");
+    // Already fine (whitespace, ASCII punctuation, line edges), a link, or code: untouched.
+    for (const ok of ["**bold:** text", "這是 **重點** 。", "**重點**", "(**x**)", "- **run plan**\n- b", "**Jev (1.14)** x", "a **b**c", "請看**[文件](https://example.com)**內容",
+      "``` ` **重點：**文字 ```", "`` ` **重點：**文字 ``", "x\n\n    **重點：**文字\n", "````\n**重點：**文字\n```\n**重點：**文字\n````", "~~~\n**重點：**文字\n~~~", "`**重點：**文字`"]) expect(fixEmphasis(ok)).toBe(ok);
+    expect(fixEmphasis("- a\n    **重點：**文字")).toBe("- a\n    **重點：** 文字");
+    expect(fixEmphasis("`x` **重點：**文字")).toBe("`x` **重點：** 文字");
+    const once = fixEmphasis("**重點：**文字"); expect(fixEmphasis(once)).toBe(once);
   });
 });

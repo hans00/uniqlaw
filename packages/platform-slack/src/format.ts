@@ -1,7 +1,6 @@
 // Markdown → Slack mrkdwn, and emoji → Slack reaction shortcodes.
 
 const PUNCT = /[\p{P}\p{S}]/u;
-const edge = (c: string | undefined) => c === undefined || /\s/u.test(c) || PUNCT.test(c);
 
 /** Inline code spans of one line of text: a run of N backticks to the next run of exactly N (`` a ` b ``). Returns [start, end) pairs. */
 function inlineCode(text: string): [number, number][] {
@@ -48,24 +47,21 @@ function codeSplit(md: string): [string, boolean][] {
 }
 
 /**
- * Slack's markdown block follows CommonMark: `**` opens or closes bold only when it is "flanking". A `**` that has
- * punctuation inside and a letter or CJK character outside does not (`**重點：**文字`, `**「A」**內容`, `價格**$5**元`),
- * and shows as literal asterisks. Punctuation at the edge of such a span moves outside it (`**重點**：文字`), which reads
- * the same and parses. Code is left alone, and so is a span holding a link, image or autolink (its brackets are syntax).
+ * Slack's markdown block only opens or closes `**` when it is "flanking" (CommonMark), and in practice not always next
+ * to CJK or full-width text (`**23.8%**（…）`, `**重點：**文字`): the asterisks then show as text. A space outside the
+ * span always works, so one is added where the `**` touches a non-ASCII character, or an ASCII letter / digit while
+ * the span's own edge is punctuation. Code is left alone, and so is a span holding a link, image or autolink.
  */
 export function fixEmphasis(md: string): string {
+  const nonAscii = (c: string) => c.charCodeAt(0) > 0x7f;
   return codeSplit(md).map(([seg, code]) => {
     if (code) return seg;
     return seg.replace(/\*\*(?=\S)([^*\n]+?)\*\*/g, (m, inner: string, at: number, whole: string) => {
       if (/\]\(|\]\[|!\[|<[^>\s]+>/.test(inner)) return m;
-      const lead = /^[\p{P}\p{S}]+/u.exec(inner)?.[0] ?? "";
-      const core = inner.slice(lead.length);
-      const trail = /[\p{P}\p{S}]+$/u.exec(core)?.[0] ?? "";
-      const body = core.slice(0, core.length - trail.length);
-      if (!body.trim() || (!lead && !trail)) return m;
       const before = [...whole.slice(0, at)].at(-1), after = [...whole.slice(at + m.length)][0];
-      if (!((trail && !edge(after)) || (lead && !edge(before)))) return m;
-      return `${lead}**${body}**${trail}`;
+      const touches = (nb: string | undefined, innerEdge: string) =>
+        nb !== undefined && !/\s/u.test(nb) && (nonAscii(nb) || (PUNCT.test(innerEdge) && !PUNCT.test(nb)));
+      return `${touches(before, inner[0]!) ? " " : ""}**${inner}**${touches(after, inner.at(-1)!) ? " " : ""}`;
     });
   }).join("");
 }
