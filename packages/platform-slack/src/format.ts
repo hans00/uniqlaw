@@ -3,16 +3,61 @@
 const PUNCT = /[\p{P}\p{S}]/u;
 const edge = (c: string | undefined) => c === undefined || /\s/u.test(c) || PUNCT.test(c);
 
+/** Inline code spans of one line of text: a run of N backticks to the next run of exactly N (`` a ` b ``). Returns [start, end) pairs. */
+function inlineCode(text: string): [number, number][] {
+  const out: [number, number][] = [];
+  const runs = [...text.matchAll(/`+/g)];
+  for (let i = 0; i < runs.length; i++) {
+    const open = runs[i]!;
+    const close = runs.slice(i + 1).find((r) => r[0].length === open[0].length);
+    if (!close) continue;
+    out.push([open.index!, close.index! + close[0].length]);
+    i = runs.indexOf(close);
+  }
+  return out;
+}
+
+/** The message as [text, isCode] pieces: fenced blocks (``` or ~~~, any length, unclosed ones run to the end), indented
+ *  code blocks (not inside a list) and inline code spans (multi-backtick included). Pieces join back to the input. */
+function codeSplit(md: string): [string, boolean][] {
+  const out: [string, boolean][] = [];
+  const push = (t: string, code: boolean) => { if (!t) return; const l = out.at(-1); if (l && l[1] === code) l[0] += t; else out.push([t, code]); };
+  let fence: { ch: string; n: number } | null = null;
+  let prevBlank = true, inList = false, inIndented = false;
+  for (const line of md.split(/(?<=\n)/)) {
+    const body = line.replace(/\n$/, "");
+    if (fence) {
+      push(line, true);
+      const c = new RegExp(`^\\s{0,3}${fence.ch === "`" ? "`" : "~"}{${fence.n},}\\s*$`).test(body);
+      if (c) fence = null;
+      continue;
+    }
+    const f = /^\s{0,3}(`{3,}|~{3,})/.exec(body);
+    if (f) { fence = { ch: f[1]![0]!, n: f[1]!.length }; push(line, true); prevBlank = false; inIndented = false; continue; }
+    const blank = !body.trim();
+    const indented = /^( {4,}|\t)/.test(body);
+    if (indented && !inList && (prevBlank || inIndented) && !blank) { push(line, true); inIndented = true; prevBlank = false; continue; }
+    if (blank) { push(line, false); prevBlank = true; continue; } // an indented block can go on after blank lines
+    if (!indented) { inList = /^\s{0,3}([-*+]|\d+[.)])\s/.test(body); inIndented = false; }
+    prevBlank = false;
+    let at = 0;
+    for (const [s, e] of inlineCode(line)) { push(line.slice(at, s), false); push(line.slice(s, e), true); at = e; }
+    push(line.slice(at), false);
+  }
+  return out;
+}
+
 /**
  * Slack's markdown block follows CommonMark: `**` opens or closes bold only when it is "flanking". A `**` that has
  * punctuation inside and a letter or CJK character outside does not (`**重點：**文字`, `**「A」**內容`, `價格**$5**元`),
  * and shows as literal asterisks. Punctuation at the edge of such a span moves outside it (`**重點**：文字`), which reads
- * the same and parses. Code is left alone.
+ * the same and parses. Code is left alone, and so is a span holding a link, image or autolink (its brackets are syntax).
  */
 export function fixEmphasis(md: string): string {
-  return md.split(/(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`)/g).map((seg, i) => {
-    if (i % 2 === 1) return seg;
+  return codeSplit(md).map(([seg, code]) => {
+    if (code) return seg;
     return seg.replace(/\*\*(?=\S)([^*\n]+?)\*\*/g, (m, inner: string, at: number, whole: string) => {
+      if (/\]\(|\]\[|!\[|<[^>\s]+>/.test(inner)) return m;
       const lead = /^[\p{P}\p{S}]+/u.exec(inner)?.[0] ?? "";
       const core = inner.slice(lead.length);
       const trail = /[\p{P}\p{S}]+$/u.exec(core)?.[0] ?? "";

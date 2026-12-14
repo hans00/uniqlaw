@@ -720,6 +720,10 @@ describe("bold that CommonMark would not open", () => {
     expect(fixEmphasis("價格**$5**元")).toBe("價格$**5**元");
     expect(fixEmphasis("**(注意)**後面")).toBe("(**注意**)後面");
     // Already fine, or code: untouched.
-    for (const ok of ["**bold:** text", "這是**重點**。", "**重點**", "`**重點：**文字`", "```\n**重點：**文字\n```", "**「A」** x"]) expect(fixEmphasis(ok)).toBe(ok);
+    for (const ok of ["請看**[文件](https://example.com)**內容", "``` ` **重點：**文字 ```", "`` ` **重點：**文字 ``", "x\n\n    **重點：**文字\n", "````\n**重點：**文字\n```\n**重點：**文字\n````", "~~~\n**重點：**文字\n~~~",
+      "**bold:** text", "這是**重點**。", "**重點**", "`**重點：**文字`", "```\n**重點：**文字\n```", "**「A」** x"]) expect(fixEmphasis(ok)).toBe(ok);
+    // A list item's continuation is not an indented code block; text around a code span is still fixed.
+    expect(fixEmphasis("- a\n    **重點：**文字")).toBe("- a\n    **重點**：文字");
+    expect(fixEmphasis("`x` **重點：**文字")).toBe("`x` **重點**：文字");
   });
 });
