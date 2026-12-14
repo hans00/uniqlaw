@@ -10,7 +10,7 @@ import type {
 import { BotMessageSettler, STREAM_CURSOR, endsWithStreamCursor, fetchImage, tableToCsv, type PlatformImage } from "@uniqlaw/core";
 import { markdownToSlackMessages, SLACK_LIMITS, splitSlackMessage, type SlackMessage } from "./blocks.ts";
 import { chunkText, downloadTo, extFromName, kindFromMime, sleep } from "./download.ts";
-import { markdownToMrkdwn, slackReactionName } from "./format.ts";
+import { fixEmphasis, markdownToMrkdwn, slackReactionName } from "./format.ts";
 
 /** Characters per message the runtime may plan with; a message carries up to 12,000 in its markdown blocks (blocks.ts). */
 export const SLACK_MSG_LIMIT = 12_000;
@@ -497,7 +497,7 @@ export class SlackAdapter implements PlatformAdapter {
   private async finishChoice(p: PendingChoice, outcome: string) {
     const md = `**${outcome}**\n\n${p.text}`;
     const text = markdownToMrkdwn(md);
-    let r = await this.web("chat.update", { channel: p.channel, ts: p.ts, text, blocks: [{ type: "markdown", text: clip(md, 12_000) }] });
+    let r = await this.web("chat.update", { channel: p.channel, ts: p.ts, text, blocks: [{ type: "markdown", text: clip(fixEmphasis(md), 12_000) }] });
     if (!r?.ok && isBlockError(r?.error)) {
       r = await this.web("chat.update", { channel: p.channel, ts: p.ts, text, blocks: [{ type: "section", text: { type: "mrkdwn", text: clip(text, 3000) } }] });
     }
@@ -596,7 +596,7 @@ export class SlackAdapter implements PlatformAdapter {
       type: "button", action_id: `c:${token}:${i}`, value: String(i), text: { type: "plain_text", text: label.slice(0, 75) },
       ...(/^(no|deny|cancel|reject)/i.test(label.trim()) ? { style: "danger" } : i === 0 ? { style: "primary" } : {}),
     }));
-    const blocks: unknown[] = [{ type: "markdown", text: clip(text, 12_000) }];
+    const blocks: unknown[] = [{ type: "markdown", text: clip(fixEmphasis(text), 12_000) }];
     for (let i = 0; i < buttons.length; i += 5) blocks.push({ type: "actions", elements: buttons.slice(i, i + 5) });
     const fallback = clip(markdownToMrkdwn(text), 3000);
     const thread = target.threadId ? { thread_ts: target.threadId } : {};
@@ -860,7 +860,7 @@ export class SlackAdapter implements PlatformAdapter {
     const sess = await this.agentSession(target);
     if (!sess) return undefined;
     const { channel, thread_ts, recipient } = sess;
-    const r = await this.web("chat.startStream", { channel, thread_ts, markdown_text: markdown, ...recipient });
+    const r = await this.web("chat.startStream", { channel, thread_ts, markdown_text: fixEmphasis(markdown), ...recipient });
     if (!r?.ok || !r.ts) { this.log.warn(`slack: chat.startStream failed: ${r?.error ?? "?"}; editing instead`); return undefined; }
     const ts = String(r.ts);
     let open = true;

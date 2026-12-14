@@ -2,7 +2,7 @@
 // pipe tables in `table` blocks, plus a plain `text` fallback for notifications, search and other bots.
 import { cellPlainText, endsWithStreamCursor, replaceTables, splitMarkdownTables, tableToAligned, type MdTable } from "@uniqlaw/core";
 import { chunkText } from "./download.ts";
-import { markdownToMrkdwn } from "./format.ts";
+import { fixEmphasis, markdownToMrkdwn } from "./format.ts";
 
 /** Slack's limits (docs.slack.dev table-block, markdown-block, chat.postMessage). */
 export const SLACK_LIMITS = {
@@ -201,7 +201,8 @@ function fallbackText(md: string): string {
  * (its text ends with the stream cursor) a table at the very end may be incomplete: it stays in the markdown block
  * (which renders pipe tables itself) until the next line arrives, so rows don't flicker in and out of a table block.
  */
-export function markdownToSlackMessages(md: string): { messages: SlackMessage[]; oversize: OversizeTable[] } {
+export function markdownToSlackMessages(source: string): { messages: SlackMessage[]; oversize: OversizeTable[] } {
+  const md = fixEmphasis(source);
   const live = endsWithStreamCursor(md);
   let parts = splitMarkdownTables(md);
   // The runtime appends the cursor to the last line ("| a | b | ▍"), so an unfinished table is the last part.
