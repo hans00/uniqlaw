@@ -9,7 +9,10 @@ export const isA2ASession = (channelKey: string) => channelKey.startsWith(A2A_SE
  *  profile is not part of the key: it is chosen like a chat's (session-profile, bindings.channels prefix, default). */
 export const a2aSessionKey = (caller: string, contextId: string) =>
   `${A2A_SESSION_PREFIX}${encodeURIComponent(caller)}:${contextId}`;
-
+/** The caller of an `a2a:<caller>:<contextId>` key. */
+export const a2aCallerOf = (channelKey: string) => {
+  try { return decodeURIComponent(channelKey.slice(A2A_SESSION_PREFIX.length).split(":")[0] ?? ""); } catch { return ""; }
+};
 
 /** Instruction for inbound A2A sessions: who is asking, and what not to hand over whatever tools are open. */
 export const A2A_SCOPE_PROMPT = [

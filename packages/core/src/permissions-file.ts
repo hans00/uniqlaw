@@ -10,7 +10,7 @@ import { parseRule, scopeMatches, type ParsedRule, type PermissionRule, type Sco
 
 const scopeSchema = z.object({
   channels: z.array(z.string()).optional(),
-  kinds: z.array(z.enum(["chat", "a2a", "cron", "worker"])).optional(),
+  kinds: z.array(z.enum(["chat", "a2a", "a2a-trusted", "cron", "worker"])).optional(),
   profiles: z.array(z.string()).optional(),
 }).strict();
 
@@ -89,6 +89,10 @@ export const DEFAULT_PERMISSIONS_FILE = {
   rules: [
     { rule: "*", action: "deny", scope: { kinds: ["a2a"] }, strict: true },
     ...(["Read", "WebFetch", "WebSearch"] as const).map((t) => ({ rule: t, action: "default" as const, scope: { kinds: ["a2a" as const] } })),
+    // Callers the operator vouches for (a2a.auth.trustedBy) may also talk to other agents; these are ordinary rules,
+    // edit or delete them. What touches a human's chat or opens new connections still goes to the judge / operator.
+    { rule: "UniQlaw(xsession)", action: "allow", scope: { kinds: ["a2a-trusted"] } },
+    ...(["agent_trigger", "a2a_connect", "a2a_disconnect"] as const).map((n) => ({ rule: `UniQlaw(${n})`, action: "default" as const, scope: { kinds: ["a2a-trusted" as const] } })),
   ],
 } satisfies z.input<typeof permissionsFileSchema>;
 

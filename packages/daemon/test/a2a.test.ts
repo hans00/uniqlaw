@@ -71,7 +71,8 @@ test("the remote caller's session gets the A2A prompt only (no persona files, br
   const spec = lastSpecs.find((s) => (s as { sessionId: string }).sessionId.startsWith("a2a:")) as
     { cwd: string; toolPolicy?: unknown; systemPrompt: { fragments: { id: string; text: string }[] } };
   const text = spec.systemPrompt.fragments.map((f) => f.text).join("\n");
-  expect(spec.toolPolicy).toEqual({ mode: "allow", groups: ["web", "files.read"], mcp: false });
+  // anonymous on this machine is trusted by default (a2a.auth.trustedBy), so it may also talk to other agents
+  expect(spec.toolPolicy).toEqual({ mode: "allow", groups: ["web", "files.read", "xsession"], mcp: false });
   expect(text).toContain("You are the public helper.");
   expect(text).toContain("Answer briefly.");
   expect(text).not.toContain("OPERATOR-PRIVATE");

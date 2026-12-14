@@ -99,6 +99,7 @@ export default {
   "Use https for anything outside your own network: the hub sends its device token to that address on every request.": "自分のネットワーク外のアドレスには https を使ってください。hub はリクエストのたびにデバイストークンをそのアドレスへ送ります。",
   "Workers": "ワーカー",
   "Cron & heartbeat": "定期実行とハートビート",
+  "A2A (trusted)": "A2A（信頼済み）",
   "A2A": "A2A",
   "working": "作業中",
   "stopping": "停止中",

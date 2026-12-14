@@ -58,6 +58,11 @@ const a2aConfigObject = z.object({
     /** Signed callers on this machine are accepted without asking. Through the hub or a trusted proxy, the caller is
      *  the address it reports (trustedProxies). */
     trustLocal: z.boolean().default(true),
+    /** Which accepted callers count as trusted: their conversations match `a2a-trusted` scopes in permissions.json (and
+     *  `a2a` ones), so the operator can give them more than a stranger gets. token: a configured bearer token;
+     *  local: a caller on this machine (anonymous or an allowed key); operator: a key the operator allowed. `[]`: no
+     *  caller is trusted. */
+    trustedBy: z.array(z.enum(["token", "local", "operator"])).default(["token", "local", "operator"]),
     /** Bearer tokens for unsigned callers; the caller is identified as `token#<index>` (or the entry's name). Names are
      *  the caller's identity (and the `a2a:<name>` binding key), so they must be unique and must not look like a
      *  generated `token#<n>`. */
@@ -129,7 +134,7 @@ class UniqlawExecutor implements AgentExecutor {
     const now = () => new Date().toISOString();
     const status = (state: number, msg?: string) => ({ state, message: msg ? agentMessage(msg, contextId, taskId) : undefined, timestamp: now() });
     // A caller the operator has not allowed (or has blocked): answered, never run (docs §20.5).
-    const user = ctx.context?.user as { refused?: string; label?: string } | undefined;
+    const user = ctx.context?.user as { refused?: string; label?: string; trusted?: boolean } | undefined;
     if (user?.refused) {
       bus.publish({ kind: "task", data: { id: taskId, contextId, status: status(STATE.REJECTED, user.refused), artifacts: [], history: [ctx.userMessage], metadata: {} } as never });
       bus.finished();
@@ -142,10 +147,11 @@ class UniqlawExecutor implements AgentExecutor {
     const hop = Number(meta["uniqlaw.hop"] ?? 1) || 1;
     // The session key uses `caller` (authenticated identity only); `uniqlaw.from` is caller-claimed, so it is a label.
     const caller = callerOf(ctx.context);
+    const trusted = !!user?.trusted;
     const remote = caller !== ANONYMOUS ? (user?.label ? `${user.label} (${caller})` : caller) : `anonymous${meta["uniqlaw.from"] ? `(${String(meta["uniqlaw.from"])})` : ""}`;
     let r: { ok: boolean; text: string };
     try {
-      r = await this.api().runInbound({ caller, remote, contextId, taskId, text: partsText(ctx.userMessage.parts as AnyPart[]), hop,
+      r = await this.api().runInbound({ caller, remote, trusted, contextId, taskId, text: partsText(ctx.userMessage.parts as AnyPart[]), hop,
         ...(this.opts.prompt ? { prompt: this.opts.prompt } : {}) });
     } catch (e) {
       r = { ok: false, text: e instanceof Error ? e.message : String(e) };
@@ -313,7 +319,9 @@ class A2ARemote implements RemoteAgent {
 // ── transport ──────────────────────────────────────────────────────────────
 
 /** Who a request is from: refused = recorded, answered "not accepted", never run. */
-type Who = { ok: false } | { ok: true; name?: string; label?: string; refused?: string };
+/** `trusted`: the operator vouches for the caller (a configured token, a caller on this machine, an allowed key): its
+ *  conversations get the trusted A2A rules (docs §20.8). */
+type Who = { ok: false } | { ok: true; name?: string; label?: string; refused?: string; trusted?: boolean };
 /** An agent found or remembered (not from settings). */
 interface Found { url: string; name: string; description?: string; key?: string; source: "local" | "lan" | "known"; bearer?: Record<string, string> }
 
@@ -468,7 +476,7 @@ export class A2ATransport implements Transport {
       }
       const p = this.peerSeen(c, local);
       const name = `key.${c.fp}`;
-      if (p.status === "allowed") return { ok: true, name, label: c.name };
+      if (p.status === "allowed") return { ok: true, name, label: c.name, ...((p.by === "local" || p.by === "operator") && this.cfg.auth.trustedBy.includes(p.by) ? { trusted: true } : {}) };
       if (p.status === "blocked") return { ok: true, name, label: c.name, refused: "This agent does not accept calls from you." };
       return { ok: true, name, label: c.name, refused: `Not accepted yet: the operator of this agent has not allowed "${c.name}" (${c.fp}) to talk to it. Try again later.` };
     }
@@ -477,10 +485,10 @@ export class A2ATransport implements Transport {
     if (this.unsigned === "reject") return { ok: false };
     if (tok && this.tokens.length) {
       const hit = this.tokens.find((t) => timingSafeEqual(t.token, tok));
-      return hit ? { ok: true, name: hit.name } : { ok: false };
+      return hit ? { ok: true, name: hit.name, ...(this.cfg.auth.trustedBy.includes("token") ? { trusted: true } : {}) } : { ok: false };
     }
     // open: callers on this machine only, whatever host is bound (a proxy or the hub may front a loopback one).
-    return this.unsigned === "open" && local ? { ok: true } : { ok: false };
+    return this.unsigned === "open" && local ? { ok: true, ...(this.cfg.auth.trustedBy.includes("local") ? { trusted: true } : {}) } : { ok: false };
   }
 
   // ── agents reachable from here ──
@@ -770,7 +778,7 @@ export class A2ATransport implements Transport {
   }
 
   private context(req: Request, who: Who) {
-    const user = who.ok && who.name ? { isAuthenticated: true, userName: who.name, ...(who.label ? { label: who.label } : {}), ...(who.refused ? { refused: who.refused } : {}) } : undefined;
+    const user = who.ok && who.name ? { isAuthenticated: true, userName: who.name, ...(who.label ? { label: who.label } : {}), ...(who.refused ? { refused: who.refused } : {}), ...(who.trusted ? { trusted: true } : {}) } : who.ok && who.trusted ? { isAuthenticated: false, userName: "", trusted: true } : undefined;
     return defaultServerCallContextBuilder({
       extensions: undefined,
       user: user as never,

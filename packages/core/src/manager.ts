@@ -17,7 +17,7 @@ import { decide, ruleRequest, toolPolicyOf, type ScopeKind } from "./rules.ts";
 import { resolvePermissions, ruleGaps, type PermissionsFile } from "./permissions-file.ts";
 import type { PermissionPolicy } from "./permissions.ts";
 import { BEAT_JOBS, ChatActivity, type ChatActivityInfo } from "./chat-activity.ts";
-import { a2aSessionKey, isA2ASession } from "./a2a-policy.ts";
+import { a2aCallerOf, a2aSessionKey, isA2ASession } from "./a2a-policy.ts";
 import { formatTimestamp, isPassthroughSlashCommand, renderReplyLine, renderSourceLine } from "./format.ts";
 import { EventEmitter } from "node:events";
 import type { BusMode, RuntimeEvent, TranscriptStore } from "./transcript.ts";
@@ -555,6 +555,7 @@ export class ChannelManager {
   /** The kind a permissions.json scope names this session by (docs §10.5). */
   scopeKind(channelKey: string): ScopeKind {
     const k = this.kindOf(channelKey);
+    if (k === "a2a" && this.a2aTrusted.has(a2aCallerOf(channelKey))) return "a2a-trusted";
     return k === "internal" || k === "remote" ? "cron" : k; // kindOf never says remote for a session key
   }
 
@@ -1234,7 +1235,11 @@ export class ChannelManager {
   /** Inbound request from a remote agent (A2A). It is a channel (docs §20): `a2a:<caller>:<contextId>`, keyed by
    *  the authenticated caller as well as the contextId (the caller chooses the contextId, so a contextId alone would
    *  let one peer join another peer's conversation), and its profile is chosen like a chat's (profileFor). */
+  /** Inbound callers the operator vouches for (set by each call, so a caller's trust follows the transport's latest word). */
+  private a2aTrusted = new Set<string>();
+
   async runInbound(o: InboundRequest): Promise<{ ok: boolean; text: string }> {
+    if (o.trusted) this.a2aTrusted.add(o.caller); else this.a2aTrusted.delete(o.caller);
     if (o.hop > this.deps.settings.bus.maxHops) return { ok: false, text: "delegation chain too deep" };
     if (this.draining) return { ok: false, text: "the agent's host is restarting; retry in a minute" };
     this.a2aPrompt = o.prompt || undefined;

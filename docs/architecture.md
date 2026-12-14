@@ -2207,6 +2207,16 @@ check to stop, not for a blanket cap.
 Tests: `core/test/a2a-policy.test.ts`, `claude-common/test/a2a-policy.e2e.test.ts`, pi `unit.test.ts` (tool policy), agy
 `tool-policy.test.ts`, codex `unit.test.ts` and `tool-policy.e2e.test.ts` (UNIQLAW_E2E=1, no API key needed).
 
+### 20.8 Trusted callers (decided and built 2026-12-14)
+
+Why: the A2A default (§20.6, §10.5) was read-only for everyone, so even an agent on the same machine could not use `agent_ask`.
+**Decision (user, 2026-12-14): the system offers mechanisms and the operator configures; it hard-codes as little as it can.**
+
+- A caller is **trusted** when the operator vouches for it. `a2a.auth.trustedBy` (default `["token", "local", "operator"]`; `[]` turns it off) says which accepted callers count: `token` (a configured bearer token), `local` (anonymous or an allowed key on this machine), `operator` (a key the operator allowed). A caller allowed by `signed: "open"` is never trusted.
+- Core only learns this as a flag on each inbound call (`InboundRequest.trusted`); the session's permission scope kind is then `a2a-trusted`. Rules scoped to `a2a` apply to it too, and later rules win, so `a2a-trusted` rules are exceptions on top of the `a2a` ones.
+- The only built-in is data: the default `permissions.json` adds `allow UniQlaw(xsession)` for `a2a-trusted` (`agents_list`, `agent_ask`, `task_status`, `a2a_discover`) and `default` for `agent_trigger` / `a2a_connect` / `a2a_disconnect` (judge, then operator). Edit or delete these rules in the console's permissions page like any other. An existing `permissions.json` is not touched.
+- Hop / round / delegation budgets (§8) still bound what a trusted caller can start.
+
 ### 20.7 Path rules across providers (decided 2026-12-13)
 
 > Superseded by §10.5 (one rule table for everything). The enforcement work below is reused: path rules become `Read` / `Edit` rules.
