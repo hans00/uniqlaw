@@ -188,3 +188,16 @@ test("trusted callers (a2a-trusted) can talk to other agents by default; strange
   const mine = trusted(file([{ rule: "UniQlaw(xsession)", action: "deny", scope: { kinds: ["a2a"] } }]));
   expect(mcpToolAllowed(toolPolicyOf(mine.rules)!, "agent_ask")).toBe(false);
 });
+
+test("a caller whose trust changes gets its next message in a session opened under the new scope", async () => {
+  const { mgr, specs } = setup(true, DEFAULT_PERMISSIONS_FILE);
+  const policy = (i: number) => specs()[i]!.toolPolicy as { groups: string[] };
+  await mgr.runInbound(req({ trusted: false }));
+  expect(policy(0).groups).not.toContain("xsession");
+  await mgr.runInbound(req({ trusted: true }));
+  expect(specs().length).toBe(2);
+  expect(policy(1).groups).toContain("xsession");
+  await mgr.runInbound(req({ trusted: false })); // withdrawn: reopened without
+  expect(specs().length).toBe(3);
+  expect(policy(2).groups).not.toContain("xsession");
+});
