@@ -36,6 +36,15 @@ export interface ResidentOptions {
   log?: (s: string) => void;
 }
 
+/** The window's environment. On Wayland GPUI draws no title bar of its own and GNOME draws none for it (no server-side
+ *  decorations there), so the window could not be moved, minimized or closed: it runs on XWayland instead when there
+ *  is one, where the window manager adds its usual title bar. UNIQLAW_DESKTOP_WAYLAND=1 keeps it on Wayland. */
+export function windowEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (env.UNIQLAW_DESKTOP_WAYLAND === "1" || !env.DISPLAY || !env.WAYLAND_DISPLAY) return { ...env };
+  const { WAYLAND_DISPLAY: _, ...rest } = env;
+  return rest;
+}
+
 export class Resident {
   private daemon?: Subprocess;
   private window?: Subprocess;
@@ -44,6 +53,7 @@ export class Resident {
   private respawnAt = 0;
   private timer?: ReturnType<typeof setInterval>;
   private tray?: Tray;
+  private avatarHash = "";
   private quitting = false;
   constructor(private readonly o: ResidentOptions) {}
   private log(s: string) { (this.o.log ?? ((x) => console.error(x)))(`uniqlaw-desktop: ${s}`); }
@@ -75,7 +85,14 @@ export class Resident {
     try {
       if (!c) throw new Error(existsSync(nodeSettingsPath(this.o.projectDir)) ? "not running" : "not set up");
       const s = await c.status();
-      this.tray.update({ connection: connection(s), ...(s.computer ? { computer: s.computer } : {}), approvals: s.approvals.length, workers: s.workers.length });
+      this.tray.update({ connection: connection(s), ...(s.computer ? { computer: s.computer } : {}), ...(s.identity ? { agent: s.identity.name } : {}),
+        approvals: s.approvals.length, workers: s.workers.length });
+      // The main agent's avatar as the icon; fetched again only when it changed.
+      const avatar = s.identity?.avatar ?? "";
+      if (avatar !== this.avatarHash) {
+        this.avatarHash = avatar;
+        this.tray.setAvatar(avatar ? await c.avatar().catch(() => undefined) : undefined);
+      }
     } catch (e) { this.tray.update({ connection: connection(undefined, String(e)), approvals: 0, workers: 0 }); }
   }
 
@@ -117,7 +134,7 @@ export class Resident {
     }
     const w = Bun.spawn([...this.o.self, "--window", "--project", this.o.projectDir, ...extra], {
       // stdin / stdout too: GPUIX automation (tests) talks to the window over them; this process never writes to stdout.
-      stdio: ["inherit", "inherit", "inherit"], env: { ...process.env, UNIQLAW_DESKTOP_RESIDENT: String(process.pid) },
+      stdio: ["inherit", "inherit", "inherit"], env: { ...windowEnv(process.env), UNIQLAW_DESKTOP_RESIDENT: String(process.pid) },
     });
     this.window = w;
     void w.exited.then(() => { if (this.window === w) this.window = undefined; });

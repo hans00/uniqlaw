@@ -580,6 +580,12 @@ export function startApi(o: ApiOptions) {
             }
           }
           const uplink = o.uplink?.();
+          if (req.method === "GET" && path === "/api/node/identity/avatar" && uplink) {
+            const a = uplink.avatar();
+            if (!a) return json({ ok: false, error: "the main agent has no avatar" }, 404);
+            return new Response(new Uint8Array(a.body), { headers: { "content-type": a.type, "cache-control": "no-store",
+              "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox", "x-content-type-options": "nosniff" } });
+          }
           if (path.startsWith("/api/node/chat") && uplink) {
             // Chat with the main agent from this computer (docs §18.6d); output streams on /api/events (console events).
             try {

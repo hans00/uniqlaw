@@ -41,11 +41,16 @@ export type NodeOp =
   | "approval.ask"
   // node → main: UniQlaw tools of the node's sessions that need the main daemon (docs §18.3); refused while disconnected
   | "agents.list" | "agent.ask" | "agent.trigger" | "notify" | "file.chunk" | "file.send"
+  // node → main: who the main agent is (name, emoji, avatar), for the computer's app (tray icon, window)
+  | "identity"
   // node → main: the person at the computer chats with the main agent (allowed while disconnected)
   | "chat.send" | "chat.history" | "chat.choice";
 
 /** Ops a disconnected computer still uses: chatting is the user's own doing. */
-export const CHAT_OPS: ReadonlySet<NodeOp> = new Set(["chat.send", "chat.history", "chat.choice"]);
+export const CHAT_OPS: ReadonlySet<NodeOp> = new Set(["chat.send", "chat.history", "chat.choice", "identity"]);
+
+/** The main agent as the computer's app shows it. avatar: the image, base64 (512 KB at most). */
+export interface MainIdentity { name: string; emoji?: string; avatar?: { type: string; data: string } }
 
 /** Runtime events of a computer's chat session that the link carries to the node (its desktop app's live view). */
 export const CHAT_EVENTS: ReadonlySet<string> = new Set(["console", "transcript", "turn_start", "turn_end", "tool", "state"]);

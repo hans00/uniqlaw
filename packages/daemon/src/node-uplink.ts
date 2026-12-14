@@ -6,7 +6,7 @@ import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  ATTACH_CHAT_PREFIX, CHAT_EVENTS, CHAT_OPS, COMPUTER_CHAT_PREFIX, DISCONNECTED, LINK_DOWN, MAIN_AGENT_PREFIX, NODE_PROTOCOL, UPLINK_PLATFORM, WORKER_PREFIX, parseFrame,
+  ATTACH_CHAT_PREFIX, CHAT_EVENTS, CHAT_OPS, type MainIdentity, COMPUTER_CHAT_PREFIX, DISCONNECTED, LINK_DOWN, MAIN_AGENT_PREFIX, NODE_PROTOCOL, UPLINK_PLATFORM, WORKER_PREFIX, parseFrame,
   type ChannelManager, type ChoiceRequest, type Logger, type MsgRef, type NodeFrame, type NodeOp, type PlatformAdapter, type PlatformCapabilities,
   type RemoteWorkerInfo, type RuntimeEvent, type ComputerProfile, type StateStore, type Target, type NodeAccess,
 } from "@uniqlaw/core";
@@ -243,8 +243,25 @@ export class NodeUplink {
   chatChoice(id: string, index: number) { return this.request<{ ok: boolean }>("chat.choice", { id, index }); }
 
   status() {
+    const id = this.mainIdentity;
     return { main: this.o.config.main, computer: this.computer ?? this.o.config.computer, linked: this.ready, access: this.access(),
-      workers: this.workers(), approvals: this.pendingApprovals() };
+      workers: this.workers(), approvals: this.pendingApprovals(),
+      // The avatar itself is at /api/node/identity/avatar; its hash says when it changed.
+      ...(id ? { identity: { name: id.name, ...(id.emoji ? { emoji: id.emoji } : {}), ...(id.avatar ? { avatar: Bun.hash(id.avatar.data).toString(36) } : {}) } } : {}) };
+  }
+
+  /** The main agent's name, emoji and avatar (for the app), from the main daemon; kept while the link is down. */
+  private mainIdentity?: MainIdentity;
+  async refreshIdentity() {
+    try {
+      const r = await this.request<MainIdentity>("identity", {});
+      const avatar = r.avatar && typeof r.avatar.type === "string" && /^image\/(png|jpeg|gif|webp|svg\+xml)$/.test(r.avatar.type) && typeof r.avatar.data === "string" ? r.avatar : undefined;
+      this.mainIdentity = { name: String(r.name ?? "UniQlaw").slice(0, 80), ...(typeof r.emoji === "string" ? { emoji: r.emoji.slice(0, 16) } : {}), ...(avatar ? { avatar } : {}) };
+    } catch { /* link down: keep what we had */ }
+  }
+  avatar(): { type: string; body: Buffer } | undefined {
+    const a = this.mainIdentity?.avatar;
+    return a ? { type: a.type, body: Buffer.from(a.data, "base64") } : undefined;
   }
 
   pendingApprovals() {
@@ -387,8 +404,9 @@ export class NodeUplink {
       this.catchUp();
       this.resendAsks();
       void this.refreshMainAgents();
+      void this.refreshIdentity();
       clearInterval(this.agentsTimer);
-      this.agentsTimer = setInterval(() => { if (this.ws === ws) void this.refreshMainAgents(); }, 60_000);
+      this.agentsTimer = setInterval(() => { if (this.ws === ws) { void this.refreshMainAgents(); void this.refreshIdentity(); } }, 60_000);
       return;
     }
     if (f.t === "ack") { this.unacked.delete(f.seq); this.o.store.del(`${OUTBOX_PREFIX}${String(f.seq).padStart(12, "0")}`); return; }

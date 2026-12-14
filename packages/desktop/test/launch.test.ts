@@ -28,3 +28,13 @@ test("the uniqlaw command: env, next to the binary, the checkout's sources, PATH
   expect(cliCommand({}, "/b/bun", () => "/usr/bin/uniqlaw", "/nowhere")).toEqual(["/usr/bin/uniqlaw"]);
   expect(cliCommand({}, "/b/bun", none, "/nowhere")).toBeUndefined();
 });
+
+test("the window runs on XWayland when there is one (GNOME draws no title bar for it on Wayland), unless asked not to", async () => {
+  const { windowEnv } = await import("../src/resident.ts");
+  const both = { WAYLAND_DISPLAY: "wayland-0", DISPLAY: ":0", HOME: "/h" };
+  expect(windowEnv(both)).toEqual({ DISPLAY: ":0", HOME: "/h" });
+  expect(windowEnv({ ...both, UNIQLAW_DESKTOP_WAYLAND: "1" })).toEqual({ ...both, UNIQLAW_DESKTOP_WAYLAND: "1" });
+  // Wayland only (no XWayland): it stays there.
+  expect(windowEnv({ WAYLAND_DISPLAY: "wayland-0" })).toEqual({ WAYLAND_DISPLAY: "wayland-0" });
+  expect(windowEnv({ DISPLAY: ":0" })).toEqual({ DISPLAY: ":0" });
+});

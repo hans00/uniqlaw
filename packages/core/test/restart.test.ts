@@ -243,7 +243,8 @@ test("scheduled restart: --in fires later; a reload before it runs now and keeps
   const g2 = generation(new GatedProvider(), platform, () => {});
   (g2.c as unknown as { d: { execute: (k: string) => void } }).d.execute = (k) => { got.push(k); };
   await comeBack(g2);
-  g2.c.request({ kind: "restart", requestedBy: "cli", at: Date.now() + 250 });
+  // Far enough ahead that a slow machine still restarts g3 before it is due (a due time in the past is dropped).
+  g2.c.request({ kind: "restart", requestedBy: "cli", at: Date.now() + 1500 });
   g2.c.request({ kind: "reload", requestedBy: "SIGHUP" });
   await until(() => got.length === 1);
   expect(got).toEqual(["reload"]);

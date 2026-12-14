@@ -56,6 +56,12 @@ const baseOf = (r: RuntimeInfo) => {
 /** Request headers passed through to the instance. Cookies, Origin, Sec-Fetch-* and the browser's auth are not. */
 const PASS_REQ = ["content-type", "accept", "last-event-id"];
 const PASS_RES = ["content-type", "cache-control"];
+/** A computer's request is passed on whole but for these (hop-by-hop, cookies, and who-is-calling headers, which
+ *  only this hub may set). */
+const NODE_DROP_REQ = new Set(["host", "connection", "keep-alive", "transfer-encoding", "upgrade", "content-length", "cookie",
+  "forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip"]);
+/** fetch() has decoded the body already, so its encoding and length no longer apply. */
+const NODE_DROP_RES = new Set(["connection", "keep-alive", "transfer-encoding", "content-encoding", "content-length", "set-cookie"]);
 
 export function normalizeUrl(raw: string): string {
   let u: URL;
@@ -136,6 +142,37 @@ export class Hub {
     else { base = remote!.url; headers.authorization = `Bearer ${remote!.token}`; }
     return this.fetch(`${base}${apiPath}`, { method: init.method, headers, redirect: "manual",
       ...(init.body != null ? { body: init.body, duplex: "half" } as RequestInit : {}), ...(init.signal ? { signal: init.signal } : {}) });
+  }
+
+  /** Where instance `id` serves, with no credential: for computers, which bring their own (docs §18, §21). */
+  nodeBase(id: string): string {
+    const local = this.locals().find((r) => r.instanceId === id);
+    if (local) return baseOf(local);
+    const remote = this.remotes().find((r) => r.id === id);
+    if (!remote) throw new UnknownInstance(id);
+    return remote.url;
+  }
+
+  /** A computer's pairing or model call to instance `id`: passed on as it came (its own token, if any), never with
+   *  this hub's credentials, so the instance decides alone. `client` is the computer's address, for the instance's
+   *  log and pairing list (a local instance trusts this hub, on loopback, to say so). */
+  async nodeForward(req: Request, id: string, apiPath: string, client: string | undefined): Promise<Response> {
+    let base: string;
+    try { base = this.nodeBase(id); } catch { return Response.json({ ok: false, error: `unknown instance ${id}` }, { status: 404 }); }
+    const headers = new Headers();
+    req.headers.forEach((v, k) => { if (!NODE_DROP_REQ.has(k) && !k.startsWith("x-uniqlaw-")) headers.set(k, v); });
+    if (client) headers.set("x-forwarded-for", client);
+    const hasBody = req.method !== "GET" && req.method !== "HEAD";
+    let up: Response;
+    try {
+      up = await this.fetch(`${base}${apiPath}`, { method: req.method, headers, redirect: "manual", signal: req.signal,
+        ...(hasBody ? { body: req.body, duplex: "half" } as RequestInit : {}) });
+    } catch (e) {
+      return Response.json({ ok: false, error: `instance ${id} unreachable: ${e instanceof Error ? e.message : String(e)}` }, { status: 502 });
+    }
+    const out = new Headers();
+    up.headers.forEach((v, k) => { if (!NODE_DROP_RES.has(k)) out.set(k, v); });
+    return new Response(up.body, { status: up.status, headers: out });
   }
 
   /** Proxy a browser request (already authenticated by this hub) to instance `id`. */
