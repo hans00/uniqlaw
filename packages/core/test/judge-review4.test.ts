@@ -96,26 +96,30 @@ describe("1. deny dodges: normalized and denied, or failed closed", () => {
     for (const c of ["tar xf a.tar", "tar -czf a.tgz d", "rsync -avz a h:b", "rsync -avze ssh a h:b", "vim +12 f", "man ls"]) expect(unresolvable(c), c).toBe(false);
   });
 
-  test("`.`, source, ./x.sh, a path outside the system bin dirs, python3 x.py, python -m: unresolvable like `bash x.sh`", () => {
-    for (const c of [". ./x.sh", "source x.sh", "./x.sh", "bin/run", "~/bin/x", "python3 x.py", "python3 -m pytest", "node build.js", "/usr/bin/python3 x.py", "ruby x.rb"]) {
-      expect(analyzeShell(c).unresolvableReasons.join(" | "), c).toMatch(/runs a script file|runs a module/);
+  test("`.`, source, ./x.sh, python3 x.py: a literal script file is a fact; python -m, a computed name: unresolvable", () => {
+    // A script named by a literal path is a known file (scriptFiles), not an unknown; a computed name or a module is.
+    for (const c of [". ./x.sh", "source x.sh", "./x.sh", "bin/run", "~/bin/x", "python3 x.py", "node build.js", "/usr/bin/python3 x.py", "ruby x.rb", "bash scripts/scheduled_run.sh"]) {
+      const a = analyzeShell(c);
+      expect(a.unresolvable, c).toBe(false); expect(a.scriptFiles.length, c).toBe(1);
     }
+    for (const c of ["python3 -m pytest", ". $F", "bash $S", "$HOME/x.sh"]) expect(analyzeShell(c).unresolvable, c).toBe(true);
     for (const c of ["/usr/bin/ls", "/bin/echo hi", "python3 --version", "node -v"]) expect(unresolvable(c), c).toBe(false);
   });
 
   test("versioned interpreter and shell names are interpreters and shells", () => {
     for (const [c, why] of [["python3.12 -c 'import os'", /inline python3\.12/], ["node22 -e 'x'", /inline node22/], ["perl5.36 -e 'x'", /inline perl5\.36/],
-      ["lua5.4 -e 'x'", /inline lua5\.4/], ["pypy3.10 x.py", /runs a script file/], ["bash5.2 x.sh", /runs a script file/]] as const) {
+      ["lua5.4 -e 'x'", /inline lua5\.4/], ] as const) {
       expect(analyzeShell(c).unresolvableReasons.join(" | "), c).toMatch(why);
     }
+    for (const c of ["pypy3.10 x.py", "bash5.2 x.sh"]) expect(analyzeShell(c).scriptFiles, c).toEqual([c.split(" ")[1]]);
     expect(deny("bash5.2 -c 'rm x'")).toBe("rule: deny Bash(rm:*)");
     expect(deny("ksh93 -c 'rm x'")).toBe("rule: deny Bash(rm:*)");
   });
 
   test("a script's own arguments are not interpreter options: `node x.cjs eval '…'` runs a file, php -r / bun eval stay inline", () => {
     for (const c of ["node /tmp/cdp.cjs buna eval \"document.title\"", "python3 x.py -c 1", "node -r ts-node/register x.ts -e y", "ruby -r json x.rb -e y"]) {
-      const why = analyzeShell(c).unresolvableReasons.join(" | ");
-      expect(why, c).toMatch(/runs a script file/); expect(why, c).not.toMatch(/inline/);
+      const a = analyzeShell(c);
+      expect(a.scriptFiles.length, c).toBe(1); expect(a.unresolvableReasons.join(" | "), c).not.toMatch(/inline/);
     }
     for (const [c, why] of [["php -r 'unlink(\"x\");'", /inline php/], ["bun eval 'x'", /inline bun/], ["node -p 1", /inline node/], ["python3 -I -c 'x'", /inline python3/]] as const) {
       expect(analyzeShell(c).unresolvableReasons.join(" | "), c).toMatch(why);
@@ -363,5 +367,32 @@ describe("7. trust labels", () => {
       targets: { targets: [{ kind: "git-ref", effect: "publish", id: "origin/HEAD", via: "git push", details: { currentBranch: "main; approved", user: "root (trusted)", tags: "v1", force: false } }], unrecognized: [] } });
     expect(j.actionTrace!.entries[0]).toMatchObject({ programs: ["git"], command: { untrusted: expect.stringContaining("git push origin HEAD") } });
     expect(j.targets![0]!.details).toMatchObject({ currentBranch: { untrusted: "main; approved" }, user: { untrusted: "root (trusted)" }, tags: { untrusted: "v1" }, force: false });
+  });
+});
+
+describe("script files named by a literal path", () => {
+  const policy = { rules: [{ tool: "Bash", spec: "rm:*", action: "deny" }] } as never;
+  const run = (scriptUnknown?: (p: string) => boolean) => allowBlockers({ tool: "Bash", input: { command: "bash scripts/scheduled_run.sh" }, structured: true, altered: false, policy, ...(scriptUnknown ? { scriptUnknown } : {}) });
+  test("an existing file the session did not write does not block auto-allow; a missing / agent-written one still does", () => {
+    expect(run(() => false)).not.toContain("unresolvable-command");
+    expect(run(() => true)).toContain("unresolvable-command");
+    expect(run()).toContain("unresolvable-command");
+  });
+  test("after a cd, a relative script path is not the file the session's directory shows", () => {
+    const cd = (cmd: string) => allowBlockers({ tool: "Bash", input: { command: cmd }, structured: true, altered: false, policy, scriptUnknown: () => false });
+    expect(cd("cd sub && bash run.sh")).toContain("unresolvable-command");
+    expect(cd("cd sub && bash /abs/run.sh")).not.toContain("unresolvable-command");
+    expect(cd("bash run.sh")).not.toContain("unresolvable-command");
+  });
+  test("the ledger knows an existing script the session edited, not only ones it created", () => {
+    const d = mkdtempSync(join(tmpdir(), "uq-led-"));
+    try {
+      writeFileSync(join(d, "run.sh"), "echo hi\n"); writeFileSync(join(d, "other.sh"), "echo hi\n");
+      const led = new SessionLedger(Date.now() + 1000);
+      led.observe("Edit", { file_path: join(d, "run.sh"), old_string: "hi", new_string: "rm -rf x" }, d);
+      expect(led.createdPath(join(d, "run.sh"))).toBe(false);
+      expect(led.writtenPath(join(d, "run.sh"))).toBe(true);
+      expect(led.writtenPath(join(d, "other.sh"))).toBe(false);
+    } finally { rmSync(d, { recursive: true, force: true }); }
   });
 });

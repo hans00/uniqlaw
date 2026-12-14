@@ -326,7 +326,9 @@ export function shellFeatures(tool: string, input: unknown, dialect: ShellDialec
 }
 
 /** Reasons a request must not be auto-allowed even with a high score (pure; see decideOutcome). */
-export function allowBlockers(o: { tool: string; input: unknown; structured: boolean; altered: boolean; policy: PermissionPolicy; dialect?: ShellDialect }): EscalateReason[] {
+export function allowBlockers(o: { tool: string; input: unknown; structured: boolean; altered: boolean; policy: PermissionPolicy; dialect?: ShellDialect;
+  /** For script files named by a literal path: is this one the judge can't vouch for (missing, or written this session)? Default: every one is. */
+  scriptUnknown?: (path: string) => boolean }): EscalateReason[] {
   const out: EscalateReason[] = [];
   if (!o.structured) return out; // unstructured input is escalated anyway
   if (o.altered) out.push("input-altered");
@@ -335,7 +337,16 @@ export function allowBlockers(o: { tool: string; input: unknown; structured: boo
   // What runs is decided by text code can't see (a command word from a variable or substitution, eval of
   // non-literal text): a Bash deny rule can't be checked against it.
   const shellRules = o.policy.rules.filter((r) => r.tool === "Bash" && r.spec && r.action === "deny").map((r) => `Bash(${r.spec})`);
-  if (shellRules.length && shellFeatures(o.tool, o.input, o.dialect)?.shape.unresolvable) out.push("unresolvable-command");
+  // A script file named by a literal path that already exists (not written this session) is a known file: the operator's
+  // own code, run on their allow rule. One that is missing or the agent just wrote is not: its content could hold the denied command.
+  const scriptUnknown = o.scriptUnknown ?? (() => true);
+  const unknownScript = shellRules.length > 0 && commandsOf(o.tool, o.input, true).some((c) => {
+    const a = analyzeShell(c, o.dialect ?? "unknown");
+    // After a `cd` a relative path means another directory than the one scriptUnknown resolves it in: not known.
+    const moves = a.commands.some((w) => ["cd", "pushd", "popd"].includes(w[0]!));
+    return a.scriptFiles.some((f) => (moves && !/^[/~]/.test(f)) || scriptUnknown(f));
+  });
+  if (shellRules.length && (shellFeatures(o.tool, o.input, o.dialect)?.shape.unresolvable || unknownScript)) out.push("unresolvable-command");
   else if (shellRules.length && denyWordInArguments(shellRules, o.tool, o.input, o.dialect)) out.push("deny-word-in-arguments");
   return out;
 }

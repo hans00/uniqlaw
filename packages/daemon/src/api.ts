@@ -15,6 +15,7 @@ import { HUB_HEADER, VIA_ID_HEADER, VIA_NAME_HEADER, isHubSecret } from "./hub.t
 import type { NodeHub, NodeSocketData } from "./nodes.ts";
 import type { NodeUplink } from "./node-uplink.ts";
 import type { NodePairing } from "./node-pair.ts";
+import { checkPermissions, readPermissionsDoc, writePermissionsDoc } from "./permissions-file.ts";
 import { MASK, maskSettings, readSettingsFile, readSettingsHistory, riskyChanges, settingsHistory, unmaskSettings, validateSettings, writeSettingsFile, type SchemaCheck } from "./settings-file.ts";
 
 export interface ApiOptions {
@@ -666,6 +667,29 @@ export function startApi(o: ApiOptions) {
               const etag = writeSettingsFile(stateDir, next);
               log.info("settings.json saved from the console", { by: approver(who), risky });
               return json({ ok: true, etag });
+            }
+          }
+          // ── permissions editor (docs §10.5): .uniqlaw/permissions.json; the daemon reads it at start, so a save applies on reload ──
+          if (path === "/api/permissions" || path === "/api/permissions/validate") {
+            if (!o.projectDir) return json({ ok: false, error: "permissions editing is not available in this daemon" }, 400);
+            const projectDir = o.projectDir;
+            if (req.method === "GET" && path === "/api/permissions") {
+              try { return json({ ok: true, ...readPermissionsDoc(projectDir), profiles: o.stateDir ? Object.keys((readSettingsFile(o.stateDir).raw.profiles as object | undefined) ?? {}) : [] }); }
+              catch (e) { return json({ ok: false, error: `permissions.json is not readable: ${e instanceof Error ? e.message : String(e)}` }, 500); }
+            }
+            if ((req.method === "PUT" && path === "/api/permissions") || (req.method === "POST" && path === "/api/permissions/validate")) {
+              const b = (await req.json()) as { permissions?: unknown; etag?: string };
+              if (!b.permissions || typeof b.permissions !== "object" || Array.isArray(b.permissions)) return json({ ok: false, errors: ["permissions must be a JSON object"] }, 400);
+              const profiles = o.stateDir ? Object.keys((readSettingsFile(o.stateDir).raw.profiles as object | undefined) ?? {}) : [];
+              const { errors, warnings } = checkPermissions(b.permissions, profiles);
+              if (path === "/api/permissions/validate") return json({ ok: errors.length === 0, errors, warnings });
+              if (errors.length) return json({ ok: false, errors }, 400);
+              let cur;
+              try { cur = readPermissionsDoc(projectDir); } catch (e) { return json({ ok: false, errors: [`permissions.json is not readable: ${e instanceof Error ? e.message : String(e)}`] }, 500); }
+              if (b.etag !== cur.etag) return json({ ok: false, conflict: true, error: "permissions.json changed since you loaded it; reload it and apply your edit again" }, 409);
+              const etag = writePermissionsDoc(projectDir, b.permissions as Record<string, unknown>);
+              log.info("permissions.json saved from the console", { by: approver(who) });
+              return json({ ok: true, etag, warnings });
             }
           }
           // ── dreams (docs §17 M2) ──

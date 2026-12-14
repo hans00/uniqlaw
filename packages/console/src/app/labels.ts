@@ -27,21 +27,49 @@ export function chatName(c: ChatInfo): string {
 }
 export const chatLabel = (c: ChatInfo) => `${platformName(c.platform)}: ${chatName(c)}`;
 
-/** A target or session key ("telegram:123", "discord:dm:42", "slack:C1:171.2") as a readable label. */
+/** Slack-style thread anchor ("1718000000.123456") as a local date and time; other ids as they are. */
+function threadTime(ts: string): string {
+  const sec = /^\d{9,11}(\.\d+)?$/.test(ts) ? Number(ts) : NaN;
+  if (!Number.isFinite(sec)) return ts;
+  return new Date(sec * 1000).toLocaleString(document.documentElement.lang || undefined, { dateStyle: "short", timeStyle: "short" });
+}
+/** A2A caller as a person would say it: `key.<fingerprint>` (signed), a token name, or `anonymous`. */
+function a2aCaller(c: string): string {
+  let d = c; try { d = decodeURIComponent(c); } catch { /* keep as is */ }
+  if (d === "anonymous") return t("anonymous caller");
+  const k = /^key\.(.+)$/.exec(d);
+  return k ? t("key {id}", { id: k[1]!.slice(0, 8) }) : d;
+}
+
+/** A target or session key ("telegram:123", "discord:dm:42", "slack:C1:171.2", "cron:daily", "a2a:caller:ctx") as a readable label. */
 export function keyLabel(key: string, chats?: Iterable<ChatInfo>): string {
   for (const c of chats ?? []) if (c.channelKey === key) return chatLabel(c);
   if (key.startsWith("worker:")) return `🛠 ${key.slice(7)}`;
+  if (key === "heartbeat") return t("Heartbeat");
+  if (key.startsWith("cron:")) return t("Cron: {name}", { name: key.slice(5) });
+  if (key.startsWith("a2a:")) {
+    const [caller = "", ...ctx] = key.slice(4).split(":");
+    return `${t("A2A")}: ${a2aCaller(caller)}${ctx.length ? ` · ${ctx.join(":").slice(0, 8)}` : ""}`;
+  }
   const m = key.match(/^([a-z0-9-]+):(?:(dm):)?(.+)$/i);
   if (!m || !(m[1]!.toLowerCase() in PLATFORMS)) return key;
-  return `${platformName(m[1]!.toLowerCase())}: ${m[2] ? t("DM {id}", { id: m[3]! }) : m[3]}`;
+  const platform = m[1]!.toLowerCase(), dm = !!m[2];
+  // `slack:<channel>:<thread>` / `slack:dm:<user>:<thread>`: a thread of a channel or DM; name the chat when it is known.
+  const [id = "", ...rest] = m[3]!.split(":");
+  const thread = rest.join(":");
+  let where = dm ? t("DM {id}", { id }) : id;
+  for (const c of chats ?? []) {
+    if (c.platform === platform && (dm ? c.dm && c.sender?.id === id : !c.dm && c.chatId === id)) { where = chatName(c); break; }
+  }
+  return `${platformName(platform)}: ${where}${thread ? ` · ${t("thread {time}", { time: threadTime(thread) })}` : ""}`;
 }
 
 /** Title for a session row: its chat's name when it is a chat, else the session's own name. */
 export function sessionTitle(a: AgentRow): string {
   if (a.chat && a.chat.channelKey === a.name) return chatLabel(a.chat);
   if (a.name.startsWith("worker:")) return a.name.slice(7);
-  if (a.name.startsWith("a2a:")) return a.name.slice(4);
-  return keyLabel(a.name);
+  // A thread session of a known chat (`slack:C1:171.2`): the chat's name and the thread.
+  return keyLabel(a.name, a.chat ? [a.chat] : undefined);
 }
 
 /** Relative time ("3 min ago") in the console language. */

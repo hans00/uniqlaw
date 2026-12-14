@@ -1,6 +1,8 @@
 // Per-channel runtime: owns one AgentSession, the input queue, the turn state
 // machine, output routing (by Origin) and approvals. Provider-agnostic.
 import { resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import type { AgentEvent, AgentQuestion, AgentProvider, AgentSession, Attachment, Liveness, PaneInspection, PermissionDecision, SessionRepair, Profile, SystemPromptParts, TurnInput, UsageLimit } from "./provider.ts";
 import type { LiveStream, MsgRef, PlatformAdapter, Target, TaskStream } from "./platform.ts";
 import type { Origin } from "./origin.ts";
@@ -1894,7 +1896,11 @@ export class ChannelRuntime {
     const taint = await this.taintBefore(own?.id);
     const { altered, gaps, ...input } = buildJudgeInput({ tool: ev.tool, input: ev.input, policy, cwd, sessionKind: kind, dialect,
       ...(human ? { humanRequest: human } : {}), ...(human && this.lastReply ? { previousAgentMessage: this.lastReply } : {}), ...(attachments.length ? { humanAttachments: attachments } : {}), ...(scheduled ? { scheduledTask: scheduled } : {}), ...(trace ? { trace } : {}), ...(targets ? { targets } : {}), ...(taint ? { taint } : {}) });
-    const blockers = allowBlockers({ tool: ev.tool, input: ev.input, structured, altered, policy, dialect });
+    // A script file named by a literal path is vouched for only when it exists and nothing this session did wrote it:
+    // not an earlier action (ledger: created, modified, deleted), not this request itself (its own write targets).
+    const writing = new Set((targets?.targets ?? []).filter((t) => t.kind === "path" && (t.effect === "create" || t.effect === "modify" || t.effect === "delete")).map((t) => resolve(cwd, t.id)));
+    const scriptUnknown = (p: string) => { const abs = resolve(cwd, p.replace(/^~(?=\/|$)/, homedir())); return !existsSync(abs) || this.ledger.createdPath(abs) || this.ledger.writtenPath(abs) || writing.has(abs); };
+    const blockers = allowBlockers({ tool: ev.tool, input: ev.input, structured, altered, policy, dialect, scriptUnknown });
     if (ev.options?.length && onceOption(ev.options) === undefined) blockers.push("no-once-option");
     let judge: ApprovalJudge | undefined;
     try { judge = this.host.approvalJudge?.(cfg); } catch (e) { this.log.warn("approval judge unavailable", { e: String(e) }); }
