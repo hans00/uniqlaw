@@ -1,11 +1,12 @@
 // The D-Bus client and the tray icon on a private bus (its own dbus-daemon, minimal config, no service activation):
 // never the user's session bus. gdbus, an independent D-Bus implementation, plays the desktop's side.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DBus, Variant, decode, encode } from "@uniqlaw/daemon";
-import { Tray, menuItems, type TrayActions } from "../src/tray.ts";
+import { Tray, iconState, menuItems, type TrayActions } from "../src/tray.ts";
+import { trayIconSvg, watchPanelTone } from "../src/tray-icon.ts";
 
 const haveDbus = !!Bun.which("dbus-daemon") && !!Bun.which("gdbus");
 let dir = "";
@@ -63,13 +64,19 @@ test.skipIf(!haveDbus)("the tray registers with the watcher, and the desktop rea
 
   const clicked: string[] = [];
   const actions: TrayActions = { toggle: () => clicked.push("toggle"), stopAll: () => clicked.push("stopAll"), open: () => clicked.push("open"), quit: () => clicked.push("quit") };
-  const tray = (await Tray.start(actions, { address }))!;
+  const tray = (await Tray.start(actions, { address, iconBase: dir, env: { UNIQLAW_TRAY_TONE: "light" } }))!;
   expect(registered).toEqual([tray.name]);
-  tray.update({ connection: "connected", computer: "desk", approvals: 0, workers: 1 });
+  tray.update({ connection: "connected", computer: "desk", approvals: 0, workers: 1, agent: "Jev" });
 
   const dest = ["--dest", tray.name];
-  expect(await gdbus("call", ...dest, "--object-path", "/StatusNotifierItem", "--method", "org.freedesktop.DBus.Properties.Get", "org.kde.StatusNotifierItem", "IconName"))
-    .toBe("(<'network-transmit-receive'>,)");
+  const prop = async (name: string) => (await gdbus("call", ...dest, "--object-path", "/StatusNotifierItem", "--method", "org.freedesktop.DBus.Properties.Get", "org.kde.StatusNotifierItem", name)).match(/'([^']*)'/)?.[1] ?? "";
+  // Our own icon, as a file in IconThemePath: the default tile, dark ink for a light panel, not dimmed.
+  const iconDir = await prop("IconThemePath");
+  const icon = () => prop("IconName").then((n) => readFileSync(join(iconDir, `${n}.svg`), "utf8"));
+  expect(await prop("IconName")).toMatch(/^uniqlaw-tray-/);
+  expect(await icon()).toContain('fill="#2b2b2b"');
+  expect(await icon()).toContain('opacity="1"');
+  expect(await gdbus("call", ...dest, "--object-path", "/StatusNotifierItem", "--method", "org.freedesktop.DBus.Properties.Get", "org.kde.StatusNotifierItem", "ToolTip")).toContain("'Jev'");
   expect(await gdbus("call", ...dest, "--object-path", "/StatusNotifierItem", "--method", "org.freedesktop.DBus.Properties.Get", "org.kde.StatusNotifierItem", "Menu"))
     .toBe("(<objectpath '/MenuBar'>,)");
   const layout = await gdbus("call", ...dest, "--object-path", "/MenuBar", "--method", "com.canonical.dbusmenu.GetLayout", "0", "-1", "[]");
@@ -90,17 +97,61 @@ test.skipIf(!haveDbus)("the tray registers with the watcher, and the desktop rea
   expect(after).toContain("'1 approval waiting'");
   expect(await gdbus("call", ...dest, "--object-path", "/StatusNotifierItem", "--method", "org.freedesktop.DBus.Properties.Get", "org.kde.StatusNotifierItem", "Status"))
     .toBe("(<'NeedsAttention'>,)");
+  // A new icon under a new name (hosts cache by name), with the dot; the old file is gone.
+  expect(await icon()).toContain("#f59e0b");
+  expect(readdirSync(iconDir)).toHaveLength(1);
+  // The main agent's avatar replaces the tile.
+  tray.setAvatar({ type: "image/png", body: new Uint8Array([137, 80, 78, 71]) });
+  expect(await icon()).toContain('href="data:image/png;base64,iVBORw=="');
   // Clicking the approvals line opens the window.
   await gdbus("call", ...dest, "--object-path", "/MenuBar", "--method", "com.canonical.dbusmenu.Event", "2", "clicked", "<0>", "0");
   await Bun.sleep(50);
   expect(clicked).toEqual(["toggle", "open"]);
   tray.close();
+  expect(existsSync(iconDir)).toBe(false);
   watcher.close();
+});
+
+test("the icon: default tile in the panel's ink, dimmed when not connected, a dot when someone must act, or the avatar", () => {
+  expect(trayIconSvg({ tone: "dark", state: "on" })).toContain('fill="#f2f2f2"');
+  expect(trayIconSvg({ tone: "light", state: "on" })).toContain('fill="#2b2b2b"');
+  expect(trayIconSvg({ tone: "dark", state: "off" })).toContain('opacity="0.45"');
+  expect(trayIconSvg({ tone: "dark", state: "on" })).not.toContain("#f59e0b");
+  expect(trayIconSvg({ tone: "dark", state: "attention" })).toContain("#f59e0b");
+  const a = trayIconSvg({ tone: "dark", state: "on", avatar: { type: "image/jpeg", body: new Uint8Array([1, 2, 3]) } });
+  expect(a).toContain('href="data:image/jpeg;base64,AQID"');
+  expect(a).not.toContain("#f2f2f2");
+  expect(iconState({ connection: "connected", approvals: 0, workers: 0 })).toBe("on");
+  expect(iconState({ connection: "connected", approvals: 2, workers: 0 })).toBe("attention");
+  expect(iconState({ connection: "link-down", approvals: 0, workers: 0 })).toBe("attention");
+  expect(iconState({ connection: "disconnected", approvals: 0, workers: 0 })).toBe("off");
+});
+
+test.skipIf(!haveDbus)("the panel tone: forced, GNOME (always a dark top bar), else the portal's colour scheme and its changes", async () => {
+  expect(await watchPanelTone(undefined, () => {}, { UNIQLAW_TRAY_TONE: "light", XDG_CURRENT_DESKTOP: "ubuntu:GNOME" })).toBe("light");
+  expect(await watchPanelTone(undefined, () => {}, { XDG_CURRENT_DESKTOP: "ubuntu:GNOME" })).toBe("dark");
+  expect(await watchPanelTone(undefined, () => {}, { XDG_CURRENT_DESKTOP: "KDE" })).toBe("light");
+  // A stand-in portal on the private bus: dark, then switched to light.
+  const portal = await DBus.session(address);
+  expect(await portal.requestName("org.freedesktop.portal.Desktop")).toBe(true);
+  portal.export("/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings", {
+    methods: { ReadOne: { in: "ss", out: "v", fn: (ns, key) => (ns === "org.freedesktop.appearance" && key === "color-scheme" ? new Variant("u", 1) : new Variant("u", 0)) } },
+    signals: { SettingChanged: "ssv" },
+  });
+  const bus = await DBus.session(address);
+  const changes: string[] = [];
+  expect(await watchPanelTone(bus, (t) => changes.push(t), { XDG_CURRENT_DESKTOP: "KDE" })).toBe("dark");
+  portal.emit("/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings", "SettingChanged", "ssv", ["org.freedesktop.appearance", "color-scheme", new Variant("u", 2)]);
+  const end = Date.now() + 2000;
+  while (!changes.length && Date.now() < end) await Bun.sleep(20);
+  expect(changes).toEqual(["light"]);
+  bus.close();
+  portal.close();
 });
 
 test.skipIf(!haveDbus)("without a tray host the tray says so and the app goes on", async () => {
   const logs: string[] = [];
-  const tray = await Tray.start({ toggle() {}, stopAll() {}, open() {}, quit() {} }, { address, log: (s) => logs.push(s) });
+  const tray = await Tray.start({ toggle() {}, stopAll() {}, open() {}, quit() {} }, { address, iconBase: dir, env: {}, log: (s) => logs.push(s) });
   expect(tray).toBeDefined();
   expect(logs.join()).toMatch(/no tray host/);
   tray!.close();

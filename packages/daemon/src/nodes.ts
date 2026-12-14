@@ -7,7 +7,7 @@ import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  CHAT_EVENTS, CHAT_OPS, COMPUTER_CHAT_PREFIX, COMPUTER_NAME, DISCONNECTED, NODE_PROTOCOL, parseFrame, type RuntimeEvent, type ChannelManager, type ComputerLink, type ConsoleDevice, type Logger, type NodeFrame, type NodeOp, type RemoteWorkerInfo, type StateStore, type ComputerProfile, type NodeAccess,
+  CHAT_EVENTS, CHAT_OPS, COMPUTER_CHAT_PREFIX, COMPUTER_NAME, DISCONNECTED, NODE_PROTOCOL, parseFrame, type RuntimeEvent, type ChannelManager, type ComputerLink, type ConsoleDevice, type Logger, type NodeFrame, type NodeOp, type RemoteWorkerInfo, type StateStore, type ComputerProfile, type NodeAccess, type MainIdentity,
 } from "@uniqlaw/core";
 
 export interface NodeSocketData { kind: "node"; deviceId: string }
@@ -255,6 +255,7 @@ class NodeLink implements ComputerLink {
       return { key: chatKey, entries: this.hub.manager.transcript?.list(chatKey, limit, Number(args.after) || 0) ?? [],
         choices: this.hub.manager.console.openChoices(chatKey) };
     }
+    if (op === "identity") return this.hub.identity ? await this.hub.identity() : { name: "UniQlaw" };
     if (op === "chat.choice") {
       // Only prompts of this computer's own chat.
       const id = String(args.id ?? "");
@@ -371,8 +372,12 @@ export class NodeHub {
   /** How long a computer's link may be down before the sessions waiting on it are told (default 60 s). */
   readonly linkDownNoticeMs: number;
 
-  constructor(readonly manager: ChannelManager, readonly log: Logger, readonly store: StateStore, o: { linkDownNoticeMs?: number } = {}) {
+  /** This daemon's agent identity, for the computers' apps. */
+  readonly identity?: () => Promise<MainIdentity>;
+
+  constructor(readonly manager: ChannelManager, readonly log: Logger, readonly store: StateStore, o: { linkDownNoticeMs?: number; identity?: () => Promise<MainIdentity> } = {}) {
     this.linkDownNoticeMs = o.linkDownNoticeMs ?? 60_000;
+    if (o.identity) this.identity = o.identity;
     manager.events.on("event", this.onEvent);
     for (const d of manager.nodeDevices.list()) this.ensure(d);
   }

@@ -13,6 +13,8 @@ export type PairingState =
 export interface NodeStatus {
   main: string; computer?: string; linked: boolean; access: "connected" | "disconnected";
   workers: NodeWorker[]; approvals: NodeApproval[];
+  /** The main agent (once the link has been up): name, emoji, and the avatar's hash when it has one. */
+  identity?: { name: string; emoji?: string; avatar?: string };
   /** false: not paired yet (`pairing` says how far); the rest is empty then. */
   paired?: boolean; pairing?: PairingState;
 }
@@ -42,6 +44,12 @@ export class NodeClient {
   setAccess(action: "connect" | "disconnect") { return this.call<NodeStatus>("/api/node", { action }); }
   kill() { return this.call<NodeStatus>("/api/node", { action: "kill" }); }
   answer(id: string, choice: number) { return this.call<{ ok: true }>("/api/node", { action: "answer", id, choice }); }
+  /** The main agent's avatar, or undefined when it has none. */
+  async avatar(): Promise<{ type: string; body: Uint8Array } | undefined> {
+    const res = await this.fetchImpl(`${this.base}/api/node/identity/avatar`, this.token ? { headers: { authorization: `Bearer ${this.token}` } } : {});
+    if (!res.ok) return undefined;
+    return { type: res.headers.get("content-type") ?? "image/png", body: new Uint8Array(await res.arrayBuffer()) };
+  }
   chatHistory(after = 0) { return this.call<{ key: string; entries: ChatEntry[]; choices: ChatChoice[] }>(`/api/node/chat?after=${after}`); }
   chatSend(text: string) { return this.call<{ key: string }>("/api/node/chat", { text }); }
   chatChoice(id: string, index: number) { return this.call<{ ok: boolean }>("/api/node/chat/choice", { id, index }); }

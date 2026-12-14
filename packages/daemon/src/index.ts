@@ -13,6 +13,7 @@ import {
 } from "@uniqlaw/core";
 import { acquireLock, claim, deriveInstanceId, listInstances, registerInstance, stateDirOf, transportAddr, writeRuntime } from "./instance.ts";
 import { identityFrom, startApi } from "./api.ts";
+import { avatarImage } from "./identity.ts";
 import { migrateHubRemotes } from "./hub.ts";
 import { NodeHub } from "./nodes.ts";
 import { NodeUplink, readNodeConfig, type NodeConfig } from "./node-uplink.ts";
@@ -311,7 +312,13 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     cleanups.push(() => manager.stop());
     // Computers (docs §18): as the main daemon, paired computers dial in through the web API; as a node
     // (`.uniqlaw/node.json`, written by `uniqlaw node pair`), this instance dials out to its main daemon.
-    const nodes = new NodeHub(manager, log.child("nodes"), store, opts.node?.linkDownNoticeMs !== undefined ? { linkDownNoticeMs: opts.node.linkDownNoticeMs } : {});
+    const nodes = new NodeHub(manager, log.child("nodes"), store, { ...(opts.node?.linkDownNoticeMs !== undefined ? { linkDownNoticeMs: opts.node.linkDownNoticeMs } : {}),
+      identity: async () => {
+        const id = identityFrom(projectDir, stateDir);
+        const img = id.avatar ? await avatarImage(projectDir, id.avatar) : undefined;
+        const avatar = img && "body" in img && img.body.length <= 512 * 1024 ? { type: img.type, data: Buffer.from(img.body).toString("base64") } : undefined;
+        return { name: id.name ?? basename(resolve(projectDir)), ...(id.emoji ? { emoji: id.emoji } : {}), ...(avatar ? { avatar } : {}) };
+      } });
     cleanups.push(() => nodes.close());
     // As a node: the link to the main daemon, its tools, notifications and model proxy. At start when paired, or
     // as soon as a pairing from the desktop app is approved (no restart; `main:<api>` profiles need one).

@@ -750,3 +750,114 @@ test("first run: a computer pairs through its own API (the desktop app) and link
   expect(main.manager.computerNames()).toContain("desk");
   expect(node.uplink).toBeDefined();
 }, 40_000);
+
+// ── through `uniqlaw hub` (docs §21): a computer pairs with and links to one instance at <hub>/i/<instance> ──
+
+async function hubFor(list: () => import("../src/instance.ts").RuntimeInfo[]) {
+  const { startHubServer } = await import("../src/hub-server.ts");
+  const { silentLogger } = await import("@uniqlaw/core");
+  const hubDir = mkdtempSync(join(tmpdir(), "uq-hub-"));
+  const hub = await startHubServer({ port: 0, version: "test", log: silentLogger, stateDir: hubDir, list });
+  cleanups.push(() => { hub.stop(); rmSync(hubDir, { recursive: true, force: true }); });
+  return hub;
+}
+
+test("a computer pairs, links and works through the hub with its own credentials; a revoke still stops it", async () => {
+  const { requestPairing, awaitPairing } = await import("../src/node-pair.ts");
+  const port = freePort();
+  const mainDir = project({ web: { port } }, true);
+  const main = await startDaemon(mainDir);
+  cleanups.push(() => main.stop());
+  const id = ((await (await fetch(`http://127.0.0.1:${port}/api/console/me`)).json()) as { instanceId: string }).instanceId;
+  const hub = await hubFor(() => [{ pid: process.pid, instanceId: id, projectDir: mainDir, startedAt: Date.now(), webPort: port, version: "test" }]);
+  const via = `${hub.url}/i/${id}`;
+  // Only the computer's routes are open; the rest of the instance still needs the hub's sign-in.
+  expect((await fetch(`${via}/api/agents`)).status).toBe(401);
+  const req = await requestPairing(via, { name: "Hub laptop" });
+  main.manager.nodeDevices.approve(req.code, "test");
+  const nodeDir = project({ web: { enabled: false }, workers: { roots: [] } }, false);
+  const cfg = await awaitPairing(join(nodeDir, ".uniqlaw"), req, { pollMs: 50 });
+  expect(cfg.main).toBe(via);
+  let node = await startDaemon(nodeDir);
+  cleanups.push(() => node.stop());
+  await waitFor(() => nodeOnline(main, cfg.computer), 10_000, "online through the hub");
+  await main.manager.startWorker("global", { name: "hw", profile: "main", computer: cfg.computer });
+  expect((await main.manager.ask("global", `worker:hw@${cfg.computer}`, "via hub", true)).result).toEqual({ ok: true, text: "echo: via hub" });
+  // A restarted computer links again through the hub.
+  await node.stop();
+  await waitFor(async () => !(await nodeOnline(main, cfg.computer)), 5000, "offline");
+  node = await startDaemon(nodeDir);
+  await waitFor(() => nodeOnline(main, cfg.computer), 10_000, "back through the hub");
+  // A bad token gets no link through the hub either.
+  const u = new URL(linkUrl(via));
+  const bad = new WebSocket(u.toString(), { headers: { authorization: "Bearer uqn_0000000000000000_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" } } as unknown as string[]);
+  const badOpened = await new Promise<boolean>((r) => { bad.onopen = () => r(true); bad.onclose = () => r(false); });
+  expect(badOpened).toBe(false);
+  // Revoked on the instance: the close (4003) reaches the computer through the hub, and it stops dialing.
+  const dev = main.manager.nodeDevices.list().find((d) => d.name === "Hub laptop")!;
+  expect((await (await fetch(`http://127.0.0.1:${port}/api/nodes`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "revoke", id: dev.id }) })).json() as { ok: boolean }).ok).toBe(true);
+  const log = join(nodeDir, ".uniqlaw", "logs", "daemon.log");
+  await waitFor(() => { try { return require("node:fs").readFileSync(log, "utf8").includes("refused this computer"); } catch { return false; } }, 10_000, "told it was refused");
+}, 40_000);
+
+test("the hub passes a computer's requests on as they came: no hub secret or cookie, its address, the model call's path, headers, body and stream", async () => {
+  const { nodeModelRoute } = await import("../src/model-proxy.ts");
+  const { silentLogger } = await import("@uniqlaw/core");
+  const seen: { path: string; headers: Record<string, string>; body: string }[] = [];
+  const fake = Bun.serve({ port: 0, async fetch(req) {
+    const u = new URL(req.url);
+    seen.push({ path: u.pathname + u.search, headers: Object.fromEntries(req.headers), body: await req.text() });
+    if (u.pathname.endsWith("/denied")) return Response.json({ type: "error" }, { status: 401 });
+    if (u.pathname.startsWith("/api/nodes/model/")) {
+      return new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode("event: a\ndata: 1\n\n")); c.enqueue(new TextEncoder().encode("event: b\ndata: 2\n\n")); c.close(); } }),
+        { headers: { "content-type": "text/event-stream", "request-id": "r1" } });
+    }
+    return Response.json({ ok: true, requestId: "q", code: "ABCD1234", pollToken: "p" });
+  } });
+  cleanups.push(() => fake.stop(true));
+  const hub = await hubFor(() => [{ pid: process.pid, instanceId: "fake", projectDir: "/x", startedAt: 0, webPort: fake.port!, version: "t" }]);
+  const r = await fetch(`${hub.url}/i/fake/api/nodes/pair`, { method: "POST", headers: { "content-type": "application/json", cookie: "uq_hub=secret",
+    "x-uniqlaw-hub": "forged" }, body: JSON.stringify({ name: "n" }) });
+  expect(((await r.json()) as { code: string }).code).toBe("ABCD1234");
+  const h = seen.at(-1)!.headers;
+  expect(h.cookie).toBeUndefined();
+  expect(h["x-uniqlaw-hub"]).toBeUndefined();
+  expect(h["x-forwarded-for"]).toBe("127.0.0.1"); // the computer's address as the hub sees it (--trusted-proxies)
+  expect(seen.at(-1)!.body).toBe(JSON.stringify({ name: "n" }));
+  // A model call: everything the provider API needs, streamed back.
+  const m = await fetch(`${hub.url}/i/fake/api/nodes/model/anthropic/v1/messages?beta=true`, { method: "POST",
+    headers: { authorization: "Bearer uqn_tok", "anthropic-version": "2023-06-01", "content-type": "application/json" }, body: '{"model":"m"}' });
+  expect(m.status).toBe(200);
+  expect(m.headers.get("content-type")).toBe("text/event-stream");
+  expect(m.headers.get("request-id")).toBe("r1");
+  expect(await m.text()).toBe("event: a\ndata: 1\n\nevent: b\ndata: 2\n\n");
+  expect(seen.at(-1)).toMatchObject({ path: "/api/nodes/model/anthropic/v1/messages?beta=true", body: '{"model":"m"}',
+    headers: { authorization: "Bearer uqn_tok", "anthropic-version": "2023-06-01" } });
+  // The instance's own refusal reaches the computer as it is.
+  expect((await fetch(`${hub.url}/i/fake/api/nodes/model/anthropic/denied`, { method: "POST", body: "{}" })).status).toBe(401);
+  // Unknown instance.
+  expect((await fetch(`${hub.url}/i/nope/api/nodes/pair`, { method: "POST", body: "{}" })).status).toBe(404);
+  // The computer's own model route keeps the hub's path prefix.
+  const route = nodeModelRoute({ main: `${hub.url}/i/fake`, nodeToken: "uqn_x", localToken: "local", log: silentLogger });
+  const viaRoute = await route(new Request("http://127.0.0.1/model/anthropic/v1/messages", { method: "POST", headers: { "x-api-key": "local" }, body: "{}" }), "anthropic/v1/messages");
+  expect(viaRoute.status).toBe(200);
+  expect(seen.at(-1)).toMatchObject({ path: "/api/nodes/model/anthropic/v1/messages", headers: { authorization: "Bearer uqn_x" } });
+});
+
+test("the computer's app learns who the main agent is: name, emoji and avatar (also while disconnected)", async () => {
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+  const p = await pair({ nodeWeb: true, mainExtra: { identity: { name: "Jev", emoji: "🦊", avatar: `data:image/png;base64,${png}` } } });
+  type S = { identity?: { name: string; emoji?: string; avatar?: string } };
+  const status = async () => (await (await fetch(`${p.nodeBase}/api/node`)).json()) as S;
+  await waitFor(async () => !!(await status()).identity, 5000, "identity");
+  const id = (await status()).identity!;
+  expect(id).toMatchObject({ name: "Jev", emoji: "🦊" });
+  expect(id.avatar).toMatch(/^\w+$/);
+  const img = await fetch(`${p.nodeBase}/api/node/identity/avatar`);
+  expect(img.headers.get("content-type")).toBe("image/png");
+  expect(Buffer.from(await img.arrayBuffer()).toString("base64")).toBe(png);
+  // Asked again while disconnected (it is no control request).
+  p.node.uplink!.disconnect();
+  expect((await p.node.uplink!.request<{ name: string }>("identity", {})).name).toBe("Jev");
+  await expect(p.node.uplink!.request("agents.list", {})).rejects.toThrow(/disconnected/);
+});

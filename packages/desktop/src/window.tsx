@@ -65,6 +65,8 @@ const a = process.argv.indexOf("--ask");
 const initialRequest = a >= 0 && process.argv[a + 1] === "kill" ? "kill" as const : undefined;
 render(<Boot initial={initial} {...(initialRequest ? { initialRequest } : {})} />, {
   title: "UniQlaw", width: 460, height: 720,
+  // WM_CLASS / app_id: the desktop matches the window to uniqlaw-desktop.desktop (StartupWMClass) for its icon.
+  appId: "UniQlaw",
   // Automation (tests, agents) runs it in the background; a person gets the window in front.
   focus: process.env.GPUIX_BACKGROUND !== "1",
 });

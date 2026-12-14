@@ -5,6 +5,7 @@
 // Optionally (`a2a`) it is also an A2A front door, `/a2a/<name>/…` (docs §20.3), for instances whose A2A port should
 // not be reachable directly. One hub per machine and user: its state is `<XDG_STATE_HOME>/uniqlaw/hub/`.
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import type { ServerWebSocket } from "bun";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
@@ -40,6 +41,15 @@ export interface HubServerOptions {
   stateDir?: string;
   list?: () => RuntimeInfo[];
 }
+
+/** A computer's link (docs §18) relayed to its instance: the computer's socket and the one to the instance. */
+interface LinkPipe { up: WebSocket; client?: ServerWebSocket<LinkPipe>; early: (string | ArrayBuffer)[]; upClosed?: { code: number; reason: string } }
+/** Paths a computer uses on its instance (docs §18): open here without the hub's sign-in, since the instance checks
+ *  them (pairing needs its operator's approval; the link and model calls its `uqn_` token). */
+const NODE_PATH = /^\/api\/nodes\/(pair|pair\/poll|link|model\/.+)$/;
+/** close() accepts 1000 and 3000–4999 only; anything else (1001, 1006 …) goes on as a plain close. */
+const closeCode = (c: number) => (c === 1000 || (c >= 3000 && c <= 4999) ? c : 1000);
+const LINK_OPEN_MS = 10_000;
 
 /** A paired browser (or script), or the CLI (runtime.json's token). */
 type Who = { kind: "device"; device: ConsoleDevice } | { kind: "cli" };
@@ -103,6 +113,12 @@ export async function startHubServer(o: HubServerOptions): Promise<{ port: numbe
     const refused = crossSiteRefusal(req);
     if (refused) return json({ ok: false, error: refused }, 403);
 
+    // A computer pairing with, linking to or calling models through an instance (docs §18): its own credentials.
+    if (proxied && NODE_PATH.test(proxied[2]!)) {
+      if (proxied[2] === "/api/nodes/link") return linkThrough(req, proxied[1]!);
+      return hub.nodeForward(req, proxied[1]!, `${proxied[2]}${url.search}`, peerOf(req));
+    }
+
     // Pairing a new browser: the only routes open without credentials.
     if (req.method === "POST" && path === "/api/console/pair") {
       const b = (await req.json().catch(() => ({}))) as { name?: string };
@@ -157,7 +173,48 @@ export async function startHubServer(o: HubServerOptions): Promise<{ port: numbe
     return json({ ok: false, error: "this is the hub: pick an instance (/i/<id>/api/…)", hub: true }, 404);
   };
 
-  server = Bun.serve({ hostname: host, port: o.port ?? HUB_DEFAULT_PORT, idleTimeout: 0, fetch: handle });
+  /** The computer's link: the socket to the instance opens first (with the computer's token), so a refusal is an
+   *  HTTP error here as it would be there; then frames go both ways untouched, and either side's close closes the
+   *  other with its code (4003, "pair again", included). */
+  const linkThrough = async (req: Request, id: string): Promise<Response> => {
+    if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") return json({ ok: false, error: "expected a WebSocket upgrade" }, 426);
+    let base: string;
+    try { base = hub.nodeBase(id); } catch { return json({ ok: false, error: `unknown instance ${id}` }, 404); }
+    const u = new URL(`${base}/api/nodes/link`);
+    u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
+    const ip = peerOf(req);
+    const headers: Record<string, string> = { authorization: req.headers.get("authorization") ?? "", ...(ip ? { "x-forwarded-for": ip } : {}) };
+    const up = new WebSocket(u.toString(), { headers } as unknown as string[]);
+    up.binaryType = "arraybuffer";
+    const pipe: LinkPipe = { up, early: [] };
+    const opened = await new Promise<boolean>((resolve) => {
+      const t = setTimeout(() => resolve(false), LINK_OPEN_MS);
+      up.onopen = () => { clearTimeout(t); resolve(true); };
+      up.onerror = () => { clearTimeout(t); resolve(false); };
+      up.onclose = () => { clearTimeout(t); resolve(false); };
+    });
+    if (!opened) {
+      try { up.close(); } catch { /* never opened */ }
+      return json({ ok: false, error: `instance ${id} refused the link or can't be reached (pair this computer again if it keeps failing)` }, 502);
+    }
+    up.onmessage = (e) => { const d = e.data as string | ArrayBuffer; if (pipe.client) pipe.client.send(d); else pipe.early.push(d); };
+    up.onclose = (e) => { pipe.upClosed = { code: e.code, reason: e.reason }; pipe.client?.close(closeCode(e.code), e.reason); };
+    if (server.upgrade(req, { data: pipe })) return undefined as unknown as Response;
+    up.close();
+    return json({ ok: false, error: "expected a WebSocket upgrade" }, 426);
+  };
+
+  server = Bun.serve<LinkPipe, never>({ hostname: host, port: o.port ?? HUB_DEFAULT_PORT, idleTimeout: 0, fetch: handle,
+    // As the instance's own link endpoint: frames up to 8 MB (send_file chunks), pings keep idle links open.
+    websocket: { maxPayloadLength: 8 * 1024 * 1024, idleTimeout: 120, sendPings: true,
+      open(ws) {
+        ws.data.client = ws;
+        for (const d of ws.data.early.splice(0)) ws.send(d);
+        if (ws.data.upClosed) ws.close(closeCode(ws.data.upClosed.code), ws.data.upClosed.reason);
+      },
+      message(ws, m) { if (ws.data.up.readyState === WebSocket.OPEN) ws.data.up.send(m); },
+      close(ws, code, reason) { try { ws.data.up.close(closeCode(code), reason); } catch { /* already closed */ } },
+    } });
   try {
     if (o.a2a) a2a = await startA2AProxy({ ...o.a2a, host, base, log: o.log.child("a2a"), ...(o.list ? { list: o.list } : {}) });
   } catch (e) { server.stop(true); store.close(); throw e; }

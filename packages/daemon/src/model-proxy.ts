@@ -64,7 +64,8 @@ export function nodeModelRoute(o: { main: string; nodeToken: string; localToken:
     const bearer = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
     if (!ok(req.headers.get("x-api-key")) && !ok(bearer)) return apiError(401, "authentication_error", "unknown local proxy token");
     if (!splitRest(rest)) return apiError(404, "not_found_error", "unknown model API");
-    const url = new URL(`/api/nodes/model/${rest}`, o.main);
+    // Appended, not resolved: the main daemon may sit under a path (a hub's `/i/<instance>`).
+    const url = new URL(`${o.main.replace(/\/+$/, "")}/api/nodes/model/${rest}`);
     url.search = new URL(req.url).search;
     const h = passHeaders(req.headers);
     h.set("authorization", `Bearer ${o.nodeToken}`);

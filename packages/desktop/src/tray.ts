@@ -3,19 +3,21 @@
 // the Connect / Disconnect switch, Stop all, Open window and Quit. GPUIX has no tray, so this is plain D-Bus.
 import { DBus, Variant } from "@uniqlaw/daemon";
 import { CONNECTION_TEXT, type Connection } from "./model.ts";
+import { IconDir, trayIconSvg, watchPanelTone, type Avatar, type IconState, type PanelTone } from "./tray-icon.ts";
 
 const SNI = "org.kde.StatusNotifierItem";
 const MENU = "com.canonical.dbusmenu";
 const ITEM_PATH = "/StatusNotifierItem";
 const MENU_PATH = "/MenuBar";
 
-export interface TrayState { connection: Connection; computer?: string; approvals: number; workers: number }
+export interface TrayState { connection: Connection; computer?: string; approvals: number; workers: number; /** The main agent's name. */ agent?: string }
 export interface TrayActions { toggle(): void; stopAll(): void; open(): void; quit(): void }
 
-/** Themed icon names (freedesktop icon naming spec). */
-const ICON: Record<Connection, string> = {
-  connected: "network-transmit-receive", "link-down": "network-offline", disconnected: "network-idle", starting: "network-idle", unreachable: "network-error", "not-paired": "network-error",
-};
+/** Attention when someone must act (approvals waiting, link down); dimmed whenever it isn't connected. */
+export function iconState(s: TrayState): IconState {
+  if (s.approvals || s.connection === "link-down") return "attention";
+  return s.connection === "connected" ? "on" : "off";
+}
 
 interface MenuItem { id: number; label?: string; enabled?: boolean; separator?: boolean; action?: keyof TrayActions }
 
@@ -41,16 +43,22 @@ export class Tray {
   private state: TrayState = { connection: "starting", approvals: 0, workers: 0 };
   private revision = 1;
   readonly name = `org.kde.StatusNotifierItem-${process.pid}-1`;
+  private tone: PanelTone = "dark";
+  private avatar?: Avatar;
+  private iconName = "";
 
-  private constructor(private readonly bus: DBus, private readonly actions: TrayActions) {}
+  private constructor(private readonly bus: DBus, private readonly actions: TrayActions, private readonly icons: IconDir) {}
 
   /** Export the item and its menu and register with the desktop's watcher. Returns undefined when there is no
    *  session bus or no tray host (the window still works without it). */
-  static async start(actions: TrayActions, o: { address?: string; log?: (s: string) => void } = {}): Promise<Tray | undefined> {
+  static async start(actions: TrayActions, o: { address?: string; log?: (s: string) => void; /** Tests. */ iconBase?: string; env?: NodeJS.ProcessEnv } = {}): Promise<Tray | undefined> {
     let bus: DBus;
     try { bus = await DBus.session(o.address); } catch (e) { o.log?.(`tray: no session bus (${e instanceof Error ? e.message : e})`); return undefined; }
-    const t = new Tray(bus, actions);
+    const t = new Tray(bus, actions, new IconDir(o.iconBase));
+    t.redraw();
     t.exportAll();
+    t.tone = await watchPanelTone(bus, (tone) => { t.tone = tone; t.redraw(); }, o.env);
+    t.redraw();
     await bus.requestName(t.name);
     try {
       await bus.call({ destination: "org.kde.StatusNotifierWatcher", path: "/StatusNotifierWatcher", interface: "org.kde.StatusNotifierWatcher",
@@ -61,13 +69,24 @@ export class Tray {
     return t;
   }
 
-  close() { this.bus.close(); }
+  close() { this.bus.close(); this.icons.remove(); }
+
+  /** The main agent's avatar (undefined: the default icon). */
+  setAvatar(a: Avatar | undefined) { this.avatar = a; this.redraw(); }
+
+  private redraw() {
+    const name = this.icons.icon(trayIconSvg({ tone: this.tone, state: iconState(this.state), ...(this.avatar ? { avatar: this.avatar } : {}) }));
+    if (name === this.iconName) return;
+    const first = !this.iconName;
+    this.iconName = name;
+    if (!first) { this.bus.emit(ITEM_PATH, SNI, "NewIcon"); this.bus.emit(ITEM_PATH, SNI, "NewAttentionIcon"); }
+  }
 
   update(s: TrayState) {
     const was = this.state;
     this.state = s;
-    if (was.connection !== s.connection || was.approvals !== s.approvals) {
-      this.bus.emit(ITEM_PATH, SNI, "NewIcon");
+    this.redraw();
+    if (was.connection !== s.connection || was.approvals !== s.approvals || was.agent !== s.agent) {
       this.bus.emit(ITEM_PATH, SNI, "NewToolTip");
       this.bus.emit(ITEM_PATH, SNI, "NewStatus", "s", [this.status()]);
     }
@@ -89,9 +108,11 @@ export class Tray {
         Title: { sig: "s", get: () => "UniQlaw" },
         Status: { sig: "s", get: () => this.status() },
         WindowId: { sig: "i", get: () => 0 },
-        IconName: { sig: "s", get: () => ICON[this.state.connection] },
-        AttentionIconName: { sig: "s", get: () => "dialog-warning" },
-        ToolTip: { sig: "(sa(iiay)ss)", get: () => ["", [], "UniQlaw", this.tooltip()] },
+        // Our own SVGs (tray-icon.ts), found in IconThemePath; the attention state is drawn into the icon.
+        IconName: { sig: "s", get: () => this.iconName },
+        AttentionIconName: { sig: "s", get: () => this.iconName },
+        IconThemePath: { sig: "s", get: () => this.icons.dir },
+        ToolTip: { sig: "(sa(iiay)ss)", get: () => ["", [], this.state.agent ?? "UniQlaw", this.tooltip()] },
         ItemIsMenu: { sig: "b", get: () => false },
         Menu: { sig: "o", get: () => MENU_PATH },
       },
