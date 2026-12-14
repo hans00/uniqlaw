@@ -711,3 +711,15 @@ test("tasks: status → tool calls go to the session's loading text (latest wins
   expect(await b.showActivity(t, "Bash: ls")).toBe(false);
   await b.stop();
 });
+
+describe("bold that CommonMark would not open", () => {
+  test("punctuation at the edge of **…** moves outside when a letter or CJK character touches it", async () => {
+    const { fixEmphasis } = await import("../src/format.ts");
+    expect(fixEmphasis("**重點：**文字")).toBe("**重點**：文字");
+    expect(fixEmphasis("請看**「重點」**內容")).toBe("請看「**重點**」內容");
+    expect(fixEmphasis("價格**$5**元")).toBe("價格$**5**元");
+    expect(fixEmphasis("**(注意)**後面")).toBe("(**注意**)後面");
+    // Already fine, or code: untouched.
+    for (const ok of ["**bold:** text", "這是**重點**。", "**重點**", "`**重點：**文字`", "```\n**重點：**文字\n```", "**「A」** x"]) expect(fixEmphasis(ok)).toBe(ok);
+  });
+});
