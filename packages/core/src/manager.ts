@@ -95,6 +95,26 @@ export type GroupSettings = { mode: GroupMode; ignoreOtherMentions: boolean; his
  *  its own). A blocking ask has no `merged` and resolves with the pointer text. */
 type TaskWaiter = { resolve: (r: { ok: boolean; text: string }) => void; merged?: () => void };
 
+/** How long a blocking ask (wait=true) holds its caller. `ms` caps bus.askTimeoutSec; `signal` aborts when the
+ *  caller stopped waiting (its MCP client cancelled the call or hung up). Either way the task is not dropped: it
+ *  goes on as an async one and its answer arrives as a new message (see ChannelManager.awaitAnswer). */
+export interface AskWait { ms?: number; signal?: AbortSignal }
+
+/** The longest a blocking agent_ask / worker_start holds an MCP tool call. The gateway's HTTP server closes a
+ *  request with no traffic after 255 s (Bun idleTimeout), and clients have their own request timeouts, so a call
+ *  held longer fails on the caller's side ("The operation timed out.") while the task runs on: past this the ask
+ *  is handed back as async (taskId, answer as a new message) before the transport can drop it. */
+export const MCP_ASK_WAIT_MS = 240_000;
+
+/** An agent_ask's outcome: the answer (`result`, wait=true), or only the taskId (async). `detachedAfterSec`: a
+ *  blocking ask that stopped waiting after that long and went on as an async one. */
+export interface AskResult { taskId: string; result?: { ok: boolean; text: string }; detachedAfterSec?: number }
+
+/** What a blocking ask returns when it stopped waiting before the answer (see AskWait). */
+export const detachedNote = (taskId: string, afterSec: number) =>
+  `No answer after ${afterSec}s, so this ask now runs in the background (task ${taskId}): its answer will arrive as `
+  + `a new message ("Result of your agent_ask ${taskId}"), as with wait=false. Don't ask again; task_status shows its progress.`;
+
 /** A turn still in flight (graceful restart bookkeeping). */
 export interface InflightTurn { channelKey: string; origins: Origin[]; detachable: boolean; inputs: QueuedInput[] }
 
@@ -472,14 +492,14 @@ export class ChannelManager {
 
   /** A task handed to a computer's worker: kv `computer-task:<taskId>` keeps what delivering its result needs, so
    *  it survives a restart of this daemon (the node's task table is the source of truth, docs §18.4). */
-  private async askComputer(from: string, c: ComputerLink, worker: string, message: string, wait: boolean, atHop?: number) {
+  private async askComputer(from: string, c: ComputerLink, worker: string, message: string, wait: boolean, atHop?: number, waitFor: AskWait = {}) {
     this.usableComputer(c.name, "take new work");
     const to = `${WORKER_PREFIX}${worker}@${c.name}`;
     const by = this.attachedChat(to);
     if (by) throw new Error(`${to} is being driven by a human (${by}); try again after they detach`);
     const hop = this.checkHop(from, atHop);
-    const rounds = wait ? 0 : this.checkRounds(from);
-    const fan = this.admitFanOut(from, !wait);
+    const rounds = wait ? this.nextRounds(from) : this.checkRounds(from);
+    const fan = this.admitFanOut(from, true); // a blocking ask too: it may stop waiting and go on as async (awaitAnswer)
     const { chain } = fan;
     const taskId = crypto.randomUUID();
     this.deps.store.createTask({ taskId, fromSession: from, toSession: to, mode: "ask", request: message });
@@ -502,9 +522,7 @@ export class ChannelManager {
     this.deps.store.updateTask(taskId, "working");
     this.bus(from, to, "worker", taskId);
     if (!done) return { taskId };
-    const timeout = this.deps.settings.bus.askTimeoutSec * 1000;
-    const result = await Promise.race([done, new Promise<{ ok: boolean; text: string }>((r) => setTimeout(() => r({ ok: false, text: `timed out after ${timeout / 1000}s; the task keeps running on ${c.name} — check task_status(${taskId})` }), timeout))]);
-    return { taskId, result };
+    return this.awaitAnswer(taskId, done, from, to, { hop: hop - 1, rounds, chain }, fan.release, waitFor);
   }
 
   /** A computer reports a task's outcome (a live event, or its answer to task.get after a reconnect). Results of
@@ -1176,22 +1194,24 @@ export class ChannelManager {
     throw new Error(`unknown agent "${to}" — call agents_list`);
   }
 
-  /** agent_ask: peer answers the caller. Returns the answer (wait) or the task id. */
+  /** agent_ask: peer answers the caller. Returns the answer (wait) or the task id; `detachedAfterSec`: a blocking
+   *  ask that stopped waiting (AskWait) and went on as an async one. */
   async ask(from: string, to: string, message: string, wait: boolean, busMode: "ask" | "worker" = "ask",
-    extra: { rootTarget?: Target; hop?: number; untimed?: boolean } = {}): Promise<{ taskId: string; result?: { ok: boolean; text: string } }> {
+    extra: { rootTarget?: Target; hop?: number; untimed?: boolean; wait?: AskWait } = {}): Promise<AskResult> {
     const remote = this.remoteNow().get(to);
     // A task from another daemon (a computer's main daemon, docs §18) arrives at that chain's hop, on every route.
-    if (remote) return this.askRemote(from, remote, message, wait, extra.hop);
+    if (remote) return this.askRemote(from, remote, message, wait, extra.hop, extra.wait);
     const cw = splitComputerWorker(to);
-    if (cw && this.computers.has(cw.computer)) return this.askComputer(from, this.computer(cw.computer), this.workerKey(cw.name).slice(WORKER_PREFIX.length), message, wait, extra.hop);
+    if (cw && this.computers.has(cw.computer)) return this.askComputer(from, this.computer(cw.computer), this.workerKey(cw.name).slice(WORKER_PREFIX.length), message, wait, extra.hop, extra.wait);
     const target = this.resolveAgent(to);
     if (target === from) throw new Error("cannot ask yourself");
     this.checkNotHeld(target);
     const hop = this.checkHop(from, extra.hop);
     // A blocking ask that would only be answered after the restart: refuse now instead of hanging the caller.
     if (wait && this.draining && !this.isBusy(from)) throw new Error("UniQlaw is restarting; ask again in a moment (or use wait=false: it runs after the restart)");
-    const rounds = wait ? 0 : this.checkRounds(from);
-    const fan = this.admitFanOut(from, !wait);
+    const rounds = wait ? this.nextRounds(from) : this.checkRounds(from);
+    // A blocking ask counts too (bus.maxPending) unless it waits to the end: it may go on as async (awaitAnswer).
+    const fan = this.admitFanOut(from, !wait || !extra.untimed);
     const { chain } = fan;
     const taskId = crypto.randomUUID();
     this.deps.store.createTask({ taskId, fromSession: from, toSession: target, mode: "ask", request: message });
@@ -1210,15 +1230,58 @@ export class ChannelManager {
     this.bus(from, target, busMode, taskId);
     if (!done) return { taskId };
     if (extra.untimed) return { taskId, result: await done };
-    const timeout = this.deps.settings.bus.askTimeoutSec * 1000;
-    const result = await Promise.race([done, new Promise<{ ok: boolean; text: string }>((r) => setTimeout(() => r({ ok: false, text: `timed out after ${timeout / 1000}s; the task keeps running — check task_status(${taskId})` }), timeout))]);
-    return { taskId, result };
+    return this.awaitAnswer(taskId, done, from, target, { hop: hop - 1, rounds, chain }, fan.release, extra.wait);
   }
 
-  private async askRemote(from: string, remote: RemoteAgent, message: string, wait: boolean, atHop?: number) {
+  /** The rounds a result would carry back to `from` (checkRounds without the limit): a blocking ask records it in
+   *  case it stops waiting and its answer arrives as a result turn after all. */
+  private nextRounds(from: string): number {
+    return (this.runtimes.get(from)?.currentRounds() ?? 0) + 1;
+  }
+
+  /** One more outstanding async task for `from` (bus.maxPending); the returned function frees it, once. */
+  private holdSlot(from: string): () => void {
+    this.pendingAsync.set(from, (this.pendingAsync.get(from) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const n = (this.pendingAsync.get(from) ?? 1) - 1;
+      if (n > 0) this.pendingAsync.set(from, n); else this.pendingAsync.delete(from);
+    };
+  }
+
+  /** Wait for a blocking ask's answer: at most bus.askTimeoutSec (and `w.ms`), and only while `w.signal` holds.
+   *  Then the task is not abandoned: its waiter becomes the asker's async delivery, so the answer arrives as a new
+   *  message like a wait=false ask's, and so does the answer of a later ask that joins its turn (merged asks point
+   *  to this task: "result delivered there"). Before, the answer resolved a promise nobody awaited any more and
+   *  was only to be found with task_status. */
+  /** `release` frees the asker's bus.maxPending slot, which a blocking ask takes when it is admitted (so asks that
+   *  keep stopping waiting can't pile up past the limit): when the answer is in, here or as a message. */
+  private awaitAnswer(taskId: string, done: Promise<{ ok: boolean; text: string }>, from: string, to: string,
+    at: { hop: number; rounds: number; chain: string }, release: () => void, w: AskWait = {}): Promise<AskResult> {
+    const ms = Math.min(this.deps.settings.bus.askTimeoutSec * 1000, w.ms ?? Infinity);
+    const sync = this.waiters.get(taskId);
+    const started = Date.now();
+    return new Promise((resolve) => {
+      const stop = () => { clearTimeout(timer); w.signal?.removeEventListener("abort", detach); };
+      const detach = () => {
+        stop();
+        if (!sync || this.waiters.get(taskId) !== sync) return; // answered meanwhile: `done` settles it
+        this.waiters.set(taskId, this.asyncWaiter("ask", from, to, taskId, at, release));
+        this.deps.log.info("blocking ask stopped waiting; its answer will be delivered as a message", { taskId, from, to, aborted: !!w.signal?.aborted });
+        resolve({ taskId, detachedAfterSec: Math.round((Date.now() - started) / 1000) });
+      };
+      const timer = setTimeout(detach, ms);
+      if (w.signal?.aborted) detach(); else w.signal?.addEventListener("abort", detach, { once: true });
+      void done.then((result) => { stop(); release(); resolve({ taskId, result }); });
+    });
+  }
+
+  private async askRemote(from: string, remote: RemoteAgent, message: string, wait: boolean, atHop?: number, waitFor?: AskWait) {
     const hop = this.checkHop(from, atHop);
-    const rounds = wait ? 0 : this.checkRounds(from);
-    const fan = this.admitFanOut(from, !wait);
+    const rounds = wait ? this.nextRounds(from) : this.checkRounds(from);
+    const fan = this.admitFanOut(from, !wait || !!waitFor?.ms || !!waitFor?.signal); // one that may go on as async counts
     const { chain } = fan;
     const taskId = crypto.randomUUID();
     this.deps.store.createTask({ taskId, fromSession: from, toSession: remote.name, mode: "ask", request: message });
@@ -1227,9 +1290,21 @@ export class ChannelManager {
     this.bus(from, remote.name, "a2a", taskId);
     const run = remote.ask({ from, message, hop }).catch((e) => ({ ok: false, text: e instanceof Error ? e.message : String(e) }))
       .then((r) => { this.deps.store.updateTask(taskId, r.ok ? "completed" : "failed", r.text); this.bus(remote.name, from, "result", taskId, r.ok); return r; });
-    if (wait) return { taskId, result: await run };
-    void run.then((r) => { fan.release(); this.deliverAsyncResult(from, remote.name, taskId, { hop: hop - 1, rounds, chain }, r); });
-    return { taskId };
+    const deliver = (release: () => void) => void run.then((r) => { release(); this.deliverAsyncResult(from, remote.name, taskId, { hop: hop - 1, rounds, chain }, r); });
+    if (!wait) { deliver(fan.release); return { taskId }; }
+    // A remote ask has no timeout of its own; a caller that can't hold it (AskWait) gets its answer as a message.
+    if (!waitFor?.ms && !waitFor?.signal) return { taskId, result: await run }; // admitted without a slot
+    const started = Date.now();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const gaveUp = new Promise<"detach">((r) => {
+      timer = setTimeout(() => r("detach"), waitFor.ms ?? 2 ** 31 - 1);
+      if (waitFor.signal?.aborted) r("detach"); else waitFor.signal?.addEventListener("abort", () => r("detach"), { once: true });
+    });
+    const first = await Promise.race([run, gaveUp]);
+    clearTimeout(timer);
+    if (first !== "detach") { fan.release(); return { taskId, result: first }; }
+    deliver(fan.release);
+    return { taskId, detachedAfterSec: Math.round((Date.now() - started) / 1000) };
   }
 
   /** Inbound callers the operator vouches for (set by each call, so a caller's trust follows the transport's latest word). */
@@ -1566,8 +1641,8 @@ export class ChannelManager {
 
   /** worker_start: create (or reuse) a worker and optionally hand it a task (agent_ask semantics). */
   async startWorker(from: string, o: { name: string; profile?: string; cwd?: string; task?: string; wait?: boolean; computer?: string },
-    extra: { rootTarget?: Target; hop?: number } = {}):
-    Promise<{ worker: string; cwd: string; profile: string; created: boolean; taskId?: string; result?: { ok: boolean; text: string } }> {
+    extra: { rootTarget?: Target; hop?: number; wait?: AskWait } = {}):
+    Promise<{ worker: string; cwd: string; profile: string; created: boolean } & Partial<AskResult>> {
     const split = splitComputerWorker(o.name);
     const computer = o.computer ?? split?.computer;
     if (computer) {
@@ -1576,7 +1651,7 @@ export class ChannelManager {
       const r = await c.startWorker({ name, ...(o.profile ? { profile: o.profile } : {}), ...(o.cwd ? { cwd: o.cwd } : {}), from });
       const base = { worker: `${WORKER_PREFIX}${name}@${computer}`, cwd: r.cwd, profile: r.profile, created: r.created };
       if (!o.task) return base;
-      return { ...base, ...await this.askComputer(from, c, name, o.task, o.wait ?? false) };
+      return { ...base, ...await this.askComputer(from, c, name, o.task, o.wait ?? false, undefined, extra.wait) };
     }
     const key = this.workerKey(o.name);
     let meta = this.workerMeta(key);
@@ -2008,14 +2083,7 @@ export class ChannelManager {
     if (!t || (t.state !== "submitted" && t.state !== "working")) return false;
     // The asker's outstanding-task count (bus.maxPending) is in memory: count the re-armed task again.
     const from = o.fromSession;
-    this.pendingAsync.set(from, (this.pendingAsync.get(from) ?? 0) + 1);
-    let released = false;
-    const release = () => {
-      if (released) return;
-      released = true;
-      const n = (this.pendingAsync.get(from) ?? 1) - 1;
-      if (n > 0) this.pendingAsync.set(from, n); else this.pendingAsync.delete(from);
-    };
+    const release = this.holdSlot(from);
     this.waiters.set(o.taskId, this.asyncWaiter(o.mode, from, t.toSession, o.taskId,
       { hop: Math.max(0, o.hop - 1), rounds: o.rounds ?? 0, chain: o.chain ?? `restart:${o.taskId}` }, release));
     return true;
