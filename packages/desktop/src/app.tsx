@@ -31,14 +31,19 @@ function useChat(client: NodeClient, linked: boolean, link: string) {
   const [chat, setChat] = useState<ChatState>(emptyChat);
   const ref = useRef(chat);
   ref.current = chat;
-  const loading = useRef(false);
+  // A load belongs to the main agent picked when it began: one for another (switched away from) is dropped.
+  const current = useRef(link);
+  current.current = link;
+  const loading = useRef<string | null>(null);
   const load = async () => {
-    if (loading.current) return;
-    loading.current = true;
+    const mine = link;
+    if (loading.current === mine) return;
+    loading.current = mine;
     try {
-      const r = await client.chatHistory(ref.current.lastId, link);
+      const r = await client.chatHistory(ref.current.lastId, mine);
+      if (current.current !== mine) return;
       setChat((s) => ({ ...addEntries(s, r.entries), ...(s.lastId === 0 ? { choices: r.choices } : {}) }));
-    } catch { /* link down: next event or reconnect reloads */ } finally { loading.current = false; }
+    } catch { /* link down: next event or reconnect reloads */ } finally { if (loading.current === mine) loading.current = null; }
   };
   // Another main agent picked: its own chat from the start.
   useEffect(() => { ref.current = emptyChat(); setChat(ref.current); }, [link]);

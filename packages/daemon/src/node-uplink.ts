@@ -143,6 +143,7 @@ export function rootOwner(manager: Pick<ChannelManager, "workerMeta">, workerKey
   for (let i = 0; i < 16; i++) {
     const meta = manager.workerMeta(key);
     if (!meta) return key === workerKey ? "" : key;
+    if (meta.root) return meta.root; // recorded when it was started: holds when a worker in between is gone
     const owner = meta.owner ?? UPLINK_PLATFORM;
     if (!owner.startsWith(WORKER_PREFIX)) return owner;
     key = owner;

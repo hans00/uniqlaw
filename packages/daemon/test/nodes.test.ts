@@ -985,6 +985,14 @@ test("one computer, two main daemons: each sees and drives only its own workers,
   await node.links!.relay.notify("worker:wsub", "tg:77", "hello from wsub");
   await waitFor(() => b.tg.sent.some((m) => m.target.chatId === "77" && m.text.includes("hello from wsub")), 5000, "notify at B");
   expect(a.tg.sent.some((m) => m.text.includes("hello from wsub"))).toBe(false);
+  // Its parent forgotten, and the name then taken by A's worker: wsub is still B's (its root was recorded).
+  await node.manager.stopWorker("worker:wb", true, { force: true });
+  expect((await a.main.manager.startWorker("global", { name: "wb", profile: "main", computer: a.computer, task: "a's wb", wait: true })).result).toEqual({ ok: true, text: "echo: a's wb" });
+  expect(node.links!.linkFor("worker:wsub").main).toBe(b.base);
+  expect(node.links!.linkFor("worker:wb").main).toBe(a.base);
+  expect(node.links!.get(lb.id)!.workers().map((w) => w.name)).toEqual(["wsub"]);
+  expect(node.links!.get("")!.workers().map((w) => w.name).sort()).toEqual(["wa", "wb"]);
+  await node.manager.stopWorker("worker:wb", true, { force: true });
 
   // The chat with each main agent: `link` picks which.
   const chatKey = async (q: string) => ((await (await fetch(`http://127.0.0.1:${nodePort}/api/node/chat${q}`)).json()) as { key: string }).key;
@@ -994,10 +1002,10 @@ test("one computer, two main daemons: each sees and drives only its own workers,
   // Both main daemons have a chat "tg:9" attached to their worker here; A's resync (after a reconnect) keeps B's.
   const { splitRef } = await import("../src/node-uplink.ts");
   node.manager.attachFromMain("tg:9", "wa");
-  node.manager.attachFromMain(`@${lb.id}:tg:9`, "wb");
+  node.manager.attachFromMain(`@${lb.id}:tg:9`, "wsub");
   node.manager.syncMainAttaches([], (c) => splitRef(c).id === "");
   const holds = (node.manager as unknown as { deps: { store: StateStore } }).deps.store.entries("chat-attach:uplink:attach:").map(([k, v]) => [k, v]);
-  expect(holds).toEqual([[`chat-attach:uplink:attach:@${lb.id}:tg:9`, "worker:wb"]]);
+  expect(holds).toEqual([[`chat-attach:uplink:attach:@${lb.id}:tg:9`, "worker:wsub"]]);
   node.manager.detachFromMain(`@${lb.id}:tg:9`);
 
   // Unpair B from the computer: its link closes, its worker goes, A's stays and still works.

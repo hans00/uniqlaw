@@ -62,7 +62,10 @@ export interface AgentInfo {
 }
 
 /** A worker: a session running some coding agent (profile) in some directory, started by another session. */
-export interface WorkerMeta { cwd: string; profile: string; owner?: string; createdAt: number }
+export interface WorkerMeta { cwd: string; profile: string; owner?: string; createdAt: number;
+  /** For a worker a worker started: the first owner up the chain that is no worker, recorded at creation, so it
+   *  holds when a worker in between is forgotten (on a computer it says which main daemon the worker is for). */
+  root?: string }
 
 export const WORKER_PREFIX = "worker:";
 
@@ -1541,6 +1544,19 @@ export class ChannelManager {
     return v ? (JSON.parse(v) as WorkerMeta) : undefined;
   }
 
+  /** The first owner up a worker chain that is no worker (the recorded root, else the chain as it stands). */
+  private rootOwnerOf(from: string): string {
+    let key = from;
+    for (let i = 0; i < 16 && key.startsWith(WORKER_PREFIX); i++) {
+      const m = this.workerMeta(key);
+      if (!m) break;
+      if (m.root) return m.root;
+      key = m.owner ?? key;
+      if (key === from) break;
+    }
+    return key;
+  }
+
   listWorkers(): (WorkerMeta & { key: string })[] {
     return this.deps.store.entries("worker-meta:").map(([k, v]) => ({ key: k.slice("worker-meta:".length), ...(JSON.parse(v) as WorkerMeta) }));
   }
@@ -1600,7 +1616,8 @@ export class ChannelManager {
       if (!this.deps.profiles.has(o.profile)) throw new Error(`unknown profile "${o.profile}" (have: ${[...this.deps.profiles.keys()].join(", ")})`);
       if (cfg.profiles.length && !cfg.profiles.includes(o.profile)) throw new Error(`profile "${o.profile}" is not allowed for workers (allowed: ${cfg.profiles.join(", ")})`);
       const cwd = this.resolveWorkerCwd(o.cwd ?? this.deps.projectDir);
-      meta = { cwd, profile: o.profile, owner: from, createdAt: Date.now() };
+      const root = this.rootOwnerOf(from);
+      meta = { cwd, profile: o.profile, owner: from, createdAt: Date.now(), ...(root !== from ? { root } : {}) };
       this.deps.store.set(`worker-meta:${key}`, JSON.stringify(meta));
       this.deps.store.set(`session-cwd:${key}`, cwd);
       this.deps.store.set(`session-profile:${key}`, o.profile);
