@@ -4,7 +4,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
-import type { ChannelManager } from "./manager.ts";
+import { MCP_ASK_WAIT_MS, detachedNote, type AskWait, type ChannelManager } from "./manager.ts";
 import type { GatewayTool, Logger } from "./plugin.ts";
 import { groupAllowed, mcpToolAllowed } from "./channel-policy.ts";
 
@@ -272,6 +272,9 @@ export class McpGateway {
     return { url: `${base}/mcp/${token}`, token, toolNames: this.toolNames(channelKey), permissionHookUrl: `${base}/hook/${hookToken}/permission` };
   }
 
+  /** Tool calls being answered, `<caller>\n<request id>` → its cancellation. */
+  private readonly inflight = new Map<string, AbortController>();
+
   private async handle(req: Request): Promise<Response> {
     const path = new URL(req.url).pathname;
     for (const [prefix, fn] of this.routes) if (path.startsWith(prefix)) return fn(req, path.slice(prefix.length));
@@ -283,6 +286,7 @@ export class McpGateway {
     if (!(await this.waitReady())) return new Response("daemon starting", { status: 503 });
     const link = this.touch(caller);
     let listing: string | undefined; // the tool set the client holds after this request (initialize, tools/list)
+    const calls: string[] = []; // tool calls in this request, which the client may cancel with a later request
     if (req.method === "POST") {
       try {
         const body = await req.clone().json() as unknown;
@@ -291,11 +295,27 @@ export class McpGateway {
         if (msgs.some((x) => method(x) === "initialize")) link.lastInitializeAt = Date.now();
         // A client that (re)initializes holds no older list: it fetches the current one as it connects.
         if (msgs.some((x) => method(x) === "tools/list" || method(x) === "initialize")) listing = this.toolsFingerprint(caller);
+        // Each request gets a server of its own (stateless), so a cancellation reaches the call through here.
+        for (const x of msgs) {
+          const id = (x as { id?: unknown } | null)?.id;
+          if (method(x) === "tools/call" && (typeof id === "string" || typeof id === "number")) calls.push(`${caller}\n${id}`);
+          if (method(x) === "notifications/cancelled") {
+            const rid = (x as { params?: { requestId?: unknown } }).params?.requestId;
+            this.inflight.get(`${caller}\n${String(rid)}`)?.abort();
+          }
+        }
       } catch { /* not JSON: the transport answers it */ }
     }
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-    await this.build(caller).connect(transport);
-    const res = await transport.handleRequest(req);
+    // How a tool call learns that its caller stopped waiting (a blocking agent_ask then goes on as an async one
+    // instead of answering nobody): a POST is answered as JSON once its calls are done, so until then req.signal
+    // aborts only when the client hangs up; or the client cancels the call (notifications/cancelled, above).
+    const cancel = new AbortController();
+    for (const k of calls) this.inflight.set(k, cancel); // ids are the client's: a reused one takes over the entry
+    const signals = req.method === "POST" ? [req.signal, ...(calls.length ? [cancel.signal] : [])] : [];
+    await this.build(caller, signals.length > 1 ? AbortSignal.any(signals) : signals[0]).connect(transport);
+    let res: Response;
+    try { res = await transport.handleRequest(req); } finally { for (const k of calls) if (this.inflight.get(k) === cancel) this.inflight.delete(k); }
     if (listing !== undefined && res.ok) {
       this.staleAt.delete(caller);
       if (this.listed.get(caller) !== listing) { this.listed.set(caller, listing); this.save(); }
@@ -326,7 +346,7 @@ export class McpGateway {
     }
   }
 
-  private build(caller: string): McpServer {
+  private build(caller: string, hangup?: AbortSignal): McpServer {
     const real = new McpServer({ name: "uniqlaw", version: "0.1.0" });
     const mgr = this.manager();
     // Tool policy (channel capabilities, or the A2A deny-by-default policy): a tool the caller was not given is
@@ -338,19 +358,29 @@ export class McpGateway {
     }) as McpServer["registerTool"] };
     const ok = (v: unknown) => ({ content: [{ type: "text" as const, text: typeof v === "string" ? v : JSON.stringify(v, null, 2) }] });
     const fail = (e: unknown) => ({ content: [{ type: "text" as const, text: `error: ${e instanceof Error ? e.message : String(e)}` }], isError: true });
-    const wrap = <A>(fn: (a: A) => Promise<unknown>) => async (a: A) => {
-      try { return ok(await fn(a)); } catch (e) { this.log.warn("tool failed", { caller, e: String(e) }); return fail(e); }
+    const wrap = <A>(fn: (a: A, extra: { signal?: AbortSignal }) => Promise<unknown>) => async (a: A, extra: { signal?: AbortSignal }) => {
+      try { return ok(await fn(a, extra)); } catch (e) { this.log.warn("tool failed", { caller, e: String(e) }); return fail(e); }
     };
 
     s.registerTool("agents_list", { description: "List other UniQlaw agent sessions you can reach (name, profile, provider, state).", inputSchema: {} },
       wrap(async () => mgr.listAgents().filter((a) => a.name !== caller)));
 
+    // How long a blocking call may hold the client: the cap, and only while the client waits (it can cancel the
+    // call, or hang up).
+    const askWait = (cancel?: AbortSignal): AskWait => {
+      const signals = [hangup, cancel].filter((x): x is AbortSignal => !!x);
+      return { ms: MCP_ASK_WAIT_MS, ...(signals.length ? { signal: signals.length > 1 ? AbortSignal.any(signals) : signals[0] } : {}) };
+    };
+    const detached = (taskId: string, sec: number) => ({ taskId, status: "working", note: detachedNote(taskId, sec) });
+
     s.registerTool("agent_ask", {
-      description: "Ask another agent session something. Its answer comes back to YOU; no human sees it. wait=true (default) blocks until it answers; wait=false returns a taskId and the answer arrives later as a new message.",
+      description: "Ask another agent session something. Its answer comes back to YOU; no human sees it. wait=true (default) blocks until it answers; wait=false returns a taskId and the answer arrives later as a new message. "
+        + "A blocking ask that takes long (minutes) also returns a taskId, and its answer then arrives as a new message too.",
       inputSchema: { to: z.string().describe("agent name from agents_list"), message: z.string(), wait: z.boolean().optional() } },
-      wrap(async ({ to, message, wait }) => {
-        const r = await mgr.ask(caller, to, message, wait ?? true);
-        return r.result ? (r.result.ok ? r.result.text : `failed: ${r.result.text}`) : { taskId: r.taskId, status: "working" };
+      wrap(async ({ to, message, wait }, extra) => {
+        const r = await mgr.ask(caller, to, message, wait ?? true, "ask", { wait: askWait(extra.signal) });
+        if (r.result) return r.result.ok ? r.result.text : `failed: ${r.result.text}`;
+        return r.detachedAfterSec !== undefined ? detached(r.taskId, r.detachedAfterSec) : { taskId: r.taskId, status: "working" };
       }));
 
     // Only with the a2a plugin loaded (otherwise they could only fail).
@@ -454,10 +484,11 @@ export class McpGateway {
         wait: z.boolean().optional(),
         computer: z.string().optional().describe("run it on a paired computer instead of this machine (agents_list shows its workers as worker:<name>@<computer>); cwd is then a directory on that computer"),
       } },
-      wrap(async (a) => {
-        const r = await mgr.startWorker(caller, a);
-        const { result, ...rest } = r;
-        return result ? { ...rest, result: result.ok ? result.text : `failed: ${result.text}` } : { ...rest, ...(r.taskId ? { status: "working" } : {}) };
+      wrap(async (a, extra) => {
+        const r = await mgr.startWorker(caller, a, { wait: askWait(extra.signal) });
+        const { result, detachedAfterSec, ...rest } = r;
+        if (result) return { ...rest, result: result.ok ? result.text : `failed: ${result.text}` };
+        return detachedAfterSec !== undefined ? { ...rest, ...detached(r.taskId!, detachedAfterSec) } : { ...rest, ...(r.taskId ? { status: "working" } : {}) };
       }));
 
     s.registerTool("worker_stop", {
