@@ -26,7 +26,7 @@ import { expandHome } from "./credentials.ts";
 import { basename, extname, isAbsolute, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 
-export interface ManagerDeps extends Omit<RuntimeHost, "onTaskResult" | "onUsageLimit" | "platform" | "operatorTargets" | "emit" | "isInternal" | "cwdFor" | "workerOf" | "backgroundTarget" | "permissionsFor" | "a2a" | "deferInput"> {
+export interface ManagerDeps extends Omit<RuntimeHost, "onTaskResult" | "onUsageLimit" | "platform" | "operatorTargets" | "emit" | "isInternal" | "cwdFor" | "workerOf" | "onBackgroundOutput" | "backgroundTarget" | "permissionsFor" | "a2a" | "deferInput"> {
   providers: Map<string, AgentProvider>;
   platforms: Map<string, PlatformAdapter>;
   profiles: Map<string, Profile>;
@@ -202,6 +202,7 @@ export class ChannelManager {
       a2a: (k) => isA2ASession(k) ? { ...(this.a2aPrompt ? { prompt: this.a2aPrompt } : {}) } : undefined,
       permissionsFor: (k, profile) => this.permissionsFor(k, profile),
       workerOf: (k) => { const m = this.workerMeta(k); return m ? { owner: m.owner } : undefined; },
+      onBackgroundOutput: (k, result, origins) => this.deliverWorkerOutput(k, result, origins),
       deferInput: (k, input) => this.deferInput(k, input),
       releaseDeferred: (ids) => deps.store.deleteDeferred(ids),
       backgroundTarget: (k) => {
@@ -2150,6 +2151,35 @@ export class ChannelManager {
     }).catch((e) => this.deps.log.error("async result delivery failed", { e: String(e) }));
   }
 
+  /** A worker's background turn (its own agenda / heartbeat wake, a cron job on it, an async result it got, waking
+   *  by itself) ended with output that reached no chat: it goes to the worker's owner (the session that called
+   *  worker_start) as a new message, like an async agent_ask result. Before, workers have no chat, so it stayed in
+   *  the worker's transcript. A worker a human holds shows it in the attached chat instead (never here). Owner gone
+   *  (a deleted session, or an API / CLI caller that is no session): the operators' chats get it. */
+  private deliverWorkerOutput(key: string, result: string, origins: Origin[]) {
+    const meta = this.workerMeta(key);
+    if (!meta || this.heldBy(key)) return;
+    const owner = meta.owner;
+    const why = workerWakeLabel(origins);
+    const sourceLine = `[Output of your worker ${key} from its own turn (${why}), not an answer to an agent_ask]`;
+    if (!owner || owner === key || (!this.runtimes.has(owner) && !this.deps.store.getSession(owner))) {
+      this.deps.log.info("worker output: owner is gone; sent to the operators", { key, owner });
+      void this.notifyOperators(`🔔 **${key}** (${why}; its owner ${owner} is gone):\n\n${result}`);
+      return;
+    }
+    if (this.workerMeta(owner) && this.heldBy(owner)) {
+      // Don't reopen / interrupt a worker a human is driving: it reads the output on its next turn.
+      this.deps.store.pushPending(owner, "peer-result", { label: `output of your worker ${key} (${why})`, text: result });
+      return;
+    }
+    void this.runtime(owner).enqueue({
+      // Like an async result: it may lead to more asks, bounded by bus.maxRounds from here (no human in between).
+      origin: { kind: "peer", fromSession: key, hop: 0, rounds: 1, chain: `worker-output:${key}:${crypto.randomUUID()}`, mode: "result", taskId: `worker-output-${crypto.randomUUID()}` },
+      item: { text: result, receivedAt: Date.now(), sourceLine, raw: true },
+      attachments: [],
+    }).catch((e) => this.deps.log.error("worker output delivery failed", { key, owner, e: String(e) }));
+  }
+
   private async cleanupIdle(maxIdleMs: number) {
     const now = Date.now();
     for (const rt of this.runtimes.values()) {
@@ -2159,6 +2189,14 @@ export class ChannelManager {
       }
     }
   }
+}
+
+/** What started a background turn, for the line that delivers its output. */
+function workerWakeLabel(origins: Origin[]): string {
+  const jobs = [...new Set(origins.flatMap((o) => o.kind === "scheduler" ? [o.job] : []))];
+  if (jobs.length) return jobs.map((j) => j === "agenda" || j === "heartbeat" ? `${j} wake` : `scheduled job ${j}`).join(", ");
+  if (origins.some((o) => o.kind === "peer" && o.mode === "result")) return "after an async result";
+  return "woke by itself";
 }
 
 /** `~` expansion, then relative paths against base. */

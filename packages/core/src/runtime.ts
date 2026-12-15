@@ -92,6 +92,10 @@ export interface RuntimeHost {
   usageLimitNotice?(profile: string, target: Target): boolean;
   /** A turn on `profile` succeeded: whatever usage limit was recorded for it is over. */
   usageLimitCleared?(profile: string): void;
+  /** A background turn (no human, ask or trigger started it: a scheduled job, an agenda / heartbeat wake, an async
+   *  result, the agent waking by itself) ended with an answer that was posted nowhere. The host decides whether it
+   *  goes somewhere (a worker's output goes to its owner). `result` has no silent token; never empty. */
+  onBackgroundOutput?(channelKey: string, result: string, origins: Origin[]): void;
   /** Called when a peer ask/trigger turn finishes. `mergedInto`: this ask shared its turn with an earlier ask from
    *  the same session, whose result carries the answer; `text` is only a pointer to it (no separate delivery). */
   onTaskResult(taskId: string, ok: boolean, text: string, opts?: { mergedInto?: string }): void;
@@ -1259,8 +1263,7 @@ export class ChannelRuntime {
     }
   }
 
-  private isBackgroundTurn() {
-    const o = this.turn?.origins ?? [];
+  private isBackgroundTurn(o: Origin[] = this.turn?.origins ?? []) {
     return o.length === 0 || o.every((x) => x.kind === "system" || (x.kind === "peer" && x.mode === "result") || (x.kind === "scheduler" && !x.deliverTo && !x.silent));
   }
 
@@ -1557,6 +1560,8 @@ export class ChannelRuntime {
           this.host.onTaskResult(o.taskId!, reason === "done", merged ? `[This result also answers your agent_asks ${merged.join(", ")}: they joined this turn]\n\n${result}` : result);
         }
       }
+      // Output of a background turn nobody saw (e.g. a worker's own agenda wake): the host may route it.
+      if (answer && !turn.delivered && !turn.external && this.isBackgroundTurn(turn.origins)) this.host.onBackgroundOutput?.(this.channelKey, result, turn.origins);
       if (reason === "error" && error) await this.notifyFailure(turn.origins.at(-1), `⚠️ ${error === "rate_limit" ? "Still rate limited after retries — please try again later." : error === "stall" ? "The agent stopped responding; the turn was abandoned." : error}`);
       if (turn.denied && this.capabilities.denyEndsTurn && reason !== "done") {
         // Provider ended the whole turn on deny; continue so the agent can adapt.
