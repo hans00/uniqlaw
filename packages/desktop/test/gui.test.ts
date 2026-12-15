@@ -145,9 +145,11 @@ test.skipIf(!isolated)("first run: the app pairs this computer (address → code
   await shot("8b-two-main-agents");
   await app.getByTestId("tab-chat").click();
   await app.getByTestId("link-picker").waitFor();
+  await app.getByTestId(`link-${second.id}`).waitFor();
   await app.getByTestId(`link-${second.id}`).click();
   // Disconnect only the second main agent, then connect it again.
   await app.getByTestId("tab-links").click();
+  await app.getByTestId(`access-${second.id}`).waitFor();
   await app.getByTestId(`access-${second.id}`).click();
   await app.getByTestId(`disconnected-${second.id}`).waitFor({ timeoutMs: 10_000 });
   const st = await client.status();
@@ -157,6 +159,8 @@ test.skipIf(!isolated)("first run: the app pairs this computer (address → code
   await waitFor(async () => (await client.status()).links!.every((l) => l.access === "connected"), 10_000, "connected again");
   // Unpair the second: one main agent left, the picker goes.
   await app.getByTestId(`unpair-${second.id}`).click();
+  // The dialog draws on a later frame: wait for its button.
+  await app.getByTestId("unpair-confirm").waitFor();
   await app.getByTestId("unpair-confirm").click();
   await waitFor(async () => ((await client.status()).links ?? []).length === 1, 10_000, "unpaired");
   expect((await client.status()).links![0]!.main).toBe(p.mainUrl);
