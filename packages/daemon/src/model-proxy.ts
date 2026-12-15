@@ -50,25 +50,32 @@ export function localProxyToken(stateDir: string): { file: string; token: string
   return { file, token: readFileSync(file, "utf8").trim() };
 }
 
-/** The credential a `main:<api>` profile gets on a computer: its provider talks to the local proxy. */
-export function proxyCredential(api: ModelApi, gatewayBase: string, tokenFile: string): Credential {
-  const baseUrl = `${gatewayBase}/model/${api}`;
+/** The credential a `main:<api>` profile gets on a computer: its provider talks to the local proxy. A worker of a
+ *  link other than "" (docs §18.8) goes through `/model/@<link>/…`, so its main daemon's key pays for it. */
+export function proxyCredential(api: ModelApi, gatewayBase: string, tokenFile: string, link = ""): Credential {
+  const baseUrl = `${gatewayBase}/model/${link ? `@${link}/` : ""}${api}`;
   return api === "anthropic" ? { kind: "anthropic-api-key", key: { file: tokenFile }, baseUrl } : { kind: "openai-compatible", baseUrl, key: { file: tokenFile } };
 }
 
-/** The node's gateway route `/model/…`: checks the local token, forwards to the main daemon with the node token. */
-export function nodeModelRoute(o: { main: string; nodeToken: string; localToken: string; log: Logger }) {
+/** The node's gateway route `/model/[@<link>/]…`: checks the local token, forwards to that link's main daemon with
+ *  its node token. */
+export function nodeModelRoute(o: { link(id: string): { main: string; token: string } | undefined; localToken: string; log: Logger }) {
   const want = Buffer.from(o.localToken);
   const ok = (got: string | null | undefined) => { const b = Buffer.from(got ?? ""); return b.length === want.length && timingSafeEqual(b, want); };
   return async (req: Request, rest: string): Promise<Response> => {
     const bearer = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
     if (!ok(req.headers.get("x-api-key")) && !ok(bearer)) return apiError(401, "authentication_error", "unknown local proxy token");
+    const m = /^@([a-z0-9]{1,16})\/(.*)$/s.exec(rest);
+    const id = m ? m[1]! : "";
+    if (m) rest = m[2]!;
     if (!splitRest(rest)) return apiError(404, "not_found_error", "unknown model API");
+    const link = o.link(id);
+    if (!link) return apiError(502, "link_down", "this computer is no longer paired with that main daemon");
     // Appended, not resolved: the main daemon may sit under a path (a hub's `/i/<instance>`).
-    const url = new URL(`${o.main.replace(/\/+$/, "")}/api/nodes/model/${rest}`);
+    const url = new URL(`${link.main.replace(/\/+$/, "")}/api/nodes/model/${rest}`);
     url.search = new URL(req.url).search;
     const h = passHeaders(req.headers);
-    h.set("authorization", `Bearer ${o.nodeToken}`);
+    h.set("authorization", `Bearer ${link.token}`);
     try {
       const res = await fetch(url, { method: req.method, headers: h, body: req.body, signal: req.signal, ...(req.body ? { duplex: "half" } : {}) } as RequestInit);
       return new Response(res.body, { status: res.status, headers: backHeaders(res.headers) });

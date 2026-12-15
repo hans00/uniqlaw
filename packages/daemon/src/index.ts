@@ -16,7 +16,8 @@ import { identityFrom, startApi } from "./api.ts";
 import { avatarImage } from "./identity.ts";
 import { migrateHubRemotes } from "./hub.ts";
 import { NodeHub } from "./nodes.ts";
-import { NodeUplink, readNodeConfig, type NodeConfig } from "./node-uplink.ts";
+import { NodeUplink, ownerLink, readNodeLinks, removeNodeLink, rootOwner, type NodeLinkConfig } from "./node-uplink.ts";
+import { NodeLinks } from "./node-links.ts";
 import { NodePairing } from "./node-pair.ts";
 import { NodeNotifications } from "./node-notify.ts";
 import { MAIN_CREDENTIAL_PREFIX, MODEL_APIS, localProxyToken, mainModelProxy, nodeModelRoute, proxyCredential, type ModelApi } from "./model-proxy.ts";
@@ -29,6 +30,7 @@ export * from "./a2a-hub.ts";
 export * from "./identity.ts";
 export * from "./nodes.ts";
 export * from "./node-uplink.ts";
+export * from "./node-links.ts";
 export * from "./node-notify.ts";
 export * from "./model-proxy.ts";
 export * from "./node-pair.ts";
@@ -116,7 +118,9 @@ export interface Daemon {
   channels: ChannelSupervisor;
   /** Paired computers (main daemon side, docs §18). */
   nodes: NodeHub;
-  /** This instance as a computer node (when `.uniqlaw/node.json` exists). */
+  /** This instance as a computer node (when `.uniqlaw/node.json` exists): its links, one per main daemon. */
+  links?: NodeLinks;
+  /** The first of them. */
   uplink?: NodeUplink;
 }
 
@@ -209,9 +213,10 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
 
     // ── profiles ──
     // A computer (paired as a node) may run profiles on the main daemon's API keys: credential "main:<api>" (§18.5).
-    const nodeConfig = readNodeConfig(stateDir);
-    const proxyToken = nodeConfig ? localProxyToken(stateDir) : undefined;
+    const nodeConfig = readNodeLinks(stateDir);
+    const proxyToken = nodeConfig.links.length ? localProxyToken(stateDir) : undefined;
     const gwHost = ["0.0.0.0", "::", ""].includes(settings.mcpGateway.host) ? "127.0.0.1" : settings.mcpGateway.host;
+    const gwBase = `http://${gwHost.includes(":") ? `[${gwHost}]` : gwHost}:${gatewayPort}`;
     const profiles = new Map<string, Profile>();
     for (const [name, p] of Object.entries(settings.profiles)) {
       if (!providers.has(p.provider)) throw new Error(`profile "${name}": provider "${p.provider}" is not loaded`);
@@ -220,7 +225,7 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
         const api = p.credential.slice(MAIN_CREDENTIAL_PREFIX.length) as ModelApi;
         if (!MODEL_APIS.includes(api)) throw new Error(`profile "${name}": credential "${p.credential}": expected main:anthropic or main:openai`);
         if (!proxyToken) throw new Error(`profile "${name}": credential "${p.credential}" works only on a paired computer (\`uniqlaw node pair\`)`);
-        credentialResolved = proxyCredential(api, `http://${gwHost.includes(":") ? `[${gwHost}]` : gwHost}:${gatewayPort}`, proxyToken.file);
+        credentialResolved = proxyCredential(api, gwBase, proxyToken.file);
       } else if (p.credential) {
         credentialResolved = settings.credentials[p.credential] as Credential | undefined;
         if (!credentialResolved) throw new Error(`profile "${name}": unknown credential "${p.credential}"`);
@@ -320,29 +325,47 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
         return { name: id.name ?? basename(resolve(projectDir)), ...(id.emoji ? { emoji: id.emoji } : {}), ...(avatar ? { avatar } : {}) };
       } });
     cleanups.push(() => nodes.close());
-    // As a node: the link to the main daemon, its tools, notifications and model proxy. At start when paired, or
-    // as soon as a pairing from the desktop app is approved (no restart; `main:<api>` profiles need one).
-    let uplink: NodeUplink | undefined;
-    const startNode = (cfg: NodeConfig) => {
-      const u = new NodeUplink({ manager, store, log: log.child("uplink"), config: cfg, version: VERSION, name: cfg.computer ?? hostname(),
+    // As a node: a link to each main daemon (docs §18.8), their tools, notifications and model proxy. At start when
+    // paired, or as soon as a pairing from the desktop app is approved (no restart; `main:<api>` profiles need one).
+    let links: NodeLinks | undefined;
+    let nodeLive = false;
+    const nodeLinks = () => {
+      if (links) return links;
+      const l = links = new NodeLinks({ manager, store, log: log.child("uplink"), version: VERSION, hostname: hostname(),
         ...(opts.node?.heartbeatMs ? { heartbeatMs: opts.node.heartbeatMs } : {}),
         profiles: Object.entries(settings.profiles).filter(([n]) => !settings.workers.profiles.length || settings.workers.profiles.includes(n))
           .map(([name, p]) => ({ name, provider: p.provider, ...(p.model ? { model: p.model } : {}) })) });
-      uplink = u;
-      manager.setUplink(u.platform); manager.setRelay(u.relay); cleanups.push(() => u.stop());
-      gateway.addRoute("/model/", nodeModelRoute({ main: cfg.main, nodeToken: cfg.token, localToken: localProxyToken(stateDir).token, log: log.child("model-proxy") }));
+      manager.setUplink(l.platform); manager.setRelay(l.relay); cleanups.push(() => l.stop());
+      // `/model/<api>` (no link named): a worker no main daemon started, or link "": the first link, or the only one.
+      gateway.addRoute("/model/", nodeModelRoute({ link: (id) => { const u = l.get(id) ?? (id === "" && l.size === 1 ? l.first() : undefined); return u ? { main: u.main, token: u.config.token } : undefined; },
+        localToken: localProxyToken(stateDir).token, log: log.child("model-proxy") }));
+      // A worker's `main:<api>` profile spends the key of the main daemon that started it.
+      if (proxyToken) manager.setProfileAdjust((key, p) => {
+        if (!p.credential?.startsWith(MAIN_CREDENTIAL_PREFIX) || !manager.workerMeta(key)) return p;
+        const id = ownerLink(rootOwner(manager, key));
+        if (!id) return p;
+        return { ...p, credentialResolved: proxyCredential(p.credential.slice(MAIN_CREDENTIAL_PREFIX.length) as ModelApi, gwBase, proxyToken.file, id) };
+      });
       const nopt = opts.node?.notifications;
-      if (cfg.notifications !== false && nopt !== false && (nopt || process.env.NODE_ENV !== "test")) {
+      if (nodeConfig.notifications !== false && nopt !== false && (nopt || process.env.NODE_ENV !== "test")) {
         // In the background: a slow or missing bus never holds up the daemon.
-        const started = NodeNotifications.start({ uplink: u, manager, log: log.child("notify"), ...(nopt ? { address: nopt.address } : {}) });
+        const started = NodeNotifications.start({ links: l, manager, log: log.child("notify"), ...(nopt ? { address: nopt.address } : {}) });
         cleanups.push(async () => (await started)?.close());
       }
-      return u;
+      if (nodeLive) l.start();
+      return l;
     };
-    if (nodeConfig) startNode(nodeConfig);
+    const startNode = (cfg: NodeLinkConfig) => nodeLinks().add(cfg);
+    await NodeLinks.reconcile({ manager, store, log: log.child("uplink") }, nodeConfig.links);
+    for (const l of nodeConfig.links) startNode(l);
+    const unpair = async (which: string) => {
+      const cfg = removeNodeLink(stateDir, which);
+      if (cfg) await links?.remove(cfg.id);
+      return cfg;
+    };
     const pairing = new NodePairing({ stateDir, ...(opts.node?.pairPollMs ? { pollMs: opts.node.pairPollMs } : {}), onPaired: (cfg) => {
       log.info("paired as a computer node", { main: cfg.main, computer: cfg.computer });
-      startNode(cfg).start();
+      startNode(cfg);
     } });
     cleanups.push(() => pairing.close());
     // Session health: MCP recovery for reattached sessions, pane watchdog (docs §11.4).
@@ -420,7 +443,7 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     if (settings.web.enabled) {
       const token = settings.web.token ? await resolveSecret(settings.web.token as SecretRef) : undefined;
       const cronDir = (settings.plugins.cron as { dir?: string } | undefined)?.dir ?? ".uniqlaw/jobs";
-      const api = startApi({ manager, store, instanceId, nodes, uplink: () => uplink, pairing,
+      const api = startApi({ manager, store, instanceId, nodes, links: () => links, unpair, pairing,
         modelProxy: (req, rest, deviceId) => mainModelProxy(req, rest, { settings, computer: nodes.nameOf(deviceId) ?? deviceId, log: log.child("model-proxy") }),
         host: settings.web.host, port: settings.web.port, log: log.child("api"), version: VERSION, token, localTrust: settings.web.localTrust, trustedProxies: settings.web.trustedProxies, restart,
         sessionForToken: (t) => gateway.sessionForToken(t),
@@ -458,14 +481,15 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
       await manager.restore();
       await restart.resume().catch((e) => log.error("restart resume failed", { e: String(e) }));
       restart.start();
-      uplink?.start();
+      nodeLive = true;
+      links?.start();
     } else {
       log.warn("not taking over from the previous process: this start is being abandoned");
     }
 
     let stopped: Promise<void> | undefined;
     return {
-      manager, restart, webPort, gatewayPort, channels, nodes, get uplink() { return uplink; },
+      manager, restart, webPort, gatewayPort, channels, nodes, get links() { return links; }, get uplink() { return links?.first(); },
       // Idempotent and single-flight: a second call (SIGTERM during a restart) waits for the first.
       stop: () => (stopped ??= (async () => {
         log.info("stopping");

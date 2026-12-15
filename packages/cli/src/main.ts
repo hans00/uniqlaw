@@ -3,7 +3,7 @@
 import { existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { findProjectDir } from "./project.ts";
-import { deriveInstanceId, isAlive, listInstances, loadSettings, readRuntime, runForever, selfCommand, readHubRuntime, startHubServer, stateDirOf, VERSION } from "@uniqlaw/daemon";
+import { deriveInstanceId, findLink, isAlive, listInstances, loadSettings, readRuntime, runForever, selfCommand, readHubRuntime, startHubServer, stateDirOf, VERSION } from "@uniqlaw/daemon";
 import { createLogger } from "@uniqlaw/core";
 import { resolveSecret, type SecretRef } from "@uniqlaw/core";
 import { PLATFORM_SECRETS, PLATFORMS } from "./init.ts";
@@ -61,12 +61,14 @@ const USAGE = `uniqlaw <command> [options]
   a2a      [peers|allow <id>|block <id>|forget <id>]  A2A agents that called this one, by key (docs §20.5)
   console  [open|list|approve <code>|deny <code>|revoke <id>|rename <id> <name>]  web console: URL, paired
                                                browsers and their pairing requests
-  node     pair <main-url> [--name N] [--allow-insecure] | status | unpair
-           connect | disconnect (the main agent can't act here; workers keep running) | kill (disconnect + stop all workers)
+  node     pair <main-url> [--name N] [--allow-insecure] | status | unpair <main-url|computer-name>
+           connect | disconnect [<main-url|computer-name>] (that main agent, or all, can't act here; workers keep running)
+           kill (disconnect all + stop all workers)
            approvals | answer <id> <allow|deny|option#>
                                                make this instance a computer the main agent can work on (docs §18):
-                                               pair asks the main daemon for approval and writes .uniqlaw/node.json;
-                                               the daemon then dials out to it (restart it after pairing)
+                                               pair asks a main daemon for approval and adds it to .uniqlaw/node.json
+                                               (one computer may pair with several; each sees only its own workers);
+                                               a running daemon pairs and links at once
   computers [list|approve <code>|deny <code>|revoke <id>]  computers paired with this (main) daemon
   workers  [--project DIR]                     list worker sessions (other coding agents started by sessions)
   worker   start <name> --profile P [--cwd DIR] [--computer C] [task...]   start a worker (and hand it a task);
@@ -502,10 +504,16 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
       const [action, url] = pos;
       const stateDir = stateDirOf(projectDir);
       if (action === "pair" && url) {
+        const rt0 = readRuntime(projectDir);
+        // With the daemon running, it pairs (and links up at once, as from the desktop app); else node.json only.
+        if (rt0 && isAlive(rt0.pid) && rt0.webPort) {
+          const r = await nd.pairThroughDaemon((body) => api(projectDir, "/api/node", body), url, { ...(typeof flags.name === "string" ? { name: flags.name } : {}), allowInsecure: flags["allow-insecure"] === true });
+          console.log(`paired as computer "${r.computer}" with ${url}; linked by the running daemon`);
+          return;
+        }
         const r = await nd.pairNode(stateDir, url, { ...(typeof flags.name === "string" ? { name: flags.name } : {}), allowInsecure: flags["allow-insecure"] === true });
         console.log(`paired as computer "${r.computer}" (${r.path})`);
-        const rt = readRuntime(projectDir);
-        console.log(rt && isAlive(rt.pid) ? "the daemon is running: `uniqlaw restart` connects it" : "start the daemon (`uniqlaw start`, or `uniqlaw service install`) to connect");
+        console.log(rt0 && isAlive(rt0.pid) ? "the daemon is running (its HTTP API is off): `uniqlaw restart` connects it" : "start the daemon (`uniqlaw start`, or `uniqlaw service install`) to connect");
         return;
       }
       if (!action || action === "status") {
@@ -518,7 +526,16 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
         return;
       }
       if (action === "connect" || action === "disconnect" || action === "kill") {
-        const r = await api(projectDir, "/api/node", { action });
+        // connect / disconnect <main-url|computer-name>: one main daemon; without it, all of them.
+        let link: string | undefined;
+        if (url && action !== "kill") {
+          const st = await api(projectDir, "/api/node");
+          if (!st.ok) throw new Error(String(st.error));
+          const l = findLink((st.links ?? []) as { id: string; main: string; computer?: string }[], url);
+          if (!l) throw new Error(`not paired with "${url}"`);
+          link = l.id;
+        }
+        const r = await api(projectDir, "/api/node", { action, ...(link !== undefined ? { link } : {}) });
         if (!r.ok) throw new Error(String(r.error));
         console.log(nd.liveStatus(r as never));
         return;
@@ -541,7 +558,19 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
         return;
       }
       if (action === "unpair") {
-        console.log(nd.unpairNode(stateDir) ? "unpaired (node.json removed); `uniqlaw restart` disconnects it. Revoke it on the main daemon too: `uniqlaw computers revoke <id>`" : "not paired");
+        const links = nd.nodeLinks(stateDir);
+        const which = url ?? (links.length === 1 ? links[0]!.main : undefined);
+        if (!which) throw new Error(links.length ? `paired with several main daemons; name one: ${links.map((l) => l.main).join(", ")}` : "not paired");
+        const rt = readRuntime(projectDir);
+        let main: string | undefined;
+        if (rt && isAlive(rt.pid) && rt.webPort) {
+          const r = await api(projectDir, "/api/node", { action: "unpair", link: which });
+          if (!r.ok) throw new Error(String(r.error));
+          main = (r.removed as { main: string }).main;
+        } else main = nd.unpairNode(stateDir, which)?.main;
+        if (!main) throw new Error(`not paired with "${which}"`);
+        const live = rt && isAlive(rt.pid) && rt.webPort;
+        console.log(`unpaired from ${main}; ${live ? "its workers here are stopped" : rt && isAlive(rt.pid) ? "`uniqlaw restart` disconnects it and stops its workers here" : "its workers here are stopped when the daemon starts"}. Revoke this computer there too: \`uniqlaw computers revoke <id>\``);
         return;
       }
       throw new Error(usageFor("node"));

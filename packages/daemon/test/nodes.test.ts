@@ -172,7 +172,7 @@ function freezableProxy(target: number) {
 
 test("a link that dies silently (no close) is noticed by the heartbeat and replaced", async () => {
   let proxy!: ReturnType<typeof freezableProxy>;
-  const p = await pair({ via: (port) => (proxy = freezableProxy(port)).port, heartbeatMs: 200 });
+  const p = await pair({ via: (port) => (proxy = freezableProxy(port)).port, heartbeatMs: 500 });
   expect(proxy.count()).toBe(1);
   proxy.freeze();
   // The node gives up on the frozen socket after ~2.5 beats and dials again (a new proxied connection).
@@ -759,8 +759,11 @@ async function hubFor(list: () => import("../src/instance.ts").RuntimeInfo[]) {
   const hubDir = mkdtempSync(join(tmpdir(), "uq-hub-"));
   const hub = await startHubServer({ port: 0, version: "test", log: silentLogger, stateDir: hubDir, list });
   cleanups.push(() => { hub.stop(); rmSync(hubDir, { recursive: true, force: true }); });
+  hubDirs.set(hub, hubDir);
   return hub;
 }
+const hubDirs = new Map<object, string>();
+const hubDirOf = (hub: object) => hubDirs.get(hub)!;
 
 test("a computer pairs, links and works through the hub with its own credentials; a revoke still stops it", async () => {
   const { requestPairing, awaitPairing } = await import("../src/node-pair.ts");
@@ -773,8 +776,17 @@ test("a computer pairs, links and works through the hub with its own credentials
   const via = `${hub.url}/i/${id}`;
   // Only the computer's routes are open; the rest of the instance still needs the hub's sign-in.
   expect((await fetch(`${via}/api/agents`)).status).toBe(401);
+  // The hub's own address is no instance: pairing with it says where to find one (and lists none).
+  const atHub = await requestPairing(hub.url, { name: "Hub laptop" }).then(() => "", (e: Error) => e.message);
+  expect(atHub).toContain("is a UniQlaw hub, not an instance");
+  expect(atHub).not.toContain(id);
   const req = await requestPairing(via, { name: "Hub laptop" });
-  main.manager.nodeDevices.approve(req.code, "test");
+  // The console's Computers page, through the hub with its sign-in (here the CLI's token): the request, then approve.
+  const hubAuth = { authorization: `Bearer ${(JSON.parse(require("node:fs").readFileSync(join(hubDirOf(hub), "runtime.json"), "utf8")) as { token: string }).token}` };
+  const listed = await (await fetch(`${via}/api/nodes`, { headers: hubAuth })).json() as { pending: { code: string; name: string }[] };
+  expect(listed.pending.map((r) => [r.code, r.name])).toEqual([[req.code, "Hub laptop"]]);
+  const ok = await (await fetch(`${via}/api/nodes`, { method: "POST", headers: { ...hubAuth, "content-type": "application/json" }, body: JSON.stringify({ action: "approve", code: req.code }) })).json() as { ok: boolean };
+  expect(ok.ok).toBe(true);
   const nodeDir = project({ web: { enabled: false }, workers: { roots: [] } }, false);
   const cfg = await awaitPairing(join(nodeDir, ".uniqlaw"), req, { pollMs: 50 });
   expect(cfg.main).toBe(via);
@@ -838,10 +850,17 @@ test("the hub passes a computer's requests on as they came: no hub secret or coo
   // Unknown instance.
   expect((await fetch(`${hub.url}/i/nope/api/nodes/pair`, { method: "POST", body: "{}" })).status).toBe(404);
   // The computer's own model route keeps the hub's path prefix.
-  const route = nodeModelRoute({ main: `${hub.url}/i/fake`, nodeToken: "uqn_x", localToken: "local", log: silentLogger });
+  const route = nodeModelRoute({ link: (id) => (id === "" ? { main: `${hub.url}/i/fake`, token: "uqn_x" } : undefined), localToken: "local", log: silentLogger });
   const viaRoute = await route(new Request("http://127.0.0.1/model/anthropic/v1/messages", { method: "POST", headers: { "x-api-key": "local" }, body: "{}" }), "anthropic/v1/messages");
   expect(viaRoute.status).toBe(200);
   expect(seen.at(-1)).toMatchObject({ path: "/api/nodes/model/anthropic/v1/messages", headers: { authorization: "Bearer uqn_x" } });
+  // A link other than "" (a computer paired with several): /model/@<link>/… goes to its main daemon with its token.
+  const route2 = nodeModelRoute({ link: (id) => (id === "k2" ? { main: `${hub.url}/i/fake`, token: "uqn_k2" } : undefined), localToken: "local", log: silentLogger });
+  const viaK2 = await route2(new Request("http://127.0.0.1/model/@k2/anthropic/v1/messages", { method: "POST", headers: { "x-api-key": "local" }, body: "{}" }), "@k2/anthropic/v1/messages");
+  expect(viaK2.status).toBe(200);
+  expect(seen.at(-1)).toMatchObject({ path: "/api/nodes/model/anthropic/v1/messages", headers: { authorization: "Bearer uqn_k2" } });
+  const gone = await route2(new Request("http://127.0.0.1/model/@zz/anthropic/v1/messages", { method: "POST", headers: { "x-api-key": "local" }, body: "{}" }), "@zz/anthropic/v1/messages");
+  expect(gone.status).toBe(502);
 });
 
 test("the computer's app learns who the main agent is: name, emoji and avatar (also while disconnected)", async () => {
@@ -861,3 +880,148 @@ test("the computer's app learns who the main agent is: name, emoji and avatar (a
   expect((await p.node.uplink!.request<{ name: string }>("identity", {})).name).toBe("Jev");
   await expect(p.node.uplink!.request("agents.list", {})).rejects.toThrow(/disconnected/);
 });
+
+// ── one computer, several main daemons (docs §18.8) ──
+
+/** A main daemon (with a fake chat platform) and an approved pairing request for a computer named `name`. */
+async function mainWithPairing(name: string) {
+  const port = freePort();
+  const dir = project({ web: { port } }, true);
+  const main = await startDaemon(dir);
+  cleanups.push(() => main.stop());
+  const tg = instances.at(-1)!;
+  const base = `http://127.0.0.1:${port}`;
+  const req = await (await fetch(`${base}/api/nodes/pair`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name }) })).json() as { requestId: string; code: string; pollToken: string };
+  main.manager.nodeDevices.approve(req.code, "test");
+  const polled = await (await fetch(`${base}/api/nodes/pair/poll`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ requestId: req.requestId, pollToken: req.pollToken }) })).json() as { token: string; computer: string };
+  return { main, tg, base, token: polled.token, computer: polled.computer };
+}
+
+test("one computer, two main daemons: each sees and drives only its own workers, approvals and model proxy go to the owner, unpairing one leaves the other", async () => {
+  const { addNodeLink, readNodeLinks } = await import("../src/node-uplink.ts");
+  const a = await mainWithPairing("Laptop");
+  const b = await mainWithPairing("Desk");
+  const nodePort = freePort();
+  const nodeDir = project({ web: { port: nodePort }, workers: { roots: [] },
+    profiles: { main: { provider: "node-fake" }, mp: { provider: "node-fake", credential: "main:anthropic" } } }, false);
+  const state = join(nodeDir, ".uniqlaw");
+  // The single-main node.json of before stays the first link (id ""); the second is added next to it.
+  writeNodeConfig(state, { main: a.base, token: a.token, computer: a.computer });
+  const lb = addNodeLink(state, { main: b.base, token: b.token, computer: b.computer });
+  expect(lb.id).not.toBe("");
+  expect(() => addNodeLink(state, { main: `${b.base}/`, token: b.token })).toThrow(/already paired/);
+  expect(readNodeLinks(state).links.map((l) => l.id)).toEqual(["", lb.id]);
+  const node = await startDaemon(nodeDir);
+  cleanups.push(() => node.stop());
+  await waitFor(async () => (await nodeOnline(a.main, a.computer)) && (await nodeOnline(b.main, b.computer)), 10_000, "online at both");
+
+  // Each main daemon starts a worker; the other one never sees it.
+  expect((await a.main.manager.startWorker("global", { name: "wa", profile: "main", computer: a.computer, task: "from a", wait: true })).result).toEqual({ ok: true, text: "echo: from a" });
+  expect((await b.main.manager.startWorker("global", { name: "wb", profile: "mp", computer: b.computer, task: "from b", wait: true })).result).toEqual({ ok: true, text: "echo: from b" });
+  await waitFor(async () => (await fetchComputers(a.base))[0]!.workers.length === 1 && (await fetchComputers(b.base))[0]!.workers.length === 1, 5000, "worker lists");
+  expect((await fetchComputers(a.base))[0]!.workers.map((w) => w.name)).toEqual(["wa"]);
+  expect((await fetchComputers(b.base))[0]!.workers.map((w) => w.name)).toEqual(["wb"]);
+  // A name another main daemon's worker has is not B's; nor is the worker.
+  await expect(b.main.manager.startWorker("global", { name: "wa", profile: "main", computer: b.computer })).rejects.toThrow(/taken on this computer by another main daemon/);
+  await expect(b.main.manager.ask("global", `worker:wa@${b.computer}`, "steal", true)).rejects.toThrow(/unknown worker "wa"/);
+  expect(node.manager.listWorkers().map((w) => [w.key, w.owner]).sort()).toEqual([["worker:wa", "uplink"], ["worker:wb", `uplink:${lb.id}`]]);
+
+  // A worker's model proxy is its own main daemon's: B's worker goes through /model/@<b>/.
+  const cred = node.manager.profileFor("worker:wb").credentialResolved as { baseUrl?: string };
+  expect(cred.baseUrl).toMatch(new RegExp(`/model/@${lb.id}/anthropic$`));
+  expect(node.links!.linkFor("worker:wa").main).toBe(a.base);
+  expect(node.links!.linkFor("worker:wb").main).toBe(b.base);
+
+  // Disconnect is per main daemon: B can't act here any more, A carries on; Connect gives B back.
+  const nodeAct = (body: unknown) => fetch(`http://127.0.0.1:${nodePort}/api/node`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+    .then((r) => r.json() as Promise<{ ok: boolean; access: string; links: { id: string; access: string }[] }>);
+  const accessAt = async (base: string) => ((await (await fetch(`${base}/api/nodes`)).json()) as { computers: { access: string }[] }).computers[0]!.access;
+  const off = await nodeAct({ action: "disconnect", link: lb.id });
+  expect(off.links.map((l) => [l.id, l.access])).toEqual([["", "connected"], [lb.id, "disconnected"]]);
+  expect(off.access).toBe("connected");
+  await waitFor(async () => (await accessAt(b.base)) === "disconnected", 5000, "B told");
+  expect(await accessAt(a.base)).toBe("connected");
+  await expect(b.main.manager.startWorker("global", { name: "wb2", profile: "main", computer: b.computer })).rejects.toThrow(/disconnected/);
+  expect((await a.main.manager.ask("global", `worker:wa@${a.computer}`, "while B is off", true)).result).toEqual({ ok: true, text: "echo: while B is off" });
+  expect((await nodeAct({ action: "connect", link: lb.id })).links.every((l) => l.access === "connected")).toBe(true);
+  await waitFor(async () => (await accessAt(b.base)) === "connected", 5000, "B back");
+
+  // A worker's approval goes to the main daemon that handed it the task.
+  const askedA: string[] = [], askedB: string[] = [];
+  for (const [m, list] of [[a, askedA], [b, askedB]] as const) {
+    const orig = m.tg.askChoice.bind(m.tg);
+    m.tg.askChoice = async (t, req) => { list.push(req.title); return orig(t, req); };
+    m.tg.holdChoices = true;
+  }
+  const tb = await b.main.manager.startWorker("global", { name: "wb", profile: "mp", computer: b.computer, task: "perm deploy", wait: false });
+  await waitFor(() => askedB.length === 1, 10_000, "approval at B");
+  expect(askedA).toEqual([]);
+  // The computer's own view: both links, their workers and the open approval, each tagged with its link.
+  const st = await (await fetch(`http://127.0.0.1:${nodePort}/api/node`)).json() as { links: { id: string; main: string; linked: boolean }[]; workers: { name: string; link: string }[]; approvals: { link: string }[] };
+  expect(st.links.map((l) => [l.id, l.main, l.linked])).toEqual([["", a.base, true], [lb.id, b.base, true]]);
+  expect(st.workers.map((w) => [w.name, w.link]).sort()).toEqual([["wa", ""], ["wb", lb.id]]);
+  expect(st.approvals.map((x) => x.link)).toEqual([lb.id]);
+  b.tg.held.shift()!(0);
+  await waitFor(() => b.main.manager.taskStatus(tb.taskId!)?.state === "completed", 10_000, "B's task done");
+
+  // A chat of B attached to its worker: replies and the worker's approvals come back to that chat of B.
+  b.tg.holdChoices = false; b.tg.choiceAnswer = 0;
+  const saidB = (re: RegExp) => b.tg.sent.some((m) => m.target.chatId === "8" && re.test(m.text));
+  await dm(b.tg, "8", `/attach wb@${b.computer}`);
+  await waitFor(() => saidB(/Attached to worker:wb@/), 5000, "attached at B");
+  expect(node.manager.heldBy("worker:wb")).toBe(`uplink:attach:@${lb.id}:tg:8`);
+  await dm(b.tg, "8", "perm ship");
+  await waitFor(() => saidB(/allowed ship/), 10_000, "approval asked in B's chat and allowed");
+  expect(b.tg.choiceTargets.at(-1)).toMatchObject({ platform: "tg", chatId: "8" });
+  expect(askedA).toEqual([]);
+  await dm(b.tg, "8", "/detach");
+  await waitFor(() => !node.manager.heldBy("worker:wb"), 5000, "detached");
+
+  // A worker that B's worker starts is B's too (its tools and its listing); notify from it posts in B's chats.
+  await node.manager.startWorker("worker:wb", { name: "wsub", profile: "main" });
+  expect(node.links!.linkFor("worker:wsub").main).toBe(b.base);
+  await waitFor(async () => (await fetchComputers(b.base))[0]!.workers.some((w) => w.name === "wsub"), 5000, "sub-worker listed at B");
+  expect((await fetchComputers(a.base))[0]!.workers.map((w) => w.name)).toEqual(["wa"]);
+  await node.links!.relay.notify("worker:wsub", "tg:77", "hello from wsub");
+  await waitFor(() => b.tg.sent.some((m) => m.target.chatId === "77" && m.text.includes("hello from wsub")), 5000, "notify at B");
+  expect(a.tg.sent.some((m) => m.text.includes("hello from wsub"))).toBe(false);
+
+  // The chat with each main agent: `link` picks which.
+  const chatKey = async (q: string) => ((await (await fetch(`http://127.0.0.1:${nodePort}/api/node/chat${q}`)).json()) as { key: string }).key;
+  expect(await chatKey("")).toBe(`computer:${a.computer}`);
+  expect(await chatKey(`?link=${lb.id}`)).toBe(`computer:${b.computer}`);
+
+  // Both main daemons have a chat "tg:9" attached to their worker here; A's resync (after a reconnect) keeps B's.
+  const { splitRef } = await import("../src/node-uplink.ts");
+  node.manager.attachFromMain("tg:9", "wa");
+  node.manager.attachFromMain(`@${lb.id}:tg:9`, "wb");
+  node.manager.syncMainAttaches([], (c) => splitRef(c).id === "");
+  const holds = (node.manager as unknown as { deps: { store: StateStore } }).deps.store.entries("chat-attach:uplink:attach:").map(([k, v]) => [k, v]);
+  expect(holds).toEqual([[`chat-attach:uplink:attach:@${lb.id}:tg:9`, "worker:wb"]]);
+  node.manager.detachFromMain(`@${lb.id}:tg:9`);
+
+  // Unpair B from the computer: its link closes, its worker goes, A's stays and still works.
+  const un = await (await fetch(`http://127.0.0.1:${nodePort}/api/node`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "unpair", link: b.base }) })).json() as { ok: boolean; links: { id: string }[] };
+  expect(un.ok).toBe(true);
+  expect(un.links.map((l) => l.id)).toEqual([""]);
+  expect(readNodeLinks(state).links.map((l) => l.main)).toEqual([a.base]);
+  await waitFor(async () => !(await nodeOnline(b.main, b.computer)), 5000, "B offline");
+  expect(node.manager.listWorkers().map((w) => w.key)).toEqual(["worker:wa"]);
+  expect((await a.main.manager.ask("global", `worker:wa@${a.computer}`, "still here", true)).result).toEqual({ ok: true, text: "echo: still here" });
+
+  // Unpaired from A while the daemon is down (`uniqlaw node unpair` edits node.json only): at the next start its
+  // worker and state are gone, so a main daemon paired later under the same id inherits nothing.
+  const { removeNodeLink } = await import("../src/node-uplink.ts");
+  await node.stop();
+  expect(removeNodeLink(state, a.base)?.id).toBe("");
+  // (A `main:<api>` profile needs a paired main daemon; none is left.)
+  const sf = join(state, "settings.json");
+  const settings = JSON.parse(require("node:fs").readFileSync(sf, "utf8")) as { profiles: Record<string, unknown> };
+  delete settings.profiles.mp;
+  writeFileSync(sf, JSON.stringify(settings));
+  const again = await startDaemon(nodeDir);
+  cleanups.push(() => again.stop());
+  expect(again.manager.listWorkers()).toEqual([]);
+  const store = (again.manager as unknown as { deps: { store: StateStore } }).deps.store;
+  expect([...store.entries("node-link:"), ...store.entries("uplink-task:"), ...store.entries("uplink-ntask:")]).toEqual([]);
+}, 90_000);

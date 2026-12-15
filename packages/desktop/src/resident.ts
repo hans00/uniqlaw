@@ -8,7 +8,7 @@ import { join } from "node:path";
 import type { Subprocess } from "bun";
 import { isAlive, nodeSettingsPath, readRuntime, stateDirOf } from "@uniqlaw/daemon";
 import { locateNode } from "./client.ts";
-import { connection } from "./model.ts";
+import { connection, linkLabel } from "./model.ts";
 import { Tray } from "./tray.ts";
 
 /** Exit code of a daemon that wants to be started again (`UNIQLAW_RESTART_MODE=exit`). */
@@ -85,7 +85,9 @@ export class Resident {
     try {
       if (!c) throw new Error(existsSync(nodeSettingsPath(this.o.projectDir)) ? "not running" : "not set up");
       const s = await c.status();
-      this.tray.update({ connection: connection(s), ...(s.computer ? { computer: s.computer } : {}), ...(s.identity ? { agent: s.identity.name } : {}),
+      // Paired with several main agents: all their names (the icon stays the first one's).
+      const agent = s.links && s.links.length > 1 ? s.links.map(linkLabel).join(" · ") : s.identity?.name;
+      this.tray.update({ connection: connection(s), ...(s.computer ? { computer: s.computer } : {}), ...(agent ? { agent } : {}),
         approvals: s.approvals.length, workers: s.workers.length });
       // The main agent's avatar as the icon; fetched again only when it changed.
       const avatar = s.identity?.avatar ?? "";

@@ -462,4 +462,13 @@ export default {
   "The agent's name, emoji and avatar in the console. Each field here overrides the same field in the identity file: an IDENTITY.md among the prompt files, else CLAUDE.md or AGENTS.md in the project.": "agent 在主控台的名稱、Emoji 和頭像。這裡的每個欄位會覆寫身分檔中的同名欄位：prompt 檔裡的 IDENTITY.md，沒有的話就是專案裡的 CLAUDE.md 或 AGENTS.md。",
   "Now read from {file}: name {name}, emoji {emoji}, avatar {avatar}.": "目前讀自 {file}：名稱 {name}、Emoji {emoji}、頭像 {avatar}。",
   "No identity file found: the name is the project folder's ({name}).": "找不到身分檔：名稱用專案資料夾名（{name}）。",
+  "Computers": "電腦",
+  "Connect a computer": "連接一台電腦",
+  "A computer paired with {name} lets its agents run workers there. On that computer, enter this address in the UniQlaw desktop app, or run the command:": "和 {name} 配對的電腦，可以讓它的 agent 在那台電腦上執行 worker。在那台電腦上，把這個位址填進 UniQlaw 桌面 app，或執行指令：",
+  "This page is open on a loopback address, which works only on this machine. From another computer, use the address it reaches this one at.": "這個頁面是用本機迴路位址開的，只有這台機器自己連得到。從別台電腦連時，請用它連到這台機器的位址。",
+  "This address is plain http: a computer refuses it unless \"allowInsecure\" is set in its node.json. Put TLS in front for anything but a trusted network.": "這個位址是未加密的 http：電腦會拒絕連線，除非它的 node.json 設了 \"allowInsecure\"。除了信任的網路以外，請在前面加上 TLS。",
+  "The computer then shows a pairing code; approve it below. One computer can be paired with several instances, each with its own address.": "之後電腦會顯示配對碼，請在下面核准。一台電腦可以和多個 instance 配對，各用各的位址。",
+  "None. A computer that asks to pair shows a code here.": "沒有。電腦要求配對時，配對碼會出現在這裡。",
+  "Paired computers": "已配對的電腦",
+  "disconnected by its user": "被使用者中斷連線",
 } satisfies Record<string, string> as Record<string, string>;

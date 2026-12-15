@@ -60,3 +60,11 @@ export async function unpairedNode() {
   cleanups.push(() => node.stop());
   return { main, node, nodeDir, mainUrl: `http://127.0.0.1:${port}` };
 }
+
+/** One more main daemon (a computer paired with several, docs §18.8). */
+export async function anotherMain() {
+  const [port] = freePorts(1) as [number];
+  const main: Daemon = await startDaemon(project({ web: { port } }, true));
+  cleanups.push(() => main.stop());
+  return { main, mainUrl: `http://127.0.0.1:${port}` };
+}

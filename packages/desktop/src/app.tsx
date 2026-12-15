@@ -5,8 +5,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useGpuix } from "@gpuix/react";
 import { Button } from "@gpuix/react/button";
 import * as Dialog from "@gpuix/react/dialog";
-import type { ChatChoice, LiveEvent, NodeApproval, NodeClient, NodeStatus, PairingState } from "./client.ts";
-import { CONNECTION_TEXT, addEntries, applyEvent, chatBlocked, connection, emptyChat, rows, type ChatState, type Connection, type Row } from "./model.ts";
+import type { ChatChoice, LiveEvent, NodeApproval, NodeClient, NodeLink, NodeStatus, PairingState } from "./client.ts";
+import { CONNECTION_TEXT, addEntries, applyEvent, chatBlocked, connection, emptyChat, linkLabel, rows, type ChatState, type Connection, type Row } from "./model.ts";
 
 const C = {
   bg: "#16171a", panel: "#1f2125", raised: "#272a30", line: "#33363d", text: "#e6e6e6", muted: "#9aa0a8",
@@ -26,8 +26,8 @@ function useStatus(client: NodeClient, pollMs: number) {
   return { status, error, refresh, setStatus };
 }
 
-/** The chat with the main agent: history, then live events of `computer:<name>`. */
-function useChat(client: NodeClient, linked: boolean) {
+/** The chat with a main agent (of link `link`): history, then live events of `computer:<name>` that came over it. */
+function useChat(client: NodeClient, linked: boolean, link: string) {
   const [chat, setChat] = useState<ChatState>(emptyChat);
   const ref = useRef(chat);
   ref.current = chat;
@@ -36,22 +36,24 @@ function useChat(client: NodeClient, linked: boolean) {
     if (loading.current) return;
     loading.current = true;
     try {
-      const r = await client.chatHistory(ref.current.lastId);
+      const r = await client.chatHistory(ref.current.lastId, link);
       setChat((s) => ({ ...addEntries(s, r.entries), ...(s.lastId === 0 ? { choices: r.choices } : {}) }));
     } catch { /* link down: next event or reconnect reloads */ } finally { loading.current = false; }
   };
-  useEffect(() => { if (linked) void load(); }, [linked]);
+  // Another main agent picked: its own chat from the start.
+  useEffect(() => { ref.current = emptyChat(); setChat(ref.current); }, [link]);
+  useEffect(() => { if (linked) void load(); }, [linked, link]);
   useEffect(() => {
     const ac = new AbortController();
     void client.events((ev: LiveEvent) => {
-      if (!String(ev.channelKey ?? "").startsWith("computer:")) return;
+      if (!String(ev.channelKey ?? "").startsWith("computer:") || String(ev.link ?? "") !== link) return;
       const r = applyEvent(ref.current, ev);
       ref.current = r.state;
       setChat(r.state);
       if (r.reload) void load();
     }, ac.signal);
     return () => ac.abort();
-  }, [client]);
+  }, [client, link]);
   return { chat, setChat };
 }
 
@@ -64,8 +66,12 @@ export interface AtLogin { get(): Promise<boolean>; set(on: boolean): Promise<vo
 export function App({ client, pollMs = 1500, requests, atLogin, initialRequest }: { client: NodeClient; pollMs?: number; requests?: EventTarget; atLogin?: AtLogin; initialRequest?: AppRequest }) {
   const renderer = useGpuix().renderer;
   const { status, error, refresh, setStatus } = useStatus(client, pollMs);
-  const { chat, setChat } = useChat(client, !!status?.linked);
-  const [tab, setTab] = useState<"chat" | "workers">("chat");
+  const links = status?.links ?? [];
+  // The main agent the chat is with (a computer paired with several has one chat with each).
+  const [picked, setPicked] = useState("");
+  const link = links.some((l) => l.id === picked) ? picked : links[0]?.id ?? "";
+  const { chat, setChat } = useChat(client, links.find((l) => l.id === link)?.linked ?? !!status?.linked, link);
+  const [tab, setTab] = useState<Tab>("chat");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string>();
   const conn = connection(status, error);
@@ -104,13 +110,16 @@ export function App({ client, pollMs = 1500, requests, atLogin, initialRequest }
         onToggle={() => act(() => client.setAccess(status?.access === "disconnected" ? "connect" : "disconnect"))}
         onKill={() => act(() => client.kill())} killOpen={killOpen} setKillOpen={setKillOpen} />
       {(problem || error) && <Banner tone="bad" text={problem ?? `${error}`} />}
-      {(status?.approvals ?? []).map((a) => <ApprovalCard key={a.id} a={a} onAnswer={(i) => act(() => client.answer(a.id, i))} />)}
-      <Tabs tab={tab} onTab={setTab} workers={status?.workers.length ?? 0} />
-      {tab === "chat"
-        ? <ChatView chat={chat} blocked={chatBlocked(status)} disconnected={status?.access === "disconnected"}
-            onSend={async (text) => { await client.chatSend(text); }}
-            onChoice={(c, i) => act(async () => { await client.chatChoice(c.id, i); setChat((s) => ({ ...s, choices: s.choices.filter((x) => x.id !== c.id) })); })} />
-        : <WorkersView status={status} />}
+      {(status?.approvals ?? []).map((a) => <ApprovalCard key={a.id} a={a} from={links.length > 1 ? links.find((l) => l.id === a.link) : undefined} onAnswer={(i) => act(() => client.answer(a.id, i))} />)}
+      <Tabs tab={tab} onTab={setTab} workers={status?.workers.length ?? 0} links={links.length} />
+      {tab === "chat" && <>
+        {links.length > 1 && <LinkPicker links={links} picked={link} onPick={setPicked} />}
+        <ChatView chat={chat} blocked={chatBlocked(status, link)} disconnected={(links.find((l) => l.id === link)?.access ?? status?.access) === "disconnected"}
+          onSend={async (text) => { await client.chatSend(text, link); }}
+          onChoice={(c, i) => act(async () => { await client.chatChoice(c.id, i, link); setChat((s) => ({ ...s, choices: s.choices.filter((x) => x.id !== c.id) })); })} />
+      </>}
+      {tab === "workers" && <WorkersView status={status} />}
+      {tab === "links" && <LinksView client={client} status={status} onChange={() => void refresh()} onAccess={(id, on) => act(() => client.setAccess(on ? "connect" : "disconnect", id))} />}
       {atLogin && <AtLoginRow atLogin={atLogin} />}
     </div>
   );
@@ -141,9 +150,11 @@ function AtLoginRow({ atLogin }: { atLogin: AtLogin }) {
 }
 
 /** First run: pair this computer with a main agent (its address; the operator approves the code there). */
-function PairView({ client, pairing, onChange }: { client: NodeClient; pairing: PairingState; onChange(): void }) {
+function PairView({ client, pairing, onChange, another }: { client: NodeClient; pairing: PairingState; onChange(): void; /** One more main agent (the Main agents tab). */ another?: boolean }) {
   const [main, setMain] = useState(pairing.state === "waiting" ? pairing.main : "");
   const [name, setName] = useState("");
+  // Paired: the form is empty again (for one more main agent).
+  useEffect(() => { if (pairing.state === "paired") { setMain(""); setName(""); } }, [pairing.state]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string>();
   const run = async (f: () => Promise<unknown>) => {
@@ -152,9 +163,11 @@ function PairView({ client, pairing, onChange }: { client: NodeClient; pairing: 
   };
   const field = fieldStyle, btn = buttonStyle;
   return (
-    <div testId="pair" style={{ display: "flex", flexDirection: "column", width: "100%", height: "100%", backgroundColor: C.bg, padding: 24, gap: 14 }}>
-      <text style={{ color: C.text, fontSize: 20, fontWeight: 600 }}>Pair this computer</text>
-      <text style={{ color: C.muted, fontSize: 13 }}>Link it to your main UniQlaw agent, so the agent can run workers here and you can chat with it from this computer. You can disconnect it at any time.</text>
+    <div testId="pair" style={{ display: "flex", flexDirection: "column", width: "100%", ...(another ? {} : { height: "100%" }), backgroundColor: C.bg, padding: another ? 0 : 24, gap: 14 }}>
+      <text style={{ color: C.text, fontSize: another ? 15 : 20, fontWeight: 600 }}>{another ? "Pair with another main agent" : "Pair this computer"}</text>
+      <text style={{ color: C.muted, fontSize: 13 }}>{another
+        ? "Each main agent sees and drives only the workers it starts here, in the same folders. Copy its address from the Computers page of its console (on a hub: the instance's address)."
+        : "Link it to your main UniQlaw agent, so the agent can run workers here and you can chat with it from this computer. You can disconnect it at any time. The address is on the Computers page of the agent's web console (on a hub, pick the instance there first)."}</text>
       {pairing.state === "waiting" ? (
         <div style={{ display: "flex", flexDirection: "column", gap: 12, padding: 16, borderRadius: 10, backgroundColor: C.panel }}>
           <text style={{ color: C.muted, fontSize: 13 }}>{`Pairing code for ${pairing.main}`}</text>
@@ -167,7 +180,7 @@ function PairView({ client, pairing, onChange }: { client: NodeClient; pairing: 
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <text style={{ color: C.text, fontSize: 13 }}>Address of the main agent</text>
-          <input testId="pair-main" value={main} placeholder="https://uniqlaw.example.com" onChange={(e) => setMain(e.value ?? "")} style={field} />
+          <input testId="pair-main" value={main} placeholder="https://uniqlaw.example.com (on a hub: https://hub.example.com/i/<instance>)" onChange={(e) => setMain(e.value ?? "")} style={field} />
           <text style={{ color: C.text, fontSize: 13 }}>Name of this computer (optional)</text>
           <input testId="pair-name" value={name} placeholder="this computer's host name" onChange={(e) => setName(e.value ?? "")} style={field} />
           <Button testId="pair-start" disabled={busy || !main.trim()} onClick={() => void run(() => client.pair(main.trim(), name.trim() || undefined))} style={btn(C.accent)}>
@@ -239,18 +252,21 @@ export function SetupView({ projectDir, agents, defaultRoots, onSetup }: {
 
 function Header({ status, conn, busy, onToggle, onKill, killOpen, setKillOpen }: { status?: NodeStatus; conn: Connection; busy: boolean; onToggle(): void; onKill(): void; killOpen: boolean; setKillOpen(v: boolean): void }) {
   const canToggle = !!status && !busy;
+  // Every main agent disconnected (one only: that one); with several, the switch is for all of them.
   const disconnected = status?.access === "disconnected";
+  const several = (status?.links?.length ?? 0) > 1;
+  const off = (status?.links ?? []).filter((l) => l.access === "disconnected").length;
   return (
     <div style={{ display: "flex", flexDirection: "row", alignItems: "center", gap: 10, padding: 12, backgroundColor: C.panel, borderBottomWidth: 1, borderColor: C.line }}>
       <div style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: DOT[conn] }} />
       <div style={{ display: "flex", flexDirection: "column", flexGrow: 1, minWidth: 0 }}>
         <text style={{ color: C.text, fontSize: 15, fontWeight: 600 }}>{status?.computer ? `This computer: ${status.computer}` : "UniQlaw node"}</text>
-        <text testId="conn" style={{ color: C.muted, fontSize: 12 }}>{CONNECTION_TEXT[conn]}</text>
+        <text testId="conn" style={{ color: C.muted, fontSize: 12 }}>{several && off && conn !== "disconnected" ? `${CONNECTION_TEXT[conn]} · ${off} of ${status!.links!.length} main agents disconnected` : CONNECTION_TEXT[conn]}</text>
       </div>
       <Button testId="toggle" disabled={!canToggle} onClick={onToggle}
         style={(s) => ({ paddingLeft: 12, paddingRight: 12, paddingTop: 6, paddingBottom: 6, borderRadius: 6, opacity: s.disabled ? 0.5 : 1,
           backgroundColor: disconnected ? C.accent : C.raised, cursor: "pointer" })}>
-        <text style={{ color: C.text, fontSize: 13 }}>{disconnected ? "Connect" : "Disconnect"}</text>
+        <text style={{ color: C.text, fontSize: 13 }}>{`${disconnected ? "Connect" : "Disconnect"}${several ? " all" : ""}`}</text>
       </Button>
       <KillButton disabled={!status || busy} onKill={onKill} workers={status?.workers.length ?? 0} open={killOpen} setOpen={setKillOpen} />
     </div>
@@ -306,10 +322,10 @@ function Options({ options, onPick, prefix }: { options: string[]; onPick(i: num
 }
 
 /** An approval a worker on this computer is waiting for (answered here or, while connected, by the main agent's human). */
-function ApprovalCard({ a, onAnswer }: { a: NodeApproval; onAnswer(i: number): void }) {
+function ApprovalCard({ a, from, onAnswer }: { a: NodeApproval; from?: NodeLink; onAnswer(i: number): void }) {
   return (
     <div testId={`approval-${a.id}`} style={{ margin: 10, marginBottom: 0, padding: 12, gap: 8, borderRadius: 8, backgroundColor: "#3a2f16", display: "flex", flexDirection: "column" }}>
-      <text style={{ color: C.warn, fontSize: 12, fontWeight: 600 }}>A worker on this computer asks</text>
+      <text style={{ color: C.warn, fontSize: 12, fontWeight: 600 }}>{from ? `A worker of ${linkLabel(from)} asks` : "A worker on this computer asks"}</text>
       <text style={{ color: C.text, fontSize: 14, fontWeight: 600 }}>{a.title}</text>
       {a.body ? <markdown source={a.body} /> : null}
       <Options options={a.options} onPick={onAnswer} prefix={`answer-${a.id}`} />
@@ -317,8 +333,9 @@ function ApprovalCard({ a, onAnswer }: { a: NodeApproval; onAnswer(i: number): v
   );
 }
 
-function Tabs({ tab, onTab, workers }: { tab: "chat" | "workers"; onTab(t: "chat" | "workers"): void; workers: number }) {
-  const item = (id: "chat" | "workers", label: string) => (
+type Tab = "chat" | "workers" | "links";
+function Tabs({ tab, onTab, workers, links }: { tab: Tab; onTab(t: Tab): void; workers: number; links: number }) {
+  const item = (id: Tab, label: string) => (
     <Button testId={`tab-${id}`} onClick={() => onTab(id)}
       style={{ paddingLeft: 14, paddingRight: 14, paddingTop: 8, paddingBottom: 8, borderBottomWidth: 2, borderColor: tab === id ? C.accent : C.bg, cursor: "pointer" }}>
       <text style={{ color: tab === id ? C.text : C.muted, fontSize: 13 }}>{label}</text>
@@ -326,8 +343,9 @@ function Tabs({ tab, onTab, workers }: { tab: "chat" | "workers"; onTab(t: "chat
   );
   return (
     <div style={{ display: "flex", flexDirection: "row", paddingLeft: 6, borderBottomWidth: 1, borderColor: C.line }}>
-      {item("chat", "Chat with the main agent")}
+      {item("chat", links > 1 ? "Chat" : "Chat with the main agent")}
       {item("workers", workers ? `Workers (${workers})` : "Workers")}
+      {item("links", links > 1 ? `Main agents (${links})` : "Main agents")}
     </div>
   );
 }
@@ -401,8 +419,80 @@ function ChatView({ chat, blocked, disconnected, onSend, onChoice }: {
   );
 }
 
+/** Which main agent the chat is with (a computer paired with several). */
+function LinkPicker({ links, picked, onPick }: { links: NodeLink[]; picked: string; onPick(id: string): void }) {
+  return (
+    <div testId="link-picker" style={{ display: "flex", flexDirection: "row", gap: 6, padding: 8, flexWrap: "wrap", borderBottomWidth: 1, borderColor: C.line }}>
+      {links.map((l) => (
+        <Button key={l.id} testId={`link-${l.id || "first"}`} onClick={() => onPick(l.id)}
+          style={{ display: "flex", flexDirection: "row", alignItems: "center", gap: 6, paddingLeft: 10, paddingRight: 10, paddingTop: 4, paddingBottom: 4, borderRadius: 12,
+            backgroundColor: l.id === picked ? C.me : C.raised, cursor: "pointer" }}>
+          <div style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: l.access === "disconnected" ? C.muted : l.linked ? C.ok : C.warn }} />
+          <text style={{ color: C.text, fontSize: 12 }}>{linkLabel(l)}</text>
+        </Button>
+      ))}
+    </div>
+  );
+}
+
+/** The main agents this computer is paired with: their state, forgetting one, pairing one more. */
+function LinksView({ client, status, onChange, onAccess }: { client: NodeClient; status?: NodeStatus; onChange(): void; onAccess(id: string, connect: boolean): void }) {
+  const links = status?.links ?? [];
+  const [removing, setRemoving] = useState<NodeLink>();
+  const [err, setErr] = useState<string>();
+  const workersOf = (id: string) => (status?.workers ?? []).filter((w) => (w.link ?? "") === id).length;
+  return (
+    <div testId="links" style={{ display: "flex", flexDirection: "column", flexGrow: 1, padding: 12, gap: 10, overflow: "scroll" }}>
+      {links.map((l) => (
+        <div key={l.id} testId={`main-${l.id || "first"}`} style={{ display: "flex", flexDirection: "row", alignItems: "center", gap: 10, padding: 10, borderRadius: 8, backgroundColor: C.panel }}>
+          <div style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: l.access === "disconnected" ? C.muted : l.linked ? C.ok : C.warn }} />
+          <div style={{ display: "flex", flexDirection: "column", flexGrow: 1, minWidth: 0, gap: 2 }}>
+            <text style={{ color: C.text, fontSize: 14, fontWeight: 600 }}>{linkLabel(l)}</text>
+            <text style={{ color: C.muted, fontSize: 12 }}>{`${l.main} · ${l.linked ? "linked" : "link down"}${l.computer ? ` · this computer is "${l.computer}" there` : ""} · ${workersOf(l.id)} worker${workersOf(l.id) === 1 ? "" : "s"}`}</text>
+            {l.access === "disconnected" && <text testId={`disconnected-${l.id || "first"}`} style={{ color: C.warn, fontSize: 12 }}>Disconnected: it can't act on this computer (its workers keep running)</text>}
+          </div>
+          <Button testId={`access-${l.id || "first"}`} onClick={() => onAccess(l.id, l.access === "disconnected")}
+            style={{ paddingLeft: 10, paddingRight: 10, paddingTop: 5, paddingBottom: 5, borderRadius: 6, backgroundColor: l.access === "disconnected" ? C.accent : C.raised, cursor: "pointer" }}>
+            <text style={{ color: C.text, fontSize: 12 }}>{l.access === "disconnected" ? "Connect" : "Disconnect"}</text>
+          </Button>
+          <Button testId={`unpair-${l.id || "first"}`} onClick={() => setRemoving(l)}
+            style={{ paddingLeft: 10, paddingRight: 10, paddingTop: 5, paddingBottom: 5, borderRadius: 6, backgroundColor: C.raised, cursor: "pointer" }}>
+            <text style={{ color: C.text, fontSize: 12 }}>Unpair</text>
+          </Button>
+        </div>
+      ))}
+      {err && <text testId="unpair-error" style={{ color: C.bad, fontSize: 13 }}>{err}</text>}
+      <div style={{ height: 6 }} />
+      <PairView client={client} pairing={status?.pairing ?? { state: "idle" }} onChange={onChange} another />
+      <Dialog.Root open={!!removing} onOpenChange={(o) => { if (!o) setRemoving(undefined); }}>
+        <Dialog.Portal>
+          <Dialog.Backdrop style={{ backgroundColor: "#00000099" }} />
+          <Dialog.Popup style={{ width: 340, padding: 16, gap: 12, borderRadius: 10, backgroundColor: C.panel, display: "flex", flexDirection: "column" }}>
+            <Dialog.Title><text style={{ color: C.text, fontSize: 15, fontWeight: 600 }}>{`Unpair from ${removing ? linkLabel(removing) : ""}?`}</text></Dialog.Title>
+            <text style={{ color: C.muted, fontSize: 13 }}>{`Its ${removing ? workersOf(removing.id) : 0} worker(s) here stop, and it can no longer reach this computer. To use it again, pair again.`}</text>
+            <div style={{ display: "flex", flexDirection: "row", gap: 8, justifyContent: "flex-end" }}>
+              <Dialog.Close style={{ paddingLeft: 12, paddingRight: 12, paddingTop: 6, paddingBottom: 6, borderRadius: 6, backgroundColor: C.raised, cursor: "pointer" }}>
+                <text style={{ color: C.text, fontSize: 13 }}>Cancel</text>
+              </Dialog.Close>
+              <Button testId="unpair-confirm" onClick={() => {
+                const l = removing!;
+                setRemoving(undefined); setErr(undefined);
+                void client.unpair(l.id || l.main).then(onChange, (e: unknown) => setErr(e instanceof Error ? e.message : String(e)));
+              }} style={{ paddingLeft: 12, paddingRight: 12, paddingTop: 6, paddingBottom: 6, borderRadius: 6, backgroundColor: C.bad, cursor: "pointer" }}>
+                <text style={{ color: "#ffffff", fontSize: 13 }}>Unpair</text>
+              </Button>
+            </div>
+          </Dialog.Popup>
+        </Dialog.Portal>
+      </Dialog.Root>
+    </div>
+  );
+}
+
 function WorkersView({ status }: { status?: NodeStatus }) {
   const ws = status?.workers ?? [];
+  const links = status?.links ?? [];
+  const owner = (id?: string) => (links.length > 1 ? links.find((l) => l.id === (id ?? "")) : undefined);
   return (
     <div testId="workers" style={{ display: "flex", flexDirection: "column", flexGrow: 1, padding: 12, gap: 8, overflow: "scroll" }}>
       {!ws.length && <text style={{ color: C.muted, fontSize: 13 }}>No workers on this computer.</text>}
@@ -412,7 +502,7 @@ function WorkersView({ status }: { status?: NodeStatus }) {
             <text style={{ color: C.text, fontSize: 14, fontWeight: 600 }}>{w.name}</text>
             <text style={{ color: w.state === "working" ? C.ok : C.muted, fontSize: 12 }}>{w.heldBy ? `${w.state} · taken over by ${w.heldBy}` : w.state}</text>
           </div>
-          <text style={{ color: C.muted, fontSize: 12 }}>{`${w.profile} · ${w.cwd}`}</text>
+          <text style={{ color: C.muted, fontSize: 12 }}>{`${w.profile} · ${w.cwd}${owner(w.link) ? ` · for ${linkLabel(owner(w.link)!)}` : ""}`}</text>
         </div>
       ))}
     </div>
