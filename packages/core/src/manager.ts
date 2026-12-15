@@ -62,7 +62,10 @@ export interface AgentInfo {
 }
 
 /** A worker: a session running some coding agent (profile) in some directory, started by another session. */
-export interface WorkerMeta { cwd: string; profile: string; owner?: string; createdAt: number }
+export interface WorkerMeta { cwd: string; profile: string; owner?: string; createdAt: number;
+  /** For a worker a worker started: the first owner up the chain that is no worker, recorded at creation, so it
+   *  holds when a worker in between is forgotten (on a computer it says which main daemon the worker is for). */
+  root?: string }
 
 export const WORKER_PREFIX = "worker:";
 
@@ -595,8 +598,13 @@ export class ChannelManager {
     const name = this.pinnedProfile(channelKey) ?? this.bindingProfile(channelKey);
     const p = this.deps.profiles.get(name);
     if (!p) throw new Error(`channel ${channelKey} is bound to unknown profile "${name}"`);
-    return p;
+    return this.profileAdjust ? this.profileAdjust(channelKey, p) : p;
   }
+
+  /** On a computer paired with several main daemons (docs §18.8): a worker's `main:<api>` profile is pointed at the
+   *  model proxy of the main daemon that owns it. */
+  private profileAdjust?: (channelKey: string, p: Profile) => Profile;
+  setProfileAdjust(f: ((channelKey: string, p: Profile) => Profile) | undefined) { this.profileAdjust = f; }
 
   /** Strict rules of this session that the profile's provider can't enforce (docs §10.5). */
   strictGaps(channelKey: string, profile: Profile = this.profileFor(channelKey)): string[] {
@@ -884,8 +892,9 @@ export class ChannelManager {
    * Turns that failed on the usage limit (pending offer) are re-sent on the new profile.
    */
   async switchProfile(channelKey: string, name: string): Promise<{ changed: boolean; provider: string; how?: "native" | "resumed" | "handoff"; resent?: number }> {
-    const target = this.deps.profiles.get(name);
-    if (!target) throw new Error(`unknown profile "${name}"`);
+    const raw = this.deps.profiles.get(name);
+    if (!raw) throw new Error(`unknown profile "${name}"`);
+    const target = this.profileAdjust ? this.profileAdjust(channelKey, raw) : raw;
     if (!this.deps.providers.has(target.provider)) throw new Error(`profile "${name}" uses provider "${target.provider}", which is not loaded`);
     const old = this.profileFor(channelKey);
     if (old.name === name) return { changed: false, provider: target.provider };
@@ -1611,6 +1620,19 @@ export class ChannelManager {
     return v ? (JSON.parse(v) as WorkerMeta) : undefined;
   }
 
+  /** The first owner up a worker chain that is no worker (the recorded root, else the chain as it stands). */
+  private rootOwnerOf(from: string): string {
+    let key = from;
+    for (let i = 0; i < 16 && key.startsWith(WORKER_PREFIX); i++) {
+      const m = this.workerMeta(key);
+      if (!m) break;
+      if (m.root) return m.root;
+      key = m.owner ?? key;
+      if (key === from) break;
+    }
+    return key;
+  }
+
   listWorkers(): (WorkerMeta & { key: string })[] {
     return this.deps.store.entries("worker-meta:").map(([k, v]) => ({ key: k.slice("worker-meta:".length), ...(JSON.parse(v) as WorkerMeta) }));
   }
@@ -1670,7 +1692,8 @@ export class ChannelManager {
       if (!this.deps.profiles.has(o.profile)) throw new Error(`unknown profile "${o.profile}" (have: ${[...this.deps.profiles.keys()].join(", ")})`);
       if (cfg.profiles.length && !cfg.profiles.includes(o.profile)) throw new Error(`profile "${o.profile}" is not allowed for workers (allowed: ${cfg.profiles.join(", ")})`);
       const cwd = this.resolveWorkerCwd(o.cwd ?? this.deps.projectDir);
-      meta = { cwd, profile: o.profile, owner: from, createdAt: Date.now() };
+      const root = this.rootOwnerOf(from);
+      meta = { cwd, profile: o.profile, owner: from, createdAt: Date.now(), ...(root !== from ? { root } : {}) };
       this.deps.store.set(`worker-meta:${key}`, JSON.stringify(meta));
       this.deps.store.set(`session-cwd:${key}`, cwd);
       this.deps.store.set(`session-profile:${key}`, o.profile);
@@ -1818,10 +1841,12 @@ export class ChannelManager {
     return { profile: m.profile, cwd: m.cwd };
   }
   detachFromMain(chat: string) { this.deps.store.del(`chat-attach:${this.attachChannel(chat)}`); }
-  /** After a reconnect: holds of chats the main daemon no longer has attached are dropped. */
-  syncMainAttaches(chats: string[]) {
+  /** After a reconnect: holds of chats the main daemon no longer has attached are dropped (of those `mine` says are
+   *  that main daemon's, when this computer is paired with several). */
+  syncMainAttaches(chats: string[], mine: (chat: string) => boolean = () => true) {
     const keep = new Set(chats.map((c) => `chat-attach:${this.attachChannel(c)}`));
-    for (const [k] of this.deps.store.entries(`chat-attach:${this.attachChannel("")}`)) if (!keep.has(k)) this.deps.store.del(k);
+    const prefix = `chat-attach:${this.attachChannel("")}`;
+    for (const [k] of this.deps.store.entries(prefix)) if (!keep.has(k) && mine(k.slice(prefix.length))) this.deps.store.del(k);
   }
   /** A message of the human in that chat: a trusted human turn of the worker (replies go back over the link).
    *  Of the chat commands only /stop, /new, /model and /status reach this computer. */

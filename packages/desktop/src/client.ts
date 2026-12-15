@@ -4,18 +4,24 @@
 import { resolveSecret, type SecretRef } from "@uniqlaw/core";
 import { isAlive, loadSettings, readRuntime } from "@uniqlaw/daemon";
 
-export interface NodeWorker { name: string; profile: string; cwd: string; state: string; heldBy?: string }
-export interface NodeApproval { id: string; title: string; body?: string; options: string[]; createdAt: number }
+export interface NodeWorker { name: string; profile: string; cwd: string; state: string; heldBy?: string; /** The link whose main daemon started it. */ link?: string }
+export interface NodeApproval { id: string; title: string; body?: string; options: string[]; createdAt: number; link?: string }
+/** A main daemon this computer is paired with (docs §18.8); id "" is the first. */
+export interface NodeLink { id: string; main: string; computer?: string; linked: boolean;
+  /** Whether that main agent may act here (each has its own Connect / Disconnect). */ access?: "connected" | "disconnected"; identity?: { name: string; emoji?: string; avatar?: string } }
 /** Pairing this computer from the app (first run). */
 export type PairingState =
   | { state: "idle" } | { state: "waiting"; main: string; name: string; code: string; expiresAt?: number }
   | { state: "failed"; error: string } | { state: "paired"; computer: string };
 export interface NodeStatus {
+  /** The first link's main daemon and name here; `linked`: every link is up. */
   main: string; computer?: string; linked: boolean; access: "connected" | "disconnected";
+  links?: NodeLink[];
   workers: NodeWorker[]; approvals: NodeApproval[];
   /** The main agent (once the link has been up): name, emoji, and the avatar's hash when it has one. */
   identity?: { name: string; emoji?: string; avatar?: string };
-  /** false: not paired yet (`pairing` says how far); the rest is empty then. */
+  /** false: not paired yet (`pairing` says how far); the rest is empty then. A pairing with one more main daemon
+   *  shows in `pairing` too. */
   paired?: boolean; pairing?: PairingState;
 }
 export interface ChatEntry { id: number; kind: string; text: string; at: number; meta?: Record<string, unknown> }
@@ -41,18 +47,22 @@ export class NodeClient {
   }
   pair(main: string, name?: string) { return this.call<{ pairing: PairingState }>("/api/node", { action: "pair", main, ...(name ? { name } : {}) }); }
   cancelPair() { return this.call<{ pairing: PairingState }>("/api/node", { action: "cancel-pair" }); }
-  setAccess(action: "connect" | "disconnect") { return this.call<NodeStatus>("/api/node", { action }); }
+  /** Forget a main daemon (its workers here stop). */
+  unpair(link: string) { return this.call<{ removed: { id: string; main: string } }>("/api/node", { action: "unpair", link }); }
+  /** Connect / Disconnect one main agent (`link`), or all of them. */
+  setAccess(action: "connect" | "disconnect", link?: string) { return this.call<NodeStatus>("/api/node", { action, ...(link !== undefined ? { link } : {}) }); }
   kill() { return this.call<NodeStatus>("/api/node", { action: "kill" }); }
   answer(id: string, choice: number) { return this.call<{ ok: true }>("/api/node", { action: "answer", id, choice }); }
   /** The main agent's avatar, or undefined when it has none. */
-  async avatar(): Promise<{ type: string; body: Uint8Array } | undefined> {
-    const res = await this.fetchImpl(`${this.base}/api/node/identity/avatar`, this.token ? { headers: { authorization: `Bearer ${this.token}` } } : {});
+  async avatar(link?: string): Promise<{ type: string; body: Uint8Array } | undefined> {
+    const res = await this.fetchImpl(`${this.base}/api/node/identity/avatar${link !== undefined ? `?link=${encodeURIComponent(link)}` : ""}`, this.token ? { headers: { authorization: `Bearer ${this.token}` } } : {});
     if (!res.ok) return undefined;
     return { type: res.headers.get("content-type") ?? "image/png", body: new Uint8Array(await res.arrayBuffer()) };
   }
-  chatHistory(after = 0) { return this.call<{ key: string; entries: ChatEntry[]; choices: ChatChoice[] }>(`/api/node/chat?after=${after}`); }
-  chatSend(text: string) { return this.call<{ key: string }>("/api/node/chat", { text }); }
-  chatChoice(id: string, index: number) { return this.call<{ ok: boolean }>("/api/node/chat/choice", { id, index }); }
+  /** The chat with a main agent: `link` picks which (default: the first link's). */
+  chatHistory(after = 0, link?: string) { return this.call<{ key: string; entries: ChatEntry[]; choices: ChatChoice[] }>(`/api/node/chat?after=${after}${link !== undefined ? `&link=${encodeURIComponent(link)}` : ""}`); }
+  chatSend(text: string, link?: string) { return this.call<{ key: string }>("/api/node/chat", { text, ...(link !== undefined ? { link } : {}) }); }
+  chatChoice(id: string, index: number, link?: string) { return this.call<{ ok: boolean }>("/api/node/chat/choice", { id, index, ...(link !== undefined ? { link } : {}) }); }
 
   /** Follow /api/events until the signal aborts; reconnects after a drop. */
   async events(on: (ev: LiveEvent) => void, signal: AbortSignal, retryMs = 2000): Promise<void> {

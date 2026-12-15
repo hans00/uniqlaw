@@ -9,7 +9,7 @@ import { autostartFile } from "../src/autostart.ts";
 import { locateNode } from "../src/client.ts";
 import { runningResident } from "../src/resident.ts";
 import { DBus, Variant, isAlive, readRuntime } from "@uniqlaw/daemon";
-import { cleanup, cleanups, pairedNode, unpairedNode, waitFor } from "./pair.ts";
+import { anotherMain, cleanup, cleanups, pairedNode, unpairedNode, waitFor } from "./pair.ts";
 
 const isolated = process.env.UNIQLAW_GUI_TEST === "1" && !!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
 process.env.XDG_STATE_HOME = mkdtempSync(join(tmpdir(), "uq-desktop-gui-xdg-"));
@@ -128,7 +128,39 @@ test.skipIf(!isolated)("first run: the app pairs this computer (address → code
   await app.getByText("This computer: studio").waitFor();
   await shot("8-paired");
   expect(p.main.manager.computerNames()).toContain("studio");
-}, 90_000);
+
+  // One more main agent, from the Main agents tab: both are listed, and the chat has a picker.
+  const b = await anotherMain();
+  await app.getByTestId("tab-links").click();
+  await app.getByTestId("main-first").waitFor();
+  await app.getByTestId("pair-main").fill(b.mainUrl);
+  await app.getByTestId("pair-start").click();
+  await app.getByTestId("pair-code").waitFor();
+  b.main.manager.nodeDevices.approve((await app.getByTestId("pair-code").textContent()).trim(), "test");
+  await waitFor(() => b.main.manager.computerNames().length === 1, 20_000, "paired with the second main");
+  const client = await locateNode(p.nodeDir);
+  await waitFor(async () => ((await client.status()).links ?? []).length === 2 && (await client.status()).linked, 20_000, "two links up");
+  const second = (await client.status()).links![1]!;
+  await app.getByTestId(`main-${second.id}`).waitFor({ timeoutMs: 10_000 });
+  await shot("8b-two-main-agents");
+  await app.getByTestId("tab-chat").click();
+  await app.getByTestId("link-picker").waitFor();
+  await app.getByTestId(`link-${second.id}`).click();
+  // Disconnect only the second main agent, then connect it again.
+  await app.getByTestId("tab-links").click();
+  await app.getByTestId(`access-${second.id}`).click();
+  await app.getByTestId(`disconnected-${second.id}`).waitFor({ timeoutMs: 10_000 });
+  const st = await client.status();
+  expect(st.links!.map((l) => l.access)).toEqual(["connected", "disconnected"]);
+  await shot("8c-one-disconnected");
+  await app.getByTestId(`access-${second.id}`).click();
+  await waitFor(async () => (await client.status()).links!.every((l) => l.access === "connected"), 10_000, "connected again");
+  // Unpair the second: one main agent left, the picker goes.
+  await app.getByTestId(`unpair-${second.id}`).click();
+  await app.getByTestId("unpair-confirm").click();
+  await waitFor(async () => ((await client.status()).links ?? []).length === 1, 10_000, "unpaired");
+  expect((await client.status()).links![0]!.main).toBe(p.mainUrl);
+}, 120_000);
 
 test.skipIf(!isolated)("first run of an install: set up, the app runs UniQlaw itself; start at login is an autostart entry; quitting stops it", async () => {
   const dir = join(mkdtempSync(join(tmpdir(), "uq-desktop-setup-")), "node");

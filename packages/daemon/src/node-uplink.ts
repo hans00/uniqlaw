@@ -2,6 +2,7 @@
 // main daemon's requests (start / ask / stop workers, task state). Workers run here as ordinary §8.6 workers; their
 // approvals go back over the link through a virtual "uplink" platform, so the human at the top of the main agent's
 // chain answers them. The node opens no port for this.
+import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
@@ -11,7 +12,6 @@ import {
   type RemoteWorkerInfo, type RuntimeEvent, type ComputerProfile, type StateStore, type Target, type NodeAccess,
 } from "@uniqlaw/core";
 
-/** `.uniqlaw/node.json` (0600), written by `uniqlaw node pair`: where the main daemon is and this node's token. */
 /** send_file over the link: raw bytes per frame (base64 keeps a frame under the 8 MB link limit). */
 const FILE_CHUNK = 4 * 1024 * 1024;
 const FILE_TIMEOUT_MS = 120_000;
@@ -20,23 +20,77 @@ export interface NodeConfig { main: string; token: string; computer?: string; al
   /** Desktop notifications for approvals waiting here (default true; needs a notification service on the session bus). */
   notifications?: boolean }
 
+/** One main daemon this computer is paired with (docs §18.8). `id` "" is the first one paired (or the single one of a
+ *  node.json from before several were possible): its state keeps the unprefixed keys, so an upgrade loses nothing. */
+export interface NodeLinkConfig { id: string; main: string; token: string; computer?: string; allowInsecure?: boolean }
+export interface NodeLinksFile { links: NodeLinkConfig[]; notifications?: boolean }
+
 /** An approval opening or ending at this computer (desktop notifications follow these). */
 export type ApprovalEvent = { op: "open"; approval: { id: string; title: string; body?: string; options: string[] } } | { op: "done"; id: string };
 
 export const nodeConfigPath = (stateDir: string) => join(stateDir, "node.json");
 
-export function readNodeConfig(stateDir: string): NodeConfig | undefined {
+const LINK_ID = /^[a-z0-9]{1,16}$/;
+
+/** `.uniqlaw/node.json` (0600), written by `uniqlaw node pair`: the main daemons this computer is paired with and
+ *  its token at each, `{ links: [{ id, main, token, computer? }], notifications? }`. The older single-main form
+ *  `{ main, token, computer? }` reads as one link with id "". */
+export function readNodeLinks(stateDir: string): NodeLinksFile {
   const p = nodeConfigPath(stateDir);
-  if (!existsSync(p)) return undefined;
-  const c = JSON.parse(readFileSync(p, "utf8")) as NodeConfig;
-  if (typeof c.main !== "string" || typeof c.token !== "string" || !c.token.startsWith("uqn_")) throw new Error(`${p}: expected { main, token } from \`uniqlaw node pair\``);
-  return c;
+  if (!existsSync(p)) return { links: [] };
+  const raw = JSON.parse(readFileSync(p, "utf8")) as Partial<NodeConfig> & { links?: Partial<NodeLinkConfig>[] };
+  const list = Array.isArray(raw.links) ? raw.links : [{ ...raw, id: "" }];
+  const links = list.map((c): NodeLinkConfig => {
+    if (typeof c.main !== "string" || typeof c.token !== "string" || !c.token.startsWith("uqn_") || typeof c.id !== "string" || (c.id !== "" && !LINK_ID.test(c.id))) {
+      throw new Error(`${p}: expected { links: [{ id, main, token }] } from \`uniqlaw node pair\``);
+    }
+    return { id: c.id, main: c.main, token: c.token, ...(c.computer ? { computer: c.computer } : {}), ...(c.allowInsecure ? { allowInsecure: true } : {}) };
+  });
+  if (new Set(links.map((l) => l.id)).size !== links.length) throw new Error(`${p}: two links with the same id`);
+  return { links, ...(typeof raw.notifications === "boolean" ? { notifications: raw.notifications } : {}) };
 }
 
-export function writeNodeConfig(stateDir: string, c: NodeConfig) {
+/** node.json in the single-main form of before (a node of an older version reads only that). */
+export function writeNodeConfig(stateDir: string, c: NodeConfig) { writeNodeLinks(stateDir, c); }
+
+function writeNodeLinks(stateDir: string, c: NodeLinksFile | NodeConfig) {
   const p = nodeConfigPath(stateDir);
   writeFileSync(p, JSON.stringify(c, null, 2) + "\n", { mode: 0o600 });
   chmodSync(p, 0o600);
+}
+
+/** The same main daemon, whatever trailing slashes or letter case of the host. */
+export const sameMain = (a: string, b: string) => {
+  const n = (s: string) => { try { const u = new URL(s.trim()); return `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, "")}`; } catch { return s.trim().replace(/\/+$/, ""); } };
+  return n(a) === n(b);
+};
+
+/** The link already paired with this main daemon, if any. */
+export const linkTo = (stateDir: string, main: string) => readNodeLinks(stateDir).links.find((l) => sameMain(l.main, main));
+
+/** Add a paired main daemon (a new id: "" while no link has it, else random). A second pairing with the same main is refused. */
+export function addNodeLink(stateDir: string, c: Omit<NodeLinkConfig, "id">): NodeLinkConfig {
+  const cur = readNodeLinks(stateDir);
+  if (cur.links.some((l) => sameMain(l.main, c.main))) throw new Error(`this computer is already paired with ${c.main}`);
+  let id = "";
+  while (cur.links.some((l) => l.id === id)) id = randomBytes(4).readUInt32BE().toString(36).slice(0, 6);
+  const link = { id, ...c };
+  writeNodeLinks(stateDir, { ...cur, links: [...cur.links, link] });
+  return link;
+}
+
+/** Forget a paired main daemon (by id, main URL or computer name); returns it, or undefined when there is none. */
+export function removeNodeLink(stateDir: string, which: string): NodeLinkConfig | undefined {
+  const cur = readNodeLinks(stateDir);
+  const l = findLink(cur.links, which);
+  if (!l) return undefined;
+  writeNodeLinks(stateDir, { ...cur, links: cur.links.filter((x) => x !== l) });
+  return l;
+}
+
+/** A link named by its id, its main URL or this computer's name there. */
+export function findLink<T extends { id: string; main: string; computer?: string }>(links: T[], which: string): T | undefined {
+  return links.find((l) => l.id === which && which !== "") ?? links.find((l) => sameMain(l.main, which)) ?? links.find((l) => l.computer === which);
 }
 
 const isLoopbackHost = (h: string) => h === "localhost" || h === "::1" || h === "[::1]" || /^127\./.test(h);
@@ -63,8 +117,58 @@ const MAX_QUEUED_NOTIFY = 200;
 /** A relayed agent_ask waits as long as the answer takes (a long task), up to a day. */
 const RELAYED_ASK_MS = 24 * 3600_000;
 const ASK_PREFIX = "uplink-ask:";
-const FROM = "uplink";
 const ACCESS_KEY = "node-access";
+
+/** Owner of the workers a link's main daemon started here ("uplink" for link "", as before several links). */
+export const linkOwner = (id: string) => (id ? `${UPLINK_PLATFORM}:${id}` : UPLINK_PLATFORM);
+/** A main daemon's chat key or task id as kept here: prefixed with "@<link>:" except for link "" (chat keys and task
+ *  ids never start with "@"), so two main daemons' chats or tasks never meet. */
+export const localRef = (id: string, ref: string) => (id ? `@${id}:${ref}` : ref);
+/** The link and the main daemon's own ref of a local one. */
+export function splitRef(local: string): { id: string; ref: string } {
+  const m = /^@([a-z0-9]{1,16}):(.*)$/s.exec(local);
+  return m ? { id: m[1]!, ref: m[2]! } : { id: "", ref: local };
+}
+/** An approval's or a reply's chat id as the main daemon knows it: a task id, or `attach:<its chat key>`. */
+export function mainChatId(local: string): string {
+  return local.startsWith(ATTACH_CHAT_PREFIX) ? `${ATTACH_CHAT_PREFIX}${splitRef(local.slice(ATTACH_CHAT_PREFIX.length)).ref}` : splitRef(local).ref;
+}
+/** The link of a local approval or reply chat id. */
+export const chatLink = (local: string) => splitRef(local.startsWith(ATTACH_CHAT_PREFIX) ? local.slice(ATTACH_CHAT_PREFIX.length) : local).id;
+
+/** Who a worker here is ultimately for: up its owners (a worker a worker started) to the first that is no worker
+ *  ("uplink" / "uplink:<id>" for a main daemon's; anything else: started on this computer itself). */
+export function rootOwner(manager: Pick<ChannelManager, "workerMeta">, workerKey: string): string {
+  let key = workerKey;
+  for (let i = 0; i < 16; i++) {
+    const meta = manager.workerMeta(key);
+    if (!meta) return key === workerKey ? "" : key;
+    if (meta.root) return meta.root; // recorded when it was started: holds when a worker in between is gone
+    const owner = meta.owner ?? UPLINK_PLATFORM;
+    if (!owner.startsWith(WORKER_PREFIX)) return owner;
+    key = owner;
+  }
+  return "";
+}
+/** The link id a root owner names, or undefined for a worker no main daemon started. */
+export function ownerLink(owner: string): string | undefined {
+  if (owner === UPLINK_PLATFORM) return "";
+  return owner.startsWith(`${UPLINK_PLATFORM}:`) ? owner.slice(UPLINK_PLATFORM.length + 1) : undefined;
+}
+
+/** What a link kept here (after it is unpaired, or replaced by another main daemon under the same id): its store
+ *  keys and its attached chats' holds. Its workers are the caller's to stop. */
+export function purgeLinkState(store: StateStore, id: string) {
+  if (!id) {
+    for (const p of [OUTBOX_PREFIX, ASK_PREFIX, "uplink-task:", "uplink-ntask:"]) for (const [k] of store.entries(p)) store.del(k);
+    store.del(SEQ_KEY);
+    store.del(ACCESS_KEY);
+  } else for (const [k] of store.entries(`link:${id}:`)) store.del(k);
+  const holds = `chat-attach:${UPLINK_PLATFORM}:${ATTACH_CHAT_PREFIX}`;
+  for (const [k] of store.entries(holds)) if (splitRef(k.slice(holds.length)).id === id) store.del(k);
+}
+/** The main daemon each link id was last paired with (to notice one unpaired or replaced while the daemon was down). */
+export const LINK_RECORD = "node-link:";
 
 /** An approval a worker here is waiting for: asked at the main daemon while connected, and always open to the person
  *  at this computer (`uniqlaw node approvals`, the tray). The first answer wins. */
@@ -100,17 +204,48 @@ export class NodeUplink {
   private approvalSeq = 0;
   readonly platform: UplinkPlatform;
 
-  constructor(private readonly o: { manager: ChannelManager; store: StateStore; log: Logger; config: NodeConfig; version: string; name: string;
+  readonly id: string;
+  /** Owner of the workers its main daemon starts here. */
+  readonly owner: string;
+  /** This link's store key (link "" keeps the keys of a single-main node). */
+  private k(key: string) { return this.id ? `link:${this.id}:${key}` : key; }
+
+  constructor(private readonly o: { manager: ChannelManager; store: StateStore; log: Logger; config: NodeConfig & { id?: string }; version: string; name: string;
     /** Test hook: WebSocket constructor. */ WebSocketImpl?: typeof WebSocket;
+    /** The main daemon's agents changed (NodeLinks offers every link's as `main:<name>`); without it they are set here. */
+    onAgents?: () => void;
+    /** Whether this is the only link (workers no main daemon started are then its, as before several links). */
+    sole?: () => boolean;
     /** Worker profiles this computer offers (settings.workers.profiles, else all). */ profiles?: ComputerProfile[];
     /** Heartbeat interval; the link counts as dead after 2.5 intervals without a pong (default 20 s). */ heartbeatMs?: number }) {
+    this.id = o.config.id ?? "";
+    this.owner = linkOwner(this.id);
     this.platform = new UplinkPlatform(this);
     // The outbox survives a restart of this computer: what the main daemon hadn't acknowledged goes out again.
-    for (const [, v] of o.store.entries(OUTBOX_PREFIX)) {
+    for (const [, v] of o.store.entries(this.k(OUTBOX_PREFIX))) {
       try { const f = JSON.parse(v) as NodeFrame & { seq: number }; this.unacked.set(f.seq, f); } catch { /* skip */ }
     }
-    this.seq = Math.max(Number(o.store.get(SEQ_KEY) ?? 0) || 0, ...this.unacked.keys());
+    this.seq = Math.max(Number(o.store.get(this.k(SEQ_KEY)) ?? 0) || 0, ...this.unacked.keys());
   }
+
+  get main() { return this.o.config.main; }
+  get config() { return this.o.config; }
+
+  /** A worker here that this link's main daemon started, itself or through another worker (workers of the others
+   *  are not its to see or touch). One started on this computer itself is the only link's, as before several links. */
+  owns(workerKey: string) {
+    const root = rootOwner(this.o.manager, workerKey);
+    if (root === this.owner) return true;
+    return ownerLink(root) === undefined && (this.o.sole?.() ?? true);
+  }
+  private ownWorker(name: string) {
+    const key = `${WORKER_PREFIX}${name}`;
+    if (!this.owns(key)) throw new Error(`unknown worker "${name}" on this computer`);
+    return key;
+  }
+
+  /** Everything this link kept in the store (after it is unpaired). */
+  purge() { purgeLinkState(this.o.store, this.id); }
 
   online() { return this.ready; }
   /** Connect / Disconnect (docs §18.4), kept across restarts: a node restart never quietly reconnects. */
@@ -138,11 +273,11 @@ export class NodeUplink {
     if (!this.ready) return { ok: false, text: LINK_DOWN };
     const askId = crypto.randomUUID();
     const args = { askId, from, to, message, hop };
-    this.o.store.set(`${ASK_PREFIX}${askId}`, JSON.stringify(args));
+    this.o.store.set(this.k(`${ASK_PREFIX}${askId}`), JSON.stringify(args));
     let finish!: (r: { ok: boolean; text: string }) => void;
     const result = new Promise<{ ok: boolean; text: string }>((resolve) => {
       const timer = setTimeout(() => finish({ ok: false, text: `no answer from the main daemon in ${RELAYED_ASK_MS / 3600_000} h` }), RELAYED_ASK_MS);
-      finish = (r) => { clearTimeout(timer); this.askWaiters.delete(askId); this.o.store.del(`${ASK_PREFIX}${askId}`); resolve(r); };
+      finish = (r) => { clearTimeout(timer); this.askWaiters.delete(askId); this.o.store.del(this.k(`${ASK_PREFIX}${askId}`)); resolve(r); };
       this.askWaiters.set(askId, finish);
     });
     try { await this.relayed("agent.ask", args); }
@@ -156,17 +291,24 @@ export class NodeUplink {
   /** After a reconnect: asks still waiting are sent again (accepted once there); ones nobody waits for any more (this
    *  daemon restarted) are forgotten. */
   private resendAsks() {
-    for (const [k, v] of this.o.store.entries(ASK_PREFIX)) {
-      const askId = k.slice(ASK_PREFIX.length);
+    for (const [k, v] of this.o.store.entries(this.k(ASK_PREFIX))) {
+      const askId = k.slice(this.k(ASK_PREFIX).length);
       if (!this.askWaiters.has(askId)) { this.o.store.del(k); continue; }
       this.relayed("agent.ask", JSON.parse(v) as Record<string, unknown>).catch(() => { /* next reconnect */ });
     }
   }
 
+  /** The main daemon's agents (refreshed on every link-up and each minute); kept while the link is down. */
+  mainAgents: { name: string; kind: string; profile: string }[] = [];
+  /** agent_ask to the main daemon's agent `to` (a remote agent `main:<to>` of this node). */
+  askAgent(from: string, to: string, message: string, hop: number) { return this.askMain(from, to, message, hop); }
+
   /** The main daemon's agents, as remote agents `main:<name>` of this node (refreshed on every link-up and each minute). */
   async refreshMainAgents() {
     try {
       const { agents } = await this.relayed<{ agents: { name: string; kind: string; profile: string; state: string }[] }>("agents.list", {});
+      this.mainAgents = agents.map(({ name, kind, profile }) => ({ name, kind, profile }));
+      if (this.o.onAgents) { this.o.onAgents(); return; }
       this.o.manager.replaceRemoteAgents(MAIN_AGENT_PREFIX, agents.map((a) => ({
         name: `${MAIN_AGENT_PREFIX}${a.name}`, description: `${a.kind} on the main daemon (${a.profile})`,
         ask: (q: { from: string; message: string; hop: number }) => this.askMain(q.from, a.name, q.message, q.hop),
@@ -202,7 +344,8 @@ export class NodeUplink {
       ...(o.kind ? { kind: o.kind } : {}), ...(o.caption ? { caption: o.caption } : {}) }, FILE_TIMEOUT_MS);
   } };
 
-  access(): NodeAccess { return this.o.store.get(ACCESS_KEY) === "disconnected" ? "disconnected" : "connected"; }
+  /** This main daemon's access to this computer: each link has its own switch (link "" keeps the key of before). */
+  access(): NodeAccess { return this.o.store.get(this.k(ACCESS_KEY)) === "disconnected" ? "disconnected" : "connected"; }
   /** Linked and connected: the main daemon may act here. */
   private usable() { return this.ready && this.access() === "connected"; }
 
@@ -210,8 +353,9 @@ export class NodeUplink {
    *  and approvals stay here until connect(). */
   disconnect() {
     if (this.access() === "disconnected") return;
-    this.o.store.set(ACCESS_KEY, "disconnected");
-    this.o.log.info("node: disconnected by the user (the main daemon can no longer act here)");
+    this.o.store.set(this.k(ACCESS_KEY), "disconnected");
+    this.o.log.info("node: disconnected by the user (the main daemon can no longer act here)", { main: this.o.config.main });
+    this.send({ t: "access", access: "disconnected" });
     this.send({ t: "access", access: "disconnected" });
     // Copies of approvals open at the main daemon are withdrawn there (on the access frame); they stay open here.
     for (const a of this.approvals.values()) a.remote = undefined;
@@ -220,8 +364,8 @@ export class NodeUplink {
 
   connect() {
     if (this.access() === "connected") return;
-    this.o.store.del(ACCESS_KEY);
-    this.o.log.info("node: connected again by the user");
+    this.o.store.del(this.k(ACCESS_KEY));
+    this.o.log.info("node: connected again by the user", { main: this.o.config.main });
     this.send({ t: "access", access: "connected" });
     this.catchUp();
     void this.refreshMainAgents();
@@ -231,7 +375,11 @@ export class NodeUplink {
    *  the main agent hears on connect). Holds stay: while disconnected nobody from the main daemon reaches them. */
   async kill() {
     this.disconnect();
-    for (const w of this.o.manager.listWorkers()) {
+    await this.stopWorkers(this.o.manager.listWorkers());
+  }
+  /** Stop these workers, those a human drives included. */
+  async stopWorkers(list: { key: string }[]) {
+    for (const w of list) {
       try { await this.o.manager.stopWorker(w.key, false, { force: true }); } catch (e) { this.o.log.warn("node: kill: stop failed", { worker: w.key, e: String(e) }); }
     }
     this.workersChanged();
@@ -244,7 +392,7 @@ export class NodeUplink {
 
   status() {
     const id = this.mainIdentity;
-    return { main: this.o.config.main, computer: this.computer ?? this.o.config.computer, linked: this.ready, access: this.access(),
+    return { id: this.id, main: this.o.config.main, computer: this.computer ?? this.o.config.computer, linked: this.ready, access: this.access(),
       workers: this.workers(), approvals: this.pendingApprovals(),
       // The avatar itself is at /api/node/identity/avatar; its hash says when it changed.
       ...(id ? { identity: { name: id.name, ...(id.emoji ? { emoji: id.emoji } : {}), ...(id.avatar ? { avatar: Bun.hash(id.avatar.data).toString(36) } : {}) } } : {}) };
@@ -286,7 +434,8 @@ export class NodeUplink {
   /** Open an approval here, and at the main daemon while connected. */
   askApproval(mainTaskId: string, req: ChoiceRequest): Promise<number | null> {
     return new Promise((resolve) => {
-      const id = `a${Date.now().toString(36)}${(++this.approvalSeq).toString(36)}`;
+      // Unique across links: the person at this computer answers any of them by id.
+      const id = `a${Date.now().toString(36)}${(++this.approvalSeq).toString(36)}${randomBytes(2).toString("hex")}`;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const a: LocalApproval = { id, title: req.title, ...(req.body ? { body: req.body } : {}), options: req.options, mainTaskId, createdAt: Date.now(),
         settle: (choice) => {
@@ -310,7 +459,7 @@ export class NodeUplink {
     const rid = this.nextRequestId();
     a.remote = rid;
     this.request<{ choice: number | null; withdrawn?: boolean }>("approval.ask",
-      { mainTaskId: a.mainTaskId, title: a.title, ...(a.body ? { body: a.body } : {}), options: a.options, timeoutMs: 0 }, 7 * 24 * 3600_000, rid)
+      { mainTaskId: mainChatId(a.mainTaskId), title: a.title, ...(a.body ? { body: a.body } : {}), options: a.options, timeoutMs: 0 }, 7 * 24 * 3600_000, rid)
       .then((r) => {
         if (a.remote !== rid) return;
         a.remote = undefined;
@@ -338,7 +487,7 @@ export class NodeUplink {
   private dial() {
     if (this.stopped) return;
     let url: string;
-    try { url = linkUrl(this.o.config.main, this.o.config.allowInsecure); } catch (e) { this.o.log.error("node: cannot connect", { e: String(e) }); return; }
+    try { url = linkUrl(this.o.config.main, this.o.config.allowInsecure); } catch (e) { this.o.log.error("node: cannot connect", { main: this.o.config.main, e: String(e) }); return; }
     const WS = this.o.WebSocketImpl ?? WebSocket;
     // Bun's WebSocket takes headers; the token never goes into the URL (it would end up in logs).
     const ws = new WS(url, { headers: { authorization: `Bearer ${this.o.config.token}` } } as unknown as string[]);
@@ -353,7 +502,7 @@ export class NodeUplink {
       this.ws = undefined;
       this.dropped();
       if (was) this.o.log.info("node: link down", { code: ev.code, reason: ev.reason });
-      if (ev.code === 4003) { this.o.log.error("node: the main daemon refused this computer (pairing revoked?); run `uniqlaw node pair` again", { reason: ev.reason }); return; }
+      if (ev.code === 4003) { this.o.log.error("node: the main daemon refused this computer (pairing revoked?); run `uniqlaw node pair` again", { main: this.o.config.main, reason: ev.reason }); return; }
       if (ev.code === 4002) this.o.log.error("node: protocol mismatch", { reason: ev.reason });
       this.retryTimer = setTimeout(() => this.dial(), this.retryMs);
       this.retryMs = Math.min(this.retryMs * 2, 30_000);
@@ -390,7 +539,7 @@ export class NodeUplink {
       this.ready = true;
       this.retryMs = 1000;
       this.computer = f.computer;
-      this.o.log.info("node: linked to the main daemon", { computer: f.computer });
+      this.o.log.info("node: linked to the main daemon", { main: this.o.config.main, computer: f.computer });
       // A link that dies silently (sleep, network change) never closes: no pong for 2.5 beats → reconnect.
       const beat = this.o.heartbeatMs ?? 20_000;
       const ws = this.ws;
@@ -409,13 +558,14 @@ export class NodeUplink {
       this.agentsTimer = setInterval(() => { if (this.ws === ws) { void this.refreshMainAgents(); void this.refreshIdentity(); } }, 60_000);
       return;
     }
-    if (f.t === "ack") { this.unacked.delete(f.seq); this.o.store.del(`${OUTBOX_PREFIX}${String(f.seq).padStart(12, "0")}`); return; }
+    if (f.t === "ack") { this.unacked.delete(f.seq); this.o.store.del(this.k(`${OUTBOX_PREFIX}${String(f.seq).padStart(12, "0")}`)); return; }
     if (f.t === "pong") { this.lastPong = Date.now(); return; }
     // The main agent's chat output: re-emitted here as a console event, so this node's own /api/events (the desktop
     // app) streams it.
     if (f.t === "chat") {
       const ev = f.ev;
-      if (ev && typeof ev === "object" && CHAT_EVENTS.has(String(ev.type)) && String(ev.channelKey ?? "").startsWith(COMPUTER_CHAT_PREFIX)) this.o.manager.events.emit("event", ev as unknown as RuntimeEvent);
+      // Tagged with the link: two main daemons may call this computer by the same name.
+      if (ev && typeof ev === "object" && CHAT_EVENTS.has(String(ev.type)) && String(ev.channelKey ?? "").startsWith(COMPUTER_CHAT_PREFIX)) this.o.manager.events.emit("event", { ...ev, link: this.id } as unknown as RuntimeEvent);
       return;
     }
     if (f.t === "res") {
@@ -438,7 +588,10 @@ export class NodeUplink {
     if (this.access() === "disconnected" && op !== "workers.list") throw new Error(`the user disconnected this computer (${this.computer ?? "node"}); it takes no requests until they connect it again`);
     switch (op) {
       case "worker.start": {
-        const r = await m.startWorker(FROM, { name: String(a.name), ...(typeof a.profile === "string" ? { profile: a.profile } : {}), ...(typeof a.cwd === "string" ? { cwd: a.cwd } : {}) });
+        // One name, one owner: another main daemon's worker of that name is not this one's to reuse.
+        const key = `${WORKER_PREFIX}${String(a.name)}`;
+        if (m.workerMeta(key) && !this.owns(key)) throw new Error(`the name "${String(a.name)}" is taken on this computer by another main daemon's worker; pick another name`);
+        const r = await m.startWorker(this.owner, { name: String(a.name), ...(typeof a.profile === "string" ? { profile: a.profile } : {}), ...(typeof a.cwd === "string" ? { cwd: a.cwd } : {}) });
         this.workersChanged();
         return { worker: r.worker.slice(WORKER_PREFIX.length), cwd: r.cwd, profile: r.profile, created: r.created };
       }
@@ -446,17 +599,17 @@ export class NodeUplink {
         const mainTaskId = String(a.mainTaskId);
         if (!/^[\w-]{8,64}$/.test(mainTaskId)) throw new Error("bad task id");
         // Applied once: a request sent again after a reconnect finds the task it already started.
-        if (this.o.store.get(`uplink-task:${mainTaskId}`)) return { accepted: true };
+        if (this.o.store.get(this.k(`uplink-task:${mainTaskId}`))) return { accepted: true };
         const hop = Number(a.hop);
-        const r = await m.ask(FROM, `${WORKER_PREFIX}${String(a.worker)}`, String(a.message), false, "worker",
-          { rootTarget: { platform: UPLINK_PLATFORM, chatId: mainTaskId }, ...(Number.isInteger(hop) && hop > 0 ? { hop } : {}) });
-        this.o.store.set(`uplink-task:${mainTaskId}`, r.taskId);
-        this.o.store.set(`uplink-ntask:${r.taskId}`, mainTaskId);
+        const r = await m.ask(this.owner, this.ownWorker(String(a.worker)), String(a.message), false, "worker",
+          { rootTarget: { platform: UPLINK_PLATFORM, chatId: localRef(this.id, mainTaskId) }, ...(Number.isInteger(hop) && hop > 0 ? { hop } : {}) });
+        this.o.store.set(this.k(`uplink-task:${mainTaskId}`), r.taskId);
+        this.o.store.set(this.k(`uplink-ntask:${r.taskId}`), mainTaskId);
         this.workersChanged();
         return { accepted: true };
       }
       case "worker.stop": {
-        const r = await m.stopWorker(String(a.name), a.forget === true);
+        const r = await m.stopWorker(this.ownWorker(String(a.name)), a.forget === true);
         this.workersChanged();
         return { forgotten: r.forgotten };
       }
@@ -467,19 +620,20 @@ export class NodeUplink {
         return {};
       }
       case "worker.attach": {
-        const r = m.attachFromMain(chatArg(a.chat), String(a.worker));
+        const r = m.attachFromMain(localRef(this.id, chatArg(a.chat)), this.ownWorker(String(a.worker)));
         this.workersChanged();
         return r;
       }
-      case "worker.detach": { m.detachFromMain(chatArg(a.chat)); this.workersChanged(); return {}; }
-      case "worker.say": { await m.sayFromMain(chatArg(a.chat), String(a.text ?? ""), String(a.sender ?? "")); return {}; }
+      case "worker.detach": { m.detachFromMain(localRef(this.id, chatArg(a.chat))); this.workersChanged(); return {}; }
+      case "worker.say": { await m.sayFromMain(localRef(this.id, chatArg(a.chat)), String(a.text ?? ""), String(a.sender ?? "")); return {}; }
       case "attach.sync": {
-        m.syncMainAttaches(Array.isArray(a.chats) ? a.chats.map(chatArg) : []);
+        // Only this link's holds: another main daemon's chats attached here are not in its list.
+        m.syncMainAttaches((Array.isArray(a.chats) ? a.chats.map(chatArg) : []).map((c) => localRef(this.id, c)), (c) => splitRef(c).id === this.id);
         this.workersChanged();
         return {};
       }
       case "task.get": {
-        const nodeTask = this.o.store.get(`uplink-task:${String(a.mainTaskId)}`);
+        const nodeTask = this.o.store.get(this.k(`uplink-task:${String(a.mainTaskId)}`));
         const t = nodeTask ? this.o.store.getTask(nodeTask) : undefined;
         if (!t) return { state: "unknown" };
         if (t.state === "submitted" || t.state === "working") return { state: "working" };
@@ -492,7 +646,7 @@ export class NodeUplink {
   /** A task the main daemon handed us finished: report it (sent again until acknowledged). */
   private watch(ev: RuntimeEvent) {
     if (ev.type === "bus" && ev.mode === "result" && ev.taskId) {
-      const mainTaskId = this.o.store.get(`uplink-ntask:${ev.taskId}`);
+      const mainTaskId = this.o.store.get(this.k(`uplink-ntask:${ev.taskId}`));
       const t = mainTaskId ? this.o.store.getTask(ev.taskId) : undefined;
       if (!mainTaskId || !t || (t.state !== "completed" && t.state !== "failed" && t.state !== "canceled")) return;
       this.event({ type: "task.done", data: { mainTaskId, ok: t.state === "completed", text: t.result ?? "" } });
@@ -511,8 +665,8 @@ export class NodeUplink {
     if (e.type !== "workers") {
       // Kept until acknowledged, on disk too.
       this.unacked.set(seq, f);
-      this.o.store.set(SEQ_KEY, String(seq));
-      this.o.store.set(`${OUTBOX_PREFIX}${String(seq).padStart(12, "0")}`, JSON.stringify(f));
+      this.o.store.set(this.k(SEQ_KEY), String(seq));
+      this.o.store.set(this.k(`${OUTBOX_PREFIX}${String(seq).padStart(12, "0")}`), JSON.stringify(f));
     }
     if (e.type === "workers" ? this.ready : this.usable()) this.send(f);
   }
@@ -525,16 +679,19 @@ export class NodeUplink {
     this.event({ type: "notify", data: { id: crypto.randomUUID(), from, target, text, at: Date.now() } });
   }
 
-  private workersChanged() {
+  /** Its worker list changed (sent to its main daemon shortly). */
+  workersChanged() {
     clearTimeout(this.workersTimer);
     this.workersTimer = setTimeout(() => this.event({ type: "workers", data: { workers: this.workers() } }), 500);
   }
 
   workers(): RemoteWorkerInfo[] {
     const agents = new Map(this.o.manager.listAgents().map((a) => [a.name, a]));
-    return this.o.manager.listWorkers().map((w) => {
+    return this.o.manager.listWorkers().filter((w) => this.owns(w.key)).map((w) => {
       const a = agents.get(w.key);
-      return { name: w.key.slice(WORKER_PREFIX.length), profile: w.profile, cwd: w.cwd, state: a?.state ?? "closed", ...(a?.heldBy ? { heldBy: a.heldBy } : {}) };
+      // A hold by one of its chats, as that main daemon names it (`uplink:attach:<its chat key>`).
+      const held = a?.heldBy?.startsWith(`${UPLINK_PLATFORM}:`) ? `${UPLINK_PLATFORM}:${mainChatId(a.heldBy.slice(UPLINK_PLATFORM.length + 1))}` : a?.heldBy;
+      return { name: w.key.slice(WORKER_PREFIX.length), profile: w.profile, cwd: w.cwd, state: a?.state ?? "closed", ...(held ? { heldBy: held } : {}) };
     });
   }
 
@@ -569,7 +726,7 @@ export class UplinkPlatform implements PlatformAdapter {
    *  node are logged only. */
   async send(t: Target, markdown: string): Promise<MsgRef | undefined> {
     if (!t.chatId.startsWith(ATTACH_CHAT_PREFIX)) return undefined;
-    this.link.attachReply(t.chatId.slice(ATTACH_CHAT_PREFIX.length), markdown);
+    this.link.attachReply(mainChatId(t.chatId).slice(ATTACH_CHAT_PREFIX.length), markdown);
     return { platform: UPLINK_PLATFORM, chatId: t.chatId, messageId: `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}` };
   }
   /** Asked at the main daemon while connected and at this computer always; the timeout (timeoutSec) runs here. */

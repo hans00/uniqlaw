@@ -86,10 +86,17 @@ export const CONNECTION_TEXT: Record<Connection, string> = {
   connected: "Connected", disconnected: "Disconnected — the agent can't act here",
 };
 
-/** Why the chat box is off, if it is. Chat works while disconnected; it needs the link. */
-export function chatBlocked(st: NodeStatus | undefined): string | undefined {
+/** Why the chat box is off, if it is. Chat works while disconnected; it needs the link (of the main agent `link`). */
+export function chatBlocked(st: NodeStatus | undefined, link?: string): string | undefined {
   if (!st) return "The UniQlaw daemon on this computer is not reachable.";
   if (st.paired === false) return "Pair this computer with a main agent first.";
-  if (!st.linked) return "No link to the main agent right now; chat comes back when it reconnects.";
+  const l = link !== undefined ? st.links?.find((x) => x.id === link) : undefined;
+  if (!(l ? l.linked : st.linked)) return "No link to the main agent right now; chat comes back when it reconnects.";
   return undefined;
+}
+
+/** How the app names a main agent: its name, else its address's host. */
+export function linkLabel(l: { main: string; identity?: { name: string; emoji?: string } }): string {
+  if (l.identity?.name) return `${l.identity.emoji ? `${l.identity.emoji} ` : ""}${l.identity.name}`;
+  try { const u = new URL(l.main); return `${u.host}${u.pathname.replace(/\/+$/, "")}`; } catch { return l.main; }
 }

@@ -462,4 +462,13 @@ export default {
   "The agent's name, emoji and avatar in the console. Each field here overrides the same field in the identity file: an IDENTITY.md among the prompt files, else CLAUDE.md or AGENTS.md in the project.": "コンソールでの agent の名前、絵文字、アバター。ここの各項目はアイデンティティファイルの同じ項目を上書きします：プロンプトファイル内の IDENTITY.md、なければプロジェクトの CLAUDE.md か AGENTS.md。",
   "Now read from {file}: name {name}, emoji {emoji}, avatar {avatar}.": "現在は {file} から読んでいます：名前 {name}、絵文字 {emoji}、アバター {avatar}。",
   "No identity file found: the name is the project folder's ({name}).": "アイデンティティファイルがありません：名前はプロジェクトのフォルダー名（{name}）です。",
+  "Computers": "コンピューター",
+  "Connect a computer": "コンピューターを接続",
+  "A computer paired with {name} lets its agents run workers there. On that computer, enter this address in the UniQlaw desktop app, or run the command:": "{name} とペアリングしたコンピューターでは、そのエージェントがワーカーを実行できます。そのコンピューターで、UniQlaw デスクトップアプリにこのアドレスを入力するか、次のコマンドを実行してください：",
+  "This page is open on a loopback address, which works only on this machine. From another computer, use the address it reaches this one at.": "このページはループバックアドレスで開かれているため、このマシンからしか使えません。別のコンピューターからは、そこからこのマシンに届くアドレスを使ってください。",
+  "This address is plain http: a computer refuses it unless \"allowInsecure\" is set in its node.json. Put TLS in front for anything but a trusted network.": "このアドレスは暗号化されていない http です。コンピューターの node.json に \"allowInsecure\" が設定されていない限り拒否されます。信頼できるネットワーク以外では前段に TLS を置いてください。",
+  "The computer then shows a pairing code; approve it below. One computer can be paired with several instances, each with its own address.": "するとコンピューターにペアリングコードが表示されるので、下で承認してください。1 台のコンピューターを複数のインスタンスとペアリングでき、それぞれ別のアドレスを使います。",
+  "None. A computer that asks to pair shows a code here.": "ありません。ペアリングを求めるコンピューターがあると、ここにコードが表示されます。",
+  "Paired computers": "ペアリング済みのコンピューター",
+  "disconnected by its user": "ユーザーにより切断",
 } satisfies Record<string, string> as Record<string, string>;

@@ -6,6 +6,7 @@ import { Sessions } from "./pages/sessions.tsx";
 import { Jobs } from "./pages/jobs.tsx";
 import { Logs } from "./pages/logs.tsx";
 import { Devices } from "./pages/devices.tsx";
+import { Computers } from "./pages/computers.tsx";
 import { Settings } from "./pages/settings.tsx";
 import { Permissions } from "./pages/permissions.tsx";
 import { Dreams } from "./pages/dreams.tsx";
@@ -16,7 +17,7 @@ import { AgentFace, identity, loadIdentity } from "./identity.tsx";
 import { LANGS, N, lang, langChosen, setLang, t, type Lang } from "./i18n.ts";
 import { Instances, loadInstances, type HubInstance } from "./pages/instances.tsx";
 
-const TABS = { sessions: N("Sessions"), graph: N("Graph"), office: N("Office"), jobs: N("Jobs"), dreams: N("Dreams"), settings: N("Settings"), permissions: N("Permissions"), logs: N("Logs"), devices: N("Devices"), instances: N("Instances") } as const;
+const TABS = { sessions: N("Sessions"), graph: N("Graph"), office: N("Office"), jobs: N("Jobs"), dreams: N("Dreams"), settings: N("Settings"), permissions: N("Permissions"), logs: N("Logs"), devices: N("Devices"), computers: N("Computers"), instances: N("Instances") } as const;
 type Tab = keyof typeof TABS;
 const tabFromHash = (): Tab => { const h = location.hash.slice(1).split("/")[0]!; return h in TABS ? h as Tab : "sessions"; };
 
@@ -86,6 +87,7 @@ export function Shell({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) 
         {tab.value === "permissions" && <Permissions />}
         {tab.value === "logs" && <Logs />}
         {tab.value === "devices" && <Devices me={me} />}
+        {tab.value === "computers" && <Computers />}
         </>}
       </main>
     </>

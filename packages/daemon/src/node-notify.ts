@@ -5,7 +5,7 @@
 import type { ChannelManager, Logger, RuntimeEvent } from "@uniqlaw/core";
 import { COMPUTER_CHAT_PREFIX } from "@uniqlaw/core";
 import { DBus, Variant } from "./dbus.ts";
-import type { NodeUplink } from "./node-uplink.ts";
+import type { NodeLinks } from "./node-links.ts";
 
 const DEST = { destination: "org.freedesktop.Notifications", path: "/org/freedesktop/Notifications", interface: "org.freedesktop.Notifications" };
 
@@ -21,10 +21,10 @@ export class NodeNotifications {
   private readonly byTag = new Map<string, number>();
   private readonly onEvent = (ev: RuntimeEvent) => this.chatEvent(ev);
 
-  private constructor(private readonly bus: DBus, private readonly actions: boolean, private readonly uplink: NodeUplink,
+  private constructor(private readonly bus: DBus, private readonly actions: boolean, private readonly links: NodeLinks,
     private readonly manager: ChannelManager, private readonly log: Logger) {}
 
-  static async start(o: { uplink: NodeUplink; manager: ChannelManager; log: Logger; address?: string }): Promise<NodeNotifications | undefined> {
+  static async start(o: { links: NodeLinks; manager: ChannelManager; log: Logger; address?: string }): Promise<NodeNotifications | undefined> {
     let bus: DBus;
     try { bus = await DBus.session(o.address); } catch (e) { o.log.info("notifications: no session bus; approvals are not pushed to the desktop", { e: String(e) }); return undefined; }
     let caps: string[];
@@ -32,10 +32,10 @@ export class NodeNotifications {
     catch (e) { o.log.info("notifications: no notification service on the session bus", { e: String(e) }); bus.close(); return undefined; }
     await bus.call({ destination: "org.freedesktop.DBus", path: "/org/freedesktop/DBus", interface: "org.freedesktop.DBus", member: "AddMatch", signature: "s",
       body: ["type='signal',interface='org.freedesktop.Notifications'"] });
-    const n = new NodeNotifications(bus, caps.includes("actions"), o.uplink, o.manager, o.log);
+    const n = new NodeNotifications(bus, caps.includes("actions"), o.links, o.manager, o.log);
     bus.onSignal((m) => n.signal(m.member ?? "", m.body));
-    o.uplink.onApproval((e) => {
-      if (e.op === "open") n.post(`a:${e.approval.id}`, `Approval needed: ${e.approval.title}`, e.approval.body ?? "", e.approval.options, (i) => o.uplink.answer(e.approval.id, i));
+    o.links.onApproval((e) => {
+      if (e.op === "open") n.post(`a:${e.approval.id}`, `Approval needed: ${e.approval.title}`, e.approval.body ?? "", e.approval.options, (i) => o.links.answer(e.approval.id, i));
       else n.withdraw(`a:${e.id}`);
     });
     o.manager.events.on("event", n.onEvent);
@@ -48,8 +48,11 @@ export class NodeNotifications {
   /** A prompt in this computer's chat with the main agent (its live events come over the link). */
   private chatEvent(ev: RuntimeEvent) {
     if (ev.type !== "console" || !ev.channelKey.startsWith(COMPUTER_CHAT_PREFIX)) return;
-    if (ev.op === "choice") this.post(`c:${ev.id}`, `The main agent asks: ${ev.title ?? "a question"}`, ev.text ?? "", ev.options ?? [], (i) => { void this.uplink.chatChoice(ev.id, i).catch(() => {}); });
-    else if (ev.op === "choice_done") this.withdraw(`c:${ev.id}`);
+    // Tagged with the link it came over (NodeUplink): the answer goes back to that main daemon.
+    const link = (ev as { link?: string }).link;
+    const u = (() => { try { return this.links.pick(link); } catch { return undefined; } })();
+    if (ev.op === "choice" && u) this.post(`c:${link ?? ""}:${ev.id}`, `The main agent asks: ${ev.title ?? "a question"}`, ev.text ?? "", ev.options ?? [], (i) => { void u.chatChoice(ev.id, i).catch(() => {}); });
+    else if (ev.op === "choice_done") this.withdraw(`c:${link ?? ""}:${ev.id}`);
   }
 
   private post(tag: string, summary: string, body: string, options: string[], answer: (i: number) => void) {

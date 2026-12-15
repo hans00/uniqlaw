@@ -118,6 +118,11 @@ export async function startHubServer(o: HubServerOptions): Promise<{ port: numbe
       if (proxied[2] === "/api/nodes/link") return linkThrough(req, proxied[1]!);
       return hub.nodeForward(req, proxied[1]!, `${proxied[2]}${url.search}`, peerOf(req));
     }
+    // A computer given the hub's own address: it pairs with an instance, whose address the Computers page shows.
+    // The list of instances is not open here (it would show their names to anyone who reaches the hub).
+    if (NODE_PATH.test(path)) {
+      return json({ ok: false, hub: true, error: "this address is a UniQlaw hub, not an instance: open the hub in a browser, pick the instance on its Computers page and use the address shown there (…/i/<instance>)" }, 404);
+    }
 
     // Pairing a new browser: the only routes open without credentials.
     if (req.method === "POST" && path === "/api/console/pair") {

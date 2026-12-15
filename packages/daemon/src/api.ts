@@ -13,7 +13,8 @@ import { consoleAssets } from "@uniqlaw/console";
 import { avatarImage, loadIdentity, type IdentityFields } from "./identity.ts";
 import { HUB_HEADER, VIA_ID_HEADER, VIA_NAME_HEADER, isHubSecret } from "./hub.ts";
 import type { NodeHub, NodeSocketData } from "./nodes.ts";
-import type { NodeUplink } from "./node-uplink.ts";
+import type { NodeLinks } from "./node-links.ts";
+import type { NodeLinkConfig } from "./node-uplink.ts";
 import type { NodePairing } from "./node-pair.ts";
 import { checkPermissions, readPermissionsDoc, writePermissionsDoc } from "./permissions-file.ts";
 import { MASK, maskSettings, readSettingsFile, readSettingsHistory, riskyChanges, settingsHistory, unmaskSettings, validateSettings, writeSettingsFile, type SchemaCheck } from "./settings-file.ts";
@@ -26,7 +27,9 @@ export interface ApiOptions {
   nodes?: NodeHub;
   /** This instance as a computer node: its Connect / Disconnect switch, kill switch and local approvals
    *  (`/api/node`, operators only: the CLI on this machine, a paired console, later the tray). */
-  uplink?: () => NodeUplink | undefined;
+  links?: () => NodeLinks | undefined;
+  /** Forget a paired main daemon (by link id, URL or computer name): `/api/node` action "unpair". */
+  unpair?: (which: string) => Promise<NodeLinkConfig | undefined>;
   /** First run of a computer (the desktop app): pairing it from here (`/api/node` action "pair"). */
   pairing?: NodePairing;
   /** A paired computer's model calls (docs §18.5): `/api/nodes/model/<api>/…`, node token required. */
@@ -579,54 +582,71 @@ export function startApi(o: ApiOptions) {
               return json({ ok: false, error: "action approve|deny (code) or revoke (id) is required" }, 400);
             }
           }
-          const uplink = o.uplink?.();
-          if (req.method === "GET" && path === "/api/node/identity/avatar" && uplink) {
-            const a = uplink.avatar();
+          // ── this instance as a computer (docs §18.6d, §18.8): its links to main daemons, one or several ──
+          const links = o.links?.();
+          const live = links && links.size ? links : undefined;
+          if (req.method === "GET" && path === "/api/node/identity/avatar" && live) {
+            let a: { type: string; body: Buffer } | undefined;
+            try { a = live.pick(url.searchParams.get("link"))?.avatar(); } catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 404); }
             if (!a) return json({ ok: false, error: "the main agent has no avatar" }, 404);
             return new Response(new Uint8Array(a.body), { headers: { "content-type": a.type, "cache-control": "no-store",
               "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox", "x-content-type-options": "nosniff" } });
           }
-          if (path.startsWith("/api/node/chat") && uplink) {
-            // Chat with the main agent from this computer (docs §18.6d); output streams on /api/events (console events).
+          if (path.startsWith("/api/node/chat") && live) {
+            // Chat with a main agent from this computer (docs §18.6d): `link` picks which (default: the first);
+            // output streams on /api/events (console events, tagged with the link).
             try {
               if (req.method === "GET" && path === "/api/node/chat") {
-                return json({ ok: true, ...(await uplink.chatHistory(Number(url.searchParams.get("after") ?? 0) || 0, Number(url.searchParams.get("limit") ?? 200) || 200)) });
+                const u = live.pick(url.searchParams.get("link"))!;
+                return json({ ok: true, link: u.id, ...(await u.chatHistory(Number(url.searchParams.get("after") ?? 0) || 0, Number(url.searchParams.get("limit") ?? 200) || 200)) });
               }
               if (req.method === "POST" && path === "/api/node/chat") {
-                const b = (await req.json()) as { text?: string };
+                const b = (await req.json()) as { text?: string; link?: string };
                 if (typeof b.text !== "string" || !b.text.trim()) return json({ ok: false, error: "text is required" }, 400);
                 const sender = who.kind === "device" ? who.device.name : "this computer";
-                return json({ ok: true, ...(await uplink.chatSend(b.text, sender)) });
+                return json({ ok: true, ...(await live.pick(b.link)!.chatSend(b.text, sender)) });
               }
               if (req.method === "POST" && path === "/api/node/chat/choice") {
-                const b = (await req.json()) as { id?: string; index?: number };
+                const b = (await req.json()) as { id?: string; index?: number; link?: string };
                 if (typeof b.id !== "string" || typeof b.index !== "number") return json({ ok: false, error: "id and index are required" }, 400);
-                return json(await uplink.chatChoice(b.id, b.index));
+                return json(await live.pick(b.link)!.chatChoice(b.id, b.index));
               }
             } catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 503); }
           }
           if (path === "/api/node") {
-            // Not paired yet: the desktop app's first run pairs it from here.
-            if (!uplink) {
-              if (!o.pairing) return json({ ok: false, error: "this instance is not a computer node (`uniqlaw node pair <main-url>`)" }, 404);
-              if (req.method === "GET") return json({ ok: true, paired: false, pairing: o.pairing.status() });
-              const b = (await req.json().catch(() => ({}))) as { action?: string; main?: string; name?: string; allowInsecure?: boolean };
-              if (b.action === "pair" && typeof b.main === "string") {
-                return json({ ok: true, paired: false, pairing: await o.pairing.start(b.main, { ...(typeof b.name === "string" ? { name: b.name } : {}), allowInsecure: b.allowInsecure === true }) });
-              }
-              if (b.action === "cancel-pair") { o.pairing.cancel(); return json({ ok: true, paired: false, pairing: o.pairing.status() }); }
-              return json({ ok: false, error: "this computer is not paired yet: action pair (main, name) first" }, 409);
-            }
-            if (req.method === "GET") return json({ ok: true, paired: true, ...uplink.status() });
+            if (!live && !o.pairing) return json({ ok: false, error: "this instance is not a computer node (`uniqlaw node pair <main-url>`)" }, 404);
+            const state = () => {
+              const pairing = o.pairing ? { pairing: o.pairing.status() } : {};
+              const now = o.links?.();
+              return now && now.size ? { paired: true, ...now.status(), ...pairing } : { paired: false, ...pairing };
+            };
+            if (req.method === "GET") return json({ ok: true, ...state() });
             if (req.method === "POST") {
-              const b = (await req.json()) as { action?: string; id?: string; choice?: number };
-              if (b.action === "connect") { uplink.connect(); return json({ ok: true, ...uplink.status() }); }
-              if (b.action === "disconnect") { uplink.disconnect(); return json({ ok: true, ...uplink.status() }); }
-              if (b.action === "kill") { await uplink.kill(); return json({ ok: true, ...uplink.status() }); }
-              if (b.action === "answer" && typeof b.id === "string" && typeof b.choice === "number") {
-                return uplink.answer(b.id, b.choice) ? json({ ok: true }) : json({ ok: false, error: "no such open approval, or no such option" }, 404);
+              const b = (await req.json().catch(() => ({}))) as { action?: string; main?: string; name?: string; allowInsecure?: boolean; id?: string; choice?: number; link?: string };
+              // Pairing (the first main daemon, or one more): the desktop app's or `uniqlaw node pair`'s.
+              if (b.action === "pair" && typeof b.main === "string" && o.pairing) {
+                await o.pairing.start(b.main, { ...(typeof b.name === "string" ? { name: b.name } : {}), allowInsecure: b.allowInsecure === true });
+                return json({ ok: true, ...state() });
               }
-              return json({ ok: false, error: "action connect|disconnect|kill, or answer (id, choice), is required" }, 400);
+              if (b.action === "cancel-pair" && o.pairing) { o.pairing.cancel(); return json({ ok: true, ...state() }); }
+              if (b.action === "unpair" && typeof b.link === "string" && o.unpair) {
+                const gone = await o.unpair(b.link);
+                if (!gone) return json({ ok: false, error: `this computer is not paired with "${b.link}"` }, 404);
+                const after = o.links?.();
+                return json({ ok: true, removed: { id: gone.id, main: gone.main }, ...(after && after.size ? { paired: true, ...after.status() } : { paired: false }) });
+              }
+              if (!live) return json({ ok: false, error: "this computer is not paired yet: action pair (main, name) first" }, 409);
+              // `link`: one main daemon; without it, all of them.
+              if (b.action === "connect" || b.action === "disconnect") {
+                try { if (b.action === "connect") live.connect(b.link); else live.disconnect(b.link); }
+                catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 404); }
+                return json({ ok: true, ...state() });
+              }
+              if (b.action === "kill") { await live.kill(); return json({ ok: true, ...state() }); }
+              if (b.action === "answer" && typeof b.id === "string" && typeof b.choice === "number") {
+                return live.answer(b.id, b.choice) ? json({ ok: true }) : json({ ok: false, error: "no such open approval, or no such option" }, 404);
+              }
+              return json({ ok: false, error: "action pair (main), cancel-pair, unpair (link), connect, disconnect, kill, or answer (id, choice) is required" }, 400);
             }
           }
           if (req.method === "POST" && path === "/api/console/choice") {
