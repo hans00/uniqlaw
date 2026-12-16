@@ -1,6 +1,6 @@
 // Owns all ChannelRuntimes: inbound routing, core slash commands, the message
 // bus (agents_list / agent_ask / agent_trigger / notify) and idle cleanup.
-import type { AgentProvider, AgentQuestion, PaneInspection, Profile, TurnInput, UsageLimit } from "./provider.ts";
+import type { AgentProvider, Attachment, AgentQuestion, PaneInspection, Profile, TurnInput, UsageLimit } from "./provider.ts";
 import type { ChannelHealth } from "./channel-supervisor.ts";
 import { insideRoots, type HealthMonitor, type SessionHealth } from "./health.ts";
 import type { ChatCommand, InboundRequest, RemoteAgent, RemoteDirectory, ScheduledFire, SessionInfo, Transcriber } from "./plugin.ts";
@@ -466,13 +466,14 @@ export class ChannelManager {
   /** The person at a computer says something to the main agent (docs §18.6d): a trusted message (the computer was
    *  paired by an operator) in that computer's own chat session `computer:<name>`; replies, live output and
    *  permission prompts come back as console events for `computer:<name>`, which the link forwards. */
-  async computerChat(computer: string, text: string, sender: string) {
+  /** The person at a computer writes to the main agent (files: already kept on this daemon's disk). */
+  async computerChat(computer: string, text: string, sender: string, attachments: Attachment[] = []) {
     if (!this.computers.has(computer)) throw new Error(`unknown computer "${computer}"`);
-    if (!text.trim()) throw new Error("empty message");
+    if (!text.trim() && !attachments.length) throw new Error("empty message");
     const key = `${COMPUTER_CHAT_PREFIX}${computer}`;
     const replyTarget = { platform: CONSOLE_PLATFORM, chatId: key, threadId: key };
     await this.handleInbound({ platform: CONSOLE_PLATFORM, channelKey: key, replyTarget, ref: { ...replyTarget, messageId: `in${Date.now().toString(36)}` },
-      sender: { id: key, name: sender.slice(0, 64) || computer }, trusted: true, multiparty: false, text: text.slice(0, 100_000), attachments: [], receivedAt: Date.now() });
+      sender: { id: key, name: sender.slice(0, 64) || computer }, trusted: true, multiparty: false, text: text.slice(0, 100_000), attachments, receivedAt: Date.now() });
   }
 
   /** Tell each session waiting on a task at this computer, once, as a note it reads on its next turn (no turn of its

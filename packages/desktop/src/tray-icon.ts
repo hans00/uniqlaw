@@ -69,17 +69,23 @@ export async function watchPanelTone(bus: DBus | undefined, onChange: (t: PanelT
   const forced = env.UNIQLAW_TRAY_TONE;
   if (forced === "dark" || forced === "light") return forced;
   if ((env.XDG_CURRENT_DESKTOP ?? "").split(":").some((d) => d.toUpperCase() === "GNOME")) return "dark";
-  if (!bus) return "light";
+  return (await watchColorScheme(bus, onChange)) ?? "light"; // no portal: assume the common default
+}
+
+/** The desktop's colour scheme (XDG portal `org.freedesktop.appearance color-scheme`: 1 dark, 2 light, 0 no
+ *  preference = light), then its changes (SettingChanged). Undefined without a portal. */
+export async function watchColorScheme(bus: DBus | undefined, onChange: (t: PanelTone) => void): Promise<PanelTone | undefined> {
+  if (!bus) return undefined;
   const tone = (v: unknown): PanelTone => {
     while (v instanceof Variant) v = v.value;
     return v === 1 ? "dark" : "light";
   };
-  let now: PanelTone = "light";
+  let now: PanelTone;
   try {
     const [v] = await bus.call({ destination: "org.freedesktop.portal.Desktop", path: "/org/freedesktop/portal/desktop",
       interface: "org.freedesktop.portal.Settings", member: "ReadOne", signature: "ss", body: ["org.freedesktop.appearance", "color-scheme"] });
     now = tone(v);
-  } catch { return "light"; } // no portal: assume the common default
+  } catch { return undefined; }
   try {
     await bus.call({ destination: "org.freedesktop.DBus", path: "/org/freedesktop/DBus", interface: "org.freedesktop.DBus", member: "AddMatch", signature: "s",
       body: ["type='signal',interface='org.freedesktop.portal.Settings',member='SettingChanged',arg0='org.freedesktop.appearance',arg1='color-scheme'"] });

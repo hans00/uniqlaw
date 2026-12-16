@@ -386,7 +386,37 @@ export class NodeUplink {
   }
 
   /** Chat with the main agent (works while disconnected; needs the link). */
-  chatSend(text: string, sender: string) { return this.request<{ key: string }>("chat.send", { text, sender }); }
+  /** A message of the person here; files (paths on this computer) go first, in pieces, then the message. */
+  async chatSend(text: string, sender: string, files: { path: string; name: string }[] = []) {
+    const sent: { upload: string; name: string }[] = [];
+    const started: string[] = [];
+    try {
+    for (const f of files) {
+      const upload = crypto.randomUUID();
+      started.push(upload);
+      const fh = await open(f.path, "r");
+      try {
+        const buf = Buffer.alloc(FILE_CHUNK);
+        for (let index = 0, pos = 0; ; index++) {
+          const { bytesRead } = await fh.read(buf, 0, FILE_CHUNK, pos);
+          pos += bytesRead;
+          try { await this.request("chat.file", { upload, index, data: buf.subarray(0, bytesRead).toString("base64") }, FILE_TIMEOUT_MS); }
+          catch (e) {
+            if (e instanceof Error && e.message.includes('unknown request "chat.file"')) throw new Error("the main agent's UniQlaw is too old to take files from a computer's chat (update it)");
+            throw e;
+          }
+          if (bytesRead < FILE_CHUNK) break;
+        }
+      } finally { await fh.close(); }
+      sent.push({ upload, name: f.name });
+    }
+    return await this.request<{ key: string }>("chat.send", { text, sender, ...(sent.length ? { files: sent } : {}) });
+    } catch (e) {
+      // The main daemon keeps unfinished uploads a while, only a few at once: these go now, so a retry can start.
+      if (started.length) await this.request("chat.drop", { uploads: started }).catch(() => { /* gone with the link, or an old daemon */ });
+      throw e;
+    }
+  }
   chatHistory(after = 0, limit = 200) { return this.request<{ key: string; entries: unknown[]; choices: unknown[] }>("chat.history", { after, limit }); }
   chatChoice(id: string, index: number) { return this.request<{ ok: boolean }>("chat.choice", { id, index }); }
 

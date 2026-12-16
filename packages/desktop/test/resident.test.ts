@@ -13,7 +13,7 @@ afterAll(() => {
   for (const pid of kills) if (isAlive(pid)) process.kill(pid, "SIGKILL");
   rmSync(tmp, { recursive: true, force: true });
 });
-const MAIN = join(import.meta.dir, "..", "src", "main.tsx");
+const MAIN = join(import.meta.dir, "..", "src", "main.ts");
 const waitFor = async (cond: () => boolean, ms: number, what: string) => {
   const end = Date.now() + ms;
   while (!cond()) { if (Date.now() > end) throw new Error(`timeout waiting for ${what}`); await Bun.sleep(100); }

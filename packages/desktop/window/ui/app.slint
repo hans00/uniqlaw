@@ -1,0 +1,964 @@
+// The UniQlaw desktop window (docs §18.6d). It only draws: the app process (src/window.ts) sends the state as JSON
+// lines, and every click or message typed goes back to it as an intent (src/main.rs). Layout: chats with each main
+// agent on the left, one conversation on the right; the info column of a chat ("⋯") says whether that main agent
+// may act on this computer; pairing, unpairing and start at login are in Settings.
+import { ListView, ScrollView, TextEdit, LineEdit, Palette } from "std-widgets.slint";
+
+/// Colours, dark or light (set by main.rs from the state's theme; the console's palette in dark).
+export global Theme {
+    in-out property <bool> dark: true;
+    out property <color> bg: dark ? #121110 : #ffffff;
+    out property <color> side: dark ? #171513 : #f5f5f4;
+    out property <color> card: dark ? #1b1917 : #efeeec;
+    out property <color> chip: dark ? #262321 : #e7e5e4;
+    out property <color> hover: dark ? #2c2826 : #e2e0de;
+    out property <color> line: dark ? #2c2826 : #e2e0de;
+    out property <color> fg: dark ? #e7e5e4 : #1c1917;
+    out property <color> muted: dark ? #a8a29e : #6b6560;
+    out property <color> accent: dark ? #2dd4bf : #0d9488;
+    out property <color> accent-fg: dark ? #0b1514 : #ffffff;
+    out property <color> me: dark ? #134e4a : #ccfbf1;
+    out property <color> ok: dark ? #34d399 : #059669;
+    out property <color> warn: dark ? #fbbf24 : #b45309;
+    out property <color> warn-bg: dark ? #3a2a0c : #fef3c7;
+    out property <color> danger: dark ? #f87171 : #dc2626;
+    out property <color> error-bg: dark ? #3b1515 : #fee2e2;
+    out property <color> danger-btn: dark ? #4c1d1d : #fee2e2;
+    out property <color> danger-btn-hover: dark ? #7f1d1d : #fecaca;
+    out property <color> danger-fg: dark ? #fecaca : #b91c1c;
+    out property <color> scrim: dark ? #000000aa : #00000066;
+}
+
+/// One main agent this computer is paired with, as a chat in the list.
+export struct ChatItem {
+    id: string,
+    name: string,
+    initial: string,
+    avatar: image,
+    has-avatar: bool,
+    preview: string,
+    time: string,
+    unread: int,
+    /// "connected" | "disconnected" (may not act here) | "link-down"
+    state: string,
+}
+
+/// A row of the conversation. kind: "me" | "agent" | "other" | "tools" | "note"; tone (notes): "info" | "warn" | "error".
+export struct Msg {
+    key: string,
+    kind: string,
+    who: string,
+    text: styled-text,
+    plain: string,
+    time: string,
+    live: bool,
+    tone: string,
+    /// Names of files sent with it, and whether it has words too.
+    files: string,
+    has-text: bool,
+}
+
+/// A question waiting for an answer here. kind: "approval" (asked at this computer) | "choice" (in the chat).
+export struct Ask {
+    id: string,
+    kind: string,
+    title: string,
+    /// Markdown.
+    body: styled-text,
+    has-body: bool,
+    options: [string],
+}
+
+export struct WorkerRow {
+    name: string,
+    detail: string,
+    state: string,
+}
+
+/// A paired main agent, in Settings.
+export struct LinkRow {
+    id: string,
+    name: string,
+    address: string,
+    computer: string,
+    state: string,
+}
+
+component Icon inherits Image {
+    in property <color> tint: Theme.fg;
+    width: 18px;
+    height: 18px;
+    colorize: tint;
+}
+
+component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <color> tint: Theme.muted;
+    in property <length> size: 32px;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: size;
+    height: size;
+    border-radius: size / 2;
+    background: ta.has-hover && enabled ? Theme.hover : transparent;
+    opacity: enabled ? 1 : 0.4;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: enabled;
+    accessible-action-default => { if enabled { clicked(); } }
+    Icon { source: icon; tint: tint; }
+    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } mouse-cursor: pointer; }
+}
+
+component Btn inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> danger;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 34px;
+    min-width: label.preferred-width + 28px;
+    border-radius: 8px;
+    background: !enabled ? Theme.chip : primary ? (ta.has-hover ? Theme.accent.darker(10%) : Theme.accent) : danger ? (ta.has-hover ? Theme.danger-btn-hover : Theme.danger-btn) : (ta.has-hover ? Theme.hover : Theme.chip);
+    opacity: enabled ? 1 : 0.5;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-enabled: enabled;
+    accessible-action-default => { if enabled { clicked(); } }
+    label := Text {
+        text: root.text;
+        color: primary && enabled ? Theme.accent-fg : danger ? Theme.danger-fg : Theme.fg;
+        font-size: 13px;
+        font-weight: 600;
+    }
+    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } mouse-cursor: pointer; }
+}
+
+component Toggle inherits Rectangle {
+    in property <bool> on;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    width: 40px;
+    height: 22px;
+    border-radius: 11px;
+    background: on ? Theme.accent : Theme.hover;
+    opacity: enabled ? 1 : 0.5;
+    accessible-role: switch;
+    accessible-label: label;
+    accessible-checkable: true;
+    accessible-checked: on;
+    accessible-action-default => { if enabled { toggled(!on); } }
+    Rectangle {
+        x: on ? parent.width - 19px : 3px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: on ? Theme.accent-fg : Theme.muted;
+        animate x { duration: 120ms; }
+    }
+    TouchArea { enabled: root.enabled; clicked => { root.toggled(!on); } mouse-cursor: pointer; }
+}
+
+/// One of a few choices side by side (the theme).
+component Choice inherits Rectangle {
+    in property <[string]> options;
+    in property <int> selected;
+    callback picked(int);
+    height: 32px;
+    border-radius: 8px;
+    background: Theme.chip;
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 3px;
+        for o[i] in options: Rectangle {
+            min-width: t.preferred-width + 24px;
+            border-radius: 6px;
+            background: i == selected ? Theme.bg : ta.has-hover ? Theme.hover : transparent;
+            accessible-role: button;
+            accessible-label: o;
+            accessible-checkable: true;
+            accessible-checked: i == selected;
+            accessible-action-default => { root.picked(i); }
+            t := Text { text: o; color: i == selected ? Theme.fg : Theme.muted; font-size: 12px; font-weight: i == selected ? 600 : 400; }
+            ta := TouchArea { clicked => { root.picked(i); } mouse-cursor: pointer; }
+        }
+    }
+}
+
+component Avatar inherits Rectangle {
+    in property <image> source;
+    in property <bool> has-image;
+    in property <string> initial;
+    in property <length> size: 40px;
+    in property <string> state;
+    width: size;
+    height: size;
+    Rectangle {
+        border-radius: size / 2;
+        clip: true;
+        background: #0f766e;
+        if !has-image: Text { text: initial; color: white; font-size: size * 0.42; font-weight: 700; }
+        if has-image: Image { source: source; width: 100%; height: 100%; image-fit: cover; }
+    }
+    // Whether this main agent may act on this computer: a dot at the corner.
+    if state != "": Rectangle {
+        x: size - 13px;
+        y: size - 13px;
+        width: 13px;
+        height: 13px;
+        border-radius: 7px;
+        background: Theme.side;
+        Rectangle {
+            width: 9px;
+            height: 9px;
+            border-radius: 5px;
+            background: state == "connected" ? Theme.ok : state == "link-down" ? Theme.warn : Theme.muted;
+        }
+    }
+}
+
+component ChatRow inherits Rectangle {
+    in property <ChatItem> item;
+    in property <bool> selected;
+    callback clicked();
+    height: 64px;
+    border-radius: 10px;
+    background: selected ? Theme.chip : ta.has-hover ? Theme.card : transparent;
+    accessible-role: list-item;
+    accessible-label: "chat " + item.name;
+    accessible-item-selected: selected;
+    accessible-action-default => { clicked(); }
+    HorizontalLayout {
+        padding: 10px;
+        spacing: 12px;
+        Avatar { source: item.avatar; has-image: item.has-avatar; initial: item.initial; state: item.state; size: 44px; }
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            HorizontalLayout {
+                spacing: 6px;
+                Text { text: item.name; color: Theme.fg; font-size: 14px; font-weight: 600; overflow: elide; horizontal-stretch: 1; }
+                Text { text: item.time; color: Theme.muted; font-size: 11px; }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                Text {
+                    text: item.state == "disconnected" ? "Can't act on this computer" : item.state == "link-down" && item.preview == "" ? "Link down — reconnecting" : item.preview == "" ? "No messages yet" : item.preview;
+                    color: item.state == "disconnected" ? Theme.warn : Theme.muted;
+                    font-size: 12px;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                if item.unread > 0: Rectangle {
+                    min-width: 20px;
+                    height: 20px;
+                    border-radius: 10px;
+                    background: Theme.accent;
+                    Text { text: item.unread; color: Theme.accent-fg; font-size: 11px; font-weight: 700; }
+                }
+            }
+        }
+    }
+    ta := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+}
+
+component Bubble inherits Rectangle {
+    in property <Msg> m;
+    in property <length> max: 520px;
+    callback copy(string);
+    property <bool> mine: m.kind == "me";
+    property <bool> side-note: m.kind == "tools" || m.kind == "note";
+    height: row.preferred-height;
+    row := HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 3px;
+        padding-bottom: 3px;
+        alignment: side-note ? center : mine ? end : start;
+        if side-note: Rectangle {
+            border-radius: 10px;
+            background: m.tone == "error" ? Theme.error-bg : m.tone == "warn" ? Theme.warn-bg : Theme.card;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                padding-top: 4px;
+                padding-bottom: 4px;
+                Text { text: m.plain; color: m.tone == "error" ? Theme.danger : m.tone == "warn" ? Theme.warn : Theme.muted; font-size: 12px; overflow: elide; max-width: root.max; }
+            }
+        }
+        if !side-note: Rectangle {
+            border-radius: 14px;
+            background: mine ? Theme.me : Theme.card;
+            max-width: root.max;
+            opacity: m.live ? 0.85 : 1;
+            ContextMenuArea {
+                Menu { MenuItem { title: "Copy"; activated => { root.copy(m.plain); } } }
+                VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-top: 8px;
+                    padding-bottom: 6px;
+                    spacing: 2px;
+                    if m.kind == "other": Text { text: m.who; color: Theme.accent; font-size: 12px; font-weight: 600; }
+                    if m.files != "": Text { text: "📎 " + m.files; color: Theme.fg; font-size: 13px; wrap: word-wrap; width: min(self.preferred-width, root.max - 24px); }
+                    // Wraps at the bubble's widest; narrower text keeps its own width.
+                    if m.has-text || m.files == "": StyledText { text: m.text; default-color: Theme.fg; default-font-size: 14px; link-color: Theme.accent; width: min(self.preferred-width, root.max - 24px); }
+                    Text { text: m.live ? "writing…" : m.time; color: Theme.muted; font-size: 10px; horizontal-alignment: right; }
+                }
+            }
+        }
+    }
+}
+
+component AskCard inherits Rectangle {
+    in property <Ask> ask;
+    callback answer(int);
+    border-radius: 12px;
+    background: Theme.card;
+    border-width: 1px;
+    border-color: Theme.warn.with-alpha(0.5);
+    height: col.preferred-height;
+    col := VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+        Text { text: ask.kind == "approval" ? "Approval needed on this computer" : "The agent asks"; color: Theme.warn; font-size: 11px; font-weight: 600; }
+        if ask.title != "": Text { text: ask.title; color: Theme.fg; font-size: 14px; font-weight: 600; wrap: word-wrap; }
+        if ask.has-body: StyledText { text: ask.body; default-color: Theme.muted; default-font-size: 12px; link-color: Theme.accent; max-lines: 8; }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            for o[i] in ask.options: Btn { text: o; primary: i == 0; clicked => { root.answer(i); } }
+        }
+    }
+}
+
+component Section inherits Text {
+    color: Theme.muted;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+/// The info column of a chat (opened from "⋯" or the header, docked at the right): this main agent, and whether it
+/// may act on this computer (like ChatGPT's Computers).
+component AgentPanel inherits Rectangle {
+    in property <ChatItem> chat;
+    in property <string> computer;
+    in property <string> access;
+    in property <bool> linked;
+    in property <[WorkerRow]> workers;
+    callback set-access(bool);
+    callback close();
+    background: Theme.side;
+    VerticalLayout {
+        Rectangle {
+            height: 56px;
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 10px;
+                Text { text: "Info"; color: Theme.fg; font-size: 15px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                IconButton { icon: @image-url("icons/close.svg"); label: "Close info"; y: 12px; clicked => { root.close(); } }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        ScrollView {
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                alignment: start;
+                VerticalLayout {
+                    spacing: 6px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    HorizontalLayout { alignment: center; Avatar { source: chat.avatar; has-image: chat.has-avatar; initial: chat.initial; size: 88px; } }
+                    Text { text: chat.name; color: Theme.fg; font-size: 18px; font-weight: 600; horizontal-alignment: center; overflow: elide; }
+                    Text { text: linked ? "Linked" : "Link down — reconnecting"; color: linked ? Theme.muted : Theme.warn; font-size: 12px; horizontal-alignment: center; }
+                }
+                Rectangle { height: 1px; background: Theme.line; }
+                Section { text: "Computers"; }
+                Rectangle {
+                    height: 52px;
+                    border-radius: 10px;
+                    background: Theme.chip;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 6px;
+                        spacing: 10px;
+                        Icon { source: access == "connected" ? @image-url("icons/laptop.svg") : @image-url("icons/laptop-off.svg"); tint: access == "connected" ? Theme.fg : Theme.muted; y: (parent.height - self.height) / 2; }
+                        VerticalLayout {
+                            alignment: center;
+                            Text { text: computer; color: Theme.fg; font-size: 13px; font-weight: 600; overflow: elide; }
+                            Text { text: access == "connected" ? "Your computer · it can act here" : "Your computer · access revoked"; color: access == "connected" ? Theme.muted : Theme.warn; font-size: 11px; }
+                        }
+                        IconButton {
+                            y: (parent.height - self.height) / 2;
+                            icon: access == "connected" ? @image-url("icons/laptop-off.svg") : @image-url("icons/laptop.svg");
+                            label: access == "connected" ? "Revoke access" : "Give access";
+                            tint: access == "connected" ? Theme.danger : Theme.ok;
+                            clicked => { root.set-access(access != "connected"); }
+                        }
+                    }
+                }
+                Text {
+                    text: access == "connected" ? "It can start and drive workers in this computer's folders. Revoke to take control back; workers keep running." : "It can't start or drive workers here; its workers keep running. You can still chat.";
+                    color: Theme.muted;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+                if workers.length > 0: Section { text: "Its workers here (" + workers.length + ")"; }
+                if workers.length == 0: Text { text: "No workers of it on this computer."; color: Theme.muted; font-size: 11px; }
+                for w in workers: HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle { width: 8px; height: 8px; border-radius: 4px; y: 5px; background: w.state == "working" ? Theme.accent : w.state == "closed" ? Theme.muted : Theme.ok; }
+                    VerticalLayout {
+                        Text { text: w.name + (w.state != "" ? " · " + w.state : ""); color: Theme.fg; font-size: 12px; font-weight: 600; }
+                        Text { text: w.detail; color: Theme.muted; font-size: 11px; overflow: elide; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component Field inherits VerticalLayout {
+    in property <string> label;
+    in property <string> placeholder;
+    in-out property <string> text;
+    spacing: 6px;
+    Text { text: label; color: Theme.fg; font-size: 12px; }
+    LineEdit { text <=> root.text; placeholder-text: placeholder; accessible-label: label; }
+}
+
+/// Pairing with a main agent: its address and this computer's name there, then the code to check on its side.
+component PairForm inherits VerticalLayout {
+    in property <string> code;
+    in property <string> error;
+    in property <bool> busy;
+    in property <int> reset;
+    callback pair(string, string);
+    callback cancel();
+    property <string> address;
+    property <string> name;
+    changed reset => { address = ""; name = ""; }
+    spacing: 12px;
+    if code == "": VerticalLayout {
+        spacing: 12px;
+        Field { label: "Address of the main agent"; placeholder: "https://uniqlaw.example.com  (on a hub: …/i/<instance>)"; text <=> root.address; }
+        Field { label: "Name of this computer there (optional)"; placeholder: "this computer's host name"; text <=> root.name; }
+        HorizontalLayout { alignment: start; Btn { text: "Pair"; primary: true; enabled: address != "" && !busy; clicked => { root.pair(address, name); } } }
+    }
+    if code != "": Rectangle {
+        border-radius: 12px;
+        background: Theme.card;
+        height: pc.preferred-height;
+        pc := VerticalLayout {
+            padding: 16px;
+            spacing: 8px;
+            Text { text: "Approve this computer on the main agent's Computers page. Check that it shows this code:"; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+            Text { text: code; color: Theme.accent; font-size: 28px; font-weight: 700; letter-spacing: 4px; accessible-role: text; accessible-label: "pairing code"; }
+            HorizontalLayout { alignment: start; Btn { text: "Cancel"; clicked => { root.cancel(); } } }
+        }
+    }
+    if error != "": Text { text: error; color: Theme.danger; font-size: 12px; wrap: word-wrap; accessible-role: text; accessible-label: "pairing error"; }
+}
+
+component SettingsPage inherits Rectangle {
+    in property <string> computer;
+    in property <[LinkRow]> links;
+    in property <bool> at-login;
+    in property <string> at-login-error;
+    in property <string> pairing-code;
+    in property <string> pairing-error;
+    in property <int> pair-reset;
+    in property <bool> busy;
+    in property <string> theme-setting;
+    in property <bool> show-internal;
+    callback back();
+    callback set-theme(string);
+    callback set-show-internal(bool);
+    callback pair(string, string);
+    callback cancel-pair();
+    callback unpair(LinkRow);
+    callback set-at-login(bool);
+    callback stop-all();
+    background: Theme.bg;
+    VerticalLayout {
+        Rectangle {
+            height: 56px;
+            HorizontalLayout {
+                padding-left: 8px;
+                spacing: 6px;
+                alignment: start;
+                IconButton { icon: @image-url("icons/back.svg"); label: "Back"; y: 12px; clicked => { root.back(); } }
+                Text { text: "Settings"; color: Theme.fg; font-size: 16px; font-weight: 600; vertical-alignment: center; }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        ScrollView {
+            VerticalLayout {
+                padding: 24px;
+                spacing: 18px;
+                alignment: start;
+                Section { text: "This computer"; }
+                Text { text: computer; color: Theme.fg; font-size: 15px; font-weight: 600; }
+                HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        Text { text: "Start UniQlaw when I log in"; color: Theme.fg; font-size: 13px; }
+                        Text { text: at-login-error != "" ? at-login-error : "Runs in the tray; the main agents can reach this computer while you're logged in."; color: at-login-error != "" ? Theme.danger : Theme.muted; font-size: 11px; wrap: word-wrap; }
+                    }
+                    Toggle { on: at-login; label: "Start UniQlaw when I log in"; y: 6px; enabled: !busy; toggled(v) => { root.set-at-login(v); } }
+                }
+                Rectangle { height: 1px; background: Theme.line; }
+                Section { text: "Appearance"; }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Text { text: "Theme"; color: Theme.fg; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; }
+                    Choice {
+                        options: ["System", "Light", "Dark"];
+                        selected: theme-setting == "light" ? 1 : theme-setting == "dark" ? 2 : 0;
+                        picked(i) => { root.set-theme(i == 1 ? "light" : i == 2 ? "dark" : "system"); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        Text { text: "Show internal messages"; color: Theme.fg; font-size: 13px; }
+                        Text { text: "Other agents' messages, scheduled jobs, notices and tool calls in the chats."; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
+                    }
+                    Toggle { on: show-internal; label: "Show internal messages"; y: 6px; toggled(v) => { root.set-show-internal(v); } }
+                }
+                Rectangle { height: 1px; background: Theme.line; }
+                Section { text: "Main agents"; }
+                for l in links: Rectangle {
+                    height: 58px;
+                    border-radius: 10px;
+                    background: Theme.card;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 10px;
+                        spacing: 10px;
+                        VerticalLayout {
+                            alignment: center;
+                            Text { text: l.name; color: Theme.fg; font-size: 13px; font-weight: 600; }
+                            Text { text: l.address + (l.computer != "" ? " · this computer is \"" + l.computer + "\" there" : ""); color: Theme.muted; font-size: 11px; overflow: elide; }
+                        }
+                        Btn { text: "Unpair"; y: 12px; horizontal-stretch: 0; width: 84px; accessible-label: "Unpair " + l.name; clicked => { root.unpair(l); } }
+                    }
+                }
+                Section { text: "Pair with a main agent"; }
+                Text { text: "Copy its address from the Computers page of its console (on a hub: the instance's address, …/i/<instance>). Each main agent sees and drives only the workers it starts here."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+                VerticalLayout {
+                    PairForm {
+                        code: pairing-code;
+                        error: pairing-error;
+                        busy: busy;
+                        reset: pair-reset;
+                        pair(a, n) => { root.pair(a, n); }
+                        cancel => { root.cancel-pair(); }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.line; }
+                Section { text: "Stop everything"; }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Text { text: "Revoke every main agent's access and stop all workers on this computer."; color: Theme.muted; font-size: 12px; wrap: word-wrap; vertical-alignment: center; }
+                    Btn { text: "Stop all"; danger: true; horizontal-stretch: 0; clicked => { root.stop-all(); } }
+                }
+            }
+        }
+    }
+}
+
+component Dialog inherits Rectangle {
+    in property <string> title;
+    in property <string> body;
+    in property <string> confirm;
+    callback confirmed();
+    callback cancelled();
+    background: Theme.scrim;
+    TouchArea { clicked => { root.cancelled(); } }
+    Rectangle {
+        width: 380px;
+        height: col.preferred-height;
+        border-radius: 14px;
+        background: Theme.card;
+        border-width: 1px;
+        border-color: Theme.line;
+        TouchArea { }
+        col := VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+            Text { text: title; color: Theme.fg; font-size: 16px; font-weight: 600; wrap: word-wrap; }
+            Text { text: body; color: Theme.muted; font-size: 13px; wrap: word-wrap; }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                Btn { text: "Cancel"; clicked => { root.cancelled(); } }
+                Btn { text: confirm; danger: true; clicked => { root.confirmed(); } }
+            }
+        }
+    }
+}
+
+/// Full-window pages before the chats: first-run setup, the daemon not running, not paired yet.
+component Page inherits Rectangle {
+    in property <string> title;
+    in property <string> intro;
+    background: Theme.bg;
+    ScrollView {
+        HorizontalLayout {
+            alignment: center;
+            VerticalLayout {
+                width: min(520px, root.width - 48px);
+                padding-top: 48px;
+                padding-bottom: 32px;
+                spacing: 16px;
+                alignment: start;
+                Text { text: root.title; color: Theme.fg; font-size: 22px; font-weight: 700; wrap: word-wrap; }
+                if root.intro != "": Text { text: root.intro; color: Theme.muted; font-size: 13px; wrap: word-wrap; }
+                @children
+            }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "UniQlaw";
+    icon: @image-url("../../assets/uniqlaw.svg");
+    preferred-width: 980px;
+    preferred-height: 680px;
+    min-width: 760px;
+    min-height: 480px;
+    background: Theme.bg;
+    default-font-size: 14px;
+
+    /// "app" | "setup" | "unavailable" | "pair"
+    in property <string> view: "app";
+    in property <string> computer;
+    in property <string> error;
+    in property <bool> busy;
+    in property <[ChatItem]> chats;
+    in property <string> current;
+    in property <ChatItem> chat;
+    in property <bool> linked;
+    in property <string> access;
+    in property <string> header-status;
+    in property <[Msg]> messages;
+    in property <[Ask]> asks;
+    in property <[WorkerRow]> workers;
+    in property <bool> working;
+    in property <string> blocked;
+    in property <[LinkRow]> links;
+    in property <bool> at-login;
+    in property <string> at-login-error;
+    in property <string> pairing-code;
+    in property <string> pairing-error;
+    in property <int> pair-reset;
+    in property <string> setup-dir;
+    in property <string> setup-agents;
+    in property <string> unavailable-message;
+    in-out property <string> setup-roots: "~";
+    in-out property <bool> setup-at-login: true;
+    in-out property <bool> settings-open;
+    in-out property <bool> info-open;
+    in-out property <bool> kill-open;
+    in-out property <LinkRow> unpairing;
+    in-out property <string> draft;
+    in property <string> theme-setting: "system";
+    in property <bool> show-internal;
+    /// Files picked for the next message.
+    in property <[string]> attachments;
+    callback attach();
+    callback unattach(int);
+
+    // The standard widgets (text fields, scroll bars) follow the theme too.
+    property <bool> dark: Theme.dark;
+    init => { Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light; }
+    changed dark => { Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light; }
+
+    callback set-theme(string);
+    callback set-show-internal(bool);
+    callback select-chat(string);
+    callback send(string, string);
+    callback answer(Ask, int);
+    callback set-access(string, bool);
+    callback pair(string, string);
+    callback cancel-pair();
+    callback unpair(string);
+    callback set-at-login(bool);
+    callback stop-all();
+    callback submit-setup(string, bool);
+    callback start-daemon();
+    callback dismiss-error();
+    /// Copy to the clipboard (main.rs, through the hidden text input below: the window's own clipboard).
+    callback copy-text(string);
+
+    /// Bumped (main.rs) after new rows while the newest were in view: the list scrolls to the bottom.
+    in property <int> scroll-tick;
+    /// Whether the conversation shows its newest rows (main.rs reads it before adding rows).
+    in-out property <bool> at-bottom: true;
+    public function copy-now(t: string) { clip.text = t; clip.select-all(); clip.copy(); }
+
+    function do-send() {
+        if (root.draft != "" || root.attachments.length > 0) && root.blocked == "" { root.send(root.current, root.draft); root.draft = ""; }
+    }
+
+    clip := TextInput { visible: false; width: 0; height: 0; }
+    // Behind everything: a click where nothing takes it lands here and ends the typing in a field.
+    FocusScope { width: 100%; height: 100%; }
+
+    // The chats, the conversation and its info column.
+    if root.view == "app": HorizontalLayout {
+        Rectangle {
+            width: 300px;
+            background: Theme.side;
+            VerticalLayout {
+                Rectangle {
+                    height: 56px;
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        Text { text: "UniQlaw"; color: Theme.fg; font-size: 16px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
+                        IconButton { icon: @image-url("icons/settings.svg"); label: "Settings"; y: 12px; clicked => { root.settings-open = !root.settings-open; } }
+                    }
+                }
+                ListView {
+                    for c in root.chats: ChatRow {
+                        item: c;
+                        selected: c.id == root.current && !root.settings-open;
+                        width: parent.width - 16px;
+                        x: 8px;
+                        clicked => { root.settings-open = false; root.select-chat(c.id); }
+                    }
+                }
+                Rectangle {
+                    height: 40px;
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        spacing: 8px;
+                        Icon { source: @image-url("icons/laptop.svg"); tint: Theme.muted; width: 14px; height: 14px; y: 13px; }
+                        Text { text: root.computer; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                    }
+                }
+            }
+        }
+        Rectangle { width: 1px; background: Theme.line; }
+        Rectangle {
+            horizontal-stretch: 1;
+            if root.settings-open: SettingsPage {
+                computer: root.computer;
+                links: root.links;
+                at-login: root.at-login;
+                at-login-error: root.at-login-error;
+                pairing-code: root.pairing-code;
+                pairing-error: root.pairing-error;
+                pair-reset: root.pair-reset;
+                busy: root.busy;
+                theme-setting: root.theme-setting;
+                show-internal: root.show-internal;
+                set-theme(t) => { root.set-theme(t); }
+                set-show-internal(on) => { root.set-show-internal(on); }
+                back => { root.settings-open = false; }
+                pair(a, n) => { root.pair(a, n); }
+                cancel-pair => { root.cancel-pair(); }
+                unpair(l) => { root.unpairing = l; }
+                set-at-login(on) => { root.set-at-login(on); }
+                stop-all => { root.kill-open = true; }
+            }
+            if !root.settings-open: VerticalLayout {
+                Rectangle {
+                    height: 56px;
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 10px;
+                        spacing: 12px;
+                        Avatar { source: root.chat.avatar; has-image: root.chat.has-avatar; initial: root.chat.initial; size: 36px; y: 10px; }
+                        VerticalLayout {
+                            alignment: center;
+                            TouchArea { clicked => { root.info-open = !root.info-open; } mouse-cursor: pointer; }
+                            Text { text: root.chat.name; color: Theme.fg; font-size: 15px; font-weight: 600; }
+                            Text { text: root.working ? "working…" : root.header-status; color: root.working ? Theme.accent : root.access == "disconnected" ? Theme.warn : Theme.muted; font-size: 12px; }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        IconButton { icon: @image-url("icons/dots.svg"); label: "Info"; y: 12px; clicked => { root.info-open = !root.info-open; } }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.line; }
+                if root.access == "disconnected": Rectangle {
+                    height: 34px;
+                    background: Theme.warn-bg;
+                    clip: true;
+                    Text { text: "Access revoked: it can't act on this computer"; color: Theme.warn; font-size: 12px; width: parent.width - 24px; horizontal-alignment: center; overflow: elide; }
+                }
+                if root.error != "": Rectangle {
+                    height: 34px;
+                    background: Theme.error-bg;
+                    clip: true;
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 6px;
+                        Text { text: root.error; color: Theme.danger; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; accessible-role: text; accessible-label: "error"; }
+                        IconButton { icon: @image-url("icons/close.svg"); label: "Dismiss"; size: 26px; y: 4px; tint: Theme.danger; clicked => { root.dismiss-error(); } }
+                    }
+                }
+                list := ListView {
+                    vertical-stretch: 1;
+                    property <int> tick: root.scroll-tick;
+                    changed tick => { self.content-y = min(0px, self.visible-height - self.content-height); }
+                    changed content-y => { root.at-bottom = self.content-y <= self.visible-height - self.content-height + 40px; }
+                    for m in root.messages: Bubble { m: m; max: min(560px, list.visible-width * 0.78); copy(t) => { root.copy-text(t); } }
+                }
+                if root.messages.length == 0: Text { text: "Say something to " + root.chat.name + "."; color: Theme.muted; font-size: 13px; horizontal-alignment: center; height: 24px; }
+                for a in root.asks: HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-bottom: 8px;
+                    AskCard { ask: a; answer(i) => { root.answer(a, i); } }
+                }
+                if root.attachments.length > 0 && root.blocked == "": Rectangle {
+                    background: Theme.side;
+                    height: 40px;
+                    HorizontalLayout {
+                        padding-left: 52px;
+                        padding-right: 10px;
+                        padding-top: 8px;
+                        spacing: 6px;
+                        alignment: start;
+                        for a[i] in root.attachments: Rectangle {
+                            height: 28px;
+                            border-radius: 14px;
+                            background: Theme.chip;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 2px;
+                                spacing: 4px;
+                                Text { text: "📎 " + a; color: Theme.fg; font-size: 12px; vertical-alignment: center; overflow: elide; max-width: 200px; }
+                                IconButton { icon: @image-url("icons/close.svg"); label: "Remove " + a; size: 24px; y: 2px; clicked => { root.unattach(i); } }
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    background: Theme.side;
+                    height: 76px;
+                    HorizontalLayout {
+                        padding: 10px;
+                        spacing: 8px;
+                        if root.blocked == "": IconButton {
+                            icon: @image-url("icons/attach.svg");
+                            label: "Attach files";
+                            size: 36px;
+                            y: 20px;
+                            clicked => { root.attach(); }
+                        }
+                        if root.blocked != "": Text { text: root.blocked; color: Theme.muted; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+                        if root.blocked == "": Rectangle {
+                            horizontal-stretch: 1;
+                            border-radius: 12px;
+                            background: Theme.card;
+                            border-width: 1px;
+                            border-color: Theme.line;
+                            // Enter sends; Shift+Enter is a new line.
+                            // Sized explicitly: neither a FocusScope nor a TextEdit in it is laid out by itself (both
+                            // were 0×0, so the box took no click).
+                            FocusScope {
+                                width: 100%;
+                                height: 100%;
+                                focus-on-click: false;
+                                capture-key-pressed(e) => {
+                                    if e.text == Key.Return && !e.modifiers.shift { root.do-send(); return accept; }
+                                    reject
+                                }
+                                TextEdit {
+                                    width: 100%;
+                                    height: 100%;
+                                    text <=> root.draft;
+                                    placeholder-text: "Message " + root.chat.name + " (Enter to send, Shift+Enter for a new line)";
+                                    wrap: word-wrap;
+                                    accessible-label: "message";
+                                }
+                            }
+                        }
+                        if root.blocked == "": IconButton {
+                            icon: @image-url("icons/send.svg");
+                            label: "Send";
+                            tint: root.draft != "" || root.attachments.length > 0 ? Theme.accent : Theme.muted;
+                            enabled: root.draft != "" || root.attachments.length > 0;
+                            size: 40px;
+                            y: 18px;
+                            clicked => { root.do-send(); }
+                        }
+                    }
+                }
+            }
+        }
+        if root.info-open && !root.settings-open: Rectangle { width: 1px; background: Theme.line; }
+        if root.info-open && !root.settings-open: AgentPanel {
+            width: 300px;
+            chat: root.chat;
+            computer: root.computer;
+            access: root.access;
+            linked: root.linked;
+            workers: root.workers;
+            set-access(on) => { root.set-access(root.current, on); }
+            close => { root.info-open = false; }
+        }
+    }
+
+    if root.view == "setup": Page {
+        title: "Set up this computer";
+        intro: "UniQlaw runs here as a computer of your main agent: it can start coding agents (workers) in the folders you allow. Settings go to " + root.setup-dir + ".";
+        Field { label: "Folders workers may use (comma-separated)"; placeholder: "~"; text <=> root.setup-roots; }
+        Text { text: root.setup-agents; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 12px;
+            Text { text: "Start UniQlaw when I log in"; color: Theme.fg; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; }
+            Toggle { on: root.setup-at-login; label: "Start UniQlaw when I log in"; toggled(v) => { root.setup-at-login = v; } }
+        }
+        HorizontalLayout { alignment: start; Btn { text: "Set up and start"; primary: true; enabled: root.setup-roots != "" && !root.busy; clicked => { root.submit-setup(root.setup-roots, root.setup-at-login); } } }
+        if root.error != "": Text { text: root.error; color: Theme.danger; font-size: 12px; wrap: word-wrap; accessible-role: text; accessible-label: "error"; }
+    }
+
+    if root.view == "unavailable": Page {
+        title: "UniQlaw isn't running on this computer";
+        intro: root.unavailable-message;
+        HorizontalLayout { alignment: start; Btn { text: root.busy ? "Starting…" : "Start"; primary: true; enabled: !root.busy; clicked => { root.start-daemon(); } } }
+        if root.error != "": Text { text: root.error; color: Theme.danger; font-size: 12px; wrap: word-wrap; accessible-role: text; accessible-label: "error"; }
+    }
+
+    if root.view == "pair": Page {
+        title: "Pair this computer with your main agent";
+        intro: "So the agent can run workers here and you can chat with it from this computer. You can take control back at any time. The address is on the Computers page of the agent's web console (on a hub, pick the instance there first).";
+        PairForm {
+            code: root.pairing-code;
+            error: root.pairing-error;
+            busy: root.busy;
+            reset: root.pair-reset;
+            pair(a, n) => { root.pair(a, n); }
+            cancel => { root.cancel-pair(); }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            Text { text: "Start UniQlaw when I log in"; color: Theme.fg; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; }
+            Toggle { on: root.at-login; label: "Start UniQlaw when I log in"; enabled: !root.busy; toggled(v) => { root.set-at-login(v); } }
+        }
+    }
+
+    if root.kill-open: Dialog {
+        title: "Stop everything on this computer?";
+        body: "Every main agent loses access here and all workers on this computer stop. Give access back from a chat's info when you want.";
+        confirm: "Stop all";
+        confirmed => { root.kill-open = false; root.stop-all(); }
+        cancelled => { root.kill-open = false; }
+    }
+    if root.unpairing.name != "": Dialog {
+        title: "Unpair from " + root.unpairing.name + "?";
+        body: "It can't reach this computer any more and its workers here stop. Pair again to bring it back.";
+        confirm: "Unpair";
+        confirmed => { root.unpair(root.unpairing.id); root.unpairing = { }; }
+        cancelled => { root.unpairing = { }; }
+    }
+}

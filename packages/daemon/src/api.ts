@@ -6,8 +6,8 @@
 // Browser requests from another origin are refused before auth (CSRF). /api/send and /api/trigger stay v2-compatible.
 import { timingSafeEqual } from "node:crypto";
 import { existsSync, statSync, openSync, readSync, closeSync, readFileSync, readdirSync } from "node:fs";
-import { basename, join, relative, resolve } from "node:path";
-import { DEFAULT_TRUSTED_PROXIES, clientAddress, parseWhen, themeSchema, trustedProxyMatcher, type ChannelManager, type ConsoleDevice, type Logger, type RestartCoordinator, type RestartKind, type RuntimeEvent, type StateStore } from "@uniqlaw/core";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
+import { CHAT_FILES_MAX, DEFAULT_TRUSTED_PROXIES, clientAddress, parseWhen, themeSchema, trustedProxyMatcher, type ChannelManager, type ConsoleDevice, type Logger, type RestartCoordinator, type RestartKind, type RuntimeEvent, type StateStore } from "@uniqlaw/core";
 import { defaultJobTarget, deleteJob, isValidCron, isValidJobName, loadJobs, nextMatch, saveJob, type Job } from "@uniqlaw/scheduler";
 import { consoleAssets } from "@uniqlaw/console";
 import { avatarImage, loadIdentity, type IdentityFields } from "./identity.ts";
@@ -601,10 +601,21 @@ export function startApi(o: ApiOptions) {
                 return json({ ok: true, link: u.id, ...(await u.chatHistory(Number(url.searchParams.get("after") ?? 0) || 0, Number(url.searchParams.get("limit") ?? 200) || 200)) });
               }
               if (req.method === "POST" && path === "/api/node/chat") {
-                const b = (await req.json()) as { text?: string; link?: string };
-                if (typeof b.text !== "string" || !b.text.trim()) return json({ ok: false, error: "text is required" }, 400);
+                const b = (await req.json()) as { text?: string; link?: string; files?: unknown };
+                // Files: paths on this computer, so only from its own app or CLI (a paired device elsewhere can't
+                // name files here).
+                const raw = Array.isArray(b.files) ? b.files : [];
+                if (raw.length && who.kind !== "local" && who.kind !== "admin") return json({ ok: false, error: "files can only be sent from this computer's own app" }, 403);
+                if (raw.length > CHAT_FILES_MAX) return json({ ok: false, error: `at most ${CHAT_FILES_MAX} files per message` }, 400);
+                const files: { path: string; name: string }[] = [];
+                for (const f of raw as { path?: unknown; name?: unknown }[]) {
+                  const p = typeof f?.path === "string" ? f.path : "";
+                  if (!isAbsolute(p) || !existsSync(p) || !statSync(p).isFile()) return json({ ok: false, error: `not a file: ${p || "(no path)"}` }, 400);
+                  files.push({ path: p, name: typeof f.name === "string" && f.name.trim() ? f.name.trim() : basename(p) });
+                }
+                if ((typeof b.text !== "string" || !b.text.trim()) && !files.length) return json({ ok: false, error: "text is required" }, 400);
                 const sender = who.kind === "device" ? who.device.name : "this computer";
-                return json({ ok: true, ...(await live.pick(b.link)!.chatSend(b.text, sender)) });
+                return json({ ok: true, ...(await live.pick(b.link)!.chatSend(typeof b.text === "string" ? b.text : "", sender, files)) });
               }
               if (req.method === "POST" && path === "/api/node/chat/choice") {
                 const b = (await req.json()) as { id?: string; index?: number; link?: string };

@@ -1,6 +1,6 @@
 #!/bin/sh
-# An AppImage for Linux x64: the desktop app (uniqlaw-desktop) with the `uniqlaw` CLI next to it, both single
-# binaries. Needs appimagetool (APPIMAGETOOL=/path/to/appimagetool, or on PATH).
+# An AppImage for Linux x64: the desktop app (uniqlaw-desktop and its window, uniqlaw-window) with the `uniqlaw` CLI
+# next to it. Needs cargo besides bun. Needs appimagetool (APPIMAGETOOL=/path/to/appimagetool, or on PATH).
 # Usage: scripts/package-appimage.sh [out-dir]   (default: dist/)
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -36,7 +36,7 @@ exec "$here/usr/bin/uniqlaw-desktop" "$@"
 APPRUN
 find "$app" -type d -exec chmod 0755 {} +
 find "$app" -type f -exec chmod 0644 {} +
-chmod 0755 "$app/AppRun" "$app/usr/bin/uniqlaw" "$app/usr/bin/uniqlaw-desktop"
+chmod 0755 "$app/AppRun" "$app/usr/bin/uniqlaw" "$app/usr/bin/uniqlaw-desktop" "$app/usr/bin/uniqlaw-window"
 mkdir -p "$out"
 # No FUSE needed to build; the runtime is fetched by appimagetool.
 ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$tool" --no-appstream "$app" "$out/UniQlaw-${version}-x86_64.AppImage"

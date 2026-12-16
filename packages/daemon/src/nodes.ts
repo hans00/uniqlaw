@@ -3,11 +3,11 @@
 // link carries requests both ways. The node's task table is the source of truth: on every (re)connect the hub asks
 // it about each task still open here, so a dropped link or a restart of either side loses no result.
 import type { ServerWebSocket } from "bun";
-import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  CHAT_EVENTS, CHAT_OPS, COMPUTER_CHAT_PREFIX, COMPUTER_NAME, DISCONNECTED, NODE_PROTOCOL, parseFrame, type RuntimeEvent, type ChannelManager, type ComputerLink, type ConsoleDevice, type Logger, type NodeFrame, type NodeOp, type RemoteWorkerInfo, type StateStore, type ComputerProfile, type NodeAccess, type MainIdentity,
+  CHAT_EVENTS, CHAT_FILES_MAX, CHAT_OPS, COMPUTER_CHAT_PREFIX, COMPUTER_NAME, DISCONNECTED, NODE_PROTOCOL, parseFrame, type RuntimeEvent, type ChannelManager, type ComputerLink, type ConsoleDevice, type Logger, type NodeFrame, type NodeOp, type RemoteWorkerInfo, type StateStore, type ComputerProfile, type NodeAccess, type MainIdentity,
 } from "@uniqlaw/core";
 
 export interface NodeSocketData { kind: "node"; deviceId: string }
@@ -17,6 +17,17 @@ const HELLO_TIMEOUT_MS = 10_000;
 /** send_file uploads from a computer: unfinished ones are dropped after this. */
 const UPLOAD_TTL_MS = 10 * 60_000;
 const FILE_KINDS = new Set(["image", "audio", "voice", "video", "file"]);
+const MIME: Record<string, string> = {
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp", svg: "image/svg+xml",
+  pdf: "application/pdf", txt: "text/plain", md: "text/markdown", csv: "text/csv", json: "application/json",
+  mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", m4a: "audio/mp4", mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime",
+};
+/** What a file is, by its name (the agents see images as images). */
+export function fileKind(name: string): { kind: "image" | "audio" | "video" | "file"; mime?: string } {
+  const mime = MIME[name.split(".").pop()!.toLowerCase()];
+  const kind = mime?.startsWith("image/") && mime !== "image/svg+xml" ? "image" : mime?.startsWith("audio/") ? "audio" : mime?.startsWith("video/") ? "video" : "file";
+  return { kind, ...(mime ? { mime } : {}) };
+}
 
 /** A device name as a computer name: lowercase, [a-z0-9._-], at most 32 characters. */
 export function computerNameOf(deviceName: string): string {
@@ -221,6 +232,18 @@ class NodeLink implements ComputerLink {
     appendFileSync(u.path, bytes);
     u.next++;
   }
+  /** A chat file, uploaded in full: moved where it stays (the agent reads it during its turn, maybe later). */
+  private keepUpload(id: string, rawName: string) {
+    const u = this.uploads.get(id);
+    if (!u) throw new Error("unknown upload (it expired, or the link dropped meanwhile; send the file again)");
+    const name = rawName.replace(/[/\\\0]/g, "_").replace(/^\.+/, "_").slice(0, 200) || "file";
+    const dir = join(this.hub.attachmentsDir, "computer", this.name.replace(/[^\w.-]/g, "_"));
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, `${Date.now().toString(36)}-${id.slice(0, 8)}-${name}`);
+    try { renameSync(u.path, path); } catch { copyFileSync(u.path, path); }
+    this.dropUpload(id);
+    return { ...fileKind(name), path, name };
+  }
   private dropUpload(id: string) {
     const u = this.uploads.get(id);
     if (!u) return;
@@ -246,8 +269,12 @@ class NodeLink implements ComputerLink {
   /** Requests a node may make: only these. */
   private async serve(op: NodeOp, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
     const chatKey = `${COMPUTER_CHAT_PREFIX}${this.name}`;
+    if (op === "chat.file") { this.uploadChunk(String(args.upload ?? ""), Number(args.index), String(args.data ?? "")); return { ok: true }; }
+    if (op === "chat.drop") { for (const id of Array.isArray(args.uploads) ? args.uploads.slice(0, 16) : []) this.dropUpload(String(id)); return { ok: true }; }
     if (op === "chat.send") {
-      await this.hub.manager.computerChat(this.name, String(args.text ?? ""), String(args.sender ?? ""));
+      const files = Array.isArray(args.files) ? (args.files as { upload?: unknown; name?: unknown }[]).slice(0, CHAT_FILES_MAX) : [];
+      const attachments = files.map((f) => this.keepUpload(String(f.upload ?? ""), String(f.name ?? "")));
+      await this.hub.manager.computerChat(this.name, String(args.text ?? ""), String(args.sender ?? ""), attachments);
       return { key: chatKey };
     }
     if (op === "chat.history") {
@@ -374,9 +401,12 @@ export class NodeHub {
 
   /** This daemon's agent identity, for the computers' apps. */
   readonly identity?: () => Promise<MainIdentity>;
+  /** Where files sent from the computers' chats are kept (`<state>/attachments`, like the chat platforms'). */
+  readonly attachmentsDir: string;
 
-  constructor(readonly manager: ChannelManager, readonly log: Logger, readonly store: StateStore, o: { linkDownNoticeMs?: number; identity?: () => Promise<MainIdentity> } = {}) {
+  constructor(readonly manager: ChannelManager, readonly log: Logger, readonly store: StateStore, o: { linkDownNoticeMs?: number; identity?: () => Promise<MainIdentity>; attachmentsDir?: string } = {}) {
     this.linkDownNoticeMs = o.linkDownNoticeMs ?? 60_000;
+    this.attachmentsDir = o.attachmentsDir ?? join(tmpdir(), "uniqlaw-attachments");
     if (o.identity) this.identity = o.identity;
     manager.events.on("event", this.onEvent);
     for (const d of manager.nodeDevices.list()) this.ensure(d);

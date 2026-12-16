@@ -46,8 +46,9 @@ export function applyEvent(s: ChatState, ev: LiveEvent): { state: ChatState; rel
 
 /** A row of the chat as the app draws it. */
 export type Row =
-  | { kind: "me"; key: string; text: string; at: number }
-  | { kind: "other"; key: string; who: string; text: string; at: number }
+  | { kind: "me"; key: string; text: string; at: number; files?: string[] }
+  /** internal: not a person's (another agent, A2A, a scheduled job, a system notice). */
+  | { kind: "other"; key: string; who: string; text: string; at: number; internal: boolean; files?: string[] }
   | { kind: "agent"; key: string; text: string; at: number; live?: boolean }
   | { kind: "tools"; key: string; text: string; at: number }
   | { kind: "note"; key: string; text: string; at: number; tone: "info" | "warn" | "error" };
@@ -58,8 +59,9 @@ export function rows(s: ChatState): Row[] {
   for (const it of toChat(s.entries) as Item[]) {
     if (it.type === "msg") {
       // Typed into this chat (here, or from a console in the browser): the user's own messages.
-      if (it.from.kind === "human" && it.from.platform === "console") out.push({ kind: "me", key: it.key, text: it.text, at: it.at });
-      else out.push({ kind: "other", key: it.key, who: it.from.kind === "human" ? it.from.name : it.from.kind === "peer" ? it.from.session : it.from.kind, text: it.text, at: it.at });
+      const files = it.files?.length ? { files: it.files.map((f) => f.name ?? f.kind) } : {};
+      if (it.from.kind === "human" && it.from.platform === "console") out.push({ kind: "me", key: it.key, text: it.text, at: it.at, ...files });
+      else out.push({ kind: "other", key: it.key, who: it.from.kind === "human" ? it.from.name : it.from.kind === "peer" ? it.from.session : it.from.kind, text: it.text, at: it.at, internal: it.from.kind !== "human", ...files });
     } else if (it.type === "agent") { if (!it.silent && it.text) out.push({ kind: "agent", key: it.key, text: it.text, at: it.at }); }
     else if (it.type === "tools") out.push({ kind: "tools", key: it.key, at: it.at, text: it.calls.length === 1 ? it.calls[0]!.line : `${it.calls.length} tool calls · ${it.calls.at(-1)!.line}` });
     else if (it.type === "note") out.push({ kind: "note", key: it.key, text: it.text, at: it.at, tone: it.tone });
@@ -85,6 +87,12 @@ export const CONNECTION_TEXT: Record<Connection, string> = {
   unreachable: "Not running", "not-paired": "Not paired yet", starting: "Starting…", "link-down": "Link down — reconnecting",
   connected: "Connected", disconnected: "Disconnected — the agent can't act here",
 };
+
+/** Rows only the curious want to see: tool calls, info notes and messages not from a person. Hidden unless the
+ *  app's "Show internal messages" is on. */
+export function internalRow(r: Row): boolean {
+  return r.kind === "tools" || (r.kind === "note" && r.tone === "info") || (r.kind === "other" && r.internal);
+}
 
 /** Why the chat box is off, if it is. Chat works while disconnected; it needs the link (of the main agent `link`). */
 export function chatBlocked(st: NodeStatus | undefined, link?: string): string | undefined {

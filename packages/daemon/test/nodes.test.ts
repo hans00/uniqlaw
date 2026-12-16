@@ -1,10 +1,10 @@
 // Computer nodes (docs §18): a node daemon pairs with a main daemon, dials in over the WebSocket link, and runs
 // workers the main daemon starts; approvals go back to the main daemon's human; results survive a dropped link.
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DBus, startDaemon, writeNodeConfig, linkUrl, type Daemon } from "../src/index.ts";
+import { DBus, startDaemon, stateDirOf, writeNodeConfig, linkUrl, type Daemon } from "../src/index.ts";
 import type { StateStore } from "@uniqlaw/core";
 import { privateBus } from "./fixtures/private-bus.ts";
 import { instances } from "./fixtures/fake-platform.ts";
@@ -58,7 +58,7 @@ async function pair(opts: { nodeName?: string; mainExtra?: Record<string, unknow
   const online = async () => main.manager.listAgents() && (await nodeOnline(main, polled.computer));
   await waitFor(online, 10_000, "node online");
   return { base, nodeDir, computer: polled.computer, token: polled.token, nodeBase: `http://127.0.0.1:${nodePort}`,
-    get main() { return main; }, get node() { return node; },
+    mainDir, get main() { return main; }, get node() { return node; },
     stopNode: () => node.stop(), startNode: async () => { node = await startDaemon(nodeDir, nodeOpts); },
     stopMain: () => main.stop(), startMain: async () => { main = await startDaemon(mainDir, mainOpts); } };
 }
@@ -432,7 +432,7 @@ test("sessions waiting on a computer whose link stays down are told once", async
 }, 40_000);
 
 test("the person at a computer chats with the main agent over the link, also while disconnected; replies and prompts come back only there", async () => {
-  const p = await pair({ nodeWeb: true });
+  const p = await pair({ nodeWeb: true, mainExtra: { files: { maxMB: 6 } } });
   const tg = instances.at(-1)!;
   tg.holdChoices = true;
   const seen: { op: string; text?: string; id?: string; channelKey: string }[] = [];
@@ -447,6 +447,32 @@ test("the person at a computer chats with the main agent over the link, also whi
   await waitFor(() => mainLink(p).access() === "disconnected", 5000, "disconnected");
   expect((await chat("still here?")).ok).toBe(true);
   await waitFor(() => seen.some((e) => e.text?.includes("still here?")), 10_000, "reply while disconnected");
+  // Files from the computer (still disconnected): uploaded over the link, kept on the main daemon, given to the agent.
+  const fdir = mkdtempSync(join(tmpdir(), "uq-chat-files-"));
+  writeFileSync(join(fdir, "shot.png"), "PNG!");
+  writeFileSync(join(fdir, "notes.txt"), "hello file");
+  const withFiles = (body: unknown) => fetch(`${p.nodeBase}/api/node/chat`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+    .then(async (r) => ({ status: r.status, ...(await r.json() as { ok: boolean; error?: string }) }));
+  expect(await withFiles({ text: "files", files: [{ path: join(fdir, "shot.png") }, { path: join(fdir, "notes.txt"), name: "my notes.txt" }] })).toMatchObject({ ok: true });
+  await waitFor(() => seen.some((e) => e.text?.includes("files: image:shot.png=PNG!, file:my notes.txt=hello file")), 10_000, "the agent got the files");
+  const kept = readdirSync(join(stateDirOf(p.mainDir), "attachments", "computer", p.computer));
+  expect(kept.length).toBe(2); // and the next ones beside them
+  expect((await withFiles({ text: "", files: [{ path: join(fdir, "nope.txt") }] })).status).toBe(400);
+  expect((await withFiles({ files: Array.from({ length: 5 }, () => ({ path: join(fdir, "shot.png") })) })).status).toBe(400);
+  // Over 4 MB: more than one piece. Over the main daemon's limit: refused, and its batch's uploads go with it, so
+  // the next message with as many files works.
+  writeFileSync(join(fdir, "big.bin"), Buffer.alloc(5 * 1024 * 1024 + 3, 7));
+  writeFileSync(join(fdir, "huge.bin"), Buffer.alloc(7 * 1024 * 1024, 7));
+  const three = ["shot.png", "notes.txt", "big.bin"].map((n) => ({ path: join(fdir, n) }));
+  const over = await withFiles({ text: "files", files: [...three, { path: join(fdir, "huge.bin") }] });
+  expect(over.ok).toBe(false);
+  expect(over.error).toContain("limit");
+  expect(await withFiles({ text: "files", files: [...three, { path: join(fdir, "shot.png"), name: "again.png" }] })).toMatchObject({ ok: true });
+  await waitFor(() => seen.some((e) => e.text?.includes(`file:big.bin=<${5 * 1024 * 1024 + 3} bytes>, image:again.png=PNG!`)), 20_000, "four files, one in two pieces");
+  // A file alone is a message too; the transcript names it.
+  expect(await withFiles({ files: [{ path: join(fdir, "notes.txt") }] })).toMatchObject({ ok: true });
+  await waitFor(async () => JSON.stringify((await (await fetch(`${p.nodeBase}/api/node/chat`)).json())).includes('"name":"notes.txt"'), 10_000, "file in the transcript");
+  rmSync(fdir, { recursive: true, force: true });
   // A permission prompt in that chat is answered from the computer.
   expect((await chat("perm reboot")).ok).toBe(true);
   await waitFor(() => seen.some((e) => e.op === "choice"), 10_000, "prompt at the computer");

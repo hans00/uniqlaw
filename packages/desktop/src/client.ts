@@ -61,7 +61,10 @@ export class NodeClient {
   }
   /** The chat with a main agent: `link` picks which (default: the first link's). */
   chatHistory(after = 0, link?: string) { return this.call<{ key: string; entries: ChatEntry[]; choices: ChatChoice[] }>(`/api/node/chat?after=${after}${link !== undefined ? `&link=${encodeURIComponent(link)}` : ""}`); }
-  chatSend(text: string, link?: string) { return this.call<{ key: string }>("/api/node/chat", { text, ...(link !== undefined ? { link } : {}) }); }
+  /** files: paths on this computer (sent with the message, at most 4). */
+  chatSend(text: string, link?: string, files: string[] = []) {
+    return this.call<{ key: string }>("/api/node/chat", { text, ...(link !== undefined ? { link } : {}), ...(files.length ? { files: files.map((path) => ({ path })) } : {}) });
+  }
   chatChoice(id: string, index: number, link?: string) { return this.call<{ ok: boolean }>("/api/node/chat/choice", { id, index, ...(link !== undefined ? { link } : {}) }); }
 
   /** Follow /api/events until the signal aborts; reconnects after a drop. */

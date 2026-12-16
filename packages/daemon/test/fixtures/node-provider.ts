@@ -1,7 +1,9 @@
 // Fake provider for computer-node tests. The last prompt line decides:
 //   "perm <x>"  → asks permission for tool "Bash", then answers "allowed <x>" / "denied <x>";
 //   "slow <ms> <x>" → answers "done <x>" after <ms>;
+//   "files"     → "files: <kind>:<name>=<content>, …" of the attachments;
 //   anything else → "echo: <line>".
+import { readFileSync, statSync } from "node:fs";
 import { z } from "zod";
 import { definePlugin } from "@uniqlaw/core";
 import { FakeProvider } from "../../../core/test/fakes.ts";
@@ -23,6 +25,7 @@ export default definePlugin({
     }
     m = /^slow (\d+) (.*)$/.exec(line);
     if (m) { const [, ms, x] = m; setTimeout(() => say(`done ${x}`), Number(ms)); return; }
+    if (line === "files") { say(`files: ${input.attachments.map((a) => `${a.kind}:${a.name}=${statSync(a.path).size > 64 ? `<${statSync(a.path).size} bytes>` : readFileSync(a.path, "utf8")}`).join(", ")}`); return; }
     say(`echo: ${line}`);
   }),
 });

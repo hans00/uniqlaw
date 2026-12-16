@@ -1,30 +1,74 @@
-// The real window (GPUIX) driven like a user would: Disconnect, chat, answer an approval. Only through
-// scripts/gui-test.sh (private Xvfb, software Vulkan, private D-Bus); skipped everywhere else, so a test run never
-// opens a window on the user's desktop.
+// The desktop app end to end: the resident app, the tray, the window's logic against real daemons, and the real
+// window (Slint) drawing it. Clicks are the window's own test (window/tests/ui.rs); here the intents a click sends
+// come through a test socket (UNIQLAW_WINDOW_TEST_SOCKET), which also gets every command the window gets. Only
+// through scripts/gui-test.sh (private Xvfb and D-Bus); skipped everywhere else, so a test run never opens a window
+// on the user's desktop.
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { autostartFile } from "../src/autostart.ts";
 import { locateNode } from "../src/client.ts";
+import type { Command, Intent } from "../src/controller.ts";
+import { windowBinary } from "../src/launch.ts";
 import { runningResident } from "../src/resident.ts";
+import type { ViewState } from "../src/view.ts";
 import { DBus, Variant, isAlive, readRuntime } from "@uniqlaw/daemon";
 import { anotherMain, cleanup, cleanups, pairedNode, unpairedNode, waitFor } from "./pair.ts";
 
-const isolated = process.env.UNIQLAW_GUI_TEST === "1" && !!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
+const isolated = process.env.UNIQLAW_GUI_TEST === "1" && !!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY && !!windowBinary();
 process.env.XDG_STATE_HOME = mkdtempSync(join(tmpdir(), "uq-desktop-gui-xdg-"));
 afterEach(cleanup);
 /** The app under test: the sources, or a built binary (UNIQLAW_DESKTOP_BIN, e.g. from scripts/build.sh). */
-const APP = process.env.UNIQLAW_DESKTOP_BIN ? [process.env.UNIQLAW_DESKTOP_BIN] : [process.execPath, join(import.meta.dir, "..", "src", "main.tsx")];
+const APP = process.env.UNIQLAW_DESKTOP_BIN ? [process.env.UNIQLAW_DESKTOP_BIN] : [process.execPath, join(import.meta.dir, "..", "src", "main.ts")];
 
-/** The X screen as a PNG (GPUIX can't capture its surface on Linux yet), for a person to look at after the run. */
+/** The desktop's colour scheme the app is told (theme "system"); UNIQLAW_GUI_SCHEME=light for a run in light. */
+const SCHEME = process.env.UNIQLAW_GUI_SCHEME === "light" ? "light" : "dark";
+
+/** The X screen as a PNG, for a person to look at after the run. */
 async function shot(name: string) {
   const dir = process.env.UNIQLAW_GUI_SHOTS;
   if (!dir) return;
+  // The window draws on its next frame (software GL here).
+  await Bun.sleep(1000);
   await Bun.spawn(["import", "-window", "root", join(dir, `${name}.png`)]).exited;
 }
 
-test.skipIf(!isolated)("the desktop app: state, Disconnect / Connect, chat, approval at the computer", async () => {
+/** The app, started like a person would (`uniqlaw-desktop --project DIR`), and its window as the test sees it. */
+async function launch(projectDir: string, env: Record<string, string> = {}) {
+  const sock = join(mkdtempSync(join(tmpdir(), "uq-win-sock-")), "s");
+  const commands: Command[] = [];
+  let conn: { write(s: string): unknown } | undefined;
+  let buf = "";
+  const server = Bun.listen({ unix: sock, socket: {
+    open(s) { conn = s; },
+    data(_s, d) {
+      buf += d.toString();
+      let nl: number;
+      while ((nl = buf.indexOf("\n")) >= 0) { const l = buf.slice(0, nl); buf = buf.slice(nl + 1); if (l.trim()) commands.push(JSON.parse(l) as Command); }
+    },
+  } });
+  const proc = Bun.spawn([...APP, "--project", projectDir], { stdio: ["ignore", "inherit", "inherit"],
+    env: { ...process.env, UNIQLAW_WINDOW_TEST_SOCKET: sock, UNIQLAW_DESKTOP_POLL_MS: "300", UNIQLAW_COLOR_SCHEME: SCHEME, ...env } });
+  cleanups.push(() => { server.stop(true); rmSync(dirname(sock), { recursive: true, force: true }); });
+  cleanups.push(async () => { const pid = runningResident(projectDir); if (pid) process.kill(pid, "SIGTERM"); proc.kill(); await proc.exited; });
+  const states = () => commands.filter((c): c is Extract<Command, { t: "state" }> => c.t === "state").map((c) => c.state);
+  const view = () => states().at(-1);
+  return {
+    proc, commands, view,
+    /** Waits until the window shows what `cond` wants. */
+    async until(cond: (v: ViewState) => boolean, what: string, ms = 20_000) {
+      await waitFor(() => { const v = view(); return !!v && cond(v); }, ms, what);
+      return view()!;
+    },
+    /** A command for the window itself (opening a panel, for screenshots). */
+    window(c: Command) { if (!conn) throw new Error("the window is not connected"); conn.write(`${JSON.stringify({ window: c })}\n`); },
+    /** What a click in the window sends. */
+    act(i: Intent) { if (!conn) throw new Error("the window is not connected"); conn.write(`${JSON.stringify(i)}\n`); },
+  };
+}
+
+test.skipIf(!isolated)("the desktop app: the chat, access for this computer, an approval at the computer, the tray", async () => {
   // A stand-in notification service (what the desktop provides); the node daemon posts to it.
   const notifyd = await DBus.session();
   cleanups.push(() => notifyd.close());
@@ -36,8 +80,6 @@ test.skipIf(!isolated)("the desktop app: state, Disconnect / Connect, chat, appr
     CloseNotification: { in: "u", fn: (id) => { notes.push(`close:${String(id)}`); } },
   } });
   const p = await pairedNode({ notifyBus: process.env.DBUS_SESSION_BUS_ADDRESS! });
-  // The resident app by its lock too (an AppImage runtime does not pass the close on to it).
-  cleanups.push(() => { const pid = runningResident(p.nodeDir); if (pid) process.kill(pid, "SIGTERM"); });
   const client = await locateNode(p.nodeDir);
   // A stand-in tray host on the private session bus (gui-test.sh starts one per run).
   const bus = await DBus.session();
@@ -47,123 +89,121 @@ test.skipIf(!isolated)("the desktop app: state, Disconnect / Connect, chat, appr
   bus.export("/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher", { methods: { RegisterStatusNotifierItem: { in: "s", fn: (s) => { items.push(String(s)); } } } });
   const menu = (id: number) => bus.call({ destination: items[0]!, path: "/MenuBar", interface: "com.canonical.dbusmenu", member: "Event", signature: "isvu", body: [id, "clicked", new Variant("i", 0), 0] });
   const layout = async () => JSON.stringify(await bus.call({ destination: items[0]!, path: "/MenuBar", interface: "com.canonical.dbusmenu", member: "GetLayout", signature: "iias", body: [0, -1, []] }));
-  // Imported here: on a platform without the native binary the file still loads (and skips).
-  const { launch } = await import("@gpuix/react/automation");
-  const app = await launch({ command: APP[0]!, args: [...APP.slice(1), "--project", p.nodeDir],
-    env: { GPUIX_BACKGROUND: "1", UNIQLAW_DESKTOP_POLL_MS: "300" } });
-  cleanups.push(() => app.close().catch(() => {}));
+  const app = await launch(p.nodeDir);
 
-  await app.getByText("Connected").waitFor({ timeoutMs: 20_000 });
+  let v = await app.until((x) => x.view === "app" && x.linked, "linked");
+  expect(v.computer).toBe(p.computer);
+  expect(v.chats.map((c) => c.state)).toEqual(["connected"]);
   await shot("1-connected");
 
-  await app.getByTestId("toggle").click();
-  await app.getByText("Disconnected — the agent can't act here").waitFor();
+  // Revoke this computer's access (the info column), and chat while it is revoked.
+  app.act({ t: "access", link: v.current, on: false });
+  await app.until((x) => x.access === "disconnected" && x.chats[0]!.state === "disconnected", "revoked");
   await waitFor(() => p.main.nodes.linkOf(p.computer)!.access() === "disconnected", 5000, "main sees it");
+  app.act({ t: "send", link: v.current, text: "hello from the desk" });
+  v = await app.until((x) => x.messages.some((m) => m.kind === "agent" && m.text.includes("echo: hello from the desk")), "reply", 15_000);
+  expect(v.messages.find((m) => m.kind === "me")!.text).toBe("hello from the desk");
+  // A file: picked (the test names it; a person gets the desktop's file chooser), shown above the box, sent.
+  const file = join(p.nodeDir, "report.txt");
+  writeFileSync(file, "quarterly");
+  app.act({ t: "attach", paths: [file] });
+  await app.until((x) => x.attachments.join() === "report.txt", "file picked");
+  await shot("2a-file-picked");
+  app.act({ t: "send", link: v.current, text: "here it is" });
+  v = await app.until((x) => !x.attachments.length && x.messages.some((m) => m.kind === "me" && m.files.join() === "report.txt"), "file sent", 15_000);
+  await shot("2b-file-sent");
+  v = await app.until((x) => x.chats[0]!.preview.includes("echo: here it is"), "reply to the file", 15_000);
+  await shot("2-chat-revoked");
+  app.act({ t: "access", link: v.current, on: true });
+  await app.until((x) => x.access === "connected", "access back");
 
-  // Chat while disconnected.
-  await app.getByTestId("composer").fill("hello from the desk");
-  await app.getByTestId("composer").press("enter");
-  // Our message as a bubble (a <text>); the agent's reply is <markdown>, painted inside GPUI, so it is checked in
-  // the transcript, and seen on the screenshot.
-  await app.getByText("hello from the desk").waitFor({ timeoutMs: 15_000 });
-  await waitFor(async () => (await client.chatHistory()).entries.some((e) => e.kind === "assistant" && e.text.includes("echo: hello from the desk")), 10_000, "reply");
-  await Bun.sleep(500);
-  await shot("2-chat-disconnected");
-
-  await app.getByTestId("toggle").click();
-  await app.getByText("Connected").waitFor();
-
-  // A worker's approval shows up here and is answered with a click.
+  // A worker's approval shows up in the chat of the main agent that owns the worker, and is answered there.
   const r = await p.main.manager.startWorker("global", { name: "gw", profile: "main", computer: p.computer, task: "perm format disk", wait: false });
-  await waitFor(async () => (await client.status()).approvals.length === 1, 10_000, "approval");
-  const a = (await client.status()).approvals[0]!;
-  await app.getByTestId(`approval-${a.id}`).waitFor();
+  v = await app.until((x) => x.asks.some((a) => a.kind === "approval"), "approval");
+  const ask = v.asks.find((a) => a.kind === "approval")!;
+  expect(v.workers.map((w) => w.name)).toEqual(["gw"]);
+  expect(v.headerStatus).toBe("Linked · 1 worker on this computer");
   await waitFor(() => notes.includes("notify:Approval needed: Run a command"), 5000, "desktop notification");
   await shot("3-approval");
-  const deny = a.options.findIndex((o) => /deny/i.test(o));
-  await app.getByTestId(`answer-${a.id}-${deny}`).click();
+  app.act({ t: "answer", kind: "approval", id: ask.id, index: ask.options.findIndex((o) => /deny/i.test(o)) });
   await waitFor(() => p.main.manager.taskStatus(r.taskId!)?.state === "completed", 10_000, "task done");
   expect(p.main.manager.taskStatus(r.taskId!)?.result).toBe("denied format disk");
+  await app.until((x) => !x.asks.length, "approval gone");
   await waitFor(() => notes.includes("close:7"), 5000, "notification withdrawn once answered");
 
-  await app.getByTestId("tab-workers").click();
-  await app.getByText("gw").waitFor();
-  await shot("4-workers");
+  // The info column and Settings, for the screenshots.
+  app.window({ t: "open", panel: "info" });
+  await shot("4-info");
+  app.window({ t: "open", panel: "settings" });
+  await shot("4b-settings");
+  // Light, and back to the desktop's scheme (dark here: UNIQLAW_COLOR_SCHEME); the setting is kept in the state dir.
+  app.act({ t: "theme", value: "light" });
+  await app.until((x) => x.theme === "light", "light theme");
+  await shot("4c-settings-light");
+  app.window({ t: "open", panel: "info" });
+  await shot("4d-info-light");
+  app.act({ t: "theme", value: "system" });
+  await app.until((x) => x.theme === SCHEME && x.themeSetting === "system", "system theme");
+  app.window({ t: "open", panel: "" });
 
   // The tray: registered, its menu follows the state, Disconnect works from it, Stop all asks in the window.
   await waitFor(() => items.length === 1, 5000, "tray registered");
   await waitFor(async () => (await layout()).includes("Disconnect"), 5000, "tray menu");
   await menu(4);
   await waitFor(() => p.main.nodes.linkOf(p.computer)!.access() === "disconnected", 5000, "disconnected from the tray");
-  await app.getByText("Disconnected — the agent can't act here").waitFor();
+  await app.until((x) => x.access === "disconnected", "window shows it");
   await waitFor(async () => (await layout()).includes("\"Connect\""), 5000, "tray shows Connect");
   await menu(5);
-  await app.getByTestId("kill-confirm").waitFor();
+  await waitFor(() => app.commands.some((c) => c.t === "askKill"), 10_000, "the window asks");
   await shot("5-stop-all-from-tray");
   expect((await client.status()).workers.length).toBe(1); // nothing stopped before the confirm
-  await app.getByTestId("kill-confirm").click();
+  app.act({ t: "kill" });
   await waitFor(async () => (await client.status()).workers.every((w) => w.state !== "working"), 10_000, "stopped");
 }, 120_000);
 
-test.skipIf(!isolated)("first run: the app pairs this computer (address → code → approved on the main agent → connected)", async () => {
+test.skipIf(!isolated)("first run: the app pairs this computer; one more main agent; access and unpairing per main agent", async () => {
   const p = await unpairedNode();
-  // The resident app by its lock too (an AppImage runtime does not pass the close on to it).
-  cleanups.push(() => { const pid = runningResident(p.nodeDir); if (pid) process.kill(pid, "SIGTERM"); });
-  const { launch } = await import("@gpuix/react/automation");
-  const app = await launch({ command: APP[0]!, args: [...APP.slice(1), "--project", p.nodeDir],
-    env: { GPUIX_BACKGROUND: "1", UNIQLAW_DESKTOP_POLL_MS: "300", UNIQLAW_DESKTOP_TRAY: "0" } });
-  cleanups.push(() => app.close().catch(() => {}));
-  await app.getByTestId("pair").waitFor({ timeoutMs: 20_000 });
-  await app.getByTestId("pair-main").fill(p.mainUrl);
-  await app.getByTestId("pair-name").fill("Studio");
+  const app = await launch(p.nodeDir, { UNIQLAW_DESKTOP_TRAY: "0" });
+  await app.until((x) => x.view === "pair", "pairing page");
   await shot("6-pair-form");
-  await app.getByTestId("pair-start").click();
-  await app.getByTestId("pair-code").waitFor();
-  const code = (await app.getByTestId("pair-code").textContent()).trim();
-  expect(code).toMatch(/^\w{4}-\w{4}$/);
+  app.act({ t: "pair", main: p.mainUrl, name: "Studio" });
+  let v = await app.until((x) => !!x.pairingCode, "code");
+  expect(v.pairingCode).toMatch(/^\w{4}-\w{4}$/);
   await shot("7-pair-code");
   // The operator approves it on the main agent; the window moves on by itself.
-  p.main.manager.nodeDevices.approve(code, "test");
-  await app.getByText("Connected").waitFor({ timeoutMs: 20_000 });
-  await app.getByText("This computer: studio").waitFor();
-  await shot("8-paired");
+  p.main.manager.nodeDevices.approve(v.pairingCode, "test");
+  v = await app.until((x) => x.view === "app" && x.linked, "paired");
+  expect(v.computer).toBe("studio");
   expect(p.main.manager.computerNames()).toContain("studio");
+  await shot("8-paired");
 
-  // One more main agent, from the Main agents tab: both are listed, and the chat has a picker.
+  // One more main agent, from Settings: a second chat.
   const b = await anotherMain();
-  await app.getByTestId("tab-links").click();
-  await app.getByTestId("main-first").waitFor();
-  await app.getByTestId("pair-main").fill(b.mainUrl);
-  await app.getByTestId("pair-start").click();
-  await app.getByTestId("pair-code").waitFor();
-  b.main.manager.nodeDevices.approve((await app.getByTestId("pair-code").textContent()).trim(), "test");
-  await waitFor(() => b.main.manager.computerNames().length === 1, 20_000, "paired with the second main");
-  const client = await locateNode(p.nodeDir);
-  await waitFor(async () => ((await client.status()).links ?? []).length === 2 && (await client.status()).linked, 20_000, "two links up");
-  const second = (await client.status()).links![1]!;
-  await app.getByTestId(`main-${second.id}`).waitFor({ timeoutMs: 10_000 });
+  const reset = v.pairReset;
+  app.act({ t: "pair", main: b.mainUrl, name: "" });
+  v = await app.until((x) => !!x.pairingCode, "second code");
+  b.main.manager.nodeDevices.approve(v.pairingCode, "test");
+  v = await app.until((x) => x.chats.length === 2 && x.chats.every((c) => c.state === "connected"), "two chats", 20_000);
+  expect(v.pairReset).toBe(reset + 1); // the form is empty again
+  expect(v.links.map((l) => l.address)).toEqual([p.mainUrl, b.mainUrl]);
+  const second = v.chats[1]!.id;
+  app.act({ t: "select", id: second });
+  await app.until((x) => x.current === second, "second chat open");
   await shot("8b-two-main-agents");
-  await app.getByTestId("tab-chat").click();
-  await app.getByTestId("link-picker").waitFor();
-  await app.getByTestId(`link-${second.id}`).waitFor();
-  await app.getByTestId(`link-${second.id}`).click();
-  // Disconnect only the second main agent, then connect it again.
-  await app.getByTestId("tab-links").click();
-  await app.getByTestId(`access-${second.id}`).waitFor();
-  await app.getByTestId(`access-${second.id}`).click();
-  await app.getByTestId(`disconnected-${second.id}`).waitFor({ timeoutMs: 10_000 });
-  const st = await client.status();
-  expect(st.links!.map((l) => l.access)).toEqual(["connected", "disconnected"]);
-  await shot("8c-one-disconnected");
-  await app.getByTestId(`access-${second.id}`).click();
+  // Revoke only the second main agent's access, then give it back.
+  app.act({ t: "access", link: second, on: false });
+  v = await app.until((x) => x.chats[1]!.state === "disconnected", "second revoked");
+  expect(v.chats[0]!.state).toBe("connected");
+  const client = await locateNode(p.nodeDir);
+  expect((await client.status()).links!.map((l) => l.access)).toEqual(["connected", "disconnected"]);
+  await shot("8c-one-revoked");
+  app.act({ t: "access", link: second, on: true });
   await waitFor(async () => (await client.status()).links!.every((l) => l.access === "connected"), 10_000, "connected again");
-  // Unpair the second: one main agent left, the picker goes.
-  await app.getByTestId(`unpair-${second.id}`).click();
-  // The dialog draws on a later frame: wait for its button.
-  await app.getByTestId("unpair-confirm").waitFor();
-  await app.getByTestId("unpair-confirm").click();
-  await waitFor(async () => ((await client.status()).links ?? []).length === 1, 10_000, "unpaired");
-  expect((await client.status()).links![0]!.main).toBe(p.mainUrl);
+  // Unpair the second (Settings, after its confirm): one chat left.
+  app.act({ t: "unpair", link: second });
+  v = await app.until((x) => x.chats.length === 1, "unpaired");
+  expect(v.links[0]!.address).toBe(p.mainUrl);
+  expect(v.current).toBe("");
 }, 120_000);
 
 test.skipIf(!isolated)("first run of an install: set up, the app runs UniQlaw itself; start at login is an autostart entry; quitting stops it", async () => {
@@ -171,43 +211,36 @@ test.skipIf(!isolated)("first run of an install: set up, the app runs UniQlaw it
   cleanups.push(() => rmSync(dirname(dir), { recursive: true, force: true }));
   // Whatever the test leaves running is stopped by its pid (read from the project, checked alive).
   cleanups.push(() => { const rt = readRuntime(dir); if (rt && isAlive(rt.pid)) process.kill(rt.pid, "SIGTERM"); });
-  cleanups.push(() => { const pid = runningResident(dir); if (pid) process.kill(pid, "SIGTERM"); });
-  const { launch } = await import("@gpuix/react/automation");
-  const env = { GPUIX_BACKGROUND: "1", UNIQLAW_DESKTOP_TRAY: "0", UNIQLAW_DESKTOP_POLL_MS: "300", XDG_STATE_HOME: process.env.XDG_STATE_HOME! };
-  const app = await launch({ command: APP[0]!, args: [...APP.slice(1), "--project", dir], env });
-  cleanups.push(() => app.close().catch(() => {}));
-  await app.getByTestId("setup").waitFor({ timeoutMs: 20_000 });
-  await app.getByText("Set up UniQlaw on this computer").waitFor();
-  await app.getByTestId("setup-roots").fill("~/nope");
-  await app.getByTestId("setup-start").click();
-  await app.getByTestId("setup-error").waitFor();
+  const env = { UNIQLAW_DESKTOP_TRAY: "0", XDG_STATE_HOME: process.env.XDG_STATE_HOME! };
+  const app = await launch(dir, env);
+  let v = await app.until((x) => x.view === "setup", "setup page");
+  expect(v.setupDir).toBe(dir);
+  app.act({ t: "setup", roots: "~/nope", atLogin: true });
+  await app.until((x) => x.error !== "", "error");
   await shot("10-setup");
-  await app.getByTestId("setup-roots").fill("~");
-  // Start at login is on by default: an autostart entry (the throwaway XDG_CONFIG_HOME of gui-test.sh).
-  await app.getByTestId("setup-start").click();
+  // Start at login on: an autostart entry (the throwaway XDG_CONFIG_HOME of gui-test.sh).
+  app.act({ t: "setup", roots: "~", atLogin: true });
   // The app started the daemon itself and it is not paired yet: the pairing page.
-  await app.getByTestId("pair").waitFor({ timeoutMs: 30_000 });
-  await app.getByText("On").waitFor({ timeoutMs: 10_000 });
+  v = await app.until((x) => x.view === "pair" && x.atLogin, "pairing page", 30_000);
   await shot("11-started");
   expect(JSON.parse(readFileSync(join(dir, ".uniqlaw", "settings.json"), "utf8")).workers.roots).toEqual(["~"]);
-  const entry = readFileSync(autostartFile(), "utf8");
-  expect(entry).toContain(`--project ${dir} --background`);
+  expect(readFileSync(autostartFile(), "utf8")).toContain(`--project ${dir} --background`);
   const resident = runningResident(dir)!;
   expect(resident).toBeGreaterThan(0);
   const daemon = readRuntime(dir)!.pid;
   expect(isAlive(daemon)).toBe(true);
   // Start at login off: the entry goes; UniQlaw keeps running.
-  await app.getByTestId("at-login").click();
-  await app.getByText("Off").waitFor({ timeoutMs: 10_000 });
+  app.act({ t: "atLogin", on: false });
+  await app.until((x) => !x.atLogin, "off");
   expect(existsSync(autostartFile())).toBe(false);
   expect(isAlive(daemon)).toBe(true);
 
   // Quit (the app ends): the daemon it ran stops with it; the window goes too.
   process.kill(resident, "SIGTERM");
   await waitFor(() => !isAlive(resident) && !isAlive(daemon), 20_000, "app and daemon stopped");
+  await app.proc.exited;
   // Opened again (e.g. at the next login): it starts UniQlaw again by itself.
-  const again = await launch({ command: APP[0]!, args: [...APP.slice(1), "--project", dir], env });
-  cleanups.push(() => again.close().catch(() => {}));
-  await again.getByTestId("pair").waitFor({ timeoutMs: 30_000 });
+  const again = await launch(dir, env);
+  await again.until((x) => x.view === "pair", "pairing page again", 30_000);
   await shot("12-reopened");
 }, 120_000);

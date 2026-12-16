@@ -29,12 +29,12 @@ test("the uniqlaw command: env, next to the binary, the checkout's sources, PATH
   expect(cliCommand({}, "/b/bun", none, "/nowhere")).toBeUndefined();
 });
 
-test("the window runs on XWayland when there is one (GNOME draws no title bar for it on Wayland), unless asked not to", async () => {
-  const { windowEnv } = await import("../src/resident.ts");
-  const both = { WAYLAND_DISPLAY: "wayland-0", DISPLAY: ":0", HOME: "/h" };
-  expect(windowEnv(both)).toEqual({ DISPLAY: ":0", HOME: "/h" });
-  expect(windowEnv({ ...both, UNIQLAW_DESKTOP_WAYLAND: "1" })).toEqual({ ...both, UNIQLAW_DESKTOP_WAYLAND: "1" });
-  // Wayland only (no XWayland): it stays there.
-  expect(windowEnv({ WAYLAND_DISPLAY: "wayland-0" })).toEqual({ WAYLAND_DISPLAY: "wayland-0" });
-  expect(windowEnv({ DISPLAY: ":0" })).toEqual({ DISPLAY: ":0" });
+test("the window binary: $UNIQLAW_WINDOW_BIN, next to the app's binary, else built in this checkout", async () => {
+  const { windowBinary } = await import("../src/launch.ts");
+  const bin = mkdtempSync(join(tmpdir(), "uq-winbin-"));
+  expect(windowBinary({ UNIQLAW_WINDOW_BIN: "/x/w" }, join(bin, "uniqlaw-desktop"), "/nowhere")).toBe("/x/w");
+  expect(windowBinary({}, join(bin, "uniqlaw-desktop"), "/nowhere")).toBeUndefined();
+  writeFileSync(join(bin, "uniqlaw-window"), "");
+  expect(windowBinary({}, join(bin, "uniqlaw-desktop"), "/nowhere")).toBe(join(bin, "uniqlaw-window"));
+  rmSync(bin, { recursive: true, force: true });
 });
