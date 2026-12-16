@@ -20,6 +20,8 @@ jobs:
       - run: bun run test
       # The desktop app's window (Slint): its half of the protocol, without a screen.
       - run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev
-      - run: cargo test --locked --manifest-path packages/desktop/window/Cargo.toml
+      # In its folder: its rust-toolchain.toml picks the Rust it needs.
+      - run: cargo test --locked
+        working-directory: packages/desktop/window
         env:
           SLINT_EMIT_DEBUG_INFO: "1"
