@@ -16,11 +16,11 @@ import type { StateStore } from "./state.ts";
 export const MEMORY_FILE = "MEMORY.md";
 export const DREAMS_FILE = "DREAMS.md";
 const DAILY_RE = /^\d{4}-\d{2}-\d{2}(-[a-z0-9._-]+)?\.md$/;
-/** A daily-note id comment: `<!-- m:<id> -->` (before provenance) or `<!-- m:<id> by:<channel> -->`. Anchored on
+/** A daily-note id comment: `<!-- m:<id> -->` (before provenance) or `<!-- m:<id> by:<channel>[ basis:inferred] -->`. Anchored on
  *  "<!-- m:", so the `src:m:…`, `prev:m:…` and `conflict:m:…` references in MEMORY.md annotations never match. */
-const ID_RE = /<!--\s*m:([a-z0-9]+)(?:\s+by:([^\s<>]+))?\s*-->/g;
+const ID_RE = /<!--\s*m:([a-z0-9]+)(?:\s+by:([^\s<>]+))?(?:\s+basis:(inferred))?\s*-->/g;
 /** MEMORY.md provenance annotation: `<!-- src:<key> memory/<note>; written:<day>; by:<channel>; prev:<k>,…; conflict:<k>,… -->`. */
-const ANNOT_RE = /<!--\s*((?:src|written|by|prev|conflict):[^]*?)\s*-->/;
+const ANNOT_RE = /<!--\s*((?:src|written|by|basis|prev|conflict):[^]*?)\s*-->/;
 /** Prefix the program puts on entries that contradict each other (dreaming "conflict"); the text inside is generated. */
 export const CONFLICT_MARK = "⚠️未定";
 export const CONFLICT_PREFIX_RE = /^⚠️未定（[^）]*）\s*/;
@@ -40,16 +40,21 @@ export interface MemoryChunk {
   day?: string; // YYYY-MM-DD for daily notes
   /** Daily notes: the channel that wrote it, from `<!-- m:<id> by:<channel> -->` (absent on older lines). */
   by?: string;
+  /** Daily notes: "inferred" when the writer said it is its own inference (memory_write basis). */
+  basis?: Basis;
   /** MEMORY.md: the provenance annotation, when the entry has one. */
   annot?: EntryAnnotation;
 }
 
 /** Provenance of a MEMORY.md entry. `src`: the daily-note entry it was promoted from; `prev`: the src keys of the entries
  *  it replaced (and theirs, a chain); `conflict`: the refs of entries it contradicts (see entryRef). */
+/** memory_write's optional basis: "inferred" lowers the entry's trust to the assistant's inference; nothing raises it. */
+export type Basis = "inferred";
 export interface EntryAnnotation {
   src?: { key: string; path?: string };
   written?: string;
   by?: string;
+  basis?: Basis;
   prev: string[];
   conflict: string[];
 }
@@ -67,6 +72,7 @@ export function parseAnnotation(raw: string): EntryAnnotation | undefined {
     if (name === "src") { const [key, path] = value.split(/\s+/); a.src = { key: key!, ...(path ? { path: path.replace(/^memory\//, "") } : {}) }; }
     else if (name === "written") a.written = value;
     else if (name === "by") a.by = value;
+    else if (name === "basis" && value === "inferred") a.basis = value;
     else if (name === "prev") a.prev = list(value);
     else if (name === "conflict") a.conflict = list(value);
   }
@@ -79,6 +85,7 @@ export function formatAnnotation(a: EntryAnnotation): string {
     a.src ? `src:${a.src.key}${a.src.path ? ` memory/${a.src.path}` : ""}` : "",
     a.written ? `written:${a.written}` : "",
     a.by ? `by:${a.by}` : "",
+    a.basis ? `basis:${a.basis}` : "",
     a.prev.length ? `prev:${[...new Set(a.prev)].join(",")}` : "",
     a.conflict.length ? `conflict:${[...new Set(a.conflict)].join(",")}` : "",
   ].filter(Boolean);
@@ -109,7 +116,7 @@ export interface RecallRow {
   promotedAt: number | null;
 }
 
-export interface MemoryMeta { key: string; origin: MemoryOriginKind; source: string; importance: number | null; createdAt: number }
+export interface MemoryMeta { key: string; origin: MemoryOriginKind; source: string; importance: number | null; createdAt: number; basis?: Basis }
 
 export interface MemoryOptions {
   /** Memory directory, relative to the project (default "memory"). */
@@ -161,7 +168,7 @@ export function chunkMarkdown(path: string, content: string): MemoryChunk[] {
       const m = [...raw.matchAll(ID_RE)].at(-1);
       const annot = parseAnnotation(raw);
       out.push({ key: m ? `m:${m[1]}` : `${path}#${hash(normalizeEntry(raw)).slice(0, 12)}`, path, startLine: cur.start, endLine: end, text,
-        ...(m?.[2] ? { by: m[2] } : {}), ...(annot ? { annot } : {}) });
+        ...(m?.[2] ? { by: m[2] } : {}), ...(m?.[3] ? { basis: m[3] as Basis } : {}), ...(annot ? { annot } : {}) });
     }
     cur = undefined;
   };
@@ -195,6 +202,8 @@ export class MemoryStore {
       CREATE TABLE IF NOT EXISTS memory_recall (key TEXT PRIMARY KEY, path TEXT NOT NULL, snippet TEXT NOT NULL, count INTEGER NOT NULL,
         queries TEXT NOT NULL, days TEXT NOT NULL, rel_sum REAL NOT NULL, first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, promoted_at INTEGER);
     `);
+    // memory_write's basis (2026-12-17): older databases lack the column.
+    if (!(store.db.query("PRAGMA table_info(memory_meta)").all() as { name: string }[]).some((c) => c.name === "basis")) store.db.exec("ALTER TABLE memory_meta ADD COLUMN basis TEXT");
   }
 
   today(): string { return localDate(this.now(), this.tz); }
@@ -256,7 +265,7 @@ export class MemoryStore {
   }
 
   /** Append an entry to today's daily note. Identical text already in today's note is not repeated. */
-  write(text: string, o: { origin: MemoryOriginKind; source: string; importance?: number }): { path: string; key: string; duplicate: boolean } {
+  write(text: string, o: { origin: MemoryOriginKind; source: string; importance?: number; basis?: Basis }): { path: string; key: string; duplicate: boolean } {
     // Comments are the daemon's (id, by:): the text can't bring its own, not even an unterminated one.
     const clean = text.replace(/<!--[\s\S]*?-->/g, "").replace(/<!--/g, "<!-").replace(/-->/g, "->").trim();
     if (!clean) throw new Error("empty memory entry");
@@ -275,10 +284,10 @@ export class MemoryStore {
     const header = existing ? "" : `# ${localDate(now, this.tz)}\n\n`;
     // One append per entry: concurrent sessions never read-modify-write the note.
     // by: is the calling session as the daemon knows it (the gateway's caller), never a model-supplied value.
-    appendFileSync(abs, `${header}${existing && !existing.endsWith("\n") ? "\n" : ""}${body} <!-- m:${id} by:${cleanChannel(o.source)} -->\n`, { mode: 0o600 });
+    appendFileSync(abs, `${header}${existing && !existing.endsWith("\n") ? "\n" : ""}${body} <!-- m:${id} by:${cleanChannel(o.source)}${o.basis === "inferred" ? " basis:inferred" : ""} -->\n`, { mode: 0o600 });
     const key = `m:${id}`;
-    this.store.db.query("INSERT OR REPLACE INTO memory_meta (key, origin, source, importance, created_at) VALUES (?, ?, ?, ?, ?)")
-      .run(key, o.origin, o.source, o.importance ?? null, now.getTime());
+    this.store.db.query("INSERT OR REPLACE INTO memory_meta (key, origin, source, importance, created_at, basis) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(key, o.origin, o.source, o.importance ?? null, now.getTime(), o.basis === "inferred" ? "inferred" : null);
     return { path, key, duplicate: false };
   }
 
@@ -294,10 +303,17 @@ export class MemoryStore {
 
   /** Who wrote a daily-note entry: the daemon's record, else the entry's own by: comment, else "unknown". */
   sourceOf(key: string, by?: string): string { const m = this.meta(key)?.source; return m ? cleanChannel(m) : by ?? "unknown"; }
+  /** Source and basis of a daily-note entry: the daemon's record, else the entry's own comment (`line`). */
+  provenanceOf(key: string, line?: { by?: string; basis?: Basis }): { source: string; basis?: Basis } {
+    const m = this.meta(key);
+    if (m) return { source: cleanChannel(m.source), ...(m.basis ? { basis: m.basis } : {}) };
+    return { source: line?.by ?? "unknown", ...(line?.basis ? { basis: line.basis } : {}) };
+  }
 
   meta(key: string): MemoryMeta | undefined {
     const r = this.store.db.query("SELECT * FROM memory_meta WHERE key = ?").get(key) as Record<string, unknown> | null;
-    return r ? { key, origin: r.origin as MemoryOriginKind, source: r.source as string, importance: r.importance as number | null, createdAt: r.created_at as number } : undefined;
+    return r ? { key, origin: r.origin as MemoryOriginKind, source: r.source as string, importance: r.importance as number | null, createdAt: r.created_at as number,
+      ...(r.basis === "inferred" ? { basis: "inferred" as const } : {}) } : undefined;
   }
 
   /** Full-text search over indexed memory. Ranked by FTS relevance × recency (30-day half-life) × importance.
@@ -412,11 +428,13 @@ export class MemoryStore {
         name: "memory_write",
         description: "Save something worth remembering to today's daily note in UniQlaw memory (shared by all sessions of this assistant). "
           + "Write one short, self-contained fact, decision, preference or observation per call, with enough context to make sense later. "
-          + "importance 1-10 (optional): how much it matters long-term (8+ = should become long-term memory).",
-        inputSchema: { text: z.string(), importance: z.number().int().min(1).max(10).optional() },
+          + "importance 1-10 (optional): how much it matters long-term (8+ = should become long-term memory). "
+          + "basis \"inferred\" (optional): set it when the entry is your own inference or guess, not something a human told you.",
+        inputSchema: { text: z.string(), importance: z.number().int().min(1).max(10).optional(), basis: z.enum(["inferred"]).optional() },
         handler: async (a, caller) => {
           if (!canWrite(caller)) throw new Error("this session cannot write memory");
-          const r = this.write(String(a.text), { origin: classify(caller), source: caller, ...(typeof a.importance === "number" ? { importance: a.importance } : {}) });
+          const r = this.write(String(a.text), { origin: classify(caller), source: caller, ...(typeof a.importance === "number" ? { importance: a.importance } : {}),
+            ...(a.basis === "inferred" ? { basis: "inferred" as const } : {}) });
           return r.duplicate ? { saved: false, reason: "already in today's note", path: `memory/${r.path}` } : { saved: true, path: `memory/${r.path}` };
         },
       },

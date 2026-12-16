@@ -8,11 +8,57 @@
 // It runs once (state.db kv "memory:provenance" = version) on the daemon's start and before a dreaming sweep, keeps a
 // copy of the old file in memory/.history/premigration-MEMORY-*.md (not pruned), and is idempotent: entries that
 // already have by: are left alone, so running it again changes nothing. dryRun lists the changes and writes nothing.
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MEMORY_FILE, chunkMarkdown, cleanChannel, formatAnnotation, wallClock, type EntryAnnotation, type MemoryStore } from "./memory.ts";
+import { Database } from "bun:sqlite";
+import { MEMORY_FILE, chunkMarkdown, cleanChannel, formatAnnotation, wallClock, type EntryAnnotation, type MemoryChunk } from "./memory.ts";
 
 export const PROVENANCE_VERSION = "1";
+
+/** What the migration reads (and, unless dry, writes). MemoryStore is one; readOnlyMemory() is one that cannot write. */
+export interface ProvenanceSource {
+  readonly dir: string;
+  readonly timezone: string;
+  memoryPath(): string;
+  meta(key: string): { source: string } | undefined;
+  locate(key: string, path: string): MemoryChunk | undefined;
+  knownSources(): string[];
+  stateGet(k: string): string | undefined;
+  stateSet(k: string, v: string): void;
+}
+
+/** A ProvenanceSource for dry runs against a project, also one whose daemon is running, that writes nothing there.
+ *  Even a read-only SQLite open of a WAL database creates or updates state.db-shm / -wal, so state.db (and its -wal, for
+ *  rows not yet checkpointed) is copied to a temporary directory and the copy is read; files are only read. */
+export function readOnlyMemory(memoryDir: string, timezone: string, dbPath: string): ProvenanceSource & { close(): void } {
+  let db: Database | undefined;
+  let tmp: string | undefined;
+  if (existsSync(dbPath)) {
+    try {
+      tmp = mkdtempSync(join(tmpdir(), "uq-memory-dry-"));
+      copyFileSync(dbPath, join(tmp, "state.db"));
+      if (existsSync(`${dbPath}-wal`)) copyFileSync(`${dbPath}-wal`, join(tmp, "state.db-wal"));
+      db = new Database(join(tmp, "state.db"));
+      db.query("SELECT 1").get();
+    } catch { db?.close(); db = undefined; }
+  }
+  const q = <T>(sql: string, ...args: string[]): T[] => { try { return db ? db.query(sql).all(...args) as T[] : []; } catch { return []; } };
+  return {
+    dir: memoryDir, timezone,
+    memoryPath: () => join(memoryDir, MEMORY_FILE),
+    meta: (key) => q<{ source: string }>("SELECT source FROM memory_meta WHERE key = ?", key)[0],
+    locate: (key, path) => {
+      const abs = join(memoryDir, path);
+      return existsSync(abs) ? chunkMarkdown(path, readFileSync(abs, "utf8")).find((c) => c.key === key) : undefined;
+    },
+    knownSources: () => [...new Set([...q<{ source: string }>("SELECT DISTINCT source FROM memory_meta").map((r) => r.source),
+      ...q<{ channel_key: string }>("SELECT channel_key FROM sessions").map((r) => r.channel_key), "heartbeat", "dream"])],
+    stateGet: (k) => q<{ v: string }>("SELECT v FROM kv WHERE k = ?", `memory:${k}`)[0]?.v,
+    stateSet: () => { throw new Error("read-only"); },
+    close: () => { db?.close(); if (tmp) rmSync(tmp, { recursive: true, force: true }); },
+  };
+}
 const VERSION_KEY = "provenance";
 
 export interface MigrationChange {
@@ -77,9 +123,10 @@ export function recoverSource(id: string, text: string, from: number, sources: s
   return undefined;
 }
 
-export function migrateMemoryProvenance(memory: MemoryStore, opts: { dryRun?: boolean; now?: Date; force?: boolean } = {}): MigrationResult {
+export function migrateMemoryProvenance(memory: ProvenanceSource, opts: { dryRun?: boolean; now?: Date; force?: boolean } = {}): MigrationResult {
   const dryRun = !!opts.dryRun;
   const res: MigrationResult = { version: PROVENANCE_VERSION, skipped: false, dryRun, changed: [], bytesBefore: 0, bytesAfter: 0 };
+  // A dry run writes nothing at all: no MEMORY.md, no backup, no state (callers pass readOnlyMemory() to be sure).
   if (!dryRun && !opts.force && memory.stateGet(VERSION_KEY) === PROVENANCE_VERSION) return { ...res, skipped: true };
   const path = memory.memoryPath();
   const before = existsSync(path) ? readFileSync(path, "utf8") : "";

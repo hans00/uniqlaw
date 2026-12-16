@@ -16,7 +16,7 @@
 // A short diary entry for humans goes to DREAMS.md.
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { CONFLICT_PREFIX_RE, DREAMS_FILE, MEMORY_FILE, chunkMarkdown, cleanChannel, entryRef, formatAnnotation, localDate, normalizeEntry, parseAnnotation, type EntryAnnotation, type MemoryChunk, type MemoryStore } from "./memory.ts";
+import { type Basis, CONFLICT_PREFIX_RE, DREAMS_FILE, MEMORY_FILE, chunkMarkdown, cleanChannel, entryRef, formatAnnotation, localDate, normalizeEntry, parseAnnotation, type EntryAnnotation, type MemoryChunk, type MemoryStore } from "./memory.ts";
 import { migrateMemoryProvenance, saveHistory } from "./memory-migrate.ts";
 
 export interface DreamingThresholds {
@@ -67,6 +67,8 @@ export interface DreamCandidate {
   origin: string;
   /** Channel that wrote it (memory_write's caller, recorded by the daemon), or "unknown" (hand-written). */
   source: string;
+  /** "inferred": the writer said it is its own inference (memory_write basis); lowers trust, never raises it. */
+  basis?: Basis;
   /** Gates passed (empty = not a candidate). */
   passed: ("recall" | "recurring" | "important")[];
   /** Why it is not a candidate (dry-run explanations). */
@@ -78,21 +80,25 @@ export interface DreamOperation {
   candidate: string; action: DreamAction; replaces: string[];
   /** Set when the program turned the model's "superseded" into "conflict": why. */
   downgraded?: string;
+  /** Set when the program turned the model's "merged" into "skip" (the existing entry is newer or more trusted): why. */
+  kept?: string;
 }
 
 /** How far a source is trusted, highest first: the human's own words (a chat) > another session's report (worker, A2A
  *  agent) > the assistant's inference (cron jobs, heartbeat, dreaming, other internal sessions) > unknown. Decided by the
- *  channel name alone, which the daemon records (by:); a cron job delivering into a chat runs in that chat's session and
- *  counts as the chat. */
+ *  channel name, which the daemon records (by:), and memory_write's basis: "inferred" (the writer's own inference or
+ *  guess) lowers it to inference at most; nothing raises it. A cron job delivering into a chat runs in that chat's session
+ *  and counts as the chat unless it says basis "inferred". */
 export type TrustTier = "human" | "report" | "inference" | "unknown";
 const TRUST_RANK: Record<TrustTier, number> = { human: 3, report: 2, inference: 1, unknown: 0 };
 const CHAT_PLATFORMS = new Set(["telegram", "discord", "slack", "line", "console", "computer"]);
-export function sourceTrust(by: string | undefined): { tier: TrustTier; rank: number } {
+export function sourceTrust(by: string | undefined, basis?: Basis): { tier: TrustTier; rank: number } {
   const s = (by ?? "").trim();
-  const tier: TrustTier = !s || s === "unknown" ? "unknown"
+  let tier: TrustTier = !s || s === "unknown" ? "unknown"
     : s.startsWith("worker:") || s.startsWith("a2a:") || s === "agent" ? "report"
     : s.includes(":") && CHAT_PLATFORMS.has(s.slice(0, s.indexOf(":"))) ? "human"
     : "inference";
+  if (basis === "inferred" && TRUST_RANK[tier] > TRUST_RANK.inference) tier = "inference";
   return { tier, rank: TRUST_RANK[tier] };
 }
 
@@ -107,6 +113,8 @@ export interface DreamReport {
   deep: {
     mode: "none" | "consolidated" | "append-only" | "unchanged";
     added: number; merged: number; superseded: number; skipped: number;
+    /** Candidates the model called "merged" that were not applied: the existing entry is newer or more trusted. */
+    mergeKept: number;
     /** Candidates written next to the entries they contradict (nothing deleted). */
     conflict: number;
     /** Of those, how many the model called "superseded" and the program did not accept as such. */
@@ -116,6 +124,8 @@ export interface DreamReport {
     /** Candidates that did not fit this time; they stay eligible. */
     waiting: number;
     removedEntries: string[];
+    /** Entries removed on their own to make room (budget), with their src, so they can be found again. */
+    removedForRoom: { text: string; src?: string }[];
     reason?: string;
   };
   memoryBytes?: number;
@@ -174,7 +184,7 @@ export function rankCandidates(memory: MemoryStore, t: DreamingThresholds, now: 
       key: c.key, path: c.path, day: c.day!, text: c.text, score: Math.round(score * 1000) / 1000, signals,
       recallCount: recall?.count ?? 0, uniqueQueries: recall?.queries.length ?? 0, recallDays,
       ...(recallDays ? { lastRecalled: [...recall!.days].sort().at(-1)! } : {}),
-      recurrence: daysByText.get(norm)!.size, importance: meta?.importance ?? null, origin, source: memory.sourceOf(c.key), passed: [],
+      recurrence: daysByText.get(norm)!.size, importance: meta?.importance ?? null, origin, ...memory.provenanceOf(c.key), passed: [],
     };
     if (!TRUSTED_ORIGINS.has(origin)) cand.excluded = `origin ${origin} (${meta?.source}) is never promoted`;
     else if (recall?.promotedAt) cand.excluded = "already handled by an earlier sweep";
@@ -270,7 +280,7 @@ export function parseOperations(raw: unknown, candidateIds: Set<string>, entryId
 }
 
 /** A MEMORY.md entry as the deep phase sees it: id for the model, ref for prev:/conflict:, when and by whom. */
-export type DreamEntry = MemoryChunk & { id: string; ref: string; written: string; source: string };
+export type DreamEntry = MemoryChunk & { id: string; ref: string; written: string; source: string; basis?: Basis };
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 /** Written day and source of a MEMORY.md entry, from its annotation (src path, written:, by:), else memory_write's record. */
@@ -279,15 +289,16 @@ export function describeEntries(chunks: MemoryChunk[], memory?: MemoryStore): Dr
     const a = e.annot;
     const fromPath = a?.src?.path?.match(/^(\d{4}-\d{2}-\d{2})/)?.[1];
     const written = a?.written && DAY_RE.test(a.written) ? a.written : fromPath ?? "unknown";
-    const viaMeta = a?.src?.key.startsWith("m:") && memory ? memory.sourceOf(a.src.key) : undefined;
-    return { ...e, id: `E${i + 1}`, ref: entryRef(e), written, source: a?.by ?? viaMeta ?? "unknown" };
+    const viaMeta = !a?.by && a?.src?.key.startsWith("m:") && memory ? memory.provenanceOf(a.src.key) : undefined;
+    const basis = a?.by ? a.basis : viaMeta?.basis;
+    return { ...e, id: `E${i + 1}`, ref: entryRef(e), written, source: a?.by ?? viaMeta?.source ?? "unknown", ...(basis ? { basis } : {}) };
   });
 }
 
 export function memoryLine(c: DreamCandidate, maxChars: number, extra: { prev?: string[]; conflict?: string[] } = {}): string {
   const text = c.text.length > maxChars ? `${c.text.slice(0, maxChars - 1)}…` : c.text;
   // written: is not stored: it is the day of the src note.
-  const annot: EntryAnnotation = { src: { key: c.key, path: c.path }, by: cleanChannel(c.source), prev: extra.prev ?? [], conflict: extra.conflict ?? [] };
+  const annot: EntryAnnotation = { src: { key: c.key, path: c.path }, by: cleanChannel(c.source), ...(c.basis ? { basis: c.basis } : {}), prev: extra.prev ?? [], conflict: extra.conflict ?? [] };
   return `- ${text} ${formatAnnotation(annot)}`;
 }
 
@@ -384,9 +395,24 @@ export function checkSupersede(op: DreamOperation, c: DreamCandidate, entries: D
     const e = entries.find((x) => x.id === id)!;
     if (!DAY_RE.test(e.written)) why.push(`${id} has no known date`);
     else if (!(c.day > e.written)) why.push(`${id} was written ${e.written}, not before ${c.day}`);
-    if (sourceTrust(c.source).rank < sourceTrust(e.source).rank) why.push(`${id} comes from a more trusted source (${sourceTrust(e.source).tier} > ${sourceTrust(c.source).tier})`);
+    const ct = sourceTrust(c.source, c.basis), et = sourceTrust(e.source, e.basis);
+    if (ct.rank < et.rank) why.push(`${id} comes from a more trusted source (${et.tier} > ${ct.tier})`);
   }
   return why.length ? { ...op, action: "conflict", downgraded: why.join("; ") } : op;
+}
+
+/** The program's check on "merged": a candidate written before an entry it would replace, or from a less trusted source,
+ *  adds nothing (the existing entry already covers it and is newer or more trusted). It is skipped and nothing is removed. */
+export function checkMerge(op: DreamOperation, c: DreamCandidate, entries: DreamEntry[]): DreamOperation {
+  if (op.action !== "merged") return op;
+  const why: string[] = [];
+  for (const id of op.replaces) {
+    const e = entries.find((x) => x.id === id)!;
+    if (DAY_RE.test(e.written) && c.day < e.written) why.push(`${id} is newer (${e.written} > ${c.day})`);
+    const ct = sourceTrust(c.source, c.basis), et = sourceTrust(e.source, e.basis);
+    if (ct.rank < et.rank) why.push(`${id} comes from a more trusted source (${et.tier} > ${ct.tier})`);
+  }
+  return why.length ? { ...op, action: "skip", replaces: [], kept: why.join("; ") } : op;
 }
 
 /** One full sweep. dryRun: rank and explain only — no model calls, no writes. */
@@ -398,7 +424,7 @@ export async function runDreamSweep(deps: DreamDeps, t: DreamingThresholds = DEF
   const passing = all.filter((c) => c.passed.length).slice(0, t.maxCandidates);
   const report: DreamReport = {
     day, dryRun: !!opts.dryRun, considered: all.length, candidates: passing, rem,
-    deep: { mode: "none", added: 0, merged: 0, superseded: 0, skipped: 0, conflict: 0, downgraded: 0, removed: 0, waiting: 0, removedEntries: [] },
+    deep: { mode: "none", added: 0, merged: 0, superseded: 0, skipped: 0, mergeKept: 0, conflict: 0, downgraded: 0, removed: 0, waiting: 0, removedEntries: [], removedForRoom: [] },
   };
   if (opts.dryRun) { report.rejected = all.filter((c) => !c.passed.length); return report; }
   // One-time provenance migration of MEMORY.md (no-op once done): before the file is read for this sweep.
@@ -413,7 +439,7 @@ export async function runDreamSweep(deps: DreamDeps, t: DreamingThresholds = DEF
   // Rehydrate: only entries still present in their live file, with their current text.
   const live = passing.flatMap((c) => {
     const cur = memory.locate(c.key, c.path);
-    return cur ? [{ ...c, text: cur.text, source: memory.sourceOf(c.key, cur.by) }] : [];
+    return cur ? [{ ...c, text: cur.text, ...memory.provenanceOf(c.key, cur) }] : [];
   });
   const path = memory.memoryPath();
   const before = existsSync(path) ? readFileSync(path, "utf8") : "";
@@ -430,10 +456,10 @@ export async function runDreamSweep(deps: DreamDeps, t: DreamingThresholds = DEF
       budget: { currentBytes: Buffer.byteLength(before), limitBytes: deps.maxMemoryBytes },
       currentEntries: entries.map((e) => {
         const conflictsWith = (e.annot?.conflict ?? []).map((r) => entries.find((x) => x.ref === r)?.id).filter(Boolean);
-        return { id: e.id, text: e.text.replace(CONFLICT_PREFIX_RE, ""), bytes: bytes(e.text), written: e.written, source: e.source, trust: sourceTrust(e.source).tier,
+        return { id: e.id, text: e.text.replace(CONFLICT_PREFIX_RE, ""), bytes: bytes(e.text), written: e.written, source: e.source, ...(e.basis ? { basis: e.basis } : {}), trust: sourceTrust(e.source, e.basis).tier,
           ...(conflictsWith.length ? { conflictsWith } : {}) };
       }),
-      candidates: cands.map((c) => ({ id: c.id, text: c.text, written: c.day, source: c.source, trust: sourceTrust(c.source).tier, why: c.passed.join("+"), bytes: bytes(memoryLine(c, t.maxEntryChars)) })),
+      candidates: cands.map((c) => ({ id: c.id, text: c.text, written: c.day, source: c.source, ...(c.basis ? { basis: c.basis } : {}), trust: sourceTrust(c.source, c.basis).tier, why: c.passed.join("+"), bytes: bytes(memoryLine(c, t.maxEntryChars)) })),
     });
     const r = await deps.complete("consolidate", `${CONSOLIDATE_PROMPT}\n\n${input}`).catch((e) => ({ ok: false, text: String(e) }));
     if (!r.ok) reason = `model turn failed: ${r.text.slice(0, 200)}`;
@@ -443,7 +469,7 @@ export async function runDreamSweep(deps: DreamDeps, t: DreamingThresholds = DEF
       if (!ops) reason = "model reply was not valid operations JSON";
       else {
         for (const c of cands) if (!ops.some((o) => o.candidate === c.id)) ops.push({ candidate: c.id, action: "added", replaces: [] });
-        ops = ops.map((o) => checkSupersede(o, byId.get(o.candidate)!, entries));
+        ops = ops.map((o) => checkMerge(checkSupersede(o, byId.get(o.candidate)!, entries), byId.get(o.candidate)!, entries));
         removals = parseRemovals(raw, new Set(entries.map((e) => e.id)), ops);
       }
     }
@@ -535,17 +561,20 @@ export async function runDreamSweep(deps: DreamDeps, t: DreamingThresholds = DEF
     added: applied.filter((o) => o.action === "added").length,
     merged: applied.filter((o) => o.action === "merged").length,
     superseded: applied.filter((o) => o.action === "superseded").length,
-    skipped: applied.filter((o) => o.action === "skip").length,
+    skipped: applied.filter((o) => o.action === "skip" && !o.kept).length,
+    mergeKept: applied.filter((o) => o.kept).length,
     conflict: applied.filter((o) => o.action === "conflict").length,
     downgraded: applied.filter((o) => o.action === "conflict" && o.downgraded).length,
     removed: removedIds.length,
     waiting: cands.length - applied.length,
     removedEntries: [...new Set([...applied.filter(removes).flatMap((o) => o.replaces), ...removedIds])].map((id) => entries.find((e) => e.id === id)!.text),
+    removedForRoom: removedIds.map((id) => entries.find((e) => e.id === id)!).map((e) => ({ text: e.text, ...(e.annot?.src ? { src: `${e.annot.src.key}${e.annot.src.path ? ` memory/${e.annot.src.path}` : ""}` } : {}) })),
   };
   const finalText = existsSync(path) ? readFileSync(path, "utf8") : "";
   report.memoryBytes = Buffer.byteLength(finalText);
   report.memoryEntries = chunkMarkdown(MEMORY_FILE, finalText).length;
   for (const o of applied) if (o.downgraded) deps.log?.info("dreaming: superseded taken as conflict", { candidate: byId.get(o.candidate)!.text.slice(0, 80), why: o.downgraded });
+  for (const o of applied) if (o.kept) deps.log?.info("dreaming: merge refused, existing entry kept", { candidate: byId.get(o.candidate)!.text.slice(0, 80), why: o.kept });
   if (mode === "append-only" || mode === "unchanged" || report.deep.waiting) deps.log?.warn("dreaming: deep phase did not apply everything", { mode, reason });
 
   // Diary: what changed tonight and what is new since yesterday. Entries still waiting from earlier nights
@@ -566,8 +595,12 @@ function appendDiary(dir: string, r: DreamReport, prose: string | undefined) {
   const p = join(dir, DREAMS_FILE);
   const d = r.deep;
   const stats = d.mode === "none" ? "_No candidates for long-term memory._"
-    : `_Long-term memory: ${d.added} added, ${d.merged} merged, ${d.superseded} superseded, ${d.conflict} conflicting, ${d.skipped} skipped, ${d.removed} removed, ${d.waiting} waiting (${d.mode}${d.reason ? `: ${d.reason}` : ""}). MEMORY.md: ${r.memoryEntries} entries, ${r.memoryBytes} bytes._`;
-  const replaced = d.removedEntries.length ? `\n\nReplaced:\n${d.removedEntries.map((e) => `- ~~${e}~~`).join("\n")}` : "";
+    : `_Long-term memory: ${d.added} added, ${d.merged} merged, ${d.superseded} superseded, ${d.conflict} conflicting, ${d.skipped} skipped, ${d.mergeKept} merges refused, ${d.removed} removed, ${d.waiting} waiting (${d.mode}${d.reason ? `: ${d.reason}` : ""}). MEMORY.md: ${r.memoryEntries} entries, ${r.memoryBytes} bytes._`;
+  // Replaced (merged / superseded) and removed to make room are listed apart; the latter with their src, to find them again.
+  const room = new Set(d.removedForRoom.map((e) => e.text));
+  const replacedOnly = d.removedEntries.filter((e) => !room.has(e));
+  const replaced = (replacedOnly.length ? `\n\nReplaced:\n${replacedOnly.map((e) => `- ~~${e}~~`).join("\n")}` : "")
+    + (d.removedForRoom.length ? `\n\nRemoved to make room:\n${d.removedForRoom.map((e) => `- ~~${e.text}~~${e.src ? ` (src: ${e.src})` : ""}`).join("\n")}` : "");
   const header = existsSync(p) ? "" : "# Dream diary\n\n";
   writeFileSync(p, `${existsSync(p) ? readFileSync(p, "utf8").trimEnd() + "\n\n" : header}## ${r.day}\n\n${prose ? `${prose}\n\n` : ""}${stats}${replaced}\n`, { mode: 0o600 });
 }

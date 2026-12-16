@@ -9,23 +9,26 @@ import { t } from "../i18n.ts";
 import { ago } from "../labels.ts";
 import { Md } from "../md.tsx";
 
-interface Deep { mode: string; added: number; merged: number; superseded: number; skipped: number; conflict?: number; reason?: string }
+interface Deep { mode: string; added: number; merged: number; superseded: number; skipped: number; conflict?: number; mergeKept?: number; reason?: string }
 interface Status { schedule: string; timezone: string; next?: number; running: boolean; scheduled: boolean; diary: boolean; last?: { at: number; day: string; candidates: number; deep: Deep } }
 interface Stats { shortTerm: number; ready: number; recalled: number; recurring: number; reinforced: number }
 interface DreamsData { diary: string; memory: string; history: string[]; dreaming: boolean; status?: Status; stats?: Stats }
 
 const stamp = (name: string) => name.replace(/^MEMORY-(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)-\d+Z\.md$/, "$1 $2:$3:$4 UTC");
 
-/** DREAMS.md as entries, newest first: "## <day>", the prose, then an italic stats line and replaced entries. */
-export function diaryEntries(md: string): { day: string; prose: string; stats?: string; replaced: string[] }[] {
+/** DREAMS.md as entries, newest first: "## <day>", the prose, then an italic stats line, replaced entries and entries
+ *  removed to make room (with their src). */
+export function diaryEntries(md: string): { day: string; prose: string; stats?: string; replaced: string[]; removed: string[] }[] {
   const parts = md.split(/^## (.+)$/m).slice(1);
-  const out: { day: string; prose: string; stats?: string; replaced: string[] }[] = [];
+  const out: { day: string; prose: string; stats?: string; replaced: string[]; removed: string[] }[] = [];
+  const items = (block: string | undefined) => (block ?? "").split("\n").map((l) => l.replace(/^- ~~/, "").replace(/~~( \(src: [^)]*\))?$/, "$1").trim()).filter(Boolean);
   for (let i = 0; i < parts.length; i += 2) {
     const body = (parts[i + 1] ?? "").trim();
-    const [main, rep] = body.split(/\n\nReplaced:\n/);
+    const [beforeRemoved, removed] = body.split(/\n\nRemoved to make room:\n/);
+    const [main, rep] = beforeRemoved!.split(/\n\nReplaced:\n/);
     const stats = main!.match(/(?:^|\n)_((?:Long-term memory|No candidates)[^\n]*)_\s*$/);
     out.push({ day: parts[i]!.trim(), prose: (stats ? main!.slice(0, stats.index) : main!).trim(), ...(stats ? { stats: stats[1] } : {}),
-      replaced: (rep ?? "").split("\n").map((l) => l.replace(/^- ~~|~~$/g, "").trim()).filter(Boolean) });
+      replaced: items(rep), removed: items(removed) });
   }
   return out.reverse();
 }
@@ -68,8 +71,8 @@ export function Dreams() {
           ) : (
             <p class="muted">{t("Every night it can promote notes that keep coming up into long-term memory and write a diary entry. Turn it on with plugins.dreaming in Settings.")} <a href="#settings/plugins">{t("Open settings")}</a></p>
           )}
-          {last && <p class="muted small">{t("Last dream {ago}: {n} candidates; {added} added, {merged} merged, {superseded} superseded, {conflict} conflicting, {skipped} skipped.", {
-            ago: ago(last.at), n: last.candidates, added: last.deep.added, merged: last.deep.merged, superseded: last.deep.superseded, conflict: last.deep.conflict ?? 0, skipped: last.deep.skipped })}</p>}
+          {last && <p class="muted small">{t("Last dream {ago}: {n} candidates; {added} added, {merged} merged, {superseded} superseded, {conflict} conflicting, {skipped} skipped, {kept} merges refused.", {
+            ago: ago(last.at), n: last.candidates, added: last.deep.added, merged: last.deep.merged, superseded: last.deep.superseded, conflict: last.deep.conflict ?? 0, skipped: last.deep.skipped, kept: last.deep.mergeKept ?? 0 })}</p>}
         </div>
       </section>
 
@@ -95,6 +98,7 @@ export function Dreams() {
                   {e.prose ? <Md text={e.prose} class="diary-prose" /> : <p class="muted small">{t("(no diary text that night)")}</p>}
                   {e.stats && <p class="muted small">{e.stats}</p>}
                   {e.replaced.length > 0 && <details class="small"><summary>{t("{n} replaced entries", { n: e.replaced.length })}</summary><ul>{e.replaced.map((r) => <li><s>{r}</s></li>)}</ul></details>}
+                  {e.removed.length > 0 && <details class="small"><summary>{t("{n} entries removed to make room", { n: e.removed.length })}</summary><ul>{e.removed.map((r) => <li>{r}</li>)}</ul></details>}
                 </li>
               ))}
             </ol>

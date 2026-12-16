@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   DEFAULT_DREAMING, MemoryStore, StateStore, chunkMarkdown, formatAnnotation, migrateMemoryProvenance, minuteStart, parseAnnotation, runDreamSweep,
-  sourceTrust, type DreamDeps,
+  readOnlyMemory, sourceTrust, type DreamDeps,
 } from "../src/index.ts";
 
 const dirs: string[] = [];
@@ -224,7 +224,7 @@ describe("C: conflict", () => {
       "# Memory", "",
       // 1. dates reversed: the entry is from 11-06, the candidate was written on 11-05
       "- The cat is called Mochi <!-- src:m:e000000001 memory/2026-11-06.md; by:telegram:1 -->",
-      // 2. the human's own words vs the assistant's inference (a cron job's note)
+      // 2. the human's own words vs the assistant's inference (written in the same chat with basis "inferred")
       "- Hans is allergic to peanuts <!-- src:m:e000000002 memory/2026-11-01.md; by:telegram:1 -->",
       // 3. two statements on the same day
       "- The meeting is on Tuesday <!-- src:m:e000000003 memory/2026-11-07.md; by:telegram:1 -->",
@@ -233,8 +233,7 @@ describe("C: conflict", () => {
     t.setNow(new Date("2026-11-05T04:00:00Z"));
     t.mem.write("The cat is called Tofu", { origin: "chat", source: "telegram:1", importance: 9 });
     t.setNow(new Date("2026-11-07T04:00:00Z"));
-    // (origin chat so the gate lets it through; its channel is what the program judges)
-    t.mem.write("Hans is not allergic to peanuts anymore", { origin: "chat", source: "cron:daily-paper-read", importance: 9 });
+    t.mem.write("Hans is not allergic to peanuts anymore", { origin: "chat", source: "telegram:1", importance: 9, basis: "inferred" });
     t.mem.write("The meeting is on Wednesday", { origin: "chat", source: "telegram:1", importance: 9 });
     // The stub model picks a winner every time: "superseded".
     t.script((p) => {
@@ -250,7 +249,8 @@ describe("C: conflict", () => {
     const m = t.readMemory();
     for (const s of ["Mochi", "Tofu", "allergic to peanuts <!--", "not allergic", "Tuesday", "Wednesday"]) expect(m).toContain(s);
     expect(m.match(/⚠️未定（/g)).toHaveLength(6);
-    expect(m).toContain("⚠️未定（與 2026-11-07 cron:daily-paper-read 的紀錄矛盾，先查來源）Hans is allergic to peanuts");
+    expect(m).toContain("⚠️未定（與 2026-11-07 telegram:1 的紀錄矛盾，先查來源）Hans is allergic to peanuts");
+    expect(m).toMatch(/Hans is not allergic to peanuts anymore <!-- [^>]*by:telegram:1; basis:inferred; conflict:m:e000000002 -->/);
     expect(m).toContain("⚠️未定（與 2026-11-07 telegram:1 的紀錄矛盾，先查來源）The meeting is on Tuesday");
     expect(m).toContain("⚠️未定（與 2026-11-05 telegram:1 的紀錄矛盾，先查來源）The cat is called Mochi");
     // markers never carry a suggested answer
@@ -403,5 +403,80 @@ describe("follow-ups", () => {
     expect(r.changed.map((c) => c.after)).toEqual(["- an entry <!-- by:unknown -->"]);
     expect(t.readMemory()).toBe(doc.replace("- an entry\n", "- an entry <!-- by:unknown -->\n"));
     expect(r.bytesAfter - r.bytesBefore).toBe(" <!-- by:unknown -->".length);
+  });
+});
+
+describe("basis, merge check, removals in the diary, read-only dry run", () => {
+  test("basis \"inferred\" only lowers trust; it is written by the daemon and recorded", () => {
+    const t = setup();
+    const r = t.mem.write("Hans probably prefers mornings", { origin: "chat", source: "telegram:1", basis: "inferred" });
+    const note = readFileSync(join(t.dir, "memory", r.path), "utf8");
+    expect(note).toMatch(/Hans probably prefers mornings <!-- m:[a-z0-9]{10} by:telegram:1 basis:inferred -->/);
+    expect(chunkMarkdown(r.path, note)[0]).toMatchObject({ by: "telegram:1", basis: "inferred" });
+    expect(t.mem.provenanceOf(r.key)).toEqual({ source: "telegram:1", basis: "inferred" });
+    expect(sourceTrust("telegram:1", "inferred").tier).toBe("inference");
+    expect(sourceTrust("worker:a", "inferred").tier).toBe("inference");
+    expect(sourceTrust("cron:x", "inferred").tier).toBe("inference");
+    expect(sourceTrust("unknown", "inferred").tier).toBe("unknown"); // never raised
+    const tool = t.mem.tools(() => "chat").find((x) => x.name === "memory_write")!;
+    const schema = tool.inputSchema as Record<string, { safeParse(v: unknown): { success: boolean } }>;
+    expect(schema.basis!.safeParse("inferred").success).toBe(true);
+    expect(schema.basis!.safeParse("human").success).toBe(false);
+    expect(tool.description).toContain('basis "inferred"');
+  });
+
+  test("merged is checked too: an older or less trusted candidate is skipped and the entry kept (mergeKept)", async () => {
+    const t = setup();
+    t.setMemory("- Likes jazz <!-- src:m:i000000001 memory/2026-11-06.md; by:telegram:1 -->\n- Uses vim <!-- src:m:i000000002 memory/2026-11-01.md; by:telegram:1 -->\n- x\n- y\n");
+    t.setNow(new Date("2026-11-05T04:00:00Z"));
+    t.mem.write("Likes jazz a lot", { origin: "chat", source: "telegram:1", importance: 9 }); // older than the entry
+    t.setNow(new Date("2026-11-07T04:00:00Z"));
+    t.mem.write("Uses vim, probably neovim", { origin: "chat", source: "telegram:1", importance: 9, basis: "inferred" }); // less trusted
+    t.script((p) => {
+      const { c, e } = ids(p);
+      return { ok: true, text: JSON.stringify({ operations: [op(c["Likes jazz a lot"]!, "merged", [e["Likes jazz"]!]), op(c["Uses vim, probably neovim"]!, "merged", [e["Uses vim"]!])] }) };
+    });
+    const r = await runDreamSweep(t.deps());
+    expect(r.deep).toMatchObject({ merged: 0, mergeKept: 2, skipped: 0, removedEntries: [], waiting: 0 });
+    const m = t.readMemory();
+    expect(m).toContain("- Likes jazz <!--");
+    expect(m).toContain("- Uses vim <!--");
+    expect(m).not.toContain("a lot");
+    expect(m).not.toContain("neovim");
+    expect(readFileSync(join(t.dir, "memory", "DREAMS.md"), "utf8")).toContain("2 merges refused");
+  });
+
+  test("entries removed to make room are listed in DREAMS.md with their src", async () => {
+    const t = setup();
+    t.setMemory("- Old plan <!-- src:m:j000000001 memory/2026-11-01.md; by:telegram:1 -->\n- Superseded thing <!-- src:m:j000000002 memory/2026-11-01.md; by:telegram:1 -->\n- a\n- b\n- c\n- d\n- e\n- f\n");
+    t.mem.write("New thing", { origin: "chat", source: "telegram:1", importance: 9 });
+    t.script((p) => {
+      const { c, e } = ids(p);
+      return { ok: true, text: JSON.stringify({ operations: [op(c["New thing"]!, "superseded", [e["Superseded thing"]!])], remove: [e["Old plan"]] }) };
+    });
+    const r = await runDreamSweep(t.deps());
+    expect(r.deep.removedForRoom).toEqual([{ text: "Old plan", src: "m:j000000001 memory/2026-11-01.md" }]);
+    const diary = readFileSync(join(t.dir, "memory", "DREAMS.md"), "utf8");
+    expect(diary).toContain("Replaced:\n- ~~Superseded thing~~\n\nRemoved to make room:\n- ~~Old plan~~ (src: m:j000000001 memory/2026-11-01.md)\n");
+  });
+
+  test("dry run through readOnlyMemory touches nothing in the project, even with the database open (WAL)", () => {
+    const t = setup();
+    const a = t.mem.write("Uses fish shell", { origin: "chat", source: "telegram:1" });
+    t.setMemory(`- Uses fish shell <!-- src:${a.key} memory/${a.path} -->\n- by hand\n`);
+    const snapshot = () => {
+      const out: string[] = [];
+      const walk = (d: string) => { for (const e of readdirSync(d, { withFileTypes: true })) { const p = join(d, e.name); if (e.isDirectory()) walk(p); else out.push(`${p} ${Bun.hash(readFileSync(p))}`); } };
+      walk(t.dir);
+      return out.sort();
+    };
+    const before = snapshot();
+    expect(before.some((f) => f.includes("state.db-wal"))).toBe(true); // the store (still open) uses WAL
+    const ro = readOnlyMemory(join(t.dir, "memory"), "UTC", join(t.dir, "state.db"));
+    const r = migrateMemoryProvenance(ro, { dryRun: true });
+    ro.close();
+    expect(r.changed.map((c) => [c.by, c.how])).toEqual([["telegram:1", "meta"], ["unknown", "hand-written"]]);
+    expect(snapshot()).toEqual(before);
+    expect(() => ro.stateSet("x", "y")).toThrow("read-only");
   });
 });

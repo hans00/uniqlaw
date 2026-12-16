@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { findProjectDir } from "./project.ts";
 import { deriveInstanceId, findLink, isAlive, listInstances, loadSettings, readRuntime, runForever, selfCommand, readHubRuntime, startHubServer, stateDirOf, VERSION } from "@uniqlaw/daemon";
-import { createLogger, MemoryStore, migrateMemoryProvenance, StateStore } from "@uniqlaw/core";
+import { createLogger, MemoryStore, migrateMemoryProvenance, readOnlyMemory, StateStore } from "@uniqlaw/core";
 import { resolveSecret, type SecretRef } from "@uniqlaw/core";
 import { PLATFORM_SECRETS, PLATFORMS } from "./init.ts";
 
@@ -286,9 +286,14 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
       const settings = loadSettings(projectDir);
       if (!settings.memory.enabled) throw new Error("UniQlaw memory is disabled (settings.memory.enabled)");
       const dry = !!flags["dry-run"];
-      const store = new StateStore(join(stateDirOf(projectDir), "state.db"));
+      const memoryDir = resolve(projectDir, settings.memory.dir);
+      const dbPath = join(stateDirOf(projectDir), "state.db");
+      // --dry-run is read-only: state.db opened read-only (never created), no MEMORY.md write, no backup, no version.
+      const ro = dry ? readOnlyMemory(memoryDir, settings.timezone, dbPath) : undefined;
+      const store = dry ? undefined : new StateStore(dbPath);
       try {
-        const mem = new MemoryStore(projectDir, store, { dir: settings.memory.dir, timezone: settings.timezone });
+        const mem = ro ?? new MemoryStore(projectDir, store!, { dir: settings.memory.dir, timezone: settings.timezone });
+        if (dry && mem.stateGet("provenance")) console.log(`note: this project is already migrated (provenance v${mem.stateGet("provenance")}); showing what a forced run would still change`);
         const r = migrateMemoryProvenance(mem, { dryRun: dry });
         if (r.skipped) { console.log(`already migrated (provenance v${r.version}); nothing to do`); return; }
         for (const c of r.changed) console.log(`L${c.line}  by:${c.by} (${c.how}), written ${c.written}\n  - ${c.before.replace(/\n/g, "\n    ")}\n  + ${c.after.replace(/\n/g, "\n    ")}`);
@@ -296,7 +301,7 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
         console.log(`${dry ? "would change" : "changed"} ${r.changed.length} entr${r.changed.length === 1 ? "y" : "ies"} (${unknown} unknown)${r.backup ? `; backup ${r.backup}` : ""}`);
         const budget = settings.memory.maxInjectBytes;
         console.log(`MEMORY.md: ${r.bytesBefore} → ${r.bytesAfter} bytes (prompt budget ${budget})${r.bytesAfter > budget ? " — over the budget: the prompt copy gets cut and dreaming adds nothing until entries are removed" : ""}`);
-      } finally { store.close(); }
+      } finally { ro?.close(); store?.close(); }
       return;
     }
     case "logs": {
