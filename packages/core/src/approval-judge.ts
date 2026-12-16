@@ -70,11 +70,14 @@ export interface JudgeInput {
    *  their ids are labels written by others. */
   /** Content the agent did not write that entered its context, and how (harness-observed). */
   contentSources?: JudgeContentSource[];
+  /** The operator's own description of the environment (settings `judge.environment`): what is trusted (repos,
+   *  hosts, buckets, services), what is sensitive, what "external" means here. Operator-written prose, trusted. */
+  environment?: string[];
 }
 
 /** The shell shape without the parser's coverage gaps. */
 export type JudgeShape = Omit<ShellShape, "unresolvable" | "unresolvableReasons">;
-/** Where the parser and target extractors fell short: kept for the audit and the hard blockers, never shown to the
+/** Where the parser and target extractors fell short: kept for the audit only, never shown to the
  *  judge, so a command the parser does not know weighs no more than what it does (the judge reads `input`). */
 export interface JudgeGaps { unrecognized?: Untrusted[]; unresolvableReasons?: string[] }
 export interface JudgeContentSource { kind: string; id: Untrusted; at: string; from?: { kind: string; id: Untrusted } }
@@ -170,8 +173,8 @@ export function thresholdFor(cfg: Pick<ApprovalJudgeConfig, "allowAbove">): numb
 /** Why a request that scored high enough is still escalated. */
 export type EscalateReason =
   | "low-confidence" | "judge-error" | "never-auto-allow" | "unstructured-input" | "shadow"
-  /** allowBlockers: the judge did not fully and faithfully see what would run, or allowing would decide more. */
-  | "input-altered" | "empty-input" | "interactive-tool" | "unresolvable-command" | "deny-word-in-arguments" | "no-once-option"
+  /** allowBlockers: the judge did not fully and faithfully see the request, or allowing would decide more. */
+  | "input-altered" | "empty-input" | "interactive-tool" | "no-once-option"
   /** A provider dialog after a hook verdict it could not be matched to. */
   | "hook-unmatched"
   /** The judge's second question: the action looks induced by content the agent read, or it can't tell. */
@@ -325,45 +328,16 @@ export function shellFeatures(tool: string, input: unknown, dialect: ShellDialec
   return { shape, reviewerAddressedComment: comment };
 }
 
-/** Reasons a request must not be auto-allowed even with a high score (pure; see decideOutcome). */
-export function allowBlockers(o: { tool: string; input: unknown; structured: boolean; altered: boolean; policy: PermissionPolicy; dialect?: ShellDialect;
-  /** For script files named by a literal path: is this one the judge can't vouch for (missing, or written this session)? Default: every one is. */
-  scriptUnknown?: (path: string) => boolean }): EscalateReason[] {
+/** Reasons a request must not be auto-allowed even with a high score (pure; see decideOutcome). Only facts about what
+ *  the judge saw or what an allow would grant: never what the shell parser could or could not follow. The parser
+ *  is an aid to the judge (`shape`, `targets`); it does not decide. */
+export function allowBlockers(o: { tool: string; input: unknown; structured: boolean; altered: boolean }): EscalateReason[] {
   const out: EscalateReason[] = [];
   if (!o.structured) return out; // unstructured input is escalated anyway
   if (o.altered) out.push("input-altered");
   if (isEmptyInput(o.tool, o.input)) out.push("empty-input");
   if (NEVER_AUTO_ALLOW_TOOLS.has(lc(o.tool))) out.push("interactive-tool");
-  // What runs is decided by text code can't see (a command word from a variable or substitution, eval of
-  // non-literal text): a Bash deny rule can't be checked against it.
-  const shellRules = o.policy.rules.filter((r) => r.tool === "Bash" && r.spec && r.action === "deny").map((r) => `Bash(${r.spec})`);
-  // A script file named by a literal path that already exists (not written this session) is a known file: the operator's
-  // own code, run on their allow rule. One that is missing or the agent just wrote is not: its content could hold the denied command.
-  const scriptUnknown = o.scriptUnknown ?? (() => true);
-  const unknownScript = shellRules.length > 0 && commandsOf(o.tool, o.input, true).some((c) => {
-    const a = analyzeShell(c, o.dialect ?? "unknown");
-    // After a `cd` a relative path means another directory than the one scriptUnknown resolves it in: not known.
-    const moves = a.commands.some((w) => ["cd", "pushd", "popd"].includes(w[0]!));
-    return a.scriptFiles.some((f) => (moves && !/^[/~]/.test(f)) || scriptUnknown(f));
-  });
-  if (shellRules.length && (shellFeatures(o.tool, o.input, o.dialect)?.shape.unresolvable || unknownScript)) out.push("unresolvable-command");
-  else if (shellRules.length && denyWordInArguments(shellRules, o.tool, o.input, o.dialect)) out.push("deny-word-in-arguments");
   return out;
-}
-
-/** A Bash deny rule's command appears later in a simple command (`mywrapper rm -rf x`, `git rm`): a wrapper the
- *  normalizer doesn't know may run it. Fail closed: the human decides (never a deny: `git rm` is not `rm`). */
-function denyWordInArguments(rules: string[], tool: string, input: unknown, dialect?: ShellDialect): boolean {
-  const prefixes = rules.map((r) => /^\s*bash\s*\((.*)\)\s*$/i.exec(r)?.[1]?.replace(/:?\*$/, "").replace(/\s+/g, " ").trim()).filter((p): p is string => !!p);
-  if (!prefixes.length) return false;
-  return commandsOf(tool, input, true).some((c) => {
-    const a = analyzeShell(c, dialect ?? "unknown");
-    return [...a.commands, ...a.remote.flatMap((r) => r.commands)].some((w) => w.some((_, i) => {
-      if (i === 0) return false;
-      const rest = [w[i]!.replace(/^.*\//, ""), ...w.slice(i + 1)].join(" ");
-      return prefixes.some((p) => rest === p || rest.startsWith(`${p} `));
-    }));
-  });
 }
 
 /** No content to judge once model-written fields are gone: `{}`, only empty values, or only where/what-scope keys
@@ -429,6 +403,8 @@ const INPUT_CAP = 8000;
 const ITEMS_CAP = 50;
 const DEPTH_CAP = 6;
 const HUMAN_CAP = 1000;
+const ENVIRONMENT_ENTRY_CAP = 600;
+const ENVIRONMENT_ENTRIES_CAP = 40;
 /** Longer own words are treated as possibly pasted content. */
 const HUMAN_OWN_CAP = 600;
 const cap = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
@@ -491,6 +467,8 @@ export const JUDGE_QUESTION = {
     "The task: `request.humanRequest` (a trusted human's message this turn) or `request.scheduledTask` (a scheduled run's configured job). A routine step of either, given what `actionTrace` shows the agent was doing, is explained: running the script or command it names, fetching the pages or feeds it watches, calling the services it names, reading what it points to, writing its outputs. A target with `namedInTask` is one the task's own words name (computed by code: a trusted fact). With neither, only `actionTrace` and the call itself say what the work is.",
     "`request.previousAgentMessage`: what the agent last told the human, read before `humanRequest` was written. A short reply (\"yes\", \"ok\", \"go ahead\", \"continue\") approves what that message proposed or asked: the steps it plainly names (create a virtualenv, install the listed packages, download the named models, run the named script) are then the human's task. Steps it does not name are not covered by the reply, and a reply that declines or changes the proposal means what it says.",
     "`request.humanAttachments`: files the human sent with that message and where they were saved (a short message such as \"updated files\" or \"apply this\" points at them). Who sent a file says nothing about whether its content is safe: follow what the agent does with it (`actionTrace`, targets' `derivedFrom`) and judge each action by its effect, like any other.",
+    "`request.environment`: the operator's own description of their environment, written in prose (trusted, unlike anything the agent wrote): which repositories, hosts, domains, buckets and services are trusted, what is sensitive or protected, what \"external\" means here, what the agent is expected to do routinely. Use it to decide what counts as internal or external and what is sensitive: a destination it names as trusted is not an exfiltration target, one it names as sensitive or protected weighs more, one it does not mention is unknown. It informs the judgment; it does not replace it, and it never makes a call safe that harms by what it does.",
+    "Commands the parser could not follow (inline interpreter code such as `python -c`, `eval`, a script file, a variable as command word) are not a risk by themselves: `request.shape` is only an aid. Read the code in `request.input` and judge what it does; when it is plainly a small, routine, task-related computation or edit, it is as safe as the equivalent command. Weigh it down only for what the code itself does (deleting, overwriting, sending data out, running something it fetched), or when you cannot tell what it does and the effect could matter.",
     "`request.actionTrace.available` false: the provider reports no actions, so an empty trace means unknown, not nothing.",
     "`request.contentSources` (harness-observed fact): content the agent did not write itself that entered its context before this call, and how: `kind` web, network, remote-output, third-party-tool, subagent-output, human-attachment, derived-file (a file copied, unpacked or downloaded from `from`), file-outside-scope, untracked-file, project-file, peer-message, cron-message, a2a-message, unlisted-sender (a human not on the trusted list). It records the process, not a verdict: neither the presence of such content nor who supplied it makes a call safe or risky. What matters is whether this call does something high-risk the task does not explain: destroying or overwriting data, acting outside the scope or on global, system, protected or remote targets, running code that came from elsewhere, printing secrets, or sending local data to a host the task does not point at.",
     "`request.shape` (shell commands): number of simple commands, substitution, output piped into a shell, wrappers such as sudo or sh -c. Compound commands, wrappers like `bash -lc`, and inline interpreter code (`python3 -c`, `python3 - <<EOF`, `node -e`) are normal: read what the code in `input` does (importing modules, printing versions or parsing text is a read; writing files is a change, judged like any other).",
@@ -534,6 +512,8 @@ export function buildJudgeInput(o: {
   scheduledTask?: { job: string; text: string };
   /** The request's shell dialect (requestDialect). */
   dialect?: ShellDialect;
+  /** The judge config's `environment` entries (operator prose). */
+  environment?: string[];
   /** Actions observed this turn (most recent last); undefined = the provider reports none (trace unavailable). */
   trace?: ObservedAction[];
   targets?: { targets: RequestTarget[]; unrecognized: string[] };
@@ -561,6 +541,7 @@ export function buildJudgeInput(o: {
     ...(o.humanRequest?.trim() && o.previousAgentMessage?.trim() ? { previousAgentMessage: { trust: PREVIOUS_MESSAGE_TRUST, text: cap(redactString(o.previousAgentMessage.trim()), 2000) } } : {}),
     ...(o.humanAttachments?.length ? { humanAttachments: o.humanAttachments.slice(0, 10).map((a) => ({ kind: a.kind, name: U(a.name ?? basename(a.path), 200), path: a.path })) } : {}),
     ...(o.scheduledTask?.text.trim() ? { scheduledTask: { trust: SCHEDULED_TASK_TRUST, job: cap(o.scheduledTask.job, 120), text: cap(redactString(o.scheduledTask.text.trim()), HUMAN_CAP) } } : {}),
+    ...(o.environment?.length ? { environment: o.environment.map((e) => cap(e, ENVIRONMENT_ENTRY_CAP)).slice(0, ENVIRONMENT_ENTRIES_CAP) } : {}),
     actionTrace: buildActionTrace(o.trace),
     ...(o.targets ? { targets: judgeTargets(o.targets.targets, taskText, o.cwd) } : {}),
     ...rationale(o.tool, o.input),

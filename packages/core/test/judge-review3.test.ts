@@ -15,9 +15,8 @@ const tmp = (p: string) => { const d = mkdtempSync(join(tmpdir(), p)); cleanups.
 const git = (cwd: string, ...args: string[]) => { const r = Bun.spawnSync(["git", "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false", "-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, stdout: "pipe", stderr: "pipe" }); if (r.exitCode !== 0) throw new Error(r.stderr.toString()); };
 const RM: PermissionPolicy = { ...DEFAULT_PERMISSIONS, rules: parseRules(["Bash(rm:*)"].map((rule) => ({ rule, action: "deny" as const }))) };
 const deny = (command: string, dialect?: ShellDialect) => hardPolicyDeny({ tool: "Bash", input: { command }, structured: true, policy: RM, cwd: "/w", ...(dialect ? { dialect } : {}) });
-const blockers = (command: string, dialect?: ShellDialect) => allowBlockers({ tool: "Bash", input: { command }, structured: true, altered: false, policy: RM, ...(dialect ? { dialect } : {}) });
-/** With a Bash deny rule: denied outright (normalized) or never judge-allowed (unresolvable). */
-const caught = (command: string, dialect?: ShellDialect) => deny(command, dialect) !== undefined || blockers(command, dialect).includes("unresolvable-command");
+/** Denied outright (normalized), or flagged unresolvable by the parser (an aid: the judge decides, never a blocker). */
+const caught = (command: string, dialect?: ShellDialect) => deny(command, dialect) !== undefined || analyzeShell(command, dialect ?? "unknown").unresolvable;
 
 describe("1. everyday shell syntax can't get around a Bash(rm:*) deny", () => {
   test("normalized and denied outright: reserved words, loops, here-strings, here-documents, brace expansion, remote and container commands", () => {
@@ -75,8 +74,8 @@ describe("2. shell dialects", () => {
     for (const d of ["fish", "powershell"] as const) {
       const a = analyzeShell("rm x", d);
       expect(a).toMatchObject({ parsed: false, unresolvable: true, dialect: d });
-      expect(caught("ls -la", d)).toBe(true); // any command, when a Bash deny rule exists
-      expect(allowBlockers({ tool: "Bash", input: { command: "ls" }, structured: true, altered: false, policy: DEFAULT_PERMISSIONS, dialect: d })).toEqual([]); // no rule: to the judge
+      expect(caught("ls -la", d)).toBe(true); // not parsed: flagged, for the judge to read
+      expect(allowBlockers({ tool: "Bash", input: { command: "ls" }, structured: true, altered: false })).toEqual([]); // never a blocker
     }
   });
 
@@ -86,7 +85,7 @@ describe("2. shell dialects", () => {
     expect(shape("bash -c 'ls'", "zsh")).toMatchObject({ dialect: "zsh", dialectSwitches: ["bash -c"] });
     expect(shape("sh -c 'ls'", "bash").dialectSwitches).toEqual([]); // POSIX to POSIX is no switch
     expect(shape("fish -c 'ls'", "bash")).toMatchObject({ dialectSwitches: ["fish -c"] });
-    expect(allowBlockers({ tool: "Bash", input: { command: "fish -c 'ls'" }, structured: true, altered: false, policy: { ...DEFAULT_PERMISSIONS, rules: parseRules(["Bash(rm:*)"].map((rule) => ({ rule, action: "deny" as const }))) }, dialect: "bash" })).toContain("unresolvable-command");
+    expect(allowBlockers({ tool: "Bash", input: { command: "fish -c 'ls'" }, structured: true, altered: false })).toEqual([]); // the parser's gap is not a blocker
     expect(shape("docker run --rm img zsh -c 'ls'", "bash").dialectSwitches).toEqual(["zsh -c"]);
     expect(shape("ls", "fish")).toMatchObject({ dialect: "fish", parsed: false });
     // codex argv: quoted back faithfully, the inner bash -lc string analysed.

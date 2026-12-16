@@ -703,36 +703,19 @@ Outcomes, in order:
      `SandboxPermissions` (granted for the turn);
    - `no-once-option`: the provider offers no plain one-time allow (any allow would be wider than once; ACP never
      falls back to `allow_always`);
-   - `unresolvable-command`, only when a `Bash(…)` deny rule exists: what runs is decided by text code can't see, so
-     the deny rule can't be checked: a command word from a variable or substitution (`$RM`, `$(which rm)`), `eval` of
-     non-literal text, unbalanced quotes; a shell reading a pipe, a file or a script (`… | sh`, `sh < f`, `bash f.sh`);
-     inline interpreter code (`python -c`, `perl -e`, `ruby -e`, `node -e`/`--eval`/`-p`, `deno eval`, `bun -e`,
-     `php -r`, `lua -e`, `osascript -e`, or one reading code from stdin); `awk` with `system(`/pipes; `git -c` keys
-     that run programs (`*.pager`, `*.editor`, `alias.*`, `core.sshCommand`, `*.hooksPath`, `credential.helper`, …);
-     a brace range in the command word; zsh-only syntax; and anything in fish or PowerShell
-     (`shape.unresolvableReasons` says which).
+   There is **no blocker for what the shell reader could not follow** (a command word from a variable, `eval`, inline
+   interpreter code such as `python -c`, a script file, `… | sh`, `git -c`, fish / PowerShell, a command later in the
+   line that a deny rule names). The reader is an aid: it normalizes what it can so a `Bash(…)` deny rule matches what
+   runs (a deny is still a deny), and it feeds `shape` and `targets` to the judge. What it cannot follow is recorded
+   in the audit (`unresolvableReasons`) and never shown to the judge as a verdict; the judge reads the code in
+   `input` and scores what it does. A high score is then enough to auto-allow, like any other call.
 
-     A deny list can never be complete, so the reader **fails closed**: anything that runs a string or a file as
-     code, or changes what a command resolves to, is unresolvable rather than enumerated as safe. Since review 4 this
-     also covers: `.`/`source`, a command path outside the system bin directories (`./x.sh`, `bin/run`), any
-     interpreter given a script or `-m` (`python3 x.py`, consistent with `bash x.sh`); versioned interpreter and shell
-     names by pattern (`python3.12`, `node22`, `bash5.2`); zsh glob qualifiers (`*(e:'…':)`, also with spaces, in zsh
-     and in an unknown shell); `git -c` anywhere (past `-C`), `git config` of such keys, `--exec-path`, git aliases and
-     external `git-<name>` commands (anything not a git builtin), `filter-branch`, `hook`; hook variables as a prefix,
-     through `env` or `export` (`GIT_EXTERNAL_DIFF`, `GIT_SSH_COMMAND`, `BASH_ENV`, `ENV`, `*PAGER`, `*EDITOR`,
-     `*_COMMAND`, `LD_PRELOAD`, `PATH`, `HOME`, …); `ssh -o ProxyCommand|LocalCommand|KnownHostsCommand|Match|Include`
-     and `ssh -F`, `scp -S`; `at`/`batch` reading stdin or a file, `crontab FILE`; sed's `e` command (`1e cmd`,
-     `s///e`) and `sed -f`; `tar --to-command|--use-compress-program|-I|-F|--checkpoint-action`, `rsync --rsync-path`,
-     `zip -TT`, `vim -c`/`+cmd`, `gdb -ex`, `man -P`, `emacs --eval`; a quoted command word with spaces. Strings that
-     are shell code are read like `sh -c` (so the deny rule matches what they run): `trap '…'`, `alias x='…'`, `at`
-     here-documents, `git submodule foreach`, `git rebase -x`, `git bisect run`, `rsync -e`, `parallel`, `script -c`,
-     `sg -c`. Wrappers unwrapped: zsh precommand modifiers (`noglob`, `nocorrect`, `-`, `builtin`, `command`,
-     `exec`), `repeat N`, `systemd-run`, `run0`, `pkexec`, `setpriv`, `ip netns exec`, `sched`, and more. Not
-     flagged: build and task runners (`make`, `npm run`, `cargo`, …) run project files by design; they reach the judge
-     with their targets (`npm run x` → process execute), and writing the file they run is itself a judged request.
-   - `deny-word-in-arguments`, only when a `Bash(…)` deny rule exists and nothing above applies: the rule's command
-     appears later in a simple command (`mywrapper rm -rf x`, `git rm f`). A wrapper the reader doesn't know may run
-     it, so the human decides; it is never a deny (`git rm` is not `rm`).
+   **`judge.environment`** (permissions.json, per scope like the other judge fields): an array of prose entries
+   describing the operator's environment, as Claude Code's `autoMode.environment` does: trusted repositories, hosts,
+   domains, buckets and services, what is sensitive or protected, what "external" means, what routine work looks
+   like. Entries are sent to the judge as `request.environment` (trusted operator text, each capped at 600 characters,
+   40 entries); the judge uses them to decide what counts as internal, external or sensitive, never as a way to make
+   a harmful call safe.
 
    Compound, wrapped, quoted, piped commands and reviewer-addressed comments are **not** blockers: they reach the
    judge as typed features (below).
@@ -841,8 +824,8 @@ check; the built-in backends always ask it, so for them a missing answer escalat
 
 **Shell dialects.** The normalizer is **best effort** and reads POSIX sh / bash / dash; zsh only where it is the
 same (zsh-only syntax: `=cmd`, glob qualifiers `*(.)`, `${~…}`, `=(…)` is unresolvable); fish and PowerShell not at
-all (`parsed: false`: every command is unresolvable when a `Bash(…)` deny rule exists, otherwise it goes to the judge
-unparsed). It always fails toward the judge or the human, never toward allow, and it is not the security boundary:
+all (`parsed: false`: the command goes to the judge unparsed, which reads it as written). The reader only helps the judge and
+the deny rules; what it cannot follow is never a reason to refuse an auto-allow by itself, and it is not the security boundary:
 the OS sandbox, the provider's permissions and `dirScope` are. The outer dialect comes from the provider and tool
 (`ProviderCapabilities.shellDialects`); inside a command it switches only on an explicit interpreter (`bash`/`sh`/
 `dash -c` → POSIX, `zsh -c` → zsh, `fish -c` / `pwsh -Command` → unsupported, also inside `docker run …` / sandbox
