@@ -347,3 +347,61 @@ describe("migration", () => {
     expect(new Date(minuteStart("2026-11-04", "08:00", "UTC+8")).toISOString()).toBe("2026-11-04T00:00:00.000Z");
   });
 });
+
+describe("follow-ups", () => {
+  test("a conflict with an entry another candidate replaces points at the replacing line, also when that becomes a conflict", async () => {
+    const t = setup();
+    t.setMemory("- Car is red <!-- src:m:g000000001 memory/2026-11-07.md; by:telegram:1 -->\n");
+    t.mem.write("Car is blue", { origin: "chat", source: "telegram:1", importance: 9 });
+    t.mem.write("Car is green", { origin: "chat", source: "telegram:1", importance: 9 });
+    t.script((p) => {
+      const { c, e } = ids(p);
+      // C1 "supersedes" a same-day entry (→ conflict), C2 contradicts the same entry
+      return { ok: true, text: JSON.stringify({ operations: [op(c["Car is blue"]!, "superseded", [e["Car is red"]!]), op(c["Car is green"]!, "conflict", [e["Car is red"]!])] }) };
+    });
+    const r = await runDreamSweep(t.deps());
+    expect(r.deep).toMatchObject({ conflict: 2, downgraded: 1, added: 0, superseded: 0 });
+    const m = t.readMemory();
+    expect(m.match(/⚠️未定/g)).toHaveLength(3); // red, blue, green: nobody unmarked
+    expect(m).toMatch(/⚠️未定（[^）]*）Car is green/);
+
+    // and when the supersession is accepted, green conflicts with its successor (blue)
+    const u = setup();
+    u.setMemory("- Car is red <!-- src:m:g000000001 memory/2026-11-01.md; by:telegram:1 -->\n" + ["a", "b", "c"].map((x) => `- ${x}\n`).join(""));
+    u.mem.write("Car is blue", { origin: "chat", source: "telegram:1", importance: 9 });
+    u.mem.write("Car is green", { origin: "chat", source: "telegram:1", importance: 9 });
+    u.script((p) => {
+      const { c, e } = ids(p);
+      return { ok: true, text: JSON.stringify({ operations: [op(c["Car is blue"]!, "superseded", [e["Car is red"]!]), op(c["Car is green"]!, "conflict", [e["Car is red"]!])] }) };
+    });
+    expect((await runDreamSweep(u.deps())).deep).toMatchObject({ superseded: 1, conflict: 1 });
+    const m2 = u.readMemory();
+    expect(m2).not.toContain("red");
+    expect(m2).toMatch(/^- ⚠️未定（與 2026-11-07 telegram:1 的紀錄矛盾，先查來源）Car is blue <!-- [^>]*prev:m:g000000001; conflict:m:/m);
+    expect(m2).toMatch(/^- ⚠️未定（與 2026-11-07 telegram:1 的紀錄矛盾，先查來源）Car is green /m);
+  });
+
+  test("settling a conflict pair counts as one entry against the loss limit (default thresholds)", async () => {
+    const t = setup();
+    t.setMemory("- ⚠️未定（與 2026-11-02 telegram:1 的紀錄矛盾，先查來源）A is 1 <!-- src:m:h000000001 memory/2026-11-01.md; by:telegram:1; conflict:m:h000000002 -->\n"
+      + "- ⚠️未定（與 2026-11-01 telegram:1 的紀錄矛盾，先查來源）A is 2 <!-- src:m:h000000002 memory/2026-11-02.md; by:telegram:1; conflict:m:h000000001 -->\n- B <!-- by:unknown -->\n");
+    t.mem.write("A is 3 since this week", { origin: "chat", source: "telegram:1", importance: 9 });
+    t.script((p) => {
+      const { c, e } = ids(p);
+      return { ok: true, text: JSON.stringify({ operations: [op(c["A is 3 since this week"]!, "superseded", [e["A is 1"]!, e["A is 2"]!])] }) };
+    });
+    const r = await runDreamSweep(t.deps()); // 3 entries: limit max(1, floor(0.75)) = 1
+    expect(r.deep).toMatchObject({ superseded: 1, conflict: 0 });
+    expect(t.readMemory()).toMatch(/^- A is 3 since this week <!-- src:m:[a-z0-9]+ memory\/2026-11-07\.md; by:telegram:1; prev:m:h000000001,m:h000000002 -->\n- B <!-- by:unknown -->\n$/);
+  });
+
+  test("migration annotates list items only: paragraphs, tables and code fences are left alone; sizes are reported", () => {
+    const t = setup();
+    const doc = "# Memory\n\nSome prose paragraph.\n\n| a | b |\n|---|---|\n\n```\n- not an entry\n```\n\n- an entry\n";
+    t.setMemory(doc);
+    const r = migrateMemoryProvenance(t.mem);
+    expect(r.changed.map((c) => c.after)).toEqual(["- an entry <!-- by:unknown -->"]);
+    expect(t.readMemory()).toBe(doc.replace("- an entry\n", "- an entry <!-- by:unknown -->\n"));
+    expect(r.bytesAfter - r.bytesBefore).toBe(" <!-- by:unknown -->".length);
+  });
+});

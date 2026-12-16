@@ -25,7 +25,11 @@ export interface MigrationChange {
   /** Where by: came from. */
   how: "meta" | "note" | "hash" | "unknown" | "hand-written";
 }
-export interface MigrationResult { version: string; skipped: boolean; dryRun: boolean; changed: MigrationChange[]; backup?: string }
+export interface MigrationResult {
+  version: string; skipped: boolean; dryRun: boolean; changed: MigrationChange[]; backup?: string;
+  /** Size of MEMORY.md before and after (the annotations add some 20-60 bytes per entry). */
+  bytesBefore: number; bytesAfter: number;
+}
 
 /** Keep a pre-image of MEMORY.md under memory/.history/; files with the prefix beyond `keep` are pruned (keep < 0: none). */
 export function saveHistory(dir: string, content: string, now: Date, keep: number, prefix = "MEMORY-"): string | undefined {
@@ -75,7 +79,7 @@ export function recoverSource(id: string, text: string, from: number, sources: s
 
 export function migrateMemoryProvenance(memory: MemoryStore, opts: { dryRun?: boolean; now?: Date; force?: boolean } = {}): MigrationResult {
   const dryRun = !!opts.dryRun;
-  const res: MigrationResult = { version: PROVENANCE_VERSION, skipped: false, dryRun, changed: [] };
+  const res: MigrationResult = { version: PROVENANCE_VERSION, skipped: false, dryRun, changed: [], bytesBefore: 0, bytesAfter: 0 };
   if (!dryRun && !opts.force && memory.stateGet(VERSION_KEY) === PROVENANCE_VERSION) return { ...res, skipped: true };
   const path = memory.memoryPath();
   const before = existsSync(path) ? readFileSync(path, "utf8") : "";
@@ -102,7 +106,11 @@ export function migrateMemoryProvenance(memory: MemoryStore, opts: { dryRun?: bo
     return s ? { by: cleanChannel(s), how: "hash" } : { by: "unknown", how: "unknown" };
   };
 
-  const chunks = chunkMarkdown(MEMORY_FILE, before);
+  // Only list items are entries to annotate: paragraphs, tables and anything inside a code fence are left as they are.
+  const fenced = new Set<number>();
+  let open = false;
+  lines.forEach((l, i) => { const fence = /^\s*(```|~~~)/.test(l); if (open || fence) fenced.add(i + 1); if (fence) open = !open; });
+  const chunks = chunkMarkdown(MEMORY_FILE, before).filter((c) => !fenced.has(c.startLine) && /^\s*[-*]\s+/.test(lines[c.startLine - 1]!));
   for (const c of [...chunks].reverse()) {
     const a = c.annot;
     if (a?.by) continue; // already migrated (or written by the new dreaming)
@@ -118,6 +126,8 @@ export function migrateMemoryProvenance(memory: MemoryStore, opts: { dryRun?: bo
     lines.splice(c.startLine - 1, raw.length, ...raw);
     res.changed.unshift({ line: c.startLine, before: old, after: raw.join("\n"), written: written ?? "unknown", by: r.by, how: r.how });
   }
+  res.bytesBefore = Buffer.byteLength(before);
+  res.bytesAfter = Buffer.byteLength(lines.join("\n"));
   if (dryRun) return res;
   if (res.changed.length) {
     const now = opts.now ?? new Date();

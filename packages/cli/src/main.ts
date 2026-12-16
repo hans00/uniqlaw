@@ -294,6 +294,8 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
         for (const c of r.changed) console.log(`L${c.line}  by:${c.by} (${c.how}), written ${c.written}\n  - ${c.before.replace(/\n/g, "\n    ")}\n  + ${c.after.replace(/\n/g, "\n    ")}`);
         const unknown = r.changed.filter((c) => c.by === "unknown").length;
         console.log(`${dry ? "would change" : "changed"} ${r.changed.length} entr${r.changed.length === 1 ? "y" : "ies"} (${unknown} unknown)${r.backup ? `; backup ${r.backup}` : ""}`);
+        const budget = settings.memory.maxInjectBytes;
+        console.log(`MEMORY.md: ${r.bytesBefore} → ${r.bytesAfter} bytes (prompt budget ${budget})${r.bytesAfter > budget ? " — over the budget: the prompt copy gets cut and dreaming adds nothing until entries are removed" : ""}`);
       } finally { store.close(); }
       return;
     }

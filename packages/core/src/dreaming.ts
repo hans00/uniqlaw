@@ -258,16 +258,13 @@ export function parseOperations(raw: unknown, candidateIds: Set<string>, entryId
     if (ops.some((x) => x.candidate === candidate)) continue;
     let replaces = Array.isArray(o.replaces) ? o.replaces.map(String) : Array.isArray(o.priorEntries) ? o.priorEntries.map(String) : [];
     if (action === "added" || action === "skip") replaces = [];
-    replaces = [...new Set(replaces)].filter((e) => entryIds.has(e) && !claimed.has(e));
-    // Only removals claim an entry: several candidates may contradict the same one.
-    if (action === "merged" || action === "superseded") replaces.forEach((e) => claimed.add(e));
+    // Only removals claim an entry. A conflict may name any entry, also one another operation replaces: it then points
+    // at the replacing line (applyOperations), whatever that operation ends up as.
+    const removing = action === "merged" || action === "superseded";
+    replaces = [...new Set(replaces)].filter((e) => entryIds.has(e) && (!removing || !claimed.has(e)));
+    if (removing) replaces.forEach((e) => claimed.add(e));
     // merged/superseded/conflict with nothing (valid) to name is just an addition
     ops.push({ candidate, action: action !== "added" && action !== "skip" && !replaces.length ? "added" : action, replaces });
-  }
-  // A conflict cannot point at an entry a later operation removes.
-  for (const o of ops) if (o.action === "conflict") {
-    o.replaces = o.replaces.filter((e) => !ops.some((x) => (x.action === "merged" || x.action === "superseded") && x.replaces.includes(e)));
-    if (!o.replaces.length) o.action = "added";
   }
   return ops;
 }
@@ -347,13 +344,16 @@ export function applyOperations(content: string, entries: DreamEntry[], ops: Dre
   const after = new Map<number, string[]>();
   const put = (m: Map<number, string[]>, at: number, line: string) => m.set(at, [...(m.get(at) ?? []), line]);
   const appends: string[] = [];
+  // An entry replaced tonight is succeeded by the replacing candidate: a conflict with it is a conflict with that line.
+  const successor = new Map<string, string>();
+  for (const op of ops) if (op.action === "merged" || op.action === "superseded") for (const id of op.replaces) successor.set(id, byId.get(op.candidate)!.key);
   for (const op of ops) {
     if (op.action === "skip") continue;
     const c = byId.get(op.candidate)!;
     if (!op.replaces.length || op.action === "added") { appends.push(memoryLine(c, maxChars)); continue; }
     const targets = op.replaces.map(entry).sort((a, b) => a.startLine - b.startLine);
     if (op.action === "conflict") {
-      put(after, targets[0]!.endLine, memoryLine(c, maxChars, { conflict: targets.map((e) => e.ref) }));
+      put(after, targets[0]!.endLine, memoryLine(c, maxChars, { conflict: targets.map((e) => successor.get(e.id) ?? e.ref) }));
       continue;
     }
     // merged / superseded
@@ -451,9 +451,24 @@ export async function runDreamSweep(deps: DreamDeps, t: DreamingThresholds = DEF
 
   const beforeBytes = Buffer.byteLength(before);
   const removes = (o: DreamOperation) => o.action === "merged" || o.action === "superseded";
+  /** Entries lost: a group of entries that contradict each other (conflict:) and are replaced by one candidate counts
+   *  once, so settling a conflict takes one entry's worth of the loss limit, not one per side. */
+  const lossCount = (o: DreamOperation[], rm: string[]) => {
+    const seen = new Set<string>(rm);
+    let n = new Set(rm).size;
+    for (const op of o) {
+      const ts = op.replaces.filter((id) => !seen.has(id)).map((id) => entries.find((e) => e.id === id)!);
+      const group = new Map(ts.map((e) => [e.ref, e.ref]));
+      const find = (r: string): string => (group.get(r) === r ? r : find(group.get(r)!));
+      for (const e of ts) for (const r of e.annot?.conflict ?? []) if (group.has(r)) group.set(find(r), find(e.ref));
+      n += new Set(ts.map((e) => find(e.ref))).size;
+      ts.forEach((e) => seen.add(e.id));
+    }
+    return n;
+  };
   const allowedLoss = Math.max(1, Math.floor(entries.length * t.maxLossFraction));
   const validate = (next: string, o: DreamOperation[], rm: string[]): string | undefined => {
-    const removed = new Set([...o.filter(removes).flatMap((x) => x.replaces), ...rm]).size;
+    const removed = lossCount(o.filter(removes), rm);
     if (removed > allowedLoss) return `would replace ${removed} of ${entries.length} entries (limit ${allowedLoss})`;
     const size = Buffer.byteLength(next);
     // Over the budget is only accepted when it does not grow (a file already over it can still shrink).

@@ -292,7 +292,8 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
       // One-time provenance migration of MEMORY.md (by:, for dreaming's conflict checks); a no-op once recorded.
       try {
         const m = migrateMemoryProvenance(memory);
-        if (m.changed.length) log.info("memory: provenance migration applied", { entries: m.changed.length, backup: m.backup, unknown: m.changed.filter((c) => c.by === "unknown").length });
+        if (m.changed.length) log.info("memory: provenance migration applied", { entries: m.changed.length, backup: m.backup, unknown: m.changed.filter((c) => c.by === "unknown").length, bytesBefore: m.bytesBefore, bytesAfter: m.bytesAfter });
+        if (m.changed.length && m.bytesAfter > memory.maxInjectBytes && m.bytesBefore <= memory.maxInjectBytes) log.warn("memory: MEMORY.md is over memory.maxInjectBytes after the provenance migration; prompts get a cut copy and dreaming adds nothing until entries are removed", { bytes: m.bytesAfter, limit: memory.maxInjectBytes });
       } catch (e) { log.warn("memory: provenance migration failed (retried before the next dreaming sweep)", { e: String(e) }); }
     }
 
