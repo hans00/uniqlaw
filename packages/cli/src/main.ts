@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// uniqlaw CLI: init | provider | doctor | slack-manifest | service | start | stop | reload | restart | status | logs | ls | send | trigger | workers | worker | attach | run | mcp-shim
+// uniqlaw CLI: init | provider | doctor | config | slack-manifest | service | start | stop | reload | restart | status | logs | ls | send | trigger | workers | worker | attach | run | mcp-shim
 import { existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { findProjectDir } from "./project.ts";
@@ -19,6 +19,11 @@ const USAGE = `uniqlaw <command> [options]
                                                (pi + Codex's ChatGPT login: --credential codex-login [--codex-home DIR]);
                                                --credential-name N stores it under N (default: the profile name)
   doctor   [--project DIR]                     check tools, settings, credentials, ports, bot tokens (Slack: scopes)
+  config   migrate [--project DIR] [--dry-run] convert settings from before .uniqlaw/permissions.json (docs §10.5) and
+                                               one A2A agent per instance (§20): profile / channel permissions, pathRules,
+                                               a2a.expose, bearer token profiles. --dry-run prints both converted files
+                                               and their diffs and writes nothing; without it the old files go to
+                                               .uniqlaw/.history/
   slack-manifest [--project DIR] [--agent|--no-agent] [--name N] [--description D] [--long-description D]
                  [--color #RRGGBB] [--bot-name N] [--agent-description D]
                                                write .uniqlaw/slack-manifest.json for this config (agent mode from
@@ -108,7 +113,7 @@ const COMMAND_FLAGS: Record<string, string[]> = {
     ...PLATFORMS.flatMap((p) => [p, `${p}-users`, ...Object.keys(PLATFORM_SECRETS[p]).map((k) => `${p}-${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`)])],
   provider: ["provider", "model", "credential", "credential-name", "use-credential", "no-credential", "key", "base-url", "region",
     "aws-profile", "gcp-project", "location", "service-account", "endpoint", "deployment", "codex-home"],
-  doctor: [], "slack-manifest": ["agent", "no-agent", "name", "description", "long-description", "color", "bot-name", "agent-description"], logs: ["lines"], service: ["dry-run"], run: [], start: [], stop: [],
+  doctor: [], config: ["dry-run"], "slack-manifest": ["agent", "no-agent", "name", "description", "long-description", "color", "bot-name", "agent-description"], logs: ["lines"], service: ["dry-run"], run: [], start: [], stop: [],
   reload: ["reason", "now", "cancel", "from", "json", "in", "at", "graceful"],
   restart: ["reason", "now", "cancel", "from", "json", "in", "at", "graceful"],
   status: [], ls: [], send: [], trigger: [], pairing: [], console: [], workers: [],
@@ -273,6 +278,12 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
       const checks = await runDoctor(projectDir);
       console.log(formatChecks(checks));
       process.exit(checks.some((c) => c.level === "fail") ? 1 : 0);
+    }
+    case "config": {
+      if (pos[0] !== "migrate") throw new Error(usageFor("config"));
+      const { configMigrate } = await import("./config-migrate.ts");
+      configMigrate(projectDir, !!flags["dry-run"]);
+      return;
     }
     case "logs": {
       const p = join(stateDirOf(projectDir), "logs", "daemon.log");

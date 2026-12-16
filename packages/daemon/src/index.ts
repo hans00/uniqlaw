@@ -5,7 +5,7 @@ import { z } from "zod";
 import { basename, join, resolve } from "node:path";
 import {
   BRAND_PROMPT, ChannelManager, settingsWarnings, A2A_SCOPE_PROMPT, a2aSessionKey, McpGateway, REACTION_PROMPT, SILENT_REPLY_PROMPT, StateStore, TranscriptStore, busToolsPrompt, internalSessionPrompt, expandHome, workerSessionPrompt, workersPrompt,
-  createLogger, dirScopePrompt, memoryPrompt, rankCandidates, DEFAULT_DREAMING, parseSettings, settingsSchema, describeSchema, resolveEnvLayers, resolveSecret, MemoryStore, RecallHinter, RestartCoordinator, type MemoryOriginKind, type RestartKind,
+  createLogger, dirScopePrompt, legacySettingsFields, memoryPrompt, rankCandidates, DEFAULT_DREAMING, parseSettings, settingsSchema, describeSchema, resolveEnvLayers, resolveSecret, MemoryStore, RecallHinter, RestartCoordinator, type MemoryOriginKind, type RestartKind,
   ApprovalAudit, type ApprovalJudge, type ApprovalJudgeConfig, loadPermissionsFile, permissionsWarnings, resolvePermissions, type PermissionsFile, ChannelSupervisor, withDeadline, type SupervisorOptions,
   HealthMonitor, type HealthOptions,
   type AgentProvider, type Credential, type Logger, type PlatformAdapter, type PluginContext, type PluginDef,
@@ -37,6 +37,7 @@ export * from "./node-pair.ts";
 export * from "./node-setup.ts";
 export * from "./dbus.ts";
 export { writeSettingsFile } from "./settings-file.ts";
+export { writePermissionsDoc } from "./permissions-file.ts";
 
 export const VERSION = "0.1.0";
 
@@ -96,7 +97,15 @@ const DEFAULT_ON = ["cron"];
 export function loadSettings(projectDir: string): Settings {
   const p = join(stateDirOf(projectDir), "settings.json");
   if (!existsSync(p)) throw new Error(`no settings at ${p} — run \`uniqlaw init\` (ClaudeClaw v2: follow docs/MIGRATE.md)`);
-  return parseSettings(JSON.parse(readFileSync(p, "utf8")));
+  const raw = JSON.parse(readFileSync(p, "utf8"));
+  try { return parseSettings(raw); } catch (e) { throw withMigrateHint(e, raw); }
+}
+
+/** Settings from before docs §10.5 / §20 are refused; say which command converts them. */
+export const MIGRATE_HINT = "Settings from before .uniqlaw/permissions.json (docs §10.5) / one A2A agent per instance (§20): see them converted with `uniqlaw config migrate --dry-run` (writes nothing), then convert with `uniqlaw config migrate`.";
+function withMigrateHint(e: unknown, raw: unknown): Error {
+  const msg = e instanceof Error ? e.message : String(e);
+  return new Error(legacySettingsFields(raw).length ? `${msg}\n${MIGRATE_HINT}` : msg);
 }
 
 async function loadPlugin(name: string, cfg: Record<string, unknown>, projectDir: string): Promise<PluginDef> {
@@ -197,7 +206,7 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
       const def = await loadPlugin(name, raw, projectDir);
       const { enabled: _e, module: _m, ...rest } = raw;
       const parsed = def.configSchema.safeParse(rest);
-      if (!parsed.success) throw new Error(`plugins.${name}: ${parsed.error.issues.map((i: { path: PropertyKey[]; message: string }) => `${i.path.map(String).join(".")}: ${i.message}`).join("; ")}`);
+      if (!parsed.success) throw withMigrateHint(new Error(`plugins.${name}: ${parsed.error.issues.map((i: { path: PropertyKey[]; message: string }) => `${i.path.map(String).join(".")}: ${i.message}`).join("; ")}`), { plugins: { [name]: rest } });
       if (def.kind === "platform") {
         const secret = await claimSecret(rest);
         if (secret) cleanups.push(claim(`${name} bot token`, `${name}:${secret}`, projectDir));

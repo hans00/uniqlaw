@@ -8,6 +8,7 @@ export * from "./config.ts";
 export * from "./path-rules.ts";
 export * from "./rules.ts";
 export * from "./permissions-file.ts";
+export * from "./legacy-settings.ts";
 export * from "./state.ts";
 export * from "./log.ts";
 export * from "./format.ts";

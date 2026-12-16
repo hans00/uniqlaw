@@ -1155,9 +1155,36 @@ match tool names), `approval.mode` (+ judge), `settings.channels.<key>.tools` / 
 paths, commands, domains, MCP), not paths only. Of the rules that apply, **the last match wins** (so a later rule can
 make an exception). `level` stays as a named preset of rules. Everything about permissions lives in **its own file**,
 `.uniqlaw/permissions.json`, scoped by channel / kind / profile; profiles and settings.json no longer carry any. The
-old fields are dropped (no conversion). Later the same day: **no mode and no `ask` action**. A rule allows or denies;
+old fields are refused at startup; `uniqlaw config migrate` converts them (below). Later the same day: **no mode and no `ask` action**. A rule allows or denies;
 everything else goes one fixed way, the judge (when one is set) and then the operator. How that confirmation works
 (e.g. an agent asking its user when the provider can't reach an operator) is to be refined later.
+
+#### Converting old settings (`uniqlaw config migrate`)
+
+The daemon refuses settings with the old fields (`profiles.<name>.permissions`, `channels.<key>.tools` / `deny` /
+`approval`, `pathRules`, `plugins.a2a.expose`, `a2a.unsafeProviders`, `a2a.auth.bearerTokens[].profiles`) and its
+error names this command. `uniqlaw config migrate --dry-run` prints the converted settings.json and permissions.json
+and their diffs against the current files and writes nothing; without `--dry-run` both are written (permissions
+first), the previous files kept under `.uniqlaw/.history/`. An existing permissions.json is kept and added to;
+without one the start is the defaults the daemon uses without a file. The old gates all had to agree, the table is
+last-match-wins, so the converted table is never wider than the old settings: where the two can't be equal it is
+stricter, and a note says so.
+
+- Profile: `level`, `approval.timeoutSec`, `dirScope`, the judge (`mode` shadow → `shadow: true`, off → none) become
+  an override scoped to the profile (equal ones share one). `auto-allow` → `allow *` for chat / cron / worker, then
+  the level's preset again (A2A callers were never auto-allowed); `auto-deny` → `deny *` with `default` for
+  `Read(:workspace/**)` and `UniQlaw`; `allowTools` (not for A2A) / `denyTools` → `allow` / `deny` rules in UniQlaw's
+  terms (`Write` → `Edit`, `Grep` → `Read`, `Bash(git:*)` → `Bash(git *)`, `mcp__s__t` → `Mcp(s/t)`); a rule with
+  no equivalent is dropped with a note.
+- Channels: each entry as the old resolver read it (the most specific key, missing fields from `defaults`), as rules
+  after the profile rules: `defaults` for `kinds: ["chat"]` (and A2A callers, which it reached too), wider keys
+  first; an entry that gives back a group its parent took writes `default` and then every earlier rule about that
+  tool again, scoped to the entry. A2A entries only narrow today's A2A defaults. `approval` → a judge override.
+- `pathRules`: `none` → `deny Read` + `deny Edit`, `read` → `deny Edit`, at the end of the table; a `read` / `write`
+  exception to an earlier rule is not carried over (noted).
+- `a2a.expose` → `a2a.serve: true`, the first exposed profile's card / prompt and `bindings.channels["a2a"]`
+  (the others noted); `unsafeProvider(s)` → the A2A rules lose `strict`; a token's `profiles` →
+  `bindings.channels["a2a:<name>"]` (its first profile).
 
 #### Definitions
 

@@ -123,6 +123,12 @@ export function parsePermissionsFile(raw: unknown): PermissionsFile {
     const msg = r.error.issues.map((i) => `  ${i.path.join(".") || "(root)"}: ${i.message}`).join("\n");
     throw new Error(`invalid permissions.json:\n${msg}`);
   }
+  // An override's judge holds only the fields it sets: parsing fills in the judge's defaults (shadow: false,
+  // timeoutMs, …), which would replace the judge settings so far instead of being merged over them.
+  r.data.overrides.forEach((ov, i) => {
+    const given = (overrides[i] as { judge?: unknown } | undefined)?.judge;
+    if (ov.judge && given && typeof given === "object") ov.judge = Object.fromEntries(Object.entries(ov.judge).filter(([k]) => k in given)) as typeof ov.judge;
+  });
   return r.data;
 }
 
