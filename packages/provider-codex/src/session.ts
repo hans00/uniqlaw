@@ -29,6 +29,8 @@ export const CODEX_CAPABILITIES: ProviderCapabilities = {
   // profile.permissions.rules → a PreToolUse hook in the thread config, run before every tool call codex executes
   // (mapping.ts codexHookDecision; web_search runs on the model's side and is turned off when a rule denies it).
   liveRules: true,
+  // codex reads AGENTS.md from the repository root down to its cwd; core gives the rest of a project's rules (docs §8.6.1).
+  nativeProjectRules: { files: ["AGENTS.md"] },
 };
 
 export interface CodexSessionInit {

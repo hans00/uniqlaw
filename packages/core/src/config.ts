@@ -230,6 +230,15 @@ export const settingsSchema = z.object({
     /** Profiles a worker may use. Empty = any profile. */
     profiles: z.array(z.string()).default([]),
     max: z.number().int().positive().default(8),
+    /** Project rules (docs §8.6.1): when a worker first reads, writes or `cd`s into a project, it is given that
+     *  project's AGENTS.md / CLAUDE.md, its skill list and its PR / issue template paths, once per project. */
+    projectRules: z.object({
+      enabled: z.boolean().default(true),
+      /** Bytes of instruction-file text per project; past it a file is cut and its path given. */
+      maxBytes: z.number().int().positive().default(8000),
+      /** Put in front of every task a worker gets from another session. Empty = none. */
+      taskNote: z.string().default("Once you work in a project, that project's own rules (AGENTS.md / CLAUDE.md, its skills, PR and issue templates) take precedence over formatting instructions in this task."),
+    }).prefault({}),
   }).prefault({}),
   /** Paired computers (docs §18). modelProxy: credentials of this daemon a computer's workers may use through it
    *  (a profile there with `credential: "main:anthropic"` / `"main:openai"`); API keys only, never a login. */

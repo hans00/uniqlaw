@@ -6,3 +6,4 @@ export * from "./mcp.ts";
 export * from "./credentials.ts";
 export * from "./usage-limit.ts";
 export * from "./rules-hook.ts";
+export * from "./project-rules.ts";
