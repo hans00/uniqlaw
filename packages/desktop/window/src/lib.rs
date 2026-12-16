@@ -1,6 +1,6 @@
 //! The window of the UniQlaw desktop app. It draws what the app process sends and reports what the person does; it
-//! holds no state of its own beyond what is on screen (drafts, which panel is open). The protocol, one JSON object
-//! per line:
+//! holds no state of its own beyond what is on screen (drafts, which panel is open, which tool runs are opened). The
+//! protocol, one JSON object per line:
 //! - in (stdin): `{"t":"state","state":{…}}` (everything to draw, see [`State`]), `{"t":"raise"}`, `{"t":"askKill"}`,
 //!   `{"t":"open","panel":"settings"|"info"|""}`
 //! - out (stdout): intents, see [`wire`].
@@ -8,10 +8,11 @@ slint::include_modules!();
 
 use serde::Deserialize;
 use serde_json::{json, Value};
-use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, StyledText, VecModel};
+use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, StyledText, VecModel};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 #[derive(Deserialize, Default, Debug, Clone)]
 #[serde(rename_all = "camelCase", default)]
@@ -19,7 +20,18 @@ pub struct ChatJ { pub id: String, pub name: String, pub avatar: String, pub pre
 
 #[derive(Deserialize, Default, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
-pub struct MsgJ { pub key: String, pub kind: String, pub who: String, pub text: String, pub time: String, pub live: bool, pub tone: String, pub files: Vec<String> }
+pub struct CallJ { pub name: String, pub line: String, pub state: String, pub detail: String }
+
+#[derive(Deserialize, Default, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ReplyJ { pub who: String, pub text: String }
+
+#[derive(Deserialize, Default, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MsgJ {
+    pub key: String, pub kind: String, pub who: String, pub text: String, pub time: String, pub live: bool, pub tone: String,
+    pub files: Vec<String>, pub images: Vec<String>, pub reply: ReplyJ, pub calls: Vec<CallJ>, pub group_start: bool, pub group_end: bool,
+}
 
 #[derive(Deserialize, Default, Debug, Clone)]
 #[serde(rename_all = "camelCase", default)]
@@ -32,6 +44,18 @@ pub struct WorkerJ { pub name: String, pub detail: String, pub state: String }
 #[derive(Deserialize, Default, Debug, Clone)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LinkJ { pub id: String, pub name: String, pub address: String, pub computer: String, pub state: String }
+
+#[derive(Deserialize, Default, Debug, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AttachmentJ { pub name: String, pub path: String, pub image: bool }
+
+#[derive(Deserialize, Default, Debug, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ReplyingJ { pub key: String, pub who: String, pub text: String }
+
+#[derive(Deserialize, Default, Debug, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WorkerViewJ { pub name: String, pub state: String, pub detail: String }
 
 /// Everything the window shows (src/view.ts builds it).
 #[derive(Deserialize, Default, Debug, Clone)]
@@ -64,16 +88,41 @@ pub struct State {
     pub theme: String,
     pub theme_setting: String,
     pub show_internal: bool,
-    pub attachments: Vec<String>,
+    pub attachments: Vec<AttachmentJ>,
+    pub replying: ReplyingJ,
+    pub worker_view: WorkerViewJ,
+    /// "en" | "zh-TW" | "zh-CN" | "ja" (resolved), and the setting ("system" | one of them).
+    pub lang: String,
+    pub lang_setting: String,
+    /// The family to draw with; the setting ("" = the system's); the families to choose from; the text size.
+    pub font_family: String,
+    pub font_setting: String,
+    pub fonts: Vec<String>,
+    pub font_size: f32,
+    pub side_width: f32,
+    pub info_width: f32,
+}
+
+/// Pictures (attachments, sent images) decoded and shrunk off the UI thread, by path.
+#[derive(Default)]
+struct Thumbs {
+    ready: HashMap<String, Option<Image>>,
+    loading: HashSet<String>,
 }
 
 /// What the window keeps between states: the conversation's rows (updated in place, so the list keeps its scroll
-/// position), which chat they belong to, and loaded avatars.
+/// position), which chat they belong to, loaded avatars and pictures, and which tool runs are opened.
 pub struct Ui {
     pub window: AppWindow,
     messages: Rc<VecModel<Msg>>,
     shown: RefCell<(String, Vec<MsgJ>)>,
     avatars: RefCell<HashMap<String, Image>>,
+    thumbs: RefCell<Thumbs>,
+    expanded: RefCell<HashSet<String>>,
+    last: RefCell<State>,
+    lang: RefCell<String>,
+    /// Decoded pictures from the worker threads, waiting for the UI thread.
+    decoded: Arc<Mutex<Vec<(String, Option<SharedPixelBuffer<Rgba8Pixel>>)>>>,
 }
 
 /// Markdown for Slint's StyledText, which has no code blocks, headings, quotes, rules, images or HTML: those become
@@ -125,9 +174,35 @@ fn md(s: &str) -> StyledText {
     StyledText::from_markdown(&slint_markdown(s)).or_else(|_| StyledText::from_markdown(s)).unwrap_or_else(|_| StyledText::from_plain_text(s))
 }
 
+/// The message box's text with the selection (UTF-8 byte offsets `anchor`..`cursor`) marked with `mark` on both
+/// sides, or unmarked when it already is; without a selection, an empty pair at the cursor. Returns the text and the
+/// selection to restore.
+pub fn wrap_selection(text: &str, anchor: usize, cursor: usize, mark: &str) -> (String, usize, usize) {
+    let clamp = |i: usize| { let mut i = i.min(text.len()); while !text.is_char_boundary(i) { i -= 1; } i };
+    let (a, b) = (clamp(anchor.min(cursor)), clamp(anchor.max(cursor)));
+    let n = mark.len();
+    // Already marked just outside the selection: unmark.
+    if a >= n && text[..a].ends_with(mark) && text[b..].starts_with(mark) {
+        let t = format!("{}{}{}", &text[..a - n], &text[a..b], &text[b + n..]);
+        return (t, a - n, b - n);
+    }
+    // The selection includes the marks: unmark.
+    if b - a >= 2 * n && text[a..b].starts_with(mark) && text[a..b].ends_with(mark) {
+        let t = format!("{}{}{}", &text[..a], &text[a + n..b - n], &text[b..]);
+        return (t, a, b - 2 * n);
+    }
+    // Marks hug the words: spaces at the ends of the selection stay outside.
+    let inner = &text[a..b];
+    let lead = inner.len() - inner.trim_start().len();
+    let trail = inner.len() - inner.trim_end().len();
+    let (a2, b2) = if inner.trim().is_empty() { (a, b) } else { (a + lead, b - trail) };
+    let t = format!("{}{mark}{}{mark}{}", &text[..a2], &text[a2..b2], &text[b2..]);
+    (t, a2 + n, b2 + n)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::slint_markdown;
+    use super::{slint_markdown, wrap_selection};
     #[test]
     fn markdown_slint_can_draw() {
         for s in ["a\n```js\nlet x = `y`;\n  z()\n```\nb", "# Head\ntext", "> quoted", "---", "![pic](x.png)", "<b>x</b> and a < b", "    indented", "**ok** `code`\n- a\n- b"] {
@@ -137,21 +212,43 @@ mod tests {
         assert_eq!(slint_markdown("# Title"), "**Title**");
         assert_eq!(slint_markdown("```\nx\n```"), "`x`  ");
     }
+    #[test]
+    fn formatting_marks() {
+        assert_eq!(wrap_selection("say hi now", 4, 6, "**"), ("say **hi** now".into(), 6, 8));
+        // Backwards selection, and again: unmarked.
+        assert_eq!(wrap_selection("say **hi** now", 8, 6, "**"), ("say hi now".into(), 4, 6));
+        assert_eq!(wrap_selection("say **hi** now", 4, 10, "**"), ("say hi now".into(), 4, 6));
+        // Spaces stay outside; multi-byte text.
+        assert_eq!(wrap_selection("說 你好 吧", 3, 11, "_"), ("說 _你好_ 吧".into(), 5, 11));
+        // No selection: a pair at the cursor.
+        assert_eq!(wrap_selection("ab", 1, 1, "`"), ("a``b".into(), 2, 2));
+    }
 }
 fn model<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> { ModelRc::new(VecModel::from(v)) }
 fn initial(name: &str) -> SharedString { name.chars().find(|c| !c.is_whitespace()).map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default().into() }
 
-fn msg(m: &MsgJ) -> Msg {
-    Msg { key: m.key.as_str().into(), kind: m.kind.as_str().into(), who: m.who.as_str().into(), text: md(&m.text), plain: m.text.as_str().into(),
-        time: m.time.as_str().into(), live: m.live, tone: m.tone.as_str().into(), files: m.files.join(" · ").into(),
-        has_text: !m.text.trim().is_empty() }
+/// Largest side of a thumbnail, in pixels (pictures in bubbles are at most 240 logical px wide; HiDPI doubles).
+const THUMB: u32 = 480;
+
+fn decode(path: &str) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+    let img = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
+    let img = if img.width() > THUMB || img.height() > THUMB { img.thumbnail(THUMB, THUMB) } else { img };
+    let rgba = img.to_rgba8();
+    Some(SharedPixelBuffer::clone_from_slice(rgba.as_raw(), rgba.width(), rgba.height()))
+}
+
+thread_local! {
+    /// Draws the last state again (set by [`wire`]): pictures decoded on a thread come back through it.
+    static UI_REDRAW: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
 }
 
 impl Ui {
     pub fn new(window: AppWindow) -> Rc<Self> {
         let messages = Rc::new(VecModel::<Msg>::default());
         window.set_messages(ModelRc::from(messages.clone()));
-        Rc::new(Ui { window, messages, shown: RefCell::new((String::from("\u{0}"), vec![])), avatars: RefCell::new(HashMap::new()) })
+        Rc::new(Ui { window, messages, shown: RefCell::new((String::from("\u{0}"), vec![])), avatars: RefCell::new(HashMap::new()),
+            thumbs: RefCell::new(Thumbs::default()), expanded: RefCell::new(HashSet::new()), last: RefCell::new(State::default()),
+            lang: RefCell::new(String::from("\u{0}")), decoded: Arc::new(Mutex::new(Vec::new())) })
     }
 
     fn avatar(&self, path: &str) -> Option<Image> {
@@ -163,6 +260,51 @@ impl Ui {
         Some(img)
     }
 
+    /// A picture's thumbnail when it is decoded; otherwise its decoding starts (on a thread) and the state is drawn
+    /// again when it is done.
+    fn thumb(&self, path: &str) -> Option<Image> {
+        if path.is_empty() { return None; }
+        let mut t = self.thumbs.borrow_mut();
+        if let Some(i) = t.ready.get(path) { return i.clone(); }
+        if t.loading.insert(path.to_string()) {
+            let (p, out, weak) = (path.to_string(), self.decoded.clone(), self.window.as_weak());
+            std::thread::spawn(move || {
+                let buf = decode(&p);
+                out.lock().unwrap().push((p, buf));
+                let _ = weak.upgrade_in_event_loop(|_| { UI_REDRAW.with(|f| if let Some(f) = f.borrow().as_ref() { f() }); });
+            });
+        }
+        None
+    }
+
+    /// Waits (tests) until every picture asked for is decoded, and draws again.
+    pub fn settle_pictures(self: &Rc<Self>) {
+        for _ in 0..200 {
+            if self.thumbs.borrow().loading.len() == self.decoded.lock().unwrap().len() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        self.redraw();
+    }
+
+    /// Pictures decoded since: into the cache.
+    fn take_decoded(&self) {
+        let done: Vec<_> = std::mem::take(&mut *self.decoded.lock().unwrap());
+        let mut t = self.thumbs.borrow_mut();
+        for (p, buf) in done { t.loading.remove(&p); t.ready.insert(p, buf.map(Image::from_rgba8)); }
+    }
+
+    fn msg(&self, m: &MsgJ, fresh: bool) -> Msg {
+        let images: Vec<Image> = m.images.iter().filter_map(|p| self.thumb(p)).collect();
+        let running = m.calls.last().is_some_and(|c| c.state == "run");
+        Msg { key: m.key.as_str().into(), kind: m.kind.as_str().into(), who: m.who.as_str().into(), text: md(&m.text), plain: m.text.as_str().into(),
+            time: m.time.as_str().into(), live: m.live, tone: m.tone.as_str().into(), files: m.files.join(" · ").into(),
+            has_text: !m.text.trim().is_empty(), images: model(images),
+            reply_who: m.reply.who.as_str().into(), reply_text: m.reply.text.replace('\n', " ").into(),
+            calls: model(m.calls.iter().map(|c| Call { name: c.name.as_str().into(), line: c.line.as_str().into(), state: c.state.as_str().into(), detail: c.detail.as_str().into() }).collect()),
+            expanded: self.expanded.borrow().contains(&m.key), running,
+            group_start: m.group_start, group_end: m.group_end, fresh }
+    }
+
     fn chat_item(&self, c: &ChatJ) -> ChatItem {
         let av = self.avatar(&c.avatar);
         ChatItem { id: c.id.as_str().into(), name: c.name.as_str().into(), initial: initial(&c.name), has_avatar: av.is_some(), avatar: av.unwrap_or_default(),
@@ -170,8 +312,13 @@ impl Ui {
     }
 
     /// Draws a state.
-    pub fn apply(&self, s: &State) {
+    pub fn apply(self: &Rc<Self>, s: &State) {
         let w = &self.window;
+        // The language first: the words drawn from now on are in it.
+        if *self.lang.borrow() != s.lang {
+            *self.lang.borrow_mut() = s.lang.clone();
+            let _ = slint::select_bundled_translation(&s.lang.replace('-', "_"));
+        }
         w.set_view(if s.view.is_empty() { "app".into() } else { s.view.as_str().into() });
         w.set_computer(s.computer.as_str().into());
         w.set_error(s.error.as_str().into());
@@ -188,6 +335,7 @@ impl Ui {
             options: model(a.options.iter().map(|o| SharedString::from(o.as_str())).collect()) }).collect()));
         w.set_workers(model(s.workers.iter().map(|x| WorkerRow { name: x.name.as_str().into(), detail: x.detail.as_str().into(), state: x.state.as_str().into() }).collect()));
         w.set_working(s.working);
+        w.set_streaming(s.messages.last().is_some_and(|m| m.live));
         w.set_blocked(s.blocked.as_str().into());
         w.set_links(model(s.links.iter().map(|l| LinkRow { id: l.id.as_str().into(), name: l.name.as_str().into(), address: l.address.as_str().into(),
             computer: l.computer.as_str().into(), state: l.state.as_str().into() }).collect()));
@@ -200,34 +348,94 @@ impl Ui {
         w.set_setup_agents(s.setup_agents.as_str().into());
         w.set_unavailable_message(s.unavailable_message.as_str().into());
         w.global::<Theme>().set_dark(s.theme != "light");
+        let size = if s.font_size > 0. { s.font_size } else { 14. };
+        w.global::<Theme>().set_k(size / 14.);
+        w.set_font_size(size as i32);
+        w.set_font_family(s.font_family.as_str().into());
+        // The font list: the system's first (named in this language), then the families.
+        let mut fonts = vec![w.global::<Words>().invoke_system_font()];
+        fonts.extend(s.fonts.iter().map(|f| SharedString::from(f.as_str())));
+        w.set_font_index(if s.font_setting.is_empty() { 0 } else { s.fonts.iter().position(|f| *f == s.font_setting).map(|i| i as i32 + 1).unwrap_or(0) });
+        w.set_fonts(model(fonts));
         w.set_theme_setting(if s.theme_setting.is_empty() { "system".into() } else { s.theme_setting.as_str().into() });
+        w.set_lang_setting(if s.lang_setting.is_empty() { "system".into() } else { s.lang_setting.as_str().into() });
         w.set_show_internal(s.show_internal);
-        w.set_attachments(model(s.attachments.iter().map(|a| SharedString::from(a.as_str())).collect()));
-        self.apply_messages(&s.current, &s.messages);
+        w.set_attachments(model(s.attachments.iter().map(|a| {
+            let thumb = if a.image { self.thumb(&a.path) } else { None };
+            Attachment { name: a.name.as_str().into(), has_thumb: thumb.is_some(), thumb: thumb.unwrap_or_default() }
+        }).collect()));
+        w.set_reply_who(s.replying.who.as_str().into());
+        w.set_reply_text(s.replying.text.replace('\n', " ").into());
+        w.set_worker_open(s.worker_view.name.as_str().into());
+        w.set_worker_state(s.worker_view.state.as_str().into());
+        w.set_worker_detail(s.worker_view.detail.as_str().into());
+        if s.side_width > 0. { w.set_side_width(s.side_width.clamp(220., 480.)); }
+        if s.info_width > 0. { w.set_info_width(s.info_width.clamp(260., 480.)); }
+        let chat_key = if s.worker_view.name.is_empty() { s.current.clone() } else { format!("worker:{}", s.worker_view.name) };
+        self.apply_messages(&chat_key, &s.messages);
+        *self.last.borrow_mut() = s.clone();
+    }
+
+    /// Draws the last state again, with the pictures decoded since.
+    fn redraw(self: &Rc<Self>) {
+        self.take_decoded();
+        // Rows with pictures are rebuilt (their data didn't change, so the usual comparison would skip them).
+        {
+            let shown = self.shown.borrow();
+            for (i, r) in shown.1.iter().enumerate() {
+                if !r.images.is_empty() { self.messages.set_row_data(i, self.msg(r, false)); }
+            }
+        }
+        let s = self.last.borrow().clone();
+        self.apply(&s);
+        // Pictures make rows taller: the newest stay in view when they were.
+        if self.window.get_at_bottom() {
+            let weak = self.window.as_weak();
+            slint::Timer::single_shot(std::time::Duration::from_millis(30), move || {
+                if let Some(w) = weak.upgrade() { w.set_scroll_tick(w.get_scroll_tick() + 1); }
+            });
+        }
     }
 
     /// The conversation: rows already shown are updated in place and new ones appended, so the list keeps its place;
     /// another chat (or a history that no longer starts the same) replaces them. The newest stay in view when they
-    /// were, and after a message of the person's own.
-    fn apply_messages(&self, chat: &str, rows: &[MsgJ]) {
+    /// were, and after a message of the person's own. New rows fade in.
+    fn apply_messages(self: &Rc<Self>, chat: &str, rows: &[MsgJ]) {
         let mut shown = self.shown.borrow_mut();
         let same_chat = shown.0 == chat;
         let keys_match = same_chat && shown.1.len() <= rows.len() && shown.1.iter().zip(rows).all(|(a, b)| a.key == b.key);
         let at_bottom = self.window.get_at_bottom();
         let mut scroll = !same_chat;
+        let mut fresh: Vec<String> = Vec::new();
         if keys_match {
             for (i, (old, new)) in shown.1.iter().zip(rows).enumerate() {
-                if old != new { self.messages.set_row_data(i, msg(new)); }
+                if old != new { self.messages.set_row_data(i, self.msg(new, false)); }
             }
             let added = &rows[shown.1.len()..];
-            for r in added { self.messages.push(msg(r)); }
+            for r in added { self.messages.push(self.msg(r, true)); fresh.push(r.key.clone()); }
             if !added.is_empty() && (at_bottom || added.iter().any(|r| r.kind == "me")) { scroll = true; }
             if added.is_empty() && at_bottom && shown.1.last() != rows.last() { scroll = true; }
         } else {
-            self.messages.set_vec(rows.iter().map(msg).collect::<Vec<_>>());
+            // Another chat opened: its newest rows fade in.
+            let from = if same_chat { rows.len() } else { rows.len().saturating_sub(12) };
+            self.messages.set_vec(rows.iter().enumerate().map(|(i, r)| self.msg(r, i >= from)).collect::<Vec<_>>());
+            fresh.extend(rows[from..].iter().map(|r| r.key.clone()));
             scroll = true;
         }
         *shown = (chat.to_string(), rows.to_vec());
+        drop(shown);
+        if !fresh.is_empty() {
+            // Fresh only once: a row scrolled out and back (a recycled delegate) doesn't fade in again.
+            let weak = Rc::downgrade(self);
+            slint::Timer::single_shot(std::time::Duration::from_millis(600), move || {
+                let Some(ui) = weak.upgrade() else { return };
+                for i in 0..ui.messages.row_count() {
+                    if let Some(mut m) = ui.messages.row_data(i) {
+                        if m.fresh && fresh.iter().any(|k| *k == m.key.as_str()) { m.fresh = false; ui.messages.set_row_data(i, m); }
+                    }
+                }
+            });
+        }
         if scroll {
             // After the list has laid out the new rows.
             let weak = self.window.as_weak();
@@ -237,8 +445,15 @@ impl Ui {
         }
     }
 
+    /// Opens or closes a run of tool calls.
+    pub fn toggle_tools(&self, key: &str) {
+        { let mut e = self.expanded.borrow_mut(); if !e.remove(key) { e.insert(key.to_string()); } }
+        let shown = self.shown.borrow();
+        if let Some(i) = shown.1.iter().position(|r| r.key == key) { self.messages.set_row_data(i, self.msg(&shown.1[i], false)); }
+    }
+
     /// A line from the app process.
-    pub fn command(&self, line: &str) -> Result<(), String> {
+    pub fn command(self: &Rc<Self>, line: &str) -> Result<(), String> {
         let v: Value = serde_json::from_str(line).map_err(|e| e.to_string())?;
         match v.get("t").and_then(Value::as_str) {
             Some("state") => { let s: State = serde_json::from_value(v.get("state").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?; self.apply(&s); }
@@ -259,6 +474,8 @@ impl Ui {
 /// Reports what the person does to `out`, one JSON value per intent.
 pub fn wire(ui: &Rc<Ui>, out: Rc<dyn Fn(Value)>) {
     let w = &ui.window;
+    let weak_ui = Rc::downgrade(ui);
+    UI_REDRAW.with(|f| *f.borrow_mut() = Some(Box::new(move || { if let Some(u) = weak_ui.upgrade() { u.redraw(); } })));
     let o = out.clone();
     w.on_select_chat(move |id| o(json!({ "t": "select", "id": id.as_str() })));
     let o = out.clone();
@@ -286,11 +503,35 @@ pub fn wire(ui: &Rc<Ui>, out: Rc<dyn Fn(Value)>) {
     let o = out.clone();
     w.on_set_show_internal(move |on| o(json!({ "t": "showInternal", "on": on })));
     let o = out.clone();
+    w.on_set_lang(move |l| o(json!({ "t": "lang", "value": l.as_str() })));
+    let o = out.clone();
+    w.on_set_font(move |i, f| o(json!({ "t": "font", "family": if i == 0 { "" } else { f.as_str() } })));
+    let o = out.clone();
+    w.on_set_font_size(move |n| o(json!({ "t": "fontSize", "size": n })));
+    let o = out.clone();
     w.on_attach(move || o(json!({ "t": "attach" })));
     let o = out.clone();
     w.on_unattach(move |i| o(json!({ "t": "unattach", "index": i })));
+    let o = out.clone();
+    w.on_reply(move |k| o(json!({ "t": "reply", "key": k.as_str() })));
+    let o = out.clone();
+    w.on_quote(move |k, t| o(json!({ "t": "quote", "key": k.as_str(), "text": t.trim() })));
+    let o = out.clone();
+    w.on_cancel_reply(move || o(json!({ "t": "cancelReply" })));
+    let o = out.clone();
+    w.on_open_worker(move |n| o(json!({ "t": "openWorker", "name": n.as_str() })));
+    let o = out.clone();
+    w.on_close_worker(move || o(json!({ "t": "closeWorker" })));
+    let o = out.clone();
+    w.on_layout(move |side, info| o(json!({ "t": "layout", "side": side.round(), "info": info.round() })));
     let o = out;
     w.on_dismiss_error(move || o(json!({ "t": "dismissError" })));
+    w.on_wrap(|text, anchor, cursor, mark| {
+        let (t, a, c) = wrap_selection(&text, anchor.max(0) as usize, cursor.max(0) as usize, &mark);
+        Wrapped { text: t.into(), anchor: a as i32, cursor: c as i32 }
+    });
+    let weak = Rc::downgrade(ui);
+    w.on_toggle_tools(move |k| { if let Some(u) = weak.upgrade() { u.toggle_tools(&k); } });
     let weak = w.as_weak();
     w.on_copy_text(move |t| { if let Some(w) = weak.upgrade() { w.invoke_copy_now(t); } });
 }

@@ -61,6 +61,30 @@ fn type_text(w: &AppWindow, text: &str) {
     }
 }
 
+fn key_combo(w: &AppWindow, modifier: slint::platform::Key, key: &str) {
+    use slint::platform::WindowEvent;
+    use slint::ComponentHandle;
+    let m: slint::SharedString = modifier.into();
+    w.window().dispatch_event(WindowEvent::KeyPressed { text: m.clone() });
+    w.window().dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+    w.window().dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+    w.window().dispatch_event(WindowEvent::KeyReleased { text: m });
+}
+
+/// Press at one point, move, release at another.
+fn mouse_drag(w: &AppWindow, from: (f32, f32), to: (f32, f32)) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    use slint::ComponentHandle;
+    let (a, b) = (slint::LogicalPosition::new(from.0, from.1), slint::LogicalPosition::new(to.0, to.1));
+    w.window().dispatch_event(WindowEvent::PointerMoved { position: a });
+    w.window().dispatch_event(WindowEvent::PointerPressed { position: a, button: PointerEventButton::Left });
+    for i in 1..=4 {
+        let t = i as f32 / 4.;
+        w.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t) });
+    }
+    w.window().dispatch_event(WindowEvent::PointerReleased { position: b, button: PointerEventButton::Left });
+}
+
 // One test: the testing backend is per process.
 #[test]
 fn window_protocol() {
@@ -90,10 +114,19 @@ fn window_protocol() {
     // Files: picked by the app, shown above the box until sent; a file alone can be sent; a sent file shows in its bubble.
     click(w, "Attach files");
     assert_eq!(take(), [json!({ "t": "attach" })]);
-    ui.command(&state(json!({ "attachments": ["shot.png", "notes.pdf"] }))).unwrap();
+    // A picture shows as a thumbnail (decoded on a thread).
+    let dir = std::env::temp_dir().join(format!("uq-ui-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("shot.png");
+    image::RgbaImage::from_pixel(40, 30, image::Rgba([200, 30, 30, 255])).save(&png).unwrap();
+    let shot = json!({ "name": "shot.png", "path": png.to_str().unwrap(), "image": true });
+    ui.command(&state(json!({ "attachments": [shot.clone(), { "name": "notes.pdf", "path": "/nope/notes.pdf", "image": false }] }))).unwrap();
+    ui.settle_pictures();
+    let atts = w.get_attachments();
+    assert!(atts.row_data(0).unwrap().has_thumb && !atts.row_data(1).unwrap().has_thumb);
     click(w, "Remove notes.pdf");
     assert_eq!(take(), [json!({ "t": "unattach", "index": 1 })]);
-    ui.command(&state(json!({ "attachments": ["shot.png"] }))).unwrap();
+    ui.command(&state(json!({ "attachments": [shot] }))).unwrap();
     click(w, "Send");
     assert_eq!(take(), [json!({ "t": "send", "link": "", "text": "" })]);
     ui.command(&state(json!({ "messages": [ { "key": "1", "kind": "me", "text": "hello" }, { "key": "2", "kind": "agent", "text": "**hi** there" }, { "key": "5", "kind": "me", "text": "", "files": ["shot.png"] } ] }))).unwrap();
@@ -123,18 +156,80 @@ fn window_protocol() {
     // The info column: access for this computer, per main agent.
     ui.command(&state(json!({ "current": "k2", "access": "disconnected", "workers": [ { "name": "build", "detail": "claude · ~/p", "state": "working" } ] }))).unwrap();
     click(w, "Info");
+    // It slides in.
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
     click(w, "Give access");
     assert_eq!(take(), [json!({ "t": "access", "link": "k2", "on": true })]);
-    ui.command(&state(json!({ "current": "", "access": "connected" }))).unwrap();
+    ui.command(&state(json!({ "current": "", "access": "connected", "workers": [ { "name": "build", "detail": "claude · ~/p", "state": "working" } ] }))).unwrap();
     click(w, "Revoke access");
     assert_eq!(take(), [json!({ "t": "access", "link": "", "on": false })]);
+    // Its workers: each opens its session, read-only, instead of the chat.
+    click(w, "Open worker build");
+    assert_eq!(take(), [json!({ "t": "openWorker", "name": "build" })]);
+    ui.command(&state(json!({ "workerView": { "name": "build", "state": "working", "detail": "claude · ~/p" }, "messages": [ { "key": "w1", "kind": "agent", "text": "building" } ] }))).unwrap();
+    assert_eq!(shown_keys(&ui), ["w1"]);
+    assert!(!exists(w, "message") && !exists(w, "Reply"));
+    click(w, "Back to the chat");
+    assert_eq!(take(), [json!({ "t": "closeWorker" })]);
+    ui.command(&state(json!({}))).unwrap();
     click(w, "Close info");
+    // It slides away.
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
     assert!(!exists(w, "Revoke access"));
+
+    // Replying: to a whole message, then the bar above the box; Escape or its button cancels.
+    click(w, "Reply");
+    assert_eq!(take(), [json!({ "t": "reply", "key": "1" })]);
+    ui.command(&state(json!({ "replying": { "key": "2", "who": "小默", "text": "hi there" } }))).unwrap();
+    click(w, "Cancel reply");
+    assert_eq!(take(), [json!({ "t": "cancelReply" })]);
+    // A quoted message shows what it answers.
+    ui.command(&state(json!({ "messages": [ { "key": "1", "kind": "me", "text": "hello", "reply": { "who": "小默", "text": "hi there" } } ] }))).unwrap();
+    assert_eq!(w.get_messages().row_data(0).unwrap().reply_who, "小默");
+
+    // Formatting keys mark the selection: Ctrl+A then Ctrl+B.
+    mouse_click(w, "message");
+    type_text(w, "bold me");
+    key_combo(w, slint::platform::Key::Control, "a");
+    key_combo(w, slint::platform::Key::Control, "b");
+    assert_eq!(w.get_draft(), "**bold me**");
+    w.set_draft("".into());
+
+    // Tool calls: one line, opened by a click.
+    ui.command(&state(json!({ "messages": [ { "key": "t1", "kind": "tools", "text": "Used 2 tools", "calls": [ { "name": "Bash", "line": "ls", "state": "ok", "detail": "a b" }, { "name": "Read", "line": "x.md", "state": "run" } ] } ] }))).unwrap();
+    assert!(w.get_messages().row_data(0).unwrap().running);
+    click(w, "Used 2 tools");
+    assert!(w.get_messages().row_data(0).unwrap().expanded);
+    click(w, "Used 2 tools");
+    assert!(!w.get_messages().row_data(0).unwrap().expanded);
+    ui.command(&state(json!({}))).unwrap();
+
+    // The chat list's column is dragged wider; the width goes to the app when let go.
+    mouse_drag(w, (300.5, 400.), (360.5, 400.));
+    assert_eq!(take(), [json!({ "t": "layout", "side": 360.0, "info": 300.0 })]);
+    ui.command(&state(json!({ "sideWidth": 300 }))).unwrap();
+
+    // Text size scales the words.
+    ui.command(&state(json!({ "fontSize": 18 }))).unwrap();
+    assert!((w.global::<uniqlaw_window::Theme>().get_k() - 18. / 14.).abs() < 1e-4);
+    ui.command(&state(json!({}))).unwrap();
 
     // Approvals and choices.
     ui.command(&state(json!({ "asks": [ { "id": "a1", "kind": "approval", "title": "run git push", "options": ["Allow once", "Deny"] } ] }))).unwrap();
     click(w, "Deny");
     assert_eq!(take(), [json!({ "t": "answer", "kind": "approval", "id": "a1", "index": 1 })]);
+
+    // Settings: language, font, text size.
+    click(w, "Settings");
+    click(w, "Large");
+    assert_eq!(take(), [json!({ "t": "fontSize", "size": 16 })]);
+    click(w, "Back");
+    // In another language the window's own words change.
+    assert_eq!(w.global::<uniqlaw_window::Words>().invoke_system_font(), "System font");
+    ui.command(&state(json!({ "lang": "zh-TW" }))).unwrap();
+    assert_eq!(w.global::<uniqlaw_window::Words>().invoke_system_font(), "系統字型");
+    ui.command(&state(json!({ "lang": "en" }))).unwrap();
+    assert_eq!(w.global::<uniqlaw_window::Words>().invoke_system_font(), "System font");
 
     // Settings: unpair asks first; Stop all asks first.
     click(w, "Settings");

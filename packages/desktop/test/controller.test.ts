@@ -1,0 +1,137 @@
+// The window's logic against a stand-in node API: replying to a message, a worker's session, unread counts.
+import { expect, test } from "bun:test";
+import type { ChatEntry, LiveEvent, NodeClient, NodeStatus } from "../src/client.ts";
+import { Controller } from "../src/controller.ts";
+import { DEFAULT_PREFS, type Prefs } from "../src/prefs.ts";
+
+const desk = { kind: "human", platform: "console", name: "Desk", id: "computer:desk" };
+const status = (over: Partial<NodeStatus> = {}): NodeStatus => ({
+  main: "http://a", computer: "studio", linked: true, access: "connected",
+  links: [{ id: "", main: "http://a", computer: "studio", linked: true, access: "connected", identity: { name: "Mo" } }, { id: "k2", main: "http://b", linked: true, access: "connected" }],
+  workers: [{ name: "build", profile: "claude", cwd: "/w/p", state: "working", link: "" }], approvals: [], ...over,
+});
+
+/** The node's API as the controller uses it; `fail` makes the next sends fail. */
+function fakeNode() {
+  const n = {
+    status: status(),
+    chat: new Map<string, ChatEntry[]>([["", [
+      { id: 1, kind: "prompt", text: "x", at: 1, meta: { msgs: [{ at: 1, text: "my question", from: desk }] } },
+      { id: 2, kind: "assistant", text: "the long answer, in full", at: 2 },
+    ]], ["k2", []]]),
+    worker: [] as ChatEntry[],
+    sends: [] as unknown[][],
+    transcripts: [] as string[],
+    fail: false,
+    on: undefined as ((e: LiveEvent) => void) | undefined,
+  };
+  const client = {
+    status: async () => n.status,
+    avatar: async () => undefined,
+    chatHistory: async (after: number, link = "") => ({ key: "", entries: (n.chat.get(link) ?? []).filter((e) => e.id > after), choices: [] }),
+    chatSend: async (...a: unknown[]) => { if (n.fail) throw new Error("link down"); n.sends.push(a); return { key: "" }; },
+    sessionTranscript: async (key: string, after = 0) => { n.transcripts.push(`${key}@${after}`); return { key, entries: n.worker.filter((e) => e.id > after) }; },
+    events: async (on: (e: LiveEvent) => void) => { n.on = on; },
+  } as unknown as NodeClient;
+  return { n, client };
+}
+
+async function started(remembered: string[][] = []) {
+  const { n, client } = fakeNode();
+  let prefs: Prefs = { ...DEFAULT_PREFS };
+  const c = new Controller({
+    locate: async () => ({ client }), needsSetup: () => false, setup: async () => {}, startDaemon: async () => client,
+    setupInfo: () => ({ dir: "/x", agents: [] }), atLogin: { get: async () => false, set: async () => {} }, avatarDir: "/nowhere",
+    send: () => {}, prefs: { get: () => prefs, set: (p) => { prefs = p; } }, pollMs: 60_000,
+    sentFiles: { remember: (p) => remembered.push(p), imageOf: () => undefined },
+  });
+  await c.start();
+  await Bun.sleep(5);
+  return { c, n };
+}
+
+test("reply to a message, or quote part of it: sent with the message, cleared once sent, back when the send fails", async () => {
+  const sent: string[][] = [];
+  const { c, n } = await started(sent);
+  const v = c.view();
+  const answer = v.messages.find((m) => m.kind === "agent")!;
+  await c.handle({ t: "reply", key: answer.key });
+  expect(c.view().replying).toEqual({ key: answer.key, who: "Mo", text: "the long answer, in full" });
+  // Another chat has its own (none).
+  await c.handle({ t: "select", id: "k2" });
+  expect(c.view().replying.key).toBe("");
+  await c.handle({ t: "select", id: "" });
+  await c.handle({ t: "quote", key: answer.key, text: " the long answer " });
+  expect(c.view().replying.text).toBe("the long answer");
+  n.fail = true;
+  await c.handle({ t: "attach", paths: ["/tmp/shot.png", "/tmp/notes.txt"] });
+  expect(c.view().attachments).toEqual([{ name: "shot.png", path: "/tmp/shot.png", image: true }, { name: "notes.txt", path: "/tmp/notes.txt", image: false }]);
+  await c.handle({ t: "send", link: "", text: "why?" });
+  expect([c.view().replying.text, c.view().attachments.length, sent]).toEqual(["the long answer", 2, []]);
+  n.fail = false;
+  await c.handle({ t: "send", link: "", text: "why?" });
+  expect(n.sends).toEqual([["why?", "", ["/tmp/shot.png", "/tmp/notes.txt"], { snippet: "the long answer", author: "Mo", fromBot: true, messageId: answer.key }]]);
+  expect([c.view().replying.key, c.view().attachments, sent]).toEqual(["", [], [["/tmp/shot.png", "/tmp/notes.txt"]]]);
+  // The person's own message: named by its sender, shown as You.
+  const mine = c.view().messages.find((m) => m.kind === "me")!;
+  await c.handle({ t: "reply", key: mine.key });
+  expect(c.view().replying).toMatchObject({ who: "You", text: "my question" });
+  await c.handle({ t: "send", link: "", text: "again" });
+  expect(n.sends.at(-1)![3]).toEqual({ snippet: "my question", author: "Desk", fromBot: false, messageId: mine.key });
+  // Cancelled; a key that is no message (a date line, unknown) does nothing.
+  await c.handle({ t: "reply", key: mine.key });
+  await c.handle({ t: "cancelReply" });
+  await c.handle({ t: "reply", key: "day:2026-12-16" });
+  expect(c.view().replying.key).toBe("");
+  await c.handle({ t: "send", link: "", text: "plain" });
+  expect(n.sends.at(-1)![3]).toBeUndefined();
+  c.stop();
+});
+
+test("a worker's session: loaded, followed by its events, closed when the worker is gone", async () => {
+  const { c, n } = await started();
+  n.worker = [{ id: 1, kind: "prompt", text: "x", at: 1, meta: { msgs: [{ at: 1, text: "build it", from: { kind: "peer", session: "computer:studio", mode: "ask" } }] } }];
+  await c.handle({ t: "openWorker", name: "build" });
+  let v = c.view();
+  expect(v.workerView).toEqual({ name: "build", state: "working", detail: "claude · /w/p" });
+  expect(v.messages.map((m) => m.text)).toEqual([expect.any(String), "build it"]);
+  // No replying to a worker's session.
+  await c.handle({ t: "reply", key: "1.0" });
+  expect(c.view().replying.key).toBe("");
+  // Its own events reload it; another worker's don't.
+  n.worker.push({ id: 2, kind: "assistant", text: "built", at: 2, meta: { shown: false } });
+  n.on!({ type: "transcript", channelKey: "worker:other" });
+  await Bun.sleep(5);
+  expect(n.transcripts).toEqual(["worker:build@0"]);
+  n.on!({ type: "turn_end", channelKey: "worker:build" });
+  await Bun.sleep(5);
+  expect(n.transcripts).toEqual(["worker:build@0", "worker:build@1"]);
+  v = c.view();
+  expect(v.messages.at(-1)).toMatchObject({ kind: "agent", text: "built", who: "build" });
+  // The status refresh polls it too; the worker gone: the chat again.
+  await c.refresh();
+  await Bun.sleep(5);
+  expect(n.transcripts.at(-1)).toBe("worker:build@2");
+  n.status = status({ workers: [] });
+  await c.refresh();
+  expect(c.view().workerView.name).toBe("");
+  // Opened again, then closed by hand.
+  n.status = status();
+  await c.handle({ t: "openWorker", name: "build" });
+  await c.handle({ t: "closeWorker" });
+  expect(c.view().workerView.name).toBe("");
+  expect(c.view().messages.some((m) => m.text === "my question")).toBe(true);
+  c.stop();
+});
+
+test("unread: replies that went to a chat for people only", async () => {
+  const { c, n } = await started();
+  n.chat.set("k2", [{ id: 1, kind: "assistant", text: "first", at: 1 }]);
+  n.on!({ type: "transcript", channelKey: "computer:studio", link: "k2" });
+  await Bun.sleep(5);
+  n.chat.get("k2")!.push({ id: 2, kind: "assistant", text: "to a worker", at: 2, meta: { shown: false } }, { id: 3, kind: "assistant", text: "to you", at: 3, meta: { shown: true } });
+  n.on!({ type: "transcript", channelKey: "computer:studio", link: "k2" });
+  await Bun.sleep(5);
+  expect(c.view().chats.find((x) => x.id === "k2")!.unread).toBe(1);
+  c.stop();
+});

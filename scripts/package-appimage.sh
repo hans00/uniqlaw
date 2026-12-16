@@ -25,7 +25,7 @@ Exec=uniqlaw-desktop
 Icon=uniqlaw
 Categories=Development;Utility;
 Terminal=false
-StartupWMClass=UniQlaw
+StartupWMClass=uniqlaw-desktop
 DESKTOP
 # The app; `AppRun uniqlaw …` runs the CLI instead.
 cat > "$app/AppRun" <<'APPRUN'

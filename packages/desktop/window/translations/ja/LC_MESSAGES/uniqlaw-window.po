@@ -1,0 +1,193 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: ja\n"
+
+msgid "Access revoked"
+msgstr "アクセス取り消し済み"
+
+msgid "Access revoked: it can't act on this computer"
+msgstr "アクセス取り消し済み：このコンピュータでは操作できません"
+
+msgid "Address of the main agent"
+msgstr "メインエージェントのアドレス"
+
+msgid "Appearance"
+msgstr "外観"
+
+msgid "Approval needed"
+msgstr "承認が必要です"
+
+msgid "Approve this computer on the main agent's Computers page. It shows this code:"
+msgstr "メインエージェントの「コンピュータ」ページでこのコンピュータを承認してください。次のコードが表示されます："
+
+msgid "Can act here"
+msgstr "ここで操作できます"
+
+msgid "Cancel"
+msgstr "キャンセル"
+
+msgid "Can't act here"
+msgstr "ここでは操作できません"
+
+msgid "Copy"
+msgstr "コピー"
+
+msgid "Copy selection"
+msgstr "選択部分をコピー"
+
+msgid "Dark"
+msgstr "ダーク"
+
+msgid "Default"
+msgstr "標準"
+
+msgid "Every main agent loses access here and all workers here stop."
+msgstr "すべてのメインエージェントがここへのアクセスを失い、ここのワーカーはすべて停止します。"
+
+msgid "Folders workers may use (comma-separated)"
+msgstr "ワーカーが使えるフォルダ（カンマ区切り）"
+
+msgid "Font"
+msgstr "フォント"
+
+msgid "General"
+msgstr "一般"
+
+msgid "Info"
+msgstr "情報"
+
+msgid "It can't reach this computer any more and its workers here stop."
+msgstr "このコンピュータに接続できなくなり、ここにあるそのワーカーは停止します。"
+
+msgid "Language"
+msgstr "言語"
+
+msgid "Large"
+msgstr "大"
+
+msgid "Larger"
+msgstr "特大"
+
+msgid "Light"
+msgstr "ライト"
+
+msgid "Main agents"
+msgstr "メインエージェント"
+
+msgid "Message"
+msgstr "メッセージ"
+
+msgid "Messages between agents, and the replies to them"
+msgstr "エージェント間のメッセージとその返信"
+
+msgid "Name of this computer there (optional)"
+msgstr "向こうでのこのコンピュータの名前（任意）"
+
+msgid "No messages yet"
+msgstr "まだメッセージはありません"
+
+msgid "Nothing in this session yet"
+msgstr "このセッションにはまだ何もありません"
+
+msgid "online"
+msgstr "オンライン"
+
+msgid "Pair"
+msgstr "ペアリング"
+
+msgid "Pair this computer with your main agent"
+msgstr "このコンピュータをメインエージェントとペアリング"
+
+msgid "Pair with another main agent"
+msgstr "別のメインエージェントとペアリング"
+
+msgid "Question"
+msgstr "質問"
+
+msgid "Quote selection"
+msgstr "選択部分を引用"
+
+msgid "Read only"
+msgstr "読み取り専用"
+
+msgid "reconnecting…"
+msgstr "再接続中…"
+
+msgid "Reply"
+msgstr "返信"
+
+msgid "Reply to {}"
+msgstr "{} に返信"
+
+msgid "Revoke every main agent's access and stop all workers here."
+msgstr "すべてのメインエージェントのアクセスを取り消し、ここのワーカーをすべて停止します。"
+
+msgid "Settings"
+msgstr "設定"
+
+msgid "Set up and start"
+msgstr "設定して開始"
+
+msgid "Set up this computer"
+msgstr "このコンピュータを設定"
+
+msgid "Show internal messages"
+msgstr "内部メッセージを表示"
+
+msgid "Small"
+msgstr "小"
+
+msgid "Start"
+msgstr "開始"
+
+msgid "Starting…"
+msgstr "起動中…"
+
+msgid "Start UniQlaw when I log in"
+msgstr "ログイン時に UniQlaw を起動"
+
+msgid "Stop all"
+msgstr "すべて停止"
+
+msgid "Stop everything on this computer?"
+msgstr "このコンピュータのすべてを停止しますか？"
+
+msgid "System"
+msgstr "システム"
+
+msgid "System font"
+msgstr "システムフォント"
+
+msgid "Text size"
+msgstr "文字サイズ"
+
+msgid "The address is on the Computers page of its web console."
+msgstr "アドレスは Web コンソールの「コンピュータ」ページにあります。"
+
+msgid "Theme"
+msgstr "テーマ"
+
+msgid "This computer"
+msgstr "このコンピュータ"
+
+msgid "UniQlaw isn't running"
+msgstr "UniQlaw は実行されていません"
+
+msgid "Unpair"
+msgstr "ペアリング解除"
+
+msgid "Unpair from {}?"
+msgstr "{} とのペアリングを解除しますか？"
+
+msgid "Worker {}"
+msgstr "ワーカー {}"
+
+msgid "Workers ({})"
+msgstr "ワーカー（{}）"
+
+msgid "working"
+msgstr "作業中"
+
+msgid "Your main agent can start coding agents (workers) here, in the folders you allow."
+msgstr "メインエージェントは、許可したフォルダでこのコンピュータ上にコーディングエージェント（ワーカー）を起動できます。"

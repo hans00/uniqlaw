@@ -8,7 +8,10 @@ import { join } from "node:path";
 import type { Subprocess } from "bun";
 import { isAlive, nodeSettingsPath, readRuntime, stateDirOf } from "@uniqlaw/daemon";
 import { locateNode } from "./client.ts";
+import { installAppImageEntry } from "./desktop-entry.ts";
+import { resolveLang, systemLang } from "./i18n.ts";
 import { connection, linkLabel } from "./model.ts";
+import { prefsFileOf, readPrefs } from "./prefs.ts";
 import { Tray } from "./tray.ts";
 
 /** Exit code of a daemon that wants to be started again (`UNIQLAW_RESTART_MODE=exit`). */
@@ -58,6 +61,8 @@ export class Resident {
     this.supervise();
     this.timer = setInterval(() => { this.supervise(); void this.syncTray(); }, this.o.pollMs ?? 1500);
     if (!this.o.background) this.openWindow();
+    // Run from an AppImage: a menu entry and icon of its own, so the taskbar shows the app's icon.
+    try { installAppImageEntry(); } catch (e) { this.log(`desktop entry not written: ${e instanceof Error ? e.message : e}`); }
     if (process.env.UNIQLAW_DESKTOP_TRAY !== "0") {
       this.tray = await Tray.start({
         toggle: () => void this.client().then((c) => c?.status().then((s) => c.setAccess(s.access === "disconnected" ? "connect" : "disconnect"))).catch(() => {}),
@@ -72,13 +77,15 @@ export class Resident {
 
   private async syncTray() {
     if (!this.tray) return;
+    // The window keeps the language setting; read on every poll, so a change there reaches the menu.
+    const lang = resolveLang(readPrefs(prefsFileOf(this.o.projectDir)).lang, systemLang());
     const c = await this.client();
     try {
       if (!c) throw new Error(existsSync(nodeSettingsPath(this.o.projectDir)) ? "not running" : "not set up");
       const s = await c.status();
       // Paired with several main agents: all their names (the icon stays the first one's).
       const agent = s.links && s.links.length > 1 ? s.links.map(linkLabel).join(" · ") : s.identity?.name;
-      this.tray.update({ connection: connection(s), ...(s.computer ? { computer: s.computer } : {}), ...(agent ? { agent } : {}),
+      this.tray.update({ lang, connection: connection(s), ...(s.computer ? { computer: s.computer } : {}), ...(agent ? { agent } : {}),
         approvals: s.approvals.length, workers: s.workers.length });
       // The main agent's avatar as the icon; fetched again only when it changed.
       const avatar = s.identity?.avatar ?? "";
@@ -86,7 +93,7 @@ export class Resident {
         this.avatarHash = avatar;
         this.tray.setAvatar(avatar ? await c.avatar().catch(() => undefined) : undefined);
       }
-    } catch (e) { this.tray.update({ connection: connection(undefined, String(e)), approvals: 0, workers: 0 }); }
+    } catch (e) { this.tray.update({ lang, connection: connection(undefined, String(e)), approvals: 0, workers: 0 }); }
   }
 
   /** Keep the daemon running: once the project is set up, unless one already runs for it (the CLI, a service) or

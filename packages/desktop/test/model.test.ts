@@ -15,14 +15,14 @@ test("connection state: one word for header and tray", () => {
 
 test("chat works while disconnected, not without the link", () => {
   expect(chatBlocked(st({ access: "disconnected" }))).toBeUndefined();
-  expect(chatBlocked(st({ linked: false }))).toMatch(/No link/);
-  expect(chatBlocked(undefined)).toMatch(/not reachable/);
+  expect(chatBlocked(st({ linked: false }))).toBe("Reconnecting…");
+  expect(chatBlocked(undefined)).toBe("Not running");
 });
 
 test("live replies show until the transcript has them; prompts come and go", () => {
   let s = emptyChat();
   s = addEntries(s, [{ id: 1, kind: "prompt", at: 1, text: "x", meta: { msgs: [{ at: 1, text: "hello", from: { kind: "human", platform: "console", name: "Desk", id: "computer:desk" } }] } }]);
-  expect(rows(s).map((r) => [r.kind, r.text])).toEqual([["me", "hello"]]);
+  expect(rows(s).map((r) => [r.kind, r.kind === "tools" ? "" : r.text])).toEqual([["me", "hello"]]);
   let r = applyEvent(s, { type: "turn_start", channelKey: "computer:desk" });
   expect(r.state.working).toBe(true);
   r = applyEvent(r.state, { type: "console", op: "send", id: "cm1", text: "Hi th", channelKey: "computer:desk" });

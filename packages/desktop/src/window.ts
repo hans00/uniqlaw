@@ -9,8 +9,11 @@ import { DBus, detectNodeAgents, isAlive, nodeSettingsPath, parseRoots, selfComm
 import { autostartEnabled, setAutostart } from "./autostart.ts";
 import { locateNode, type NodeClient } from "./client.ts";
 import { Controller, type Command, type Intent } from "./controller.ts";
+import { emojiFontFile, fontFamilies, uiFamily } from "./fonts.ts";
+import { resolveLang, systemLang } from "./i18n.ts";
 import { pickFiles } from "./pick-files.ts";
-import { readPrefs, writePrefs } from "./prefs.ts";
+import { prefsFileOf, readPrefs, writePrefs } from "./prefs.ts";
+import { SentFiles } from "./sent-files.ts";
 import { watchColorScheme } from "./tray-icon.ts";
 import { projectDirOf, startNodeDaemon, windowBinary } from "./launch.ts";
 import { runningResident } from "./resident.ts";
@@ -40,7 +43,17 @@ if (!bin) {
   console.error("uniqlaw-desktop: the window binary (uniqlaw-window) was not found; set UNIQLAW_WINDOW_BIN or build packages/desktop/window");
   process.exit(1);
 }
-const view = Bun.spawn([bin], { stdin: "pipe", stdout: "pipe", stderr: "inherit", env: process.env });
+const prefsFile = prefsFileOf(projectDir);
+const lang = systemLang();
+const startLang = resolveLang(readPrefs(prefsFile).lang, lang);
+// Fonts, found before the window starts (fc-match is quick; the long family list comes later): the colour emoji
+// font only together with a UI family, because with SLINT_FONT_PATH set the window's default font is the emoji one.
+const [emoji, uiFont] = await Promise.race([
+  Promise.all([emojiFontFile(), uiFamily(startLang)]),
+  Bun.sleep(1500).then(() => [undefined, undefined] as const),
+]);
+const fontEnv = emoji && uiFont && !process.env.SLINT_FONT_PATH ? { SLINT_FONT_PATH: emoji } : {};
+const view = Bun.spawn([bin], { stdin: "pipe", stdout: "pipe", stderr: "inherit", env: { ...process.env, ...fontEnv } });
 // Tests (scripts/gui-test.sh) drive the controller through a socket instead of clicks (the window's own test covers
 // those): they get every command the window gets, and send intents. The window still draws.
 let testBuf = "";
@@ -57,7 +70,6 @@ const sendLine = (c: Command) => {
   test?.write(line);
 };
 
-const prefsFile = join(stateDirOf(projectDir), "desktop.json");
 /** The session bus (the desktop's colour scheme, its file chooser); none: dark, and zenity / kdialog for files. */
 const sessionBus = DBus.session().catch(() => undefined);
 const controller = new Controller({
@@ -72,7 +84,11 @@ const controller = new Controller({
   atLogin: { get: async () => autostartEnabled(), set: async (on) => setAutostart(on, self, projectDir) },
   avatarDir: join(stateDirOf(projectDir), "avatars"),
   prefs: { get: () => readPrefs(prefsFile), set: (p) => writePrefs(prefsFile, p) },
-  pickFiles: async () => pickFiles(await sessionBus),
+  pickFiles: async (title) => pickFiles(await sessionBus, title),
+  sentFiles: new SentFiles(join(stateDirOf(projectDir), "desktop-files.json")),
+  systemLang: lang,
+  fonts: { system: (l) => uiFamily(l), list: () => fontFamilies() },
+  ...(uiFont ? { systemFont: { lang: startLang, family: uiFont } } : {}),
   pollMs: Number(process.env.UNIQLAW_DESKTOP_POLL_MS) || 1500,
   send: sendLine,
 });

@@ -49,7 +49,8 @@ async function launch(projectDir: string, env: Record<string, string> = {}) {
     },
   } });
   const proc = Bun.spawn([...APP, "--project", projectDir], { stdio: ["ignore", "inherit", "inherit"],
-    env: { ...process.env, UNIQLAW_WINDOW_TEST_SOCKET: sock, UNIQLAW_DESKTOP_POLL_MS: "300", UNIQLAW_COLOR_SCHEME: SCHEME, ...env } });
+    // English whatever the machine's locale (the test reads labels).
+    env: { ...process.env, LC_ALL: "", LC_MESSAGES: "", LANG: "C.UTF-8", LANGUAGE: "", UNIQLAW_WINDOW_TEST_SOCKET: sock, UNIQLAW_DESKTOP_POLL_MS: "300", UNIQLAW_COLOR_SCHEME: SCHEME, ...env } });
   cleanups.push(() => { server.stop(true); rmSync(dirname(sock), { recursive: true, force: true }); });
   cleanups.push(async () => { const pid = runningResident(projectDir); if (pid) process.kill(pid, "SIGTERM"); proc.kill(); await proc.exited; });
   const states = () => commands.filter((c): c is Extract<Command, { t: "state" }> => c.t === "state").map((c) => c.state);
@@ -107,7 +108,7 @@ test.skipIf(!isolated)("the desktop app: the chat, access for this computer, an 
   const file = join(p.nodeDir, "report.txt");
   writeFileSync(file, "quarterly");
   app.act({ t: "attach", paths: [file] });
-  await app.until((x) => x.attachments.join() === "report.txt", "file picked");
+  await app.until((x) => x.attachments.map((a) => a.name).join() === "report.txt" && !x.attachments[0]!.image, "file picked");
   await shot("2a-file-picked");
   app.act({ t: "send", link: v.current, text: "here it is" });
   v = await app.until((x) => !x.attachments.length && x.messages.some((m) => m.kind === "me" && m.files.join() === "report.txt"), "file sent", 15_000);
@@ -122,7 +123,7 @@ test.skipIf(!isolated)("the desktop app: the chat, access for this computer, an 
   v = await app.until((x) => x.asks.some((a) => a.kind === "approval"), "approval");
   const ask = v.asks.find((a) => a.kind === "approval")!;
   expect(v.workers.map((w) => w.name)).toEqual(["gw"]);
-  expect(v.headerStatus).toBe("Linked · 1 worker on this computer");
+  expect(v.headerStatus).toBe("1 worker");
   await waitFor(() => notes.includes("notify:Approval needed: Run a command"), 5000, "desktop notification");
   await shot("3-approval");
   app.act({ t: "answer", kind: "approval", id: ask.id, index: ask.options.findIndex((o) => /deny/i.test(o)) });

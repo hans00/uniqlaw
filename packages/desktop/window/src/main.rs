@@ -6,6 +6,12 @@ use uniqlaw_window::{wire, AppWindow, Ui};
 use slint::ComponentHandle;
 
 fn main() {
+    // The taskbar finds the app's icon and name by this id: the desktop entry's name (uniqlaw-desktop.desktop).
+    let _ = slint::BackendSelector::new().with_winit_window_attributes_hook(|a| {
+        use slint::winit_030::winit::platform::{wayland::WindowAttributesExtWayland, x11::WindowAttributesExtX11};
+        let a = WindowAttributesExtWayland::with_name(a, "uniqlaw-desktop", "uniqlaw-desktop");
+        WindowAttributesExtX11::with_name(a, "uniqlaw-desktop", "uniqlaw-desktop")
+    }).select();
     let window = AppWindow::new().expect("the window");
     let ui = Ui::new(window);
     wire(&ui, Rc::new(|v| {

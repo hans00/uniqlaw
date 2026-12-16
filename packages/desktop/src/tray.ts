@@ -2,7 +2,8 @@
 // with the AppIndicator extension (Ubuntu ships it); KDE and most other desktops natively. The menu holds the state,
 // the Connect / Disconnect switch, Stop all, Open window and Quit. GPUIX has no tray, so this is plain D-Bus.
 import { DBus, Variant } from "@uniqlaw/daemon";
-import { CONNECTION_TEXT, type Connection } from "./model.ts";
+import { tr, type Lang, type T } from "./i18n.ts";
+import { connectionText, type Connection } from "./model.ts";
 import { IconDir, trayIconSvg, watchPanelTone, type Avatar, type IconState, type PanelTone } from "./tray-icon.ts";
 
 const SNI = "org.kde.StatusNotifierItem";
@@ -10,7 +11,8 @@ const MENU = "com.canonical.dbusmenu";
 const ITEM_PATH = "/StatusNotifierItem";
 const MENU_PATH = "/MenuBar";
 
-export interface TrayState { connection: Connection; computer?: string; approvals: number; workers: number; /** The main agent's name. */ agent?: string }
+export interface TrayState { connection: Connection; computer?: string; approvals: number; workers: number; /** The main agent's name. */ agent?: string;
+  /** The app's language (its setting in desktop.json, resolved); default English. */ lang?: Lang }
 export interface TrayActions { toggle(): void; stopAll(): void; open(): void; quit(): void }
 
 /** Attention when someone must act (approvals waiting, link down); dimmed whenever it isn't connected. */
@@ -21,17 +23,25 @@ export function iconState(s: TrayState): IconState {
 
 interface MenuItem { id: number; label?: string; enabled?: boolean; separator?: boolean; action?: keyof TrayActions }
 
+const approvalsText = (n: number, t: T) => (n === 1 ? t("1 approval waiting") : t("{n} approvals waiting", { n }));
+
 export function menuItems(s: TrayState): MenuItem[] {
+  const t = tr(s.lang ?? "en");
   const items: MenuItem[] = [
-    { id: 1, label: `${s.computer ? `${s.computer}: ` : ""}${CONNECTION_TEXT[s.connection]}`, enabled: false },
+    { id: 1, label: `${s.computer ? `${s.computer}: ` : ""}${connectionText(s.connection, t)}`, enabled: false },
   ];
-  if (s.approvals) items.push({ id: 2, label: `${s.approvals} approval${s.approvals === 1 ? "" : "s"} waiting`, action: "open" });
+  if (s.approvals) items.push({ id: 2, label: approvalsText(s.approvals, t), action: "open" });
   items.push({ id: 3, separator: true });
   const known = s.connection !== "unreachable" && s.connection !== "starting" && s.connection !== "not-paired";
-  items.push({ id: 4, label: s.connection === "disconnected" ? "Connect" : "Disconnect", enabled: known, action: "toggle" });
-  items.push({ id: 5, label: s.workers ? `Stop all (${s.workers} worker${s.workers === 1 ? "" : "s"})` : "Stop all", enabled: known, action: "stopAll" });
-  items.push({ id: 6, separator: true }, { id: 7, label: "Open window", action: "open" }, { id: 8, label: "Quit", action: "quit" });
+  items.push({ id: 4, label: t(s.connection === "disconnected" ? "Connect" : "Disconnect"), enabled: known, action: "toggle" });
+  items.push({ id: 5, label: !s.workers ? t("Stop all") : s.workers === 1 ? t("Stop all (1 worker)") : t("Stop all ({n} workers)", { n: s.workers }), enabled: known, action: "stopAll" });
+  items.push({ id: 6, separator: true }, { id: 7, label: t("Open window"), action: "open" }, { id: 8, label: t("Quit"), action: "quit" });
   return items;
+}
+
+export function tooltipText(s: TrayState): string {
+  const t = tr(s.lang ?? "en");
+  return `${connectionText(s.connection, t)}${s.approvals ? ` · ${approvalsText(s.approvals, t)}` : ""}`;
 }
 
 function props(m: MenuItem): [string, Variant][] {
@@ -86,7 +96,7 @@ export class Tray {
     const was = this.state;
     this.state = s;
     this.redraw();
-    if (was.connection !== s.connection || was.approvals !== s.approvals || was.agent !== s.agent) {
+    if (tooltipText(was) !== tooltipText(s) || was.agent !== s.agent) {
       this.bus.emit(ITEM_PATH, SNI, "NewToolTip");
       this.bus.emit(ITEM_PATH, SNI, "NewStatus", "s", [this.status()]);
     }
@@ -97,7 +107,7 @@ export class Tray {
   }
 
   private status() { return this.state.approvals || this.state.connection === "link-down" ? "NeedsAttention" : "Active"; }
-  private tooltip() { return `${CONNECTION_TEXT[this.state.connection]}${this.state.approvals ? ` · ${this.state.approvals} approval(s) waiting` : ""}`; }
+  private tooltip() { return tooltipText(this.state); }
 
   private exportAll() {
     const bus = this.bus;

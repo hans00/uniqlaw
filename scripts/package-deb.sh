@@ -24,7 +24,7 @@ Exec=uniqlaw-desktop
 Icon=uniqlaw
 Categories=Development;Utility;
 Terminal=false
-StartupWMClass=UniQlaw
+StartupWMClass=uniqlaw-desktop
 DESKTOP
 # Package modes, whatever the umask.
 find "$pkg" -type d -exec chmod 0755 {} +

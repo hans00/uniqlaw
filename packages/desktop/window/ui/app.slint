@@ -1,32 +1,55 @@
 // The UniQlaw desktop window (docs §18.6d). It only draws: the app process (src/window.ts) sends the state as JSON
-// lines, and every click or message typed goes back to it as an intent (src/main.rs). Layout: chats with each main
-// agent on the left, one conversation on the right; the info column of a chat ("⋯") says whether that main agent
-// may act on this computer; pairing, unpairing and start at login are in Settings.
-import { ListView, ScrollView, TextEdit, LineEdit, Palette } from "std-widgets.slint";
+// lines, and every click or message typed goes back to it as an intent (src/lib.rs). Layout: chats with each main
+// agent on the left, one conversation in the middle, the chat's info column on the right; both side columns can be
+// resized. Words are translated with @tr (translations/); the ones the app process makes, by the app process.
+import { ListView, ScrollView, LineEdit, ComboBox, Palette } from "std-widgets.slint";
 
-/// Colours, dark or light (set by main.rs from the state's theme; the console's palette in dark).
+/// Colours, dark or light (from the state's theme), and the text scale (Settings → Text size).
 export global Theme {
     in-out property <bool> dark: true;
-    out property <color> bg: dark ? #121110 : #ffffff;
-    out property <color> side: dark ? #171513 : #f5f5f4;
-    out property <color> card: dark ? #1b1917 : #efeeec;
-    out property <color> chip: dark ? #262321 : #e7e5e4;
-    out property <color> hover: dark ? #2c2826 : #e2e0de;
-    out property <color> line: dark ? #2c2826 : #e2e0de;
-    out property <color> fg: dark ? #e7e5e4 : #1c1917;
-    out property <color> muted: dark ? #a8a29e : #6b6560;
-    out property <color> accent: dark ? #2dd4bf : #0d9488;
-    out property <color> accent-fg: dark ? #0b1514 : #ffffff;
-    out property <color> me: dark ? #134e4a : #ccfbf1;
-    out property <color> ok: dark ? #34d399 : #059669;
-    out property <color> warn: dark ? #fbbf24 : #b45309;
-    out property <color> warn-bg: dark ? #3a2a0c : #fef3c7;
-    out property <color> danger: dark ? #f87171 : #dc2626;
-    out property <color> error-bg: dark ? #3b1515 : #fee2e2;
-    out property <color> danger-btn: dark ? #4c1d1d : #fee2e2;
-    out property <color> danger-btn-hover: dark ? #7f1d1d : #fecaca;
-    out property <color> danger-fg: dark ? #fecaca : #b91c1c;
-    out property <color> scrim: dark ? #000000aa : #00000066;
+    in-out property <float> k: 1;
+    out property <color> bg: dark ? #17181a : #ffffff;
+    out property <color> chat-bg: dark ? #0f1011 : #f3f3f1;
+    out property <color> side: dark ? #17181a : #ffffff;
+    out property <color> card: dark ? #222427 : #ffffff;
+    out property <color> raised: dark ? #34373c : #ffffff;
+    out property <color> chip: dark ? #26292d : #ececea;
+    out property <color> hover: dark ? #24272b : #f0f0ee;
+    out property <color> pressed: dark ? #303339 : #e4e4e1;
+    out property <color> line: dark ? #26282c : #e6e6e3;
+    out property <color> fg: dark ? #ececec : #1b1c1e;
+    out property <color> muted: dark ? #9a9da3 : #6b6e74;
+    out property <color> faint: dark ? #6c7076 : #9c9fa4;
+    out property <color> accent: dark ? #35c6b1 : #0f9483;
+    out property <color> accent-fg: dark ? #06201c : #ffffff;
+    out property <color> sel: dark ? #1b3531 : #ddf3ee;
+    out property <color> me: dark ? #1d5a52 : #d2f4ec;
+    out property <color> me-fg: dark ? #f1fffc : #0f2f2a;
+    out property <color> other: dark ? #222427 : #ffffff;
+    out property <color> ok: dark ? #3dd68c : #0f9d58;
+    out property <color> warn: dark ? #f5b83d : #a85a06;
+    out property <color> warn-bg: dark ? #362b12 : #fdf3dc;
+    out property <color> danger: dark ? #f47174 : #d93036;
+    out property <color> error-bg: dark ? #3b1a1c : #fde8e8;
+    out property <color> danger-btn: dark ? #4a1f22 : #fde8e8;
+    out property <color> danger-btn-hover: dark ? #632629 : #fbd5d5;
+    out property <color> danger-fg: dark ? #ffd2d3 : #b3232a;
+    out property <color> scrim: dark ? #000000a0 : #0000004d;
+    out property <color> shadow: dark ? #00000090 : #00000024;
+    out property <length> xs: 11px * k;
+    out property <length> s: 12px * k;
+    out property <length> m: 13px * k;
+    out property <length> body: 14px * k;
+    out property <length> l: 15px * k;
+    out property <length> xl: 17px * k;
+    out property <length> h: 22px * k;
+    out property <duration> fast: 120ms;
+    out property <duration> mid: 220ms;
+}
+
+/// Words the Rust side shows (translated here, where translations are).
+export global Words {
+    public pure function system-font() -> string { @tr("System font") }
 }
 
 /// One main agent this computer is paired with, as a chat in the list.
@@ -43,7 +66,16 @@ export struct ChatItem {
     state: string,
 }
 
-/// A row of the conversation. kind: "me" | "agent" | "other" | "tools" | "note"; tone (notes): "info" | "warn" | "error".
+/// A tool call in a "tools" row. state: "run" | "ok" | "err" | "ended".
+export struct Call {
+    name: string,
+    line: string,
+    state: string,
+    detail: string,
+}
+
+/// A row of the conversation. kind: "me" | "agent" | "other" | "tools" | "note" | "day"; tone (notes): "info" |
+/// "warn" | "error".
 export struct Msg {
     key: string,
     kind: string,
@@ -53,9 +85,28 @@ export struct Msg {
     time: string,
     live: bool,
     tone: string,
-    /// Names of files sent with it, and whether it has words too.
+    /// Names of files (not pictures) sent with it, and whether it has words too.
     files: string,
     has-text: bool,
+    images: [image],
+    /// What it answers (quoted).
+    reply-who: string,
+    reply-text: string,
+    calls: [Call],
+    expanded: bool,
+    running: bool,
+    /// First / last of a run of rows from the same sender.
+    group-start: bool,
+    group-end: bool,
+    /// Just arrived (or the chat was just opened): it fades in.
+    fresh: bool,
+}
+
+/// A file picked for the next message.
+export struct Attachment {
+    name: string,
+    thumb: image,
+    has-thumb: bool,
 }
 
 /// A question waiting for an answer here. kind: "approval" (asked at this computer) | "choice" (in the chat).
@@ -84,6 +135,13 @@ export struct LinkRow {
     state: string,
 }
 
+/// The text of the message box after a formatting key (lib.rs), with the selection to restore.
+export struct Wrapped {
+    text: string,
+    anchor: int,
+    cursor: int,
+}
+
 component Icon inherits Image {
     in property <color> tint: Theme.fg;
     width: 18px;
@@ -95,19 +153,21 @@ component IconButton inherits Rectangle {
     in property <image> icon;
     in property <string> label;
     in property <color> tint: Theme.muted;
-    in property <length> size: 32px;
+    in property <length> size: 34px;
+    in property <length> icon-size: 18px;
     in property <bool> enabled: true;
     callback clicked();
     width: size;
     height: size;
     border-radius: size / 2;
-    background: ta.has-hover && enabled ? Theme.hover : transparent;
+    background: ta.pressed && enabled ? Theme.pressed : ta.has-hover && enabled ? Theme.hover : Theme.hover.transparentize(100%);
+    animate background { duration: Theme.fast; }
     opacity: enabled ? 1 : 0.4;
     accessible-role: button;
     accessible-label: label;
     accessible-enabled: enabled;
     accessible-action-default => { if enabled { clicked(); } }
-    Icon { source: icon; tint: tint; }
+    Icon { source: icon; tint: tint; width: icon-size; height: icon-size; }
     ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } mouse-cursor: pointer; }
 }
 
@@ -117,10 +177,11 @@ component Btn inherits Rectangle {
     in property <bool> danger;
     in property <bool> enabled: true;
     callback clicked();
-    height: 34px;
+    height: max(34px, label.preferred-height + 16px);
     min-width: label.preferred-width + 28px;
-    border-radius: 8px;
-    background: !enabled ? Theme.chip : primary ? (ta.has-hover ? Theme.accent.darker(10%) : Theme.accent) : danger ? (ta.has-hover ? Theme.danger-btn-hover : Theme.danger-btn) : (ta.has-hover ? Theme.hover : Theme.chip);
+    border-radius: 9px;
+    background: !enabled ? Theme.chip : primary ? (ta.has-hover ? Theme.accent.darker(12%) : Theme.accent) : danger ? (ta.has-hover ? Theme.danger-btn-hover : Theme.danger-btn) : (ta.has-hover ? Theme.pressed : Theme.chip);
+    animate background { duration: Theme.fast; }
     opacity: enabled ? 1 : 0.5;
     accessible-role: button;
     accessible-label: text;
@@ -129,7 +190,7 @@ component Btn inherits Rectangle {
     label := Text {
         text: root.text;
         color: primary && enabled ? Theme.accent-fg : danger ? Theme.danger-fg : Theme.fg;
-        font-size: 13px;
+        font-size: Theme.m;
         font-weight: 600;
     }
     ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } mouse-cursor: pointer; }
@@ -140,10 +201,11 @@ component Toggle inherits Rectangle {
     in property <string> label;
     in property <bool> enabled: true;
     callback toggled(bool);
-    width: 40px;
+    width: 38px;
     height: 22px;
     border-radius: 11px;
-    background: on ? Theme.accent : Theme.hover;
+    background: on ? Theme.accent : Theme.pressed;
+    animate background { duration: Theme.mid; }
     opacity: enabled ? 1 : 0.5;
     accessible-role: switch;
     accessible-label: label;
@@ -156,32 +218,35 @@ component Toggle inherits Rectangle {
         height: 16px;
         border-radius: 8px;
         background: on ? Theme.accent-fg : Theme.muted;
-        animate x { duration: 120ms; }
+        animate x { duration: Theme.mid; easing: ease-out; }
     }
     TouchArea { enabled: root.enabled; clicked => { root.toggled(!on); } mouse-cursor: pointer; }
 }
 
-/// One of a few choices side by side (the theme).
+/// One of a few choices side by side.
 component Choice inherits Rectangle {
     in property <[string]> options;
     in property <int> selected;
     callback picked(int);
-    height: 32px;
-    border-radius: 8px;
+    height: max(32px, 20px + Theme.s * 1.2);
+    border-radius: 9px;
     background: Theme.chip;
     HorizontalLayout {
         padding: 3px;
-        spacing: 3px;
+        spacing: 2px;
         for o[i] in options: Rectangle {
-            min-width: t.preferred-width + 24px;
-            border-radius: 6px;
-            background: i == selected ? Theme.bg : ta.has-hover ? Theme.hover : transparent;
+            min-width: t.preferred-width + 22px;
+            border-radius: 7px;
+            background: i == selected ? Theme.raised : ta.has-hover ? Theme.pressed : Theme.hover.transparentize(100%);
+            drop-shadow-blur: i == selected ? 3px : 0px;
+            drop-shadow-color: Theme.shadow;
+            animate background { duration: Theme.fast; }
             accessible-role: button;
             accessible-label: o;
             accessible-checkable: true;
             accessible-checked: i == selected;
             accessible-action-default => { root.picked(i); }
-            t := Text { text: o; color: i == selected ? Theme.fg : Theme.muted; font-size: 12px; font-weight: i == selected ? 600 : 400; }
+            t := Text { text: o; color: i == selected ? Theme.fg : Theme.muted; font-size: Theme.s; font-weight: i == selected ? 600 : 400; }
             ta := TouchArea { clicked => { root.picked(i); } mouse-cursor: pointer; }
         }
     }
@@ -198,8 +263,8 @@ component Avatar inherits Rectangle {
     Rectangle {
         border-radius: size / 2;
         clip: true;
-        background: #0f766e;
-        if !has-image: Text { text: initial; color: white; font-size: size * 0.42; font-weight: 700; }
+        background: @linear-gradient(135deg, #2bb7a3 0%, #0f766e 100%);
+        if !has-image: Text { text: initial; color: white; font-size: size * 0.42; font-weight: 600; }
         if has-image: Image { source: source; width: 100%; height: 100%; image-fit: cover; }
     }
     // Whether this main agent may act on this computer: a dot at the corner.
@@ -214,40 +279,68 @@ component Avatar inherits Rectangle {
             width: 9px;
             height: 9px;
             border-radius: 5px;
-            background: state == "connected" ? Theme.ok : state == "link-down" ? Theme.warn : Theme.muted;
+            background: state == "connected" ? Theme.ok : state == "link-down" ? Theme.warn : Theme.faint;
         }
+    }
+}
+
+/// Three dots going up and down: the agent is working.
+component Dots inherits Rectangle {
+    in property <color> tint: Theme.muted;
+    in property <length> size: 6px;
+    property <float> phase: Math.mod(animation-tick() / 1ms, 1200) / 1200;
+    width: size * 4.2;
+    height: size * 2;
+    for i in 3: Rectangle {
+        x: i * size * 1.6;
+        width: size;
+        height: size;
+        border-radius: size / 2;
+        y: size * 0.5 - size * 0.5 * max(0, Math.sin(root.phase * 360deg - i * 60deg));
+        background: root.tint;
+        opacity: 0.35 + 0.65 * max(0, Math.sin(root.phase * 360deg - i * 60deg));
     }
 }
 
 component ChatRow inherits Rectangle {
     in property <ChatItem> item;
     in property <bool> selected;
+    in property <bool> working;
     callback clicked();
-    height: 64px;
-    border-radius: 10px;
-    background: selected ? Theme.chip : ta.has-hover ? Theme.card : transparent;
+    height: max(66px, 30px + Theme.body * 2.6);
+    border-radius: 12px;
+    background: selected ? Theme.sel : ta.has-hover ? Theme.hover : Theme.hover.transparentize(100%);
+    animate background { duration: Theme.fast; }
     accessible-role: list-item;
     accessible-label: "chat " + item.name;
     accessible-item-selected: selected;
     accessible-action-default => { clicked(); }
     HorizontalLayout {
-        padding: 10px;
+        padding-left: 10px;
+        padding-right: 12px;
         spacing: 12px;
-        Avatar { source: item.avatar; has-image: item.has-avatar; initial: item.initial; state: item.state; size: 44px; }
+        VerticalLayout { alignment: center; Avatar { source: item.avatar; has-image: item.has-avatar; initial: item.initial; state: item.state; size: 46px; } }
         VerticalLayout {
             alignment: center;
             spacing: 3px;
             HorizontalLayout {
                 spacing: 6px;
-                Text { text: item.name; color: Theme.fg; font-size: 14px; font-weight: 600; overflow: elide; horizontal-stretch: 1; }
-                Text { text: item.time; color: Theme.muted; font-size: 11px; }
+                Text { text: item.name; color: Theme.fg; font-size: Theme.body; font-weight: 600; overflow: elide; horizontal-stretch: 1; }
+                Text { text: item.time; color: Theme.faint; font-size: Theme.xs; vertical-alignment: center; }
             }
             HorizontalLayout {
                 spacing: 6px;
-                Text {
-                    text: item.state == "disconnected" ? "Can't act on this computer" : item.state == "link-down" && item.preview == "" ? "Link down — reconnecting" : item.preview == "" ? "No messages yet" : item.preview;
+                if working: HorizontalLayout {
+                    spacing: 6px;
+                    horizontal-stretch: 1;
+                    alignment: start;
+                    VerticalLayout { alignment: center; Dots { tint: Theme.accent; size: 4px; } }
+                    Text { text: @tr("working"); color: Theme.accent; font-size: Theme.s; }
+                }
+                if !working: Text {
+                    text: item.state == "disconnected" ? @tr("Can't act here") : item.preview;
                     color: item.state == "disconnected" ? Theme.warn : Theme.muted;
-                    font-size: 12px;
+                    font-size: Theme.s;
                     overflow: elide;
                     horizontal-stretch: 1;
                 }
@@ -256,7 +349,7 @@ component ChatRow inherits Rectangle {
                     height: 20px;
                     border-radius: 10px;
                     background: Theme.accent;
-                    Text { text: item.unread; color: Theme.accent-fg; font-size: 11px; font-weight: 700; }
+                    HorizontalLayout { padding-left: 6px; padding-right: 6px; Text { text: item.unread; color: Theme.accent-fg; font-size: Theme.xs; font-weight: 700; vertical-alignment: center; horizontal-alignment: center; } }
                 }
             }
         }
@@ -264,50 +357,263 @@ component ChatRow inherits Rectangle {
     ta := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
 }
 
+/// A run of tool calls in the conversation: one line that opens to the calls (like a web agent's "Used 3 tools").
+component ToolCard inherits Rectangle {
+    in property <Msg> m;
+    in property <length> maxw;
+    callback toggle(string);
+    height: col.preferred-height;
+    col := VerticalLayout {
+        padding-left: 14px;
+        padding-right: 18px;
+        padding-top: 2px;
+        padding-bottom: 2px;
+        spacing: 4px;
+        HorizontalLayout {
+            alignment: start;
+            Rectangle {
+                border-radius: 9px;
+                background: ta.has-hover ? Theme.hover : Theme.hover.transparentize(100%);
+                animate background { duration: Theme.fast; }
+                accessible-role: button;
+                accessible-label: m.plain;
+                accessible-checkable: true;
+                accessible-checked: m.expanded;
+                accessible-action-default => { root.toggle(m.key); }
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 8px;
+                    padding-top: 4px;
+                    padding-bottom: 4px;
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        if m.running: Icon {
+                            source: @image-url("icons/spinner.svg");
+                            tint: Theme.accent;
+                            width: 15px;
+                            height: 15px;
+                            transform-rotation: Math.mod(animation-tick() / 1ms, 900) / 900 * 360deg;
+                        }
+                        if !m.running: Icon { source: @image-url("icons/tool.svg"); tint: Theme.faint; width: 15px; height: 15px; }
+                    }
+                    Text { text: m.plain; color: Theme.muted; font-size: Theme.s; overflow: elide; max-width: root.maxw; vertical-alignment: center; }
+                    VerticalLayout {
+                        alignment: center;
+                        Icon {
+                            source: @image-url("icons/chevron.svg");
+                            tint: Theme.faint;
+                            width: 14px;
+                            height: 14px;
+                            transform-rotation: m.expanded ? 90deg : 0deg;
+                            animate transform-rotation { duration: Theme.mid; easing: ease-out; }
+                        }
+                    }
+                }
+                ta := TouchArea { clicked => { root.toggle(m.key); } mouse-cursor: pointer; }
+            }
+        }
+        if m.expanded: HorizontalLayout {
+            alignment: start;
+            padding-left: 6px;
+            Rectangle {
+                border-radius: 10px;
+                background: Theme.card;
+                border-width: 1px;
+                border-color: Theme.line;
+                width: min(root.maxw + 40px, root.width - 40px);
+                height: calls.preferred-height;
+                calls := VerticalLayout {
+                    padding: 10px;
+                    spacing: 8px;
+                    for c in m.calls: HorizontalLayout {
+                        spacing: 8px;
+                        Icon {
+                            source: c.state == "ok" ? @image-url("icons/check.svg") : c.state == "err" ? @image-url("icons/alert.svg") : c.state == "run" ? @image-url("icons/spinner.svg") : @image-url("icons/tool.svg");
+                            tint: c.state == "ok" ? Theme.ok : c.state == "err" ? Theme.danger : Theme.faint;
+                            width: 14px;
+                            height: 14px;
+                            y: 2px;
+                        }
+                        VerticalLayout {
+                            spacing: 4px;
+                            Text { text: c.line; color: Theme.fg; font-size: Theme.s; wrap: word-wrap; }
+                            if c.detail != "": Rectangle {
+                                border-radius: 6px;
+                                background: Theme.chat-bg;
+                                height: d.preferred-height + 12px;
+                                d := Text { x: 8px; width: parent.width - 16px; text: c.detail; color: Theme.muted; font-size: Theme.xs; font-family: "monospace"; wrap: word-wrap; max-lines: 8; overflow: elide; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 component Bubble inherits Rectangle {
     in property <Msg> m;
-    in property <length> max: 520px;
+    in property <length> maxw;
+    in property <bool> can-reply;
     callback copy(string);
+    callback reply(Msg);
+    /// Quote the selected words: before (the clipboard is kept), then the words are on the clipboard.
+    callback quote-start();
+    callback quote(Msg);
     property <bool> mine: m.kind == "me";
-    property <bool> side-note: m.kind == "tools" || m.kind == "note";
+    property <bool> side-note: m.kind == "note" || m.kind == "day";
+    property <bool> show-who: m.kind == "other" && m.group-start;
+    // Fades and slides in once, when it just arrived (a recycled row doesn't).
+    property <float> shown: m.fresh ? 0 : 1;
+    init => { shown = 1; }
+    animate shown { duration: 260ms; easing: ease-out; }
     height: row.preferred-height;
+    opacity: shown;
+    // Watches the pointer for the reply button; presses go through to the text (selection) and the buttons.
+    hover := TouchArea { }
     row := HorizontalLayout {
+        y: (1 - root.shown) * 10px;
         padding-left: 16px;
         padding-right: 16px;
-        padding-top: 3px;
-        padding-bottom: 3px;
+        padding-top: side-note ? 8px : m.group-start ? 6px : 1px;
+        padding-bottom: side-note ? 8px : m.group-end ? 3px : 1px;
+        spacing: 4px;
         alignment: side-note ? center : mine ? end : start;
-        if side-note: Rectangle {
-            border-radius: 10px;
-            background: m.tone == "error" ? Theme.error-bg : m.tone == "warn" ? Theme.warn-bg : Theme.card;
+        if m.kind == "day": Rectangle {
+            border-radius: 11px;
+            background: Theme.chip;
             HorizontalLayout {
                 padding-left: 10px;
                 padding-right: 10px;
-                padding-top: 4px;
-                padding-bottom: 4px;
-                Text { text: m.plain; color: m.tone == "error" ? Theme.danger : m.tone == "warn" ? Theme.warn : Theme.muted; font-size: 12px; overflow: elide; max-width: root.max; }
+                padding-top: 3px;
+                padding-bottom: 3px;
+                Text { text: m.plain; color: Theme.muted; font-size: Theme.xs; font-weight: 600; }
             }
         }
+        if m.kind == "note": Rectangle {
+            border-radius: 11px;
+            background: m.tone == "error" ? Theme.error-bg : m.tone == "warn" ? Theme.warn-bg : Theme.chip;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                padding-top: 3px;
+                padding-bottom: 3px;
+                Text { text: m.plain; color: m.tone == "error" ? Theme.danger : m.tone == "warn" ? Theme.warn : Theme.muted; font-size: Theme.xs; overflow: elide; max-width: root.maxw; }
+            }
+        }
+        // The reply button beside the bubble while the pointer is on it (mine: on its left).
+        if !side-note && mine && can-reply: VerticalLayout {
+            alignment: center;
+            IconButton { icon: @image-url("icons/reply.svg"); label: @tr("Reply"); size: 28px; icon-size: 15px; opacity: hover.has-hover ? 1 : 0; animate opacity { duration: Theme.fast; } clicked => { root.reply(m); } }
+        }
         if !side-note: Rectangle {
-            border-radius: 14px;
-            background: mine ? Theme.me : Theme.card;
-            max-width: root.max;
-            opacity: m.live ? 0.85 : 1;
+            property <length> r: 16px;
+            property <length> tight: 5px;
+            border-top-left-radius: !mine && !m.group-start ? tight : r;
+            border-bottom-left-radius: !mine && !m.group-end ? tight : r;
+            border-top-right-radius: mine && !m.group-start ? tight : r;
+            border-bottom-right-radius: mine && !m.group-end ? tight : r;
+            background: mine ? Theme.me : Theme.other;
+            drop-shadow-blur: Theme.dark ? 0px : 2px;
+            drop-shadow-offset-y: Theme.dark ? 0px : 1px;
+            drop-shadow-color: Theme.shadow;
+            max-width: root.maxw;
             ContextMenuArea {
-                Menu { MenuItem { title: "Copy"; activated => { root.copy(m.plain); } } }
+                Menu {
+                    if root.can-reply: MenuItem { title: @tr("Reply"); activated => { root.reply(m); } }
+                    if root.can-reply: MenuItem {
+                        title: @tr("Quote selection");
+                        enabled: st.has-selection;
+                        activated => { root.quote-start(); st.copy(); root.quote(m); }
+                    }
+                    MenuItem { title: st.has-selection ? @tr("Copy selection") : @tr("Copy"); activated => { if st.has-selection { st.copy(); } else { root.copy(m.plain); } } }
+                }
                 VerticalLayout {
                     padding-left: 12px;
                     padding-right: 12px;
-                    padding-top: 8px;
+                    padding-top: 7px;
                     padding-bottom: 6px;
-                    spacing: 2px;
-                    if m.kind == "other": Text { text: m.who; color: Theme.accent; font-size: 12px; font-weight: 600; }
-                    if m.files != "": Text { text: "📎 " + m.files; color: Theme.fg; font-size: 13px; wrap: word-wrap; width: min(self.preferred-width, root.max - 24px); }
-                    // Wraps at the bubble's widest; narrower text keeps its own width.
-                    if m.has-text || m.files == "": StyledText { text: m.text; default-color: Theme.fg; default-font-size: 14px; link-color: Theme.accent; width: min(self.preferred-width, root.max - 24px); }
-                    Text { text: m.live ? "writing…" : m.time; color: Theme.muted; font-size: 10px; horizontal-alignment: right; }
+                    spacing: 3px;
+                    if show-who: Text { text: m.who; color: Theme.accent; font-size: Theme.s; font-weight: 600; }
+                    if m.reply-who != "": Rectangle {
+                        border-radius: 6px;
+                        background: mine ? Theme.me.darker(15%) : Theme.chip;
+                        height: q.preferred-height;
+                        clip: true;
+                        Rectangle { x: 0; width: 3px; background: Theme.accent; }
+                        q := VerticalLayout {
+                            padding-left: 10px;
+                            padding-right: 8px;
+                            padding-top: 4px;
+                            padding-bottom: 4px;
+                            Text { text: m.reply-who; color: Theme.accent; font-size: Theme.s; font-weight: 600; overflow: elide; }
+                            Text { text: m.reply-text; color: mine ? Theme.me-fg : Theme.muted; font-size: Theme.s; overflow: elide; max-lines: 2; wrap: word-wrap; }
+                        }
+                    }
+                    if m.images.length > 0: HorizontalLayout {
+                        spacing: 4px;
+                        alignment: start;
+                        for img in m.images: Rectangle {
+                            border-radius: 10px;
+                            clip: true;
+                            width: min(root.maxw - 24px, 240px) / max(1, min(m.images.length, 2));
+                            height: self.width * min(1.4, max(0.5, img.height / max(1, img.width)));
+                            Image { source: img; width: 100%; height: 100%; image-fit: cover; }
+                        }
+                    }
+                    if m.files != "": Text { text: "📎 " + m.files; color: mine ? Theme.me-fg : Theme.fg; font-size: Theme.m; wrap: word-wrap; width: min(self.preferred-width, root.maxw - 24px); }
+                    // Wraps at the bubble's widest; narrower text keeps its own width. Selectable, like a web page.
+                    st := StyledText {
+                        visible: m.has-text || (m.files == "" && m.images.length == 0);
+                        height: self.visible ? self.preferred-height : 0px;
+                        text: m.text;
+                        selectable: true;
+                        default-color: mine ? Theme.me-fg : Theme.fg;
+                        default-font-size: Theme.body;
+                        link-color: Theme.accent;
+                        width: min(self.preferred-width, root.maxw - 24px);
+                        selection-background-color: Theme.accent.transparentize(50%);
+                        accessible-role: text;
+                        accessible-label: m.plain;
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 6px;
+                        if m.live: VerticalLayout { alignment: center; Dots { size: 4px; tint: Theme.faint; } }
+                        Text { text: m.time; color: mine ? Theme.me-fg.transparentize(40%) : Theme.faint; font-size: Theme.xs; }
+                    }
                 }
             }
+        }
+        if !side-note && !mine && can-reply: VerticalLayout {
+            alignment: center;
+            IconButton { icon: @image-url("icons/reply.svg"); label: @tr("Reply"); size: 28px; icon-size: 15px; opacity: hover.has-hover ? 1 : 0; animate opacity { duration: Theme.fast; } clicked => { root.reply(m); } }
+        }
+    }
+}
+
+/// A conversation row: a message, a note, or a run of tool calls.
+component MsgRow inherits Rectangle {
+    in property <Msg> m;
+    in property <length> maxw;
+    in property <bool> can-reply;
+    callback copy(string);
+    callback reply(Msg);
+    callback quote-start();
+    callback quote(Msg);
+    callback toggle(string);
+    height: lay.preferred-height;
+    lay := VerticalLayout {
+        if m.kind == "tools": ToolCard { m: m; maxw: root.maxw; toggle(k) => { root.toggle(k); } }
+        if m.kind != "tools": Bubble {
+            m: m;
+            maxw: root.maxw;
+            can-reply: root.can-reply && m.kind != "note" && m.kind != "day" && !m.live;
+            copy(t) => { root.copy(t); }
+            reply(x) => { root.reply(x); }
+            quote-start => { root.quote-start(); }
+            quote(x) => { root.quote(x); }
         }
     }
 }
@@ -315,17 +621,19 @@ component Bubble inherits Rectangle {
 component AskCard inherits Rectangle {
     in property <Ask> ask;
     callback answer(int);
-    border-radius: 12px;
+    border-radius: 14px;
     background: Theme.card;
     border-width: 1px;
-    border-color: Theme.warn.with-alpha(0.5);
+    border-color: Theme.warn.transparentize(50%);
+    drop-shadow-blur: 10px;
+    drop-shadow-color: Theme.shadow;
     height: col.preferred-height;
     col := VerticalLayout {
-        padding: 12px;
+        padding: 14px;
         spacing: 8px;
-        Text { text: ask.kind == "approval" ? "Approval needed on this computer" : "The agent asks"; color: Theme.warn; font-size: 11px; font-weight: 600; }
-        if ask.title != "": Text { text: ask.title; color: Theme.fg; font-size: 14px; font-weight: 600; wrap: word-wrap; }
-        if ask.has-body: StyledText { text: ask.body; default-color: Theme.muted; default-font-size: 12px; link-color: Theme.accent; max-lines: 8; }
+        Text { text: ask.kind == "approval" ? @tr("Approval needed") : @tr("Question"); color: Theme.warn; font-size: Theme.xs; font-weight: 700; }
+        if ask.title != "": Text { text: ask.title; color: Theme.fg; font-size: Theme.body; font-weight: 600; wrap: word-wrap; }
+        if ask.has-body: StyledText { text: ask.body; default-color: Theme.muted; default-font-size: Theme.s; link-color: Theme.accent; max-lines: 8; selectable: true; }
         HorizontalLayout {
             spacing: 8px;
             alignment: start;
@@ -335,86 +643,157 @@ component AskCard inherits Rectangle {
 }
 
 component Section inherits Text {
-    color: Theme.muted;
-    font-size: 12px;
+    color: Theme.accent;
+    font-size: Theme.s;
     font-weight: 600;
 }
 
-/// The info column of a chat (opened from "⋯" or the header, docked at the right): this main agent, and whether it
-/// may act on this computer (like ChatGPT's Computers).
+/// A rounded group of settings rows.
+component Group inherits Rectangle {
+    border-radius: 12px;
+    background: Theme.card;
+    border-width: Theme.dark ? 0px : 1px;
+    border-color: Theme.line;
+    height: g.preferred-height;
+    g := VerticalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 4px;
+        padding-bottom: 4px;
+        @children
+    }
+}
+
+/// A settings row: words on the left, a control on the right.
+component SettingRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> note;
+    in property <color> note-color: Theme.muted;
+    padding-top: 10px;
+    padding-bottom: 10px;
+    spacing: 16px;
+    VerticalLayout {
+        alignment: center;
+        spacing: 2px;
+        horizontal-stretch: 1;
+        Text { text: label; color: Theme.fg; font-size: Theme.body; wrap: word-wrap; }
+        if note != "": Text { text: note; color: note-color; font-size: Theme.s; wrap: word-wrap; }
+    }
+    @children
+}
+
+/// A line between columns that can be dragged to resize one (`size`, kept between `low` and `high`; `left`: the
+/// column is left of the line).
+component Splitter inherits Rectangle {
+    in-out property <length> size;
+    in property <length> low;
+    in property <length> high;
+    in property <bool> left: true;
+    in property <string> label;
+    callback done();
+    width: 1px;
+    background: ta.has-hover || ta.pressed ? Theme.accent.transparentize(40%) : Theme.line;
+    animate background { duration: Theme.fast; }
+    ta := TouchArea {
+        x: -4px;
+        width: 9px;
+        mouse-cursor: col-resize;
+        accessible-role: none;
+        // The line moves with the column: the pointer's distance from where it was pressed is the change.
+        moved => { if self.pressed { root.size = clamp(root.size + (root.left ? 1 : -1) * (self.mouse-x - self.pressed-x), root.low, root.high); } }
+        pointer-event(e) => { if e.kind == PointerEventKind.up { root.done(); } }
+    }
+}
+
+/// The info column of a chat (opened from "⋯" or the header): this main agent, whether it may act on this
+/// computer, and its workers here (each opens its session).
 component AgentPanel inherits Rectangle {
     in property <ChatItem> chat;
     in property <string> computer;
     in property <string> access;
     in property <bool> linked;
     in property <[WorkerRow]> workers;
+    in property <string> worker-open;
     callback set-access(bool);
+    callback open-worker(string);
     callback close();
     background: Theme.side;
     VerticalLayout {
         Rectangle {
-            height: 56px;
+            height: 58px;
             HorizontalLayout {
-                padding-left: 16px;
+                padding-left: 18px;
                 padding-right: 10px;
-                Text { text: "Info"; color: Theme.fg; font-size: 15px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
-                IconButton { icon: @image-url("icons/close.svg"); label: "Close info"; y: 12px; clicked => { root.close(); } }
+                Text { text: @tr("Info"); color: Theme.fg; font-size: Theme.l; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                VerticalLayout { alignment: center; IconButton { icon: @image-url("icons/close.svg"); label: "Close info"; clicked => { root.close(); } } }
             }
         }
-        Rectangle { height: 1px; background: Theme.line; }
         ScrollView {
             VerticalLayout {
                 padding: 16px;
+                padding-top: 4px;
                 spacing: 12px;
                 alignment: start;
                 VerticalLayout {
                     spacing: 6px;
-                    padding-top: 8px;
-                    padding-bottom: 8px;
-                    HorizontalLayout { alignment: center; Avatar { source: chat.avatar; has-image: chat.has-avatar; initial: chat.initial; size: 88px; } }
-                    Text { text: chat.name; color: Theme.fg; font-size: 18px; font-weight: 600; horizontal-alignment: center; overflow: elide; }
-                    Text { text: linked ? "Linked" : "Link down — reconnecting"; color: linked ? Theme.muted : Theme.warn; font-size: 12px; horizontal-alignment: center; }
+                    padding-bottom: 6px;
+                    HorizontalLayout { alignment: center; Avatar { source: chat.avatar; has-image: chat.has-avatar; initial: chat.initial; size: 84px; } }
+                    Text { text: chat.name; color: Theme.fg; font-size: Theme.xl; font-weight: 600; horizontal-alignment: center; overflow: elide; }
+                    Text { text: linked ? @tr("online") : @tr("reconnecting…"); color: linked ? Theme.muted : Theme.warn; font-size: Theme.s; horizontal-alignment: center; }
                 }
-                Rectangle { height: 1px; background: Theme.line; }
-                Section { text: "Computers"; }
+                Section { text: @tr("This computer"); }
                 Rectangle {
-                    height: 52px;
-                    border-radius: 10px;
-                    background: Theme.chip;
+                    height: 56px;
+                    border-radius: 12px;
+                    background: Theme.card;
+                    border-width: Theme.dark ? 0px : 1px;
+                    border-color: Theme.line;
                     HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 6px;
+                        padding-left: 12px;
+                        padding-right: 12px;
                         spacing: 10px;
-                        Icon { source: access == "connected" ? @image-url("icons/laptop.svg") : @image-url("icons/laptop-off.svg"); tint: access == "connected" ? Theme.fg : Theme.muted; y: (parent.height - self.height) / 2; }
+                        VerticalLayout { alignment: center; Icon { source: access == "connected" ? @image-url("icons/laptop.svg") : @image-url("icons/laptop-off.svg"); tint: access == "connected" ? Theme.fg : Theme.faint; } }
                         VerticalLayout {
                             alignment: center;
-                            Text { text: computer; color: Theme.fg; font-size: 13px; font-weight: 600; overflow: elide; }
-                            Text { text: access == "connected" ? "Your computer · it can act here" : "Your computer · access revoked"; color: access == "connected" ? Theme.muted : Theme.warn; font-size: 11px; }
+                            horizontal-stretch: 1;
+                            Text { text: computer; color: Theme.fg; font-size: Theme.m; font-weight: 600; overflow: elide; }
+                            Text { text: access == "connected" ? @tr("Can act here") : @tr("Access revoked"); color: access == "connected" ? Theme.ok : Theme.warn; font-size: Theme.xs; }
                         }
-                        IconButton {
-                            y: (parent.height - self.height) / 2;
-                            icon: access == "connected" ? @image-url("icons/laptop-off.svg") : @image-url("icons/laptop.svg");
-                            label: access == "connected" ? "Revoke access" : "Give access";
-                            tint: access == "connected" ? Theme.danger : Theme.ok;
-                            clicked => { root.set-access(access != "connected"); }
+                        VerticalLayout {
+                            alignment: center;
+                            Toggle {
+                                on: access == "connected";
+                                label: access == "connected" ? "Revoke access" : "Give access";
+                                toggled(v) => { root.set-access(v); }
+                            }
                         }
                     }
                 }
-                Text {
-                    text: access == "connected" ? "It can start and drive workers in this computer's folders. Revoke to take control back; workers keep running." : "It can't start or drive workers here; its workers keep running. You can still chat.";
-                    color: Theme.muted;
-                    font-size: 11px;
-                    wrap: word-wrap;
-                }
-                if workers.length > 0: Section { text: "Its workers here (" + workers.length + ")"; }
-                if workers.length == 0: Text { text: "No workers of it on this computer."; color: Theme.muted; font-size: 11px; }
-                for w in workers: HorizontalLayout {
-                    spacing: 8px;
-                    Rectangle { width: 8px; height: 8px; border-radius: 4px; y: 5px; background: w.state == "working" ? Theme.accent : w.state == "closed" ? Theme.muted : Theme.ok; }
-                    VerticalLayout {
-                        Text { text: w.name + (w.state != "" ? " · " + w.state : ""); color: Theme.fg; font-size: 12px; font-weight: 600; }
-                        Text { text: w.detail; color: Theme.muted; font-size: 11px; overflow: elide; }
+                if workers.length > 0: Section { text: @tr("Workers ({})", workers.length); }
+                for w in workers: Rectangle {
+                    height: wl.preferred-height;
+                    border-radius: 10px;
+                    background: w.name == root.worker-open ? Theme.sel : wa.has-hover ? Theme.hover : Theme.hover.transparentize(100%);
+                    animate background { duration: Theme.fast; }
+                    accessible-role: button;
+                    accessible-label: "Open worker " + w.name;
+                    accessible-action-default => { root.open-worker(w.name); }
+                    wl := HorizontalLayout {
+                        padding: 8px;
+                        spacing: 10px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle { width: 8px; height: 8px; border-radius: 4px; background: w.state == "working" || w.state == "running" ? Theme.accent : w.state == "closed" ? Theme.faint : Theme.ok; }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 1px;
+                            Text { text: w.name; color: Theme.fg; font-size: Theme.m; font-weight: 600; overflow: elide; }
+                            Text { text: w.detail; color: Theme.muted; font-size: Theme.xs; overflow: elide; }
+                        }
+                        VerticalLayout { alignment: center; Icon { source: @image-url("icons/chevron.svg"); tint: Theme.faint; width: 14px; height: 14px; } }
                     }
+                    wa := TouchArea { clicked => { root.open-worker(w.name); } mouse-cursor: pointer; }
                 }
             }
         }
@@ -426,8 +805,8 @@ component Field inherits VerticalLayout {
     in property <string> placeholder;
     in-out property <string> text;
     spacing: 6px;
-    Text { text: label; color: Theme.fg; font-size: 12px; }
-    LineEdit { text <=> root.text; placeholder-text: placeholder; accessible-label: label; }
+    Text { text: label; color: Theme.muted; font-size: Theme.s; }
+    LineEdit { text <=> root.text; placeholder-text: placeholder; accessible-label: label; font-size: Theme.body; }
 }
 
 /// Pairing with a main agent: its address and this computer's name there, then the code to check on its side.
@@ -444,23 +823,23 @@ component PairForm inherits VerticalLayout {
     spacing: 12px;
     if code == "": VerticalLayout {
         spacing: 12px;
-        Field { label: "Address of the main agent"; placeholder: "https://uniqlaw.example.com  (on a hub: …/i/<instance>)"; text <=> root.address; }
-        Field { label: "Name of this computer there (optional)"; placeholder: "this computer's host name"; text <=> root.name; }
-        HorizontalLayout { alignment: start; Btn { text: "Pair"; primary: true; enabled: address != "" && !busy; clicked => { root.pair(address, name); } } }
+        Field { label: @tr("Address of the main agent"); placeholder: "https://uniqlaw.example.com"; text <=> root.address; }
+        Field { label: @tr("Name of this computer there (optional)"); placeholder: ""; text <=> root.name; }
+        HorizontalLayout { alignment: start; Btn { text: @tr("Pair"); accessible-label: "Pair"; primary: true; enabled: address != "" && !busy; clicked => { root.pair(address, name); } } }
     }
     if code != "": Rectangle {
         border-radius: 12px;
-        background: Theme.card;
+        background: Theme.chip;
         height: pc.preferred-height;
         pc := VerticalLayout {
             padding: 16px;
             spacing: 8px;
-            Text { text: "Approve this computer on the main agent's Computers page. Check that it shows this code:"; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
-            Text { text: code; color: Theme.accent; font-size: 28px; font-weight: 700; letter-spacing: 4px; accessible-role: text; accessible-label: "pairing code"; }
-            HorizontalLayout { alignment: start; Btn { text: "Cancel"; clicked => { root.cancel(); } } }
+            Text { text: @tr("Approve this computer on the main agent's Computers page. It shows this code:"); color: Theme.muted; font-size: Theme.s; wrap: word-wrap; }
+            Text { text: code; color: Theme.accent; font-size: 28px * Theme.k; font-weight: 700; letter-spacing: 4px; accessible-role: text; accessible-label: "pairing code"; }
+            HorizontalLayout { alignment: start; Btn { text: @tr("Cancel"); accessible-label: "Cancel"; clicked => { root.cancel(); } } }
         }
     }
-    if error != "": Text { text: error; color: Theme.danger; font-size: 12px; wrap: word-wrap; accessible-role: text; accessible-label: "pairing error"; }
+    if error != "": Text { text: error; color: Theme.danger; font-size: Theme.s; wrap: word-wrap; accessible-role: text; accessible-label: "pairing error"; }
 }
 
 component SettingsPage inherits Rectangle {
@@ -474,97 +853,315 @@ component SettingsPage inherits Rectangle {
     in property <bool> busy;
     in property <string> theme-setting;
     in property <bool> show-internal;
+    in property <string> lang-setting;
+    in property <[string]> fonts;
+    in property <int> font-index;
+    in property <int> font-size;
     callback back();
     callback set-theme(string);
     callback set-show-internal(bool);
+    callback set-lang(string);
+    callback set-font(int, string);
+    callback set-font-size(int);
     callback pair(string, string);
     callback cancel-pair();
     callback unpair(LinkRow);
     callback set-at-login(bool);
     callback stop-all();
-    background: Theme.bg;
+    background: Theme.chat-bg;
+    // Slides in when opened.
+    property <float> shown: 0;
+    init => { shown = 1; }
+    animate shown { duration: Theme.mid; easing: ease-out; }
+    opacity: shown;
     VerticalLayout {
         Rectangle {
-            height: 56px;
+            height: 58px;
+            background: Theme.side;
             HorizontalLayout {
-                padding-left: 8px;
+                padding-left: 10px;
                 spacing: 6px;
                 alignment: start;
-                IconButton { icon: @image-url("icons/back.svg"); label: "Back"; y: 12px; clicked => { root.back(); } }
-                Text { text: "Settings"; color: Theme.fg; font-size: 16px; font-weight: 600; vertical-alignment: center; }
+                VerticalLayout { alignment: center; IconButton { icon: @image-url("icons/back.svg"); label: "Back"; clicked => { root.back(); } } }
+                Text { text: @tr("Settings"); color: Theme.fg; font-size: Theme.l; font-weight: 600; vertical-alignment: center; }
             }
         }
         Rectangle { height: 1px; background: Theme.line; }
         ScrollView {
-            VerticalLayout {
-                padding: 24px;
-                spacing: 18px;
-                alignment: start;
-                Section { text: "This computer"; }
-                Text { text: computer; color: Theme.fg; font-size: 15px; font-weight: 600; }
-                HorizontalLayout {
-                    spacing: 12px;
-                    VerticalLayout {
-                        Text { text: "Start UniQlaw when I log in"; color: Theme.fg; font-size: 13px; }
-                        Text { text: at-login-error != "" ? at-login-error : "Runs in the tray; the main agents can reach this computer while you're logged in."; color: at-login-error != "" ? Theme.danger : Theme.muted; font-size: 11px; wrap: word-wrap; }
-                    }
-                    Toggle { on: at-login; label: "Start UniQlaw when I log in"; y: 6px; enabled: !busy; toggled(v) => { root.set-at-login(v); } }
-                }
-                Rectangle { height: 1px; background: Theme.line; }
-                Section { text: "Appearance"; }
-                HorizontalLayout {
-                    spacing: 12px;
-                    Text { text: "Theme"; color: Theme.fg; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; }
-                    Choice {
-                        options: ["System", "Light", "Dark"];
-                        selected: theme-setting == "light" ? 1 : theme-setting == "dark" ? 2 : 0;
-                        picked(i) => { root.set-theme(i == 1 ? "light" : i == 2 ? "dark" : "system"); }
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 12px;
-                    VerticalLayout {
-                        Text { text: "Show internal messages"; color: Theme.fg; font-size: 13px; }
-                        Text { text: "Other agents' messages, scheduled jobs, notices and tool calls in the chats."; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
-                    }
-                    Toggle { on: show-internal; label: "Show internal messages"; y: 6px; toggled(v) => { root.set-show-internal(v); } }
-                }
-                Rectangle { height: 1px; background: Theme.line; }
-                Section { text: "Main agents"; }
-                for l in links: Rectangle {
-                    height: 58px;
-                    border-radius: 10px;
-                    background: Theme.card;
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 10px;
-                        spacing: 10px;
-                        VerticalLayout {
-                            alignment: center;
-                            Text { text: l.name; color: Theme.fg; font-size: 13px; font-weight: 600; }
-                            Text { text: l.address + (l.computer != "" ? " · this computer is \"" + l.computer + "\" there" : ""); color: Theme.muted; font-size: 11px; overflow: elide; }
-                        }
-                        Btn { text: "Unpair"; y: 12px; horizontal-stretch: 0; width: 84px; accessible-label: "Unpair " + l.name; clicked => { root.unpair(l); } }
-                    }
-                }
-                Section { text: "Pair with a main agent"; }
-                Text { text: "Copy its address from the Computers page of its console (on a hub: the instance's address, …/i/<instance>). Each main agent sees and drives only the workers it starts here."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+            HorizontalLayout {
+                alignment: center;
                 VerticalLayout {
-                    PairForm {
-                        code: pairing-code;
-                        error: pairing-error;
-                        busy: busy;
-                        reset: pair-reset;
-                        pair(a, n) => { root.pair(a, n); }
-                        cancel => { root.cancel-pair(); }
+                    width: min(620px, root.width - 48px);
+                    padding-top: 20px;
+                    padding-bottom: 32px;
+                    spacing: 8px;
+                    alignment: start;
+                    Section { text: @tr("General"); }
+                    Group {
+                        SettingRow {
+                            label: @tr("Language");
+                            VerticalLayout {
+                                alignment: center;
+                                ComboBox {
+                                    width: 170px;
+                                    model: [@tr("System"), "English", "繁體中文", "简体中文", "日本語"];
+                                    current-index: lang-setting == "en" ? 1 : lang-setting == "zh-TW" ? 2 : lang-setting == "zh-CN" ? 3 : lang-setting == "ja" ? 4 : 0;
+                                    selected(v) => { root.set-lang(self.current-index == 1 ? "en" : self.current-index == 2 ? "zh-TW" : self.current-index == 3 ? "zh-CN" : self.current-index == 4 ? "ja" : "system"); }
+                                }
+                            }
+                        }
+                        Rectangle { height: 1px; background: Theme.line; }
+                        SettingRow {
+                            label: @tr("Start UniQlaw when I log in");
+                            note: at-login-error;
+                            note-color: Theme.danger;
+                            VerticalLayout { alignment: center; Toggle { on: at-login; label: "Start UniQlaw when I log in"; enabled: !busy; toggled(v) => { root.set-at-login(v); } } }
+                        }
+                    }
+                    Rectangle { height: 8px; }
+                    Section { text: @tr("Appearance"); }
+                    Group {
+                        SettingRow {
+                            label: @tr("Theme");
+                            VerticalLayout {
+                                alignment: center;
+                                Choice {
+                                    options: [@tr("System"), @tr("Light"), @tr("Dark")];
+                                    selected: theme-setting == "light" ? 1 : theme-setting == "dark" ? 2 : 0;
+                                    picked(i) => { root.set-theme(i == 1 ? "light" : i == 2 ? "dark" : "system"); }
+                                }
+                            }
+                        }
+                        Rectangle { height: 1px; background: Theme.line; }
+                        SettingRow {
+                            label: @tr("Font");
+                            VerticalLayout {
+                                alignment: center;
+                                // The first entry is the system's font; the rest are the families installed.
+                                ComboBox {
+                                    width: 220px;
+                                    model: fonts;
+                                    current-index: font-index;
+                                    selected(v) => { root.set-font(self.current-index, v); }
+                                }
+                            }
+                        }
+                        Rectangle { height: 1px; background: Theme.line; }
+                        SettingRow {
+                            label: @tr("Text size");
+                            VerticalLayout {
+                                alignment: center;
+                                Choice {
+                                    options: [@tr("Small"), @tr("Default"), @tr("Large"), @tr("Larger")];
+                                    selected: font-size <= 13 ? 0 : font-size <= 14 ? 1 : font-size <= 16 ? 2 : 3;
+                                    picked(i) => { root.set-font-size(i == 0 ? 13 : i == 1 ? 14 : i == 2 ? 16 : 18); }
+                                }
+                            }
+                        }
+                        Rectangle { height: 1px; background: Theme.line; }
+                        SettingRow {
+                            label: @tr("Show internal messages");
+                            note: @tr("Messages between agents, and the replies to them");
+                            VerticalLayout { alignment: center; Toggle { on: show-internal; label: "Show internal messages"; toggled(v) => { root.set-show-internal(v); } } }
+                        }
+                    }
+                    Rectangle { height: 8px; }
+                    Section { text: @tr("Main agents"); }
+                    Group {
+                        for l[i] in links: VerticalLayout {
+                            if i > 0: Rectangle { height: 1px; background: Theme.line; }
+                            SettingRow {
+                                label: l.name;
+                                note: l.address + (l.computer != "" ? " · " + l.computer : "");
+                                VerticalLayout { alignment: center; Btn { text: @tr("Unpair"); horizontal-stretch: 0; accessible-label: "Unpair " + l.name; clicked => { root.unpair(l); } } }
+                            }
+                        }
+                        if links.length > 0: Rectangle { height: 1px; background: Theme.line; }
+                        VerticalLayout {
+                            padding-top: 12px;
+                            padding-bottom: 12px;
+                            spacing: 10px;
+                            Text { text: @tr("Pair with another main agent"); color: Theme.fg; font-size: Theme.body; }
+                            PairForm {
+                                code: pairing-code;
+                                error: pairing-error;
+                                busy: busy;
+                                reset: pair-reset;
+                                pair(a, n) => { root.pair(a, n); }
+                                cancel => { root.cancel-pair(); }
+                            }
+                        }
+                    }
+                    Rectangle { height: 8px; }
+                    Section { text: @tr("This computer"); }
+                    Group {
+                        SettingRow {
+                            label: computer;
+                            note: @tr("Revoke every main agent's access and stop all workers here.");
+                            VerticalLayout { alignment: center; Btn { text: @tr("Stop all"); danger: true; horizontal-stretch: 0; accessible-label: "Stop all…"; clicked => { root.stop-all(); } } }
+                        }
                     }
                 }
-                Rectangle { height: 1px; background: Theme.line; }
-                Section { text: "Stop everything"; }
+            }
+        }
+    }
+}
+
+/// The message box: a text field that grows with what is typed (up to a few lines), the attach and send buttons at
+/// its bottom, what it replies to above it, and the files picked. Enter sends, Shift+Enter is a new line;
+/// Ctrl+B / Ctrl+I / Ctrl+Shift+X / Ctrl+Shift+M mark the selection bold, italic, struck through or as code.
+component Composer inherits Rectangle {
+    in-out property <string> text;
+    in property <bool> can-send;
+    in property <string> reply-who;
+    in property <string> reply-text;
+    in property <[Attachment]> attachments;
+    callback send();
+    callback attach();
+    callback unattach(int);
+    callback cancel-reply();
+    callback wrap(string, int, int, string) -> Wrapped;
+    public function focus-box() { ti.focus(); }
+    function fmt(marker: string) {
+        let r = root.wrap(ti.text, ti.anchor-position-byte-offset, ti.cursor-position-byte-offset, marker);
+        root.text = r.text;
+        ti.set-selection-offsets(r.anchor, r.cursor);
+    }
+    background: Theme.side;
+    height: col.preferred-height;
+    col := VerticalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 8px;
+        padding-bottom: 10px;
+        spacing: 8px;
+        if reply-who != "": HorizontalLayout {
+            padding-left: 52px;
+            padding-right: 52px;
+            spacing: 10px;
+            VerticalLayout { alignment: center; Icon { source: @image-url("icons/reply.svg"); tint: Theme.accent; } }
+            Rectangle { width: 2px; background: Theme.accent; }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                Text { text: @tr("Reply to {}", reply-who); color: Theme.accent; font-size: Theme.s; font-weight: 600; overflow: elide; }
+                Text { text: reply-text; color: Theme.muted; font-size: Theme.s; overflow: elide; }
+            }
+            VerticalLayout { alignment: center; IconButton { icon: @image-url("icons/close.svg"); label: "Cancel reply"; size: 28px; icon-size: 15px; clicked => { root.cancel-reply(); } } }
+        }
+        if attachments.length > 0: HorizontalLayout {
+            padding-left: 52px;
+            spacing: 8px;
+            alignment: start;
+            for a[i] in attachments: Rectangle {
+                height: 52px;
+                border-radius: 10px;
+                background: Theme.chip;
                 HorizontalLayout {
-                    spacing: 12px;
-                    Text { text: "Revoke every main agent's access and stop all workers on this computer."; color: Theme.muted; font-size: 12px; wrap: word-wrap; vertical-alignment: center; }
-                    Btn { text: "Stop all"; danger: true; horizontal-stretch: 0; clicked => { root.stop-all(); } }
+                    padding: 4px;
+                    spacing: 8px;
+                    Rectangle {
+                        width: 44px;
+                        height: 44px;
+                        border-radius: 8px;
+                        clip: true;
+                        background: Theme.pressed;
+                        if a.has-thumb: Image { source: a.thumb; width: 100%; height: 100%; image-fit: cover; }
+                        if !a.has-thumb: Icon { source: @image-url("icons/attach.svg"); tint: Theme.muted; }
+                    }
+                    VerticalLayout { alignment: center; Text { text: a.name; color: Theme.fg; font-size: Theme.s; overflow: elide; max-width: 150px; } }
+                    VerticalLayout { alignment: center; IconButton { icon: @image-url("icons/close.svg"); label: "Remove " + a.name; size: 24px; icon-size: 13px; clicked => { root.unattach(i); } } }
+                }
+            }
+        }
+        // Formatting for the words selected in the box.
+        if ti.has-selection: HorizontalLayout {
+            padding-left: 52px;
+            spacing: 4px;
+            alignment: start;
+            for f in [{ t: "B", mark: "**", w: 800, label: "Bold" }, { t: "I", mark: "_", w: 400, label: "Italic" }, { t: "S", mark: "~~", w: 400, label: "Strikethrough" }, { t: "</>", mark: "`", w: 400, label: "Code" }]: Rectangle {
+                width: 32px;
+                height: 26px;
+                border-radius: 6px;
+                background: fa.has-hover ? Theme.pressed : Theme.chip;
+                accessible-role: button;
+                accessible-label: f.label;
+                accessible-action-default => { root.fmt(f.mark); }
+                Text { text: f.t; color: Theme.fg; font-size: Theme.s; font-weight: f.w; font-italic: f.t == "I"; }
+                fa := TouchArea { clicked => { root.fmt(f.mark); } mouse-cursor: pointer; }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout { alignment: end; IconButton { icon: @image-url("icons/attach.svg"); label: "Attach files"; size: 42px; icon-size: 20px; clicked => { root.attach(); } } }
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: 21px;
+                background: Theme.chip;
+                border-width: 1px;
+                border-color: ti.has-focus ? Theme.accent.transparentize(45%) : Theme.chip;
+                animate border-color { duration: Theme.fast; }
+                height: clamp(ti.preferred-height + 22px, 42px, 220px);
+                animate height { duration: 90ms; }
+                // A click anywhere in the box (its padding too) puts the cursor in it.
+                TouchArea { clicked => { ti.focus(); } mouse-cursor: MouseCursor.text; }
+                fl := Flickable {
+                    x: 18px;
+                    y: 11px;
+                    width: parent.width - 36px;
+                    height: parent.height - 22px;
+                    viewport-width: self.width;
+                    viewport-height: max(self.height, ti.preferred-height);
+                    ti := TextInput {
+                        width: fl.width;
+                        height: max(fl.height, self.preferred-height);
+                        text <=> root.text;
+                        single-line: false;
+                        wrap: word-wrap;
+                        font-size: Theme.body;
+                        color: Theme.fg;
+                        selection-background-color: Theme.accent.transparentize(50%);
+                        accessible-role: text-input;
+                        accessible-label: "message";
+                        key-pressed(e) => {
+                            if e.text == Key.Return && !e.modifiers.shift && !e.modifiers.control && self.preedit-text == "" {
+                                root.send();
+                                return accept;
+                            }
+                            if e.modifiers.control && !e.modifiers.alt {
+                                if e.text == "b" || e.text == "B" { root.fmt("**"); return accept; }
+                                if e.text == "i" || e.text == "I" { root.fmt("_"); return accept; }
+                                if e.modifiers.shift && (e.text == "x" || e.text == "X") { root.fmt("~~"); return accept; }
+                                if e.modifiers.shift && (e.text == "m" || e.text == "M") { root.fmt("`"); return accept; }
+                            }
+                            if e.text == Key.Escape && root.reply-who != "" { root.cancel-reply(); return accept; }
+                            reject
+                        }
+                        // The cursor stays in view while the box scrolls.
+                        cursor-position-changed(p) => {
+                            if p.y + fl.viewport-y < 0px { fl.viewport-y = -p.y; }
+                            else if p.y + fl.viewport-y > fl.height - Theme.body * 1.5 { fl.viewport-y = min(0px, fl.height - p.y - Theme.body * 1.5); }
+                        }
+                    }
+                }
+                Text {
+                    x: 18px;
+                    y: 11px;
+                    text: root.text == "" && ti.preedit-text == "" ? @tr("Message") : "";
+                    color: Theme.faint;
+                    font-size: Theme.body;
+                    accessible-role: none;
+                }
+            }
+            VerticalLayout {
+                alignment: end;
+                IconButton {
+                    icon: @image-url("icons/send.svg");
+                    label: "Send";
+                    tint: root.can-send ? Theme.accent : Theme.faint;
+                    enabled: root.can-send;
+                    size: 42px;
+                    icon-size: 20px;
+                    clicked => { root.send(); }
                 }
             }
         }
@@ -575,28 +1172,35 @@ component Dialog inherits Rectangle {
     in property <string> title;
     in property <string> body;
     in property <string> confirm;
+    in property <string> confirm-label;
     callback confirmed();
     callback cancelled();
     background: Theme.scrim;
+    property <float> shown: 0;
+    init => { shown = 1; }
+    animate shown { duration: Theme.mid; easing: ease-out; }
+    opacity: shown;
     TouchArea { clicked => { root.cancelled(); } }
     Rectangle {
-        width: 380px;
+        width: 400px;
         height: col.preferred-height;
-        border-radius: 14px;
+        y: (parent.height - self.height) / 2 + (1 - root.shown) * 16px;
+        border-radius: 16px;
         background: Theme.card;
-        border-width: 1px;
-        border-color: Theme.line;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: Theme.shadow;
         TouchArea { }
         col := VerticalLayout {
-            padding: 20px;
+            padding: 22px;
             spacing: 12px;
-            Text { text: title; color: Theme.fg; font-size: 16px; font-weight: 600; wrap: word-wrap; }
-            Text { text: body; color: Theme.muted; font-size: 13px; wrap: word-wrap; }
+            Text { text: title; color: Theme.fg; font-size: Theme.l; font-weight: 600; wrap: word-wrap; }
+            Text { text: body; color: Theme.muted; font-size: Theme.m; wrap: word-wrap; }
             HorizontalLayout {
                 alignment: end;
                 spacing: 8px;
-                Btn { text: "Cancel"; clicked => { root.cancelled(); } }
-                Btn { text: confirm; danger: true; clicked => { root.confirmed(); } }
+                padding-top: 6px;
+                Btn { text: @tr("Cancel"); accessible-label: "Cancel"; clicked => { root.cancelled(); } }
+                Btn { text: confirm; accessible-label: confirm-label; danger: true; clicked => { root.confirmed(); } }
             }
         }
     }
@@ -606,18 +1210,19 @@ component Dialog inherits Rectangle {
 component Page inherits Rectangle {
     in property <string> title;
     in property <string> intro;
-    background: Theme.bg;
+    background: Theme.chat-bg;
     ScrollView {
         HorizontalLayout {
             alignment: center;
             VerticalLayout {
                 width: min(520px, root.width - 48px);
-                padding-top: 48px;
+                padding-top: 56px;
                 padding-bottom: 32px;
                 spacing: 16px;
                 alignment: start;
-                Text { text: root.title; color: Theme.fg; font-size: 22px; font-weight: 700; wrap: word-wrap; }
-                if root.intro != "": Text { text: root.intro; color: Theme.muted; font-size: 13px; wrap: word-wrap; }
+                Image { source: @image-url("../../assets/uniqlaw.svg"); width: 56px; height: 56px; }
+                Text { text: root.title; color: Theme.fg; font-size: Theme.h; font-weight: 700; wrap: word-wrap; }
+                if root.intro != "": Text { text: root.intro; color: Theme.muted; font-size: Theme.m; wrap: word-wrap; }
                 @children
             }
         }
@@ -625,14 +1230,18 @@ component Page inherits Rectangle {
 }
 
 export component AppWindow inherits Window {
+    /// The newest message is a reply being written (its own bubble shows that; no separate typing bubble).
+    in property <bool> streaming;
     title: "UniQlaw";
     icon: @image-url("../../assets/uniqlaw.svg");
-    preferred-width: 980px;
-    preferred-height: 680px;
+    preferred-width: 1100px;
+    preferred-height: 720px;
     min-width: 760px;
     min-height: 480px;
     background: Theme.bg;
-    default-font-size: 14px;
+    in property <string> font-family;
+    default-font-family: font-family;
+    default-font-size: Theme.body;
 
     /// "app" | "setup" | "unavailable" | "pair"
     in property <string> view: "app";
@@ -668,10 +1277,22 @@ export component AppWindow inherits Window {
     in-out property <string> draft;
     in property <string> theme-setting: "system";
     in property <bool> show-internal;
+    in property <string> lang-setting: "system";
+    in property <[string]> fonts;
+    in property <int> font-index;
+    in property <int> font-size: 14;
     /// Files picked for the next message.
-    in property <[string]> attachments;
-    callback attach();
-    callback unattach(int);
+    in property <[Attachment]> attachments;
+    /// The message the next one replies to (empty: none).
+    in property <string> reply-who;
+    in property <string> reply-text;
+    /// A worker's session shown instead of the chat (its name; empty: the chat).
+    in property <string> worker-open;
+    in property <string> worker-state;
+    in property <string> worker-detail;
+    /// Widths of the side columns (dragged; kept by the app).
+    in-out property <length> side-width: 300px;
+    in-out property <length> info-width: 300px;
 
     // The standard widgets (text fields, scroll bars) follow the theme too.
     property <bool> dark: Theme.dark;
@@ -680,6 +1301,9 @@ export component AppWindow inherits Window {
 
     callback set-theme(string);
     callback set-show-internal(bool);
+    callback set-lang(string);
+    callback set-font(int, string);
+    callback set-font-size(int);
     callback select-chat(string);
     callback send(string, string);
     callback answer(Ask, int);
@@ -692,43 +1316,69 @@ export component AppWindow inherits Window {
     callback submit-setup(string, bool);
     callback start-daemon();
     callback dismiss-error();
-    /// Copy to the clipboard (main.rs, through the hidden text input below: the window's own clipboard).
+    callback attach();
+    callback unattach(int);
+    callback reply(string);
+    callback quote(string, string);
+    callback cancel-reply();
+    callback toggle-tools(string);
+    callback open-worker(string);
+    callback close-worker();
+    callback layout(length, length);
+    callback wrap(string, int, int, string) -> Wrapped;
+    /// Copy to the clipboard (through the hidden text input below: the window's own clipboard).
     callback copy-text(string);
 
-    /// Bumped (main.rs) after new rows while the newest were in view: the list scrolls to the bottom.
+    /// Bumped (lib.rs) after new rows while the newest were in view: the list scrolls to the bottom.
     in property <int> scroll-tick;
-    /// Whether the conversation shows its newest rows (main.rs reads it before adding rows).
+    /// Whether the conversation shows its newest rows (lib.rs reads it before adding rows).
     in-out property <bool> at-bottom: true;
     public function copy-now(t: string) { clip.text = t; clip.select-all(); clip.copy(); }
+    // A quote of selected words: the words come through the clipboard, which is put back as it was.
+    property <string> clip-before;
+    function quote-start() { clip.text = ""; clip.paste(); clip-before = clip.text; }
+    function quote-end(key: string) {
+        clip.text = "";
+        clip.paste();
+        let words = clip.text;
+        if clip-before != "" { copy-now(clip-before); }
+        if words != "" { root.quote(key, words); }
+    }
 
+    property <bool> can-send: (root.draft != "" || root.attachments.length > 0) && root.blocked == "";
     function do-send() {
-        if (root.draft != "" || root.attachments.length > 0) && root.blocked == "" { root.send(root.current, root.draft); root.draft = ""; }
+        if root.can-send { root.send(root.current, root.draft); root.draft = ""; }
     }
 
     clip := TextInput { visible: false; width: 0; height: 0; }
     // Behind everything: a click where nothing takes it lands here and ends the typing in a field.
     FocusScope { width: 100%; height: 100%; }
 
+    // The info column opens and closes by sliding.
+    property <float> info-k: root.info-open && !root.settings-open && root.view == "app" ? 1 : 0;
+    animate info-k { duration: Theme.mid; easing: ease-in-out; }
+
     // The chats, the conversation and its info column.
     if root.view == "app": HorizontalLayout {
         Rectangle {
-            width: 300px;
+            width: root.side-width;
             background: Theme.side;
             VerticalLayout {
                 Rectangle {
-                    height: 56px;
+                    height: 58px;
                     HorizontalLayout {
-                        padding-left: 16px;
-                        padding-right: 8px;
+                        padding-left: 18px;
+                        padding-right: 10px;
                         spacing: 8px;
-                        Text { text: "UniQlaw"; color: Theme.fg; font-size: 16px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
-                        IconButton { icon: @image-url("icons/settings.svg"); label: "Settings"; y: 12px; clicked => { root.settings-open = !root.settings-open; } }
+                        Text { text: "UniQlaw"; color: Theme.fg; font-size: Theme.xl; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
+                        VerticalLayout { alignment: center; IconButton { icon: @image-url("icons/settings.svg"); label: "Settings"; tint: root.settings-open ? Theme.accent : Theme.muted; clicked => { root.settings-open = !root.settings-open; } } }
                     }
                 }
                 ListView {
                     for c in root.chats: ChatRow {
                         item: c;
                         selected: c.id == root.current && !root.settings-open;
+                        working: c.id == root.current && root.working;
                         width: parent.width - 16px;
                         x: 8px;
                         clicked => { root.settings-open = false; root.select-chat(c.id); }
@@ -737,17 +1387,18 @@ export component AppWindow inherits Window {
                 Rectangle {
                     height: 40px;
                     HorizontalLayout {
-                        padding-left: 16px;
+                        padding-left: 18px;
                         spacing: 8px;
-                        Icon { source: @image-url("icons/laptop.svg"); tint: Theme.muted; width: 14px; height: 14px; y: 13px; }
-                        Text { text: root.computer; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                        VerticalLayout { alignment: center; Icon { source: @image-url("icons/laptop.svg"); tint: Theme.faint; width: 14px; height: 14px; } }
+                        Text { text: root.computer; color: Theme.faint; font-size: Theme.s; vertical-alignment: center; overflow: elide; }
                     }
                 }
             }
         }
-        Rectangle { width: 1px; background: Theme.line; }
+        Splitter { size <=> root.side-width; low: 220px; high: 480px; done => { root.layout(root.side-width, root.info-width); } }
         Rectangle {
             horizontal-stretch: 1;
+            background: Theme.chat-bg;
             if root.settings-open: SettingsPage {
                 computer: root.computer;
                 links: root.links;
@@ -759,8 +1410,15 @@ export component AppWindow inherits Window {
                 busy: root.busy;
                 theme-setting: root.theme-setting;
                 show-internal: root.show-internal;
+                lang-setting: root.lang-setting;
+                fonts: root.fonts;
+                font-index: root.font-index;
+                font-size: root.font-size;
                 set-theme(t) => { root.set-theme(t); }
                 set-show-internal(on) => { root.set-show-internal(on); }
+                set-lang(l) => { root.set-lang(l); }
+                set-font(i, f) => { root.set-font(i, f); }
+                set-font-size(n) => { root.set-font-size(n); }
                 back => { root.settings-open = false; }
                 pair(a, n) => { root.pair(a, n); }
                 cancel-pair => { root.cancel-pair(); }
@@ -770,28 +1428,48 @@ export component AppWindow inherits Window {
             }
             if !root.settings-open: VerticalLayout {
                 Rectangle {
-                    height: 56px;
-                    HorizontalLayout {
+                    height: 58px;
+                    background: Theme.side;
+                    if root.worker-open == "": HorizontalLayout {
                         padding-left: 16px;
                         padding-right: 10px;
                         spacing: 12px;
-                        Avatar { source: root.chat.avatar; has-image: root.chat.has-avatar; initial: root.chat.initial; size: 36px; y: 10px; }
+                        VerticalLayout { alignment: center; Avatar { source: root.chat.avatar; has-image: root.chat.has-avatar; initial: root.chat.initial; size: 38px; } }
                         VerticalLayout {
                             alignment: center;
-                            TouchArea { clicked => { root.info-open = !root.info-open; } mouse-cursor: pointer; }
-                            Text { text: root.chat.name; color: Theme.fg; font-size: 15px; font-weight: 600; }
-                            Text { text: root.working ? "working…" : root.header-status; color: root.working ? Theme.accent : root.access == "disconnected" ? Theme.warn : Theme.muted; font-size: 12px; }
+                            spacing: 1px;
+                            horizontal-stretch: 1;
+                            Text { text: root.chat.name; color: Theme.fg; font-size: Theme.l; font-weight: 600; overflow: elide; }
+                            if root.working: HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                VerticalLayout { alignment: center; Dots { tint: Theme.accent; size: 4px; } }
+                                Text { text: @tr("working"); color: Theme.accent; font-size: Theme.s; }
+                            }
+                            if !root.working: Text { text: root.header-status; color: root.access == "disconnected" ? Theme.warn : Theme.muted; font-size: Theme.s; overflow: elide; }
                         }
-                        Rectangle { horizontal-stretch: 1; }
-                        IconButton { icon: @image-url("icons/dots.svg"); label: "Info"; y: 12px; clicked => { root.info-open = !root.info-open; } }
+                        VerticalLayout { alignment: center; IconButton { icon: @image-url("icons/dots.svg"); label: "Info"; tint: root.info-open ? Theme.accent : Theme.muted; clicked => { root.info-open = !root.info-open; } } }
                     }
+                    if root.worker-open != "": HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 10px;
+                        VerticalLayout { alignment: center; IconButton { icon: @image-url("icons/back.svg"); label: "Back to the chat"; clicked => { root.close-worker(); } } }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 1px;
+                            horizontal-stretch: 1;
+                            Text { text: @tr("Worker {}", root.worker-open); color: Theme.fg; font-size: Theme.l; font-weight: 600; overflow: elide; }
+                            Text { text: root.worker-state + (root.worker-detail != "" ? " · " + root.worker-detail : ""); color: Theme.muted; font-size: Theme.s; overflow: elide; }
+                        }
+                    }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
                 }
-                Rectangle { height: 1px; background: Theme.line; }
-                if root.access == "disconnected": Rectangle {
-                    height: 34px;
+                if root.access == "disconnected" && root.worker-open == "": Rectangle {
+                    height: 32px;
                     background: Theme.warn-bg;
                     clip: true;
-                    Text { text: "Access revoked: it can't act on this computer"; color: Theme.warn; font-size: 12px; width: parent.width - 24px; horizontal-alignment: center; overflow: elide; }
+                    Text { text: @tr("Access revoked: it can't act on this computer"); color: Theme.warn; font-size: Theme.s; width: parent.width - 24px; horizontal-alignment: center; overflow: elide; }
                 }
                 if root.error != "": Rectangle {
                     height: 34px;
@@ -800,138 +1478,143 @@ export component AppWindow inherits Window {
                     HorizontalLayout {
                         padding-left: 16px;
                         padding-right: 6px;
-                        Text { text: root.error; color: Theme.danger; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; accessible-role: text; accessible-label: "error"; }
-                        IconButton { icon: @image-url("icons/close.svg"); label: "Dismiss"; size: 26px; y: 4px; tint: Theme.danger; clicked => { root.dismiss-error(); } }
+                        Text { text: root.error; color: Theme.danger; font-size: Theme.s; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; accessible-role: text; accessible-label: "error"; }
+                        VerticalLayout { alignment: center; IconButton { icon: @image-url("icons/close.svg"); label: "Dismiss"; size: 26px; icon-size: 14px; tint: Theme.danger; clicked => { root.dismiss-error(); } } }
                     }
                 }
-                list := ListView {
+                Rectangle {
                     vertical-stretch: 1;
-                    property <int> tick: root.scroll-tick;
-                    changed tick => { self.content-y = min(0px, self.visible-height - self.content-height); }
-                    changed content-y => { root.at-bottom = self.content-y <= self.visible-height - self.content-height + 40px; }
-                    for m in root.messages: Bubble { m: m; max: min(560px, list.visible-width * 0.78); copy(t) => { root.copy-text(t); } }
+                    list := ListView {
+                        property <int> tick: root.scroll-tick;
+                        changed tick => { self.viewport-y = min(0px, self.visible-height - self.viewport-height); }
+                        changed viewport-y => { root.at-bottom = self.viewport-y <= self.visible-height - self.viewport-height + 40px; }
+                        for m in root.messages: MsgRow {
+                            m: m;
+                            maxw: min(600px, list.visible-width * 0.76);
+                            can-reply: root.worker-open == "" && root.blocked == "";
+                            copy(t) => { root.copy-text(t); }
+                            reply(x) => { root.reply(x.key); }
+                            quote-start => { root.quote-start(); }
+                            quote(x) => { root.quote-end(x.key); }
+                            toggle(k) => { root.toggle-tools(k); }
+                        }
+                    }
+                    if root.messages.length == 0: Text {
+                        text: root.worker-open != "" ? @tr("Nothing in this session yet") : @tr("No messages yet");
+                        color: Theme.faint;
+                        font-size: Theme.m;
+                    }
+                    // Back to the newest rows.
+                    if !root.at-bottom && root.messages.length > 0: Rectangle {
+                        x: parent.width - self.width - 20px;
+                        y: parent.height - self.height - 14px;
+                        width: 40px;
+                        height: 40px;
+                        border-radius: 20px;
+                        background: Theme.card;
+                        drop-shadow-blur: 8px;
+                        drop-shadow-color: Theme.shadow;
+                        accessible-role: button;
+                        accessible-label: "Newest messages";
+                        accessible-action-default => { list.viewport-y = min(0px, list.visible-height - list.viewport-height); }
+                        Icon { source: @image-url("icons/chevron.svg"); tint: Theme.muted; transform-rotation: 90deg; }
+                        TouchArea { clicked => { list.viewport-y = min(0px, list.visible-height - list.viewport-height); } mouse-cursor: pointer; }
+                    }
                 }
-                if root.messages.length == 0: Text { text: "Say something to " + root.chat.name + "."; color: Theme.muted; font-size: 13px; horizontal-alignment: center; height: 24px; }
+                // The agent is writing.
+                if root.working && !root.streaming && root.worker-open == "": HorizontalLayout {
+                    padding-left: 16px;
+                    padding-bottom: 6px;
+                    alignment: start;
+                    Rectangle {
+                        border-radius: 14px;
+                        background: Theme.other;
+                        height: 30px;
+                        width: 54px;
+                        property <float> shown: 0;
+                        init => { shown = 1; }
+                        animate shown { duration: Theme.mid; }
+                        opacity: shown;
+                        Dots { size: 6px; }
+                    }
+                }
                 for a in root.asks: HorizontalLayout {
                     padding-left: 16px;
                     padding-right: 16px;
                     padding-bottom: 8px;
                     AskCard { ask: a; answer(i) => { root.answer(a, i); } }
                 }
-                if root.attachments.length > 0 && root.blocked == "": Rectangle {
+                if root.worker-open == "" && root.blocked == "": Composer {
+                    text <=> root.draft;
+                    can-send: root.can-send;
+                    reply-who: root.reply-who;
+                    reply-text: root.reply-text;
+                    attachments: root.attachments;
+                    send => { root.do-send(); }
+                    attach => { root.attach(); }
+                    unattach(i) => { root.unattach(i); }
+                    cancel-reply => { root.cancel-reply(); }
+                    wrap(t, a, c, mk) => { root.wrap(t, a, c, mk) }
+                }
+                if root.worker-open == "" && root.blocked != "": Rectangle {
+                    background: Theme.side;
+                    height: 52px;
+                    Text { text: root.blocked; color: Theme.muted; font-size: Theme.m; width: parent.width - 32px; horizontal-alignment: center; wrap: word-wrap; }
+                }
+                if root.worker-open != "": Rectangle {
                     background: Theme.side;
                     height: 40px;
-                    HorizontalLayout {
-                        padding-left: 52px;
-                        padding-right: 10px;
-                        padding-top: 8px;
-                        spacing: 6px;
-                        alignment: start;
-                        for a[i] in root.attachments: Rectangle {
-                            height: 28px;
-                            border-radius: 14px;
-                            background: Theme.chip;
-                            HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 2px;
-                                spacing: 4px;
-                                Text { text: "📎 " + a; color: Theme.fg; font-size: 12px; vertical-alignment: center; overflow: elide; max-width: 200px; }
-                                IconButton { icon: @image-url("icons/close.svg"); label: "Remove " + a; size: 24px; y: 2px; clicked => { root.unattach(i); } }
-                            }
-                        }
-                    }
-                }
-                Rectangle {
-                    background: Theme.side;
-                    height: 76px;
-                    HorizontalLayout {
-                        padding: 10px;
-                        spacing: 8px;
-                        if root.blocked == "": IconButton {
-                            icon: @image-url("icons/attach.svg");
-                            label: "Attach files";
-                            size: 36px;
-                            y: 20px;
-                            clicked => { root.attach(); }
-                        }
-                        if root.blocked != "": Text { text: root.blocked; color: Theme.muted; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
-                        if root.blocked == "": Rectangle {
-                            horizontal-stretch: 1;
-                            border-radius: 12px;
-                            background: Theme.card;
-                            border-width: 1px;
-                            border-color: Theme.line;
-                            // Enter sends; Shift+Enter is a new line.
-                            // Sized explicitly: neither a FocusScope nor a TextEdit in it is laid out by itself (both
-                            // were 0×0, so the box took no click).
-                            FocusScope {
-                                width: 100%;
-                                height: 100%;
-                                focus-on-click: false;
-                                capture-key-pressed(e) => {
-                                    if e.text == Key.Return && !e.modifiers.shift { root.do-send(); return accept; }
-                                    reject
-                                }
-                                TextEdit {
-                                    width: 100%;
-                                    height: 100%;
-                                    text <=> root.draft;
-                                    placeholder-text: "Message " + root.chat.name + " (Enter to send, Shift+Enter for a new line)";
-                                    wrap: word-wrap;
-                                    accessible-label: "message";
-                                }
-                            }
-                        }
-                        if root.blocked == "": IconButton {
-                            icon: @image-url("icons/send.svg");
-                            label: "Send";
-                            tint: root.draft != "" || root.attachments.length > 0 ? Theme.accent : Theme.muted;
-                            enabled: root.draft != "" || root.attachments.length > 0;
-                            size: 40px;
-                            y: 18px;
-                            clicked => { root.do-send(); }
-                        }
-                    }
+                    Text { text: @tr("Read only"); color: Theme.faint; font-size: Theme.s; }
                 }
             }
         }
-        if root.info-open && !root.settings-open: Rectangle { width: 1px; background: Theme.line; }
-        if root.info-open && !root.settings-open: AgentPanel {
-            width: 300px;
-            chat: root.chat;
-            computer: root.computer;
-            access: root.access;
-            linked: root.linked;
-            workers: root.workers;
-            set-access(on) => { root.set-access(root.current, on); }
-            close => { root.info-open = false; }
+        // The info column, sliding in from the right.
+        if root.info-k > 0.001: Rectangle {
+            width: (root.info-width + 1px) * root.info-k;
+            clip: true;
+            HorizontalLayout {
+                x: 0;
+                width: root.info-width + 1px;
+                Splitter { size <=> root.info-width; low: 260px; high: 480px; left: false; done => { root.layout(root.side-width, root.info-width); } }
+                AgentPanel {
+                    chat: root.chat;
+                    computer: root.computer;
+                    access: root.access;
+                    linked: root.linked;
+                    workers: root.workers;
+                    worker-open: root.worker-open;
+                    set-access(on) => { root.set-access(root.current, on); }
+                    open-worker(n) => { root.open-worker(n); }
+                    close => { root.info-open = false; }
+                }
+            }
         }
     }
 
     if root.view == "setup": Page {
-        title: "Set up this computer";
-        intro: "UniQlaw runs here as a computer of your main agent: it can start coding agents (workers) in the folders you allow. Settings go to " + root.setup-dir + ".";
-        Field { label: "Folders workers may use (comma-separated)"; placeholder: "~"; text <=> root.setup-roots; }
-        Text { text: root.setup-agents; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+        title: @tr("Set up this computer");
+        intro: @tr("Your main agent can start coding agents (workers) here, in the folders you allow.");
+        Field { label: @tr("Folders workers may use (comma-separated)"); placeholder: "~"; text <=> root.setup-roots; }
+        Text { text: root.setup-agents; color: Theme.muted; font-size: Theme.s; wrap: word-wrap; }
         HorizontalLayout {
             spacing: 12px;
-            Text { text: "Start UniQlaw when I log in"; color: Theme.fg; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; }
+            Text { text: @tr("Start UniQlaw when I log in"); color: Theme.fg; font-size: Theme.m; vertical-alignment: center; horizontal-stretch: 1; }
             Toggle { on: root.setup-at-login; label: "Start UniQlaw when I log in"; toggled(v) => { root.setup-at-login = v; } }
         }
-        HorizontalLayout { alignment: start; Btn { text: "Set up and start"; primary: true; enabled: root.setup-roots != "" && !root.busy; clicked => { root.submit-setup(root.setup-roots, root.setup-at-login); } } }
-        if root.error != "": Text { text: root.error; color: Theme.danger; font-size: 12px; wrap: word-wrap; accessible-role: text; accessible-label: "error"; }
+        HorizontalLayout { alignment: start; Btn { text: @tr("Set up and start"); accessible-label: "Set up and start"; primary: true; enabled: root.setup-roots != "" && !root.busy; clicked => { root.submit-setup(root.setup-roots, root.setup-at-login); } } }
+        if root.error != "": Text { text: root.error; color: Theme.danger; font-size: Theme.s; wrap: word-wrap; accessible-role: text; accessible-label: "error"; }
     }
 
     if root.view == "unavailable": Page {
-        title: "UniQlaw isn't running on this computer";
+        title: @tr("UniQlaw isn't running");
         intro: root.unavailable-message;
-        HorizontalLayout { alignment: start; Btn { text: root.busy ? "Starting…" : "Start"; primary: true; enabled: !root.busy; clicked => { root.start-daemon(); } } }
-        if root.error != "": Text { text: root.error; color: Theme.danger; font-size: 12px; wrap: word-wrap; accessible-role: text; accessible-label: "error"; }
+        HorizontalLayout { alignment: start; Btn { text: root.busy ? @tr("Starting…") : @tr("Start"); accessible-label: "Start"; primary: true; enabled: !root.busy; clicked => { root.start-daemon(); } } }
+        if root.error != "": Text { text: root.error; color: Theme.danger; font-size: Theme.s; wrap: word-wrap; accessible-role: text; accessible-label: "error"; }
     }
 
     if root.view == "pair": Page {
-        title: "Pair this computer with your main agent";
-        intro: "So the agent can run workers here and you can chat with it from this computer. You can take control back at any time. The address is on the Computers page of the agent's web console (on a hub, pick the instance there first).";
+        title: @tr("Pair this computer with your main agent");
+        intro: @tr("The address is on the Computers page of its web console.");
         PairForm {
             code: root.pairing-code;
             error: root.pairing-error;
@@ -942,22 +1625,24 @@ export component AppWindow inherits Window {
         }
         HorizontalLayout {
             spacing: 12px;
-            Text { text: "Start UniQlaw when I log in"; color: Theme.fg; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; }
+            Text { text: @tr("Start UniQlaw when I log in"); color: Theme.fg; font-size: Theme.m; vertical-alignment: center; horizontal-stretch: 1; }
             Toggle { on: root.at-login; label: "Start UniQlaw when I log in"; enabled: !root.busy; toggled(v) => { root.set-at-login(v); } }
         }
     }
 
     if root.kill-open: Dialog {
-        title: "Stop everything on this computer?";
-        body: "Every main agent loses access here and all workers on this computer stop. Give access back from a chat's info when you want.";
-        confirm: "Stop all";
+        title: @tr("Stop everything on this computer?");
+        body: @tr("Every main agent loses access here and all workers here stop.");
+        confirm: @tr("Stop all");
+        confirm-label: "Stop all";
         confirmed => { root.kill-open = false; root.stop-all(); }
         cancelled => { root.kill-open = false; }
     }
     if root.unpairing.name != "": Dialog {
-        title: "Unpair from " + root.unpairing.name + "?";
-        body: "It can't reach this computer any more and its workers here stop. Pair again to bring it back.";
-        confirm: "Unpair";
+        title: @tr("Unpair from {}?", root.unpairing.name);
+        body: @tr("It can't reach this computer any more and its workers here stop.");
+        confirm: @tr("Unpair");
+        confirm-label: "Unpair";
         confirmed => { root.unpair(root.unpairing.id); root.unpairing = { }; }
         cancelled => { root.unpairing = { }; }
     }

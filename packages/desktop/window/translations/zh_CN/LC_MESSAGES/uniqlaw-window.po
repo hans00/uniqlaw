@@ -1,0 +1,193 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: zh_CN\n"
+
+msgid "Access revoked"
+msgstr "已撤销权限"
+
+msgid "Access revoked: it can't act on this computer"
+msgstr "已撤销权限：它无法在这台电脑上操作"
+
+msgid "Address of the main agent"
+msgstr "主代理的地址"
+
+msgid "Appearance"
+msgstr "外观"
+
+msgid "Approval needed"
+msgstr "需要批准"
+
+msgid "Approve this computer on the main agent's Computers page. It shows this code:"
+msgstr "请在主代理的「电脑」页面批准这台电脑，页面上会显示这组代码："
+
+msgid "Can act here"
+msgstr "可以在这里操作"
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "Can't act here"
+msgstr "无法在这里操作"
+
+msgid "Copy"
+msgstr "复制"
+
+msgid "Copy selection"
+msgstr "复制选中的文字"
+
+msgid "Dark"
+msgstr "深色"
+
+msgid "Default"
+msgstr "默认"
+
+msgid "Every main agent loses access here and all workers here stop."
+msgstr "所有主代理都会失去这台电脑的权限，这里的所有 worker 也会停止。"
+
+msgid "Folders workers may use (comma-separated)"
+msgstr "worker 可使用的文件夹（以逗号分隔）"
+
+msgid "Font"
+msgstr "字体"
+
+msgid "General"
+msgstr "常规"
+
+msgid "Info"
+msgstr "信息"
+
+msgid "It can't reach this computer any more and its workers here stop."
+msgstr "它将无法再连接这台电脑，它在这里的 worker 也会停止。"
+
+msgid "Language"
+msgstr "语言"
+
+msgid "Large"
+msgstr "大"
+
+msgid "Larger"
+msgstr "特大"
+
+msgid "Light"
+msgstr "浅色"
+
+msgid "Main agents"
+msgstr "主代理"
+
+msgid "Message"
+msgstr "消息"
+
+msgid "Messages between agents, and the replies to them"
+msgstr "代理之间的消息，以及对它们的回复"
+
+msgid "Name of this computer there (optional)"
+msgstr "这台电脑在那边的名称（可选）"
+
+msgid "No messages yet"
+msgstr "还没有消息"
+
+msgid "Nothing in this session yet"
+msgstr "这个会话还没有内容"
+
+msgid "online"
+msgstr "在线"
+
+msgid "Pair"
+msgstr "配对"
+
+msgid "Pair this computer with your main agent"
+msgstr "将这台电脑与你的主代理配对"
+
+msgid "Pair with another main agent"
+msgstr "与另一个主代理配对"
+
+msgid "Question"
+msgstr "提问"
+
+msgid "Quote selection"
+msgstr "引用选中的文字"
+
+msgid "Read only"
+msgstr "只读"
+
+msgid "reconnecting…"
+msgstr "重新连接中…"
+
+msgid "Reply"
+msgstr "回复"
+
+msgid "Reply to {}"
+msgstr "回复 {}"
+
+msgid "Revoke every main agent's access and stop all workers here."
+msgstr "撤销所有主代理的权限，并停止这里的所有 worker。"
+
+msgid "Settings"
+msgstr "设置"
+
+msgid "Set up and start"
+msgstr "设置并启动"
+
+msgid "Set up this computer"
+msgstr "设置这台电脑"
+
+msgid "Show internal messages"
+msgstr "显示内部消息"
+
+msgid "Small"
+msgstr "小"
+
+msgid "Start"
+msgstr "启动"
+
+msgid "Starting…"
+msgstr "启动中…"
+
+msgid "Start UniQlaw when I log in"
+msgstr "登录时启动 UniQlaw"
+
+msgid "Stop all"
+msgstr "全部停止"
+
+msgid "Stop everything on this computer?"
+msgstr "要停止这台电脑上的一切吗？"
+
+msgid "System"
+msgstr "跟随系统"
+
+msgid "System font"
+msgstr "系统字体"
+
+msgid "Text size"
+msgstr "文字大小"
+
+msgid "The address is on the Computers page of its web console."
+msgstr "地址在它网页控制台的「电脑」页面上。"
+
+msgid "Theme"
+msgstr "主题"
+
+msgid "This computer"
+msgstr "这台电脑"
+
+msgid "UniQlaw isn't running"
+msgstr "UniQlaw 没有在运行"
+
+msgid "Unpair"
+msgstr "解除配对"
+
+msgid "Unpair from {}?"
+msgstr "要与 {} 解除配对吗？"
+
+msgid "Worker {}"
+msgstr "Worker {}"
+
+msgid "Workers ({})"
+msgstr "Worker（{}）"
+
+msgid "working"
+msgstr "工作中"
+
+msgid "Your main agent can start coding agents (workers) here, in the folders you allow."
+msgstr "你的主代理可以在你允许的文件夹中，在这台电脑上启动编程代理（worker）。"

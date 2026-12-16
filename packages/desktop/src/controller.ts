@@ -5,8 +5,10 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { CHAT_FILES_MAX } from "@uniqlaw/core";
 import type { NodeClient, NodeStatus } from "./client.ts";
-import { addEntries, applyEvent, emptyChat, type ChatState } from "./model.ts";
-import type { Prefs } from "./prefs.ts";
+import { EN, isLang, resolveLang, tr, type Lang, type T } from "./i18n.ts";
+import { addEntries, applyEvent, emptyChat, linkLabel, rows, shownReplies, type ChatState } from "./model.ts";
+import { clampWidth, FONT_SIZES, INFO_WIDTH, SIDE_WIDTH, type Prefs } from "./prefs.ts";
+import { isImage } from "./sent-files.ts";
 import { buildView, currentOf, emptyView, linksOf, type ThemeSetting, type ViewState } from "./view.ts";
 
 /** What the window reports (window/src/lib.rs `wire`). */
@@ -18,7 +20,15 @@ export type Intent =
   | { t: "setup"; roots: string; atLogin: boolean } | { t: "start" } | { t: "dismissError" }
   | { t: "theme"; value: ThemeSetting } | { t: "showInternal"; on: boolean }
   /** Files for the next message: chosen in the desktop's file chooser (paths: given, by tests). */
-  | { t: "attach"; paths?: string[] } | { t: "unattach"; index: number };
+  | { t: "attach"; paths?: string[] } | { t: "unattach"; index: number }
+  /** The next message replies to a message of the open chat (key: its MsgV key); quote: only the part selected. */
+  | { t: "reply"; key: string } | { t: "quote"; key: string; text: string } | { t: "cancelReply" }
+  /** A worker's session instead of the chat (read-only), and back. */
+  | { t: "openWorker"; name: string } | { t: "closeWorker" }
+  /** Column widths after a drag (kept). */
+  | { t: "layout"; side: number; info: number }
+  /** value: "system" or a language; family: "" = the system's UI font. */
+  | { t: "lang"; value: string } | { t: "font"; family: string } | { t: "fontSize"; size: number };
 
 /** A command for the window. */
 export type Command = { t: "state"; state: ViewState } | { t: "raise" } | { t: "askKill" } | { t: "open"; panel: "settings" | "info" | "" };
@@ -40,7 +50,15 @@ export interface ControllerDeps {
   avatarDir: string;
   send(c: Command): void;
   /** The desktop's file chooser (pick-files.ts): the paths chosen, none if cancelled. */
-  pickFiles?(): Promise<string[]>;
+  pickFiles?(title: string): Promise<string[]>;
+  /** Files sent from here, remembered to draw sent pictures (sent-files.ts). */
+  sentFiles?: { remember(paths: string[]): void; imageOf(name: string): string | undefined };
+  /** The desktop's language (i18n.ts systemLang); default English. */
+  systemLang?: Lang;
+  /** The system's UI font per language and the families to pick from (fonts.ts). */
+  fonts?: { system(lang: Lang): Promise<string | undefined>; list(): Promise<string[]> };
+  /** The system's UI font already found (before the window started). */
+  systemFont?: { lang: Lang; family: string };
   /** The app's own settings (prefs.ts). */
   prefs: { get(): Prefs; set(p: Prefs): void };
   pollMs?: number;
@@ -48,6 +66,9 @@ export interface ControllerDeps {
 }
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** A reply being written: what chatSend gets, and what the window shows above the box. */
+interface Replying { key: string; who: string; snippet: string; author: string; fromBot: boolean }
 
 export class Controller {
   private client?: NodeClient;
@@ -77,19 +98,52 @@ export class Controller {
   private attached = new Map<string, string[]>();
   /** The desktop's colour scheme, for theme "system" (unknown: dark). */
   private system?: "light" | "dark";
+  /** The message the next one replies to, per chat. */
+  private replying = new Map<string, Replying>();
+  /** The worker whose session is open, and its transcript. */
+  private worker?: { name: string; chat: ChatState };
+  /** Counts openings, so a load for an earlier one is dropped. */
+  private workerGen = 0;
+  private workerLoading = false;
+  private workerAgain = false;
+  /** The system's UI font by language; the last one found (kept when a language has none). */
+  private systemFonts = new Map<Lang, string>();
+  private lastSystemFont = "";
+  private fontList: string[] = [];
 
-  constructor(private readonly d: ControllerDeps) { this.prefs = d.prefs.get(); }
+  constructor(private readonly d: ControllerDeps) {
+    this.prefs = d.prefs.get();
+    if (d.systemFont) { this.systemFonts.set(d.systemFont.lang, d.systemFont.family); this.lastSystemFont = d.systemFont.family; }
+  }
+
+  private lang(): Lang { return resolveLang(isLang(this.prefs.lang) ? this.prefs.lang : "system", this.d.systemLang ?? "en"); }
+  private get t(): T { const l = this.lang(); return l === "en" ? EN : tr(l); }
+
+  /** The system's UI font for the app's language, found once per language. */
+  private async systemFont() {
+    const lang = this.lang();
+    if (!this.d.fonts || this.systemFonts.has(lang)) return;
+    const f = await this.d.fonts.system(lang).catch(() => undefined);
+    if (!f) return;
+    this.systemFonts.set(lang, f);
+    this.lastSystemFont = f;
+    this.render();
+  }
 
   /** The desktop's colour scheme changed (or became known). */
   setSystemScheme(s: "light" | "dark" | undefined) { this.system = s; this.render(); }
 
   private setPrefs(p: Partial<Prefs>) {
     this.prefs = { ...this.prefs, ...p };
-    try { this.d.prefs.set(this.prefs); } catch (e) { this.problem = `Settings not saved: ${msg(e)}`; }
+    try { this.d.prefs.set(this.prefs); } catch (e) { this.problem = this.t("Settings not saved: {error}", { error: msg(e) }); }
     this.render();
   }
 
   async start() {
+    if (this.d.fonts) {
+      void this.systemFont();
+      void this.d.fonts.list().then((l) => { this.fontList = l; this.render(); }, () => {});
+    }
     this.atLoginOn = await this.d.atLogin.get().catch(() => false);
     const r = await this.d.locate();
     if ("client" in r) await this.useClient(r.client);
@@ -124,6 +178,11 @@ export class Controller {
     const pairing = p ? `${p.state}${p.state === "waiting" ? p.code : ""}` : "";
     if (p?.state === "paired" && this.lastPairing.startsWith("waiting")) this.pairReset++;
     this.lastPairing = pairing;
+    // The open worker: gone from this computer, its view closes; else its new rows.
+    if (this.worker && this.status) {
+      if (!this.status.workers.some((w) => w.name === this.worker!.name)) this.closeWorker();
+      else void this.loadWorker();
+    }
     for (const l of linksOf(this.status)) {
       if (!this.chats.has(l.id)) this.chats.set(l.id, emptyChat());
       if (l.linked && this.chats.get(l.id)!.lastId === 0) void this.load(l.id);
@@ -158,7 +217,7 @@ export class Controller {
       const now = this.chats.get(link) ?? emptyChat();
       const next = { ...addEntries(now, r.entries), ...(now.lastId === 0 ? { choices: r.choices } : {}) };
       if (now.lastId > 0 && link !== this.currentId()) {
-        const replies = r.entries.filter((e) => e.id > now.lastId && e.kind === "assistant").length;
+        const replies = shownReplies(r.entries.filter((e) => e.id > now.lastId));
         if (replies) this.unread.set(link, (this.unread.get(link) ?? 0) + replies);
       }
       this.chats.set(link, next);
@@ -166,8 +225,34 @@ export class Controller {
     } catch { /* link down: the next event or refresh loads it */ } finally { this.loading.delete(link); }
   }
 
+  /** New rows of the open worker's session (one load at a time; asked again meanwhile: once more after). */
+  private async loadWorker() {
+    const w = this.worker;
+    if (!this.client || !w) return;
+    if (this.workerLoading) { this.workerAgain = true; return; }
+    this.workerLoading = true;
+    const gen = this.workerGen;
+    try {
+      const r = await this.client.sessionTranscript(`worker:${w.name}`, w.chat.lastId);
+      // Closed, or opened again, while it loaded.
+      if (this.worker && gen === this.workerGen) { this.worker = { name: w.name, chat: addEntries(this.worker.chat, r.entries) }; this.render(); }
+    } catch { /* the next event or refresh loads it */ } finally {
+      this.workerLoading = false;
+      if (this.workerAgain) { this.workerAgain = false; void this.loadWorker(); }
+    }
+  }
+
   private onEvent(ev: { type: string; channelKey?: string; [k: string]: unknown }) {
-    if (!String(ev.channelKey ?? "").startsWith("computer:")) return;
+    const key = String(ev.channelKey ?? "");
+    if (key.startsWith("worker:")) {
+      if (!this.worker || key !== `worker:${this.worker.name}`) return;
+      const r = applyEvent(this.worker.chat, ev);
+      this.worker = { name: this.worker.name, chat: r.state };
+      this.render();
+      if (r.reload) void this.loadWorker();
+      return;
+    }
+    if (!key.startsWith("computer:")) return;
     const link = String(ev.link ?? "");
     const r = applyEvent(this.chats.get(link) ?? emptyChat(), ev);
     this.chats.set(link, r.state);
@@ -191,19 +276,51 @@ export class Controller {
   async handle(i: Intent) {
     const c = this.client;
     switch (i.t) {
-      case "select": this.picked = i.id; this.unread.delete(i.id); this.render(); return;
+      case "select": this.picked = i.id; this.unread.delete(i.id); this.closeWorker(); this.render(); return;
       case "dismissError": this.problem = undefined; this.render(); return;
       case "theme": this.setPrefs({ theme: i.value === "light" || i.value === "dark" ? i.value : "system" }); return;
       case "showInternal": this.setPrefs({ showInternal: i.on }); return;
+      case "lang": this.setPrefs({ lang: isLang(i.value) ? i.value : "system" }); void this.systemFont(); return;
+      case "font": this.setPrefs({ font: String(i.family ?? "").slice(0, 200) }); return;
+      case "fontSize": if (FONT_SIZES.includes(i.size)) this.setPrefs({ fontSize: i.size }); return;
+      case "layout": {
+        const side = clampWidth(i.side, SIDE_WIDTH, this.prefs.sideWidth);
+        const info = clampWidth(i.info, INFO_WIDTH, this.prefs.infoWidth);
+        if (side !== this.prefs.sideWidth || info !== this.prefs.infoWidth) this.setPrefs({ sideWidth: side, infoWidth: info });
+        return;
+      }
+      case "reply": this.startReply(i.key); return;
+      case "quote": this.startReply(i.key, i.text); return;
+      case "cancelReply": this.replying.delete(this.currentId()); this.render(); return;
+      case "openWorker": {
+        if (this.worker?.name === i.name) return;
+        this.worker = { name: i.name, chat: emptyChat() };
+        this.workerGen++;
+        this.render();
+        await this.loadWorker();
+        return;
+      }
+      case "closeWorker": this.closeWorker(); this.render(); return;
       case "send": {
         if (!c) return;
         const files = this.attached.get(i.link) ?? [];
         if (!i.text.trim() && !files.length) return;
-        // Out of the box while they upload (a second Send doesn't send them again); back if the send fails.
+        // Out of the box while they upload (a second Send doesn't send them again); back if the send fails. The reply
+        // it quotes too.
+        const r = this.replying.get(i.link);
         this.attached.delete(i.link);
+        this.replying.delete(i.link);
         let sent = false;
-        await this.act(async () => { await c.chatSend(i.text, i.link, files); sent = true; });
-        if (!sent && files.length) { this.attached.set(i.link, [...new Set([...files, ...(this.attached.get(i.link) ?? [])])].slice(0, CHAT_FILES_MAX)); this.render(); }
+        await this.act(async () => {
+          await c.chatSend(i.text, i.link, files, r ? { snippet: r.snippet, author: r.author, fromBot: r.fromBot, messageId: r.key } : undefined);
+          sent = true;
+        });
+        if (sent) this.d.sentFiles?.remember(files);
+        else {
+          if (files.length) this.attached.set(i.link, [...new Set([...files, ...(this.attached.get(i.link) ?? [])])].slice(0, CHAT_FILES_MAX));
+          if (r && !this.replying.has(i.link)) this.replying.set(i.link, r);
+          this.render();
+        }
         return;
       }
       case "attach": {
@@ -211,10 +328,10 @@ export class Controller {
         let paths = i.paths;
         if (!paths) {
           if (!this.d.pickFiles) return;
-          try { paths = await this.d.pickFiles(); } catch (e) { this.problem = msg(e); this.render(); return; }
+          try { paths = await this.d.pickFiles(this.t("Send files")); } catch (e) { this.problem = msg(e); this.render(); return; }
         }
         const all = [...new Set([...(this.attached.get(link) ?? []), ...paths])];
-        if (all.length > CHAT_FILES_MAX) this.problem = `At most ${CHAT_FILES_MAX} files per message.`;
+        if (all.length > CHAT_FILES_MAX) this.problem = this.t("At most {n} files per message.", { n: CHAT_FILES_MAX });
         this.attached.set(link, all.slice(0, CHAT_FILES_MAX));
         this.render();
         return;
@@ -266,25 +383,55 @@ export class Controller {
     }
   }
 
+  private closeWorker() { if (this.worker) { this.worker = undefined; this.workerGen++; } }
+
+  /** Reply to a message of the open chat: the whole of it, or the part quoted. */
+  private startReply(key: string, quote?: string) {
+    if (this.worker) return;
+    const link = this.currentId();
+    const chat = this.chats.get(link);
+    const r = chat && rows(chat).find((x) => x.key === key);
+    if (!r || (r.kind !== "me" && r.kind !== "agent" && r.kind !== "other") || r.kind === "agent" && r.live) return;
+    const snippet = (quote ?? r.text).trim().slice(0, 1000);
+    if (!snippet) return;
+    const l = linksOf(this.status).find((x) => x.id === link);
+    const agent = l ? linkLabel(l) : "";
+    // The agent reads "Replying to you" for its own message (fromBot); a person's message names them.
+    this.replying.set(link, {
+      key, snippet, fromBot: r.kind === "agent",
+      who: r.kind === "agent" ? agent : r.kind === "me" ? this.t("You") : r.who,
+      author: (r.kind === "agent" ? l?.identity?.name ?? agent : r.kind === "me" ? r.name : r.who).slice(0, 64),
+    });
+    this.render();
+  }
+
   /** The state for the window (also what tests read). */
   view(): ViewState {
-    const t = this.prefs.theme;
+    const p = this.prefs;
     const page = this.page();
-    return { ...page, theme: t === "system" ? this.system ?? "dark" : t, themeSetting: t, showInternal: this.prefs.showInternal,
-      attachments: page.view === "app" ? (this.attached.get(page.current) ?? []).map((p) => basename(p)) : [] };
+    const app = page.view === "app";
+    const r = app && !page.workerView.name ? this.replying.get(page.current) : undefined;
+    const system = this.systemFonts.get(this.lang()) ?? this.lastSystemFont;
+    const fonts = [...new Set([...this.fontList, ...[p.font, system].filter((f) => f && !this.fontList.includes(f))])];
+    return { ...page, theme: p.theme === "system" ? this.system ?? "dark" : p.theme, themeSetting: p.theme, showInternal: p.showInternal,
+      attachments: app ? (this.attached.get(page.current) ?? []).map((path) => ({ name: basename(path), path, image: isImage(path) })) : [],
+      replying: r ? { key: r.key, who: r.who, text: r.snippet } : { key: "", who: "", text: "" },
+      lang: this.lang(), langSetting: isLang(p.lang) ? p.lang : "system", fontFamily: p.font || system, fontSetting: p.font, fonts,
+      fontSize: p.fontSize, sideWidth: p.sideWidth, infoWidth: p.infoWidth };
   }
 
   private page(): ViewState {
     if (this.mode === "setup") {
       const s = this.d.setupInfo();
       return { ...emptyView(), view: "setup", busy: this.busy, error: this.problem ?? "", setupDir: s.dir,
-        setupAgents: s.agents.length ? `Coding agents found: ${s.agents.join(", ")} (they use their own login on this computer).` : "No claude or codex command found. Install one later; UniQlaw picks it up after a restart." };
+        setupAgents: s.agents.length ? this.t("Coding agents: {list}", { list: s.agents.join(", ") }) : this.t("No claude or codex found. Install one, then restart UniQlaw.") };
     }
     if (this.mode === "unavailable" || this.mode === "boot") {
       return { ...emptyView(), view: "unavailable", busy: this.busy, error: this.problem ?? "", unavailableMessage: this.unavailable };
     }
     return buildView({ ...(this.status ? { status: this.status } : {}), ...(this.statusError ? { statusError: this.statusError } : {}), chats: this.chats,
       current: this.picked, unread: this.unread, avatars: this.avatars, ...(this.problem ? { problem: this.problem } : {}), busy: this.busy, showInternal: this.prefs.showInternal,
+      lang: this.lang(), ...(this.worker ? { worker: this.worker } : {}), ...(this.d.sentFiles ? { imageOf: (n: string) => this.d.sentFiles!.imageOf(n) } : {}),
       atLogin: this.atLoginOn, ...(this.atLoginError ? { atLoginError: this.atLoginError } : {}), pairReset: this.pairReset });
   }
 
