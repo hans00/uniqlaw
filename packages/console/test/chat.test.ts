@@ -63,4 +63,14 @@ describe("transcript to chat", () => {
     expect(chat[3]).toMatchObject({ silent: true });
     expect(chat[4]).toMatchObject({ tone: "error", text: "The turn failed. boom" });
   });
+
+  test("an agent reply says whether it was shown in a chat; older entries say nothing (shown)", () => {
+    const chat = toChat([
+      { id: 1, kind: "assistant", text: "to the chat", at: 1, meta: { shown: true } },
+      { id: 2, kind: "assistant", text: "to an agent", at: 2, meta: { shown: false } },
+      { id: 3, kind: "assistant", text: "old", at: 3 },
+    ]);
+    expect(chat.map((c) => (c as { shown?: boolean }).shown)).toEqual([true, false, undefined]);
+    expect("shown" in chat[2]!).toBe(false);
+  });
 });

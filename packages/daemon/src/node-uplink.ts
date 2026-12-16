@@ -130,6 +130,9 @@ export function splitRef(local: string): { id: string; ref: string } {
   return m ? { id: m[1]!, ref: m[2]! } : { id: "", ref: local };
 }
 /** An approval's or a reply's chat id as the main daemon knows it: a task id, or `attach:<its chat key>`. */
+/** The message a computer's chat message replies to, as the app quotes it. */
+export interface ChatReply { snippet: string; author: string; fromBot: boolean; messageId?: string }
+
 export function mainChatId(local: string): string {
   return local.startsWith(ATTACH_CHAT_PREFIX) ? `${ATTACH_CHAT_PREFIX}${splitRef(local.slice(ATTACH_CHAT_PREFIX.length)).ref}` : splitRef(local).ref;
 }
@@ -387,7 +390,7 @@ export class NodeUplink {
 
   /** Chat with the main agent (works while disconnected; needs the link). */
   /** A message of the person here; files (paths on this computer) go first, in pieces, then the message. */
-  async chatSend(text: string, sender: string, files: { path: string; name: string }[] = []) {
+  async chatSend(text: string, sender: string, files: { path: string; name: string }[] = [], reply?: ChatReply) {
     const sent: { upload: string; name: string }[] = [];
     const started: string[] = [];
     try {
@@ -410,7 +413,8 @@ export class NodeUplink {
       } finally { await fh.close(); }
       sent.push({ upload, name: f.name });
     }
-    return await this.request<{ key: string }>("chat.send", { text, sender, ...(sent.length ? { files: sent } : {}) });
+    // An older main daemon ignores `reply`: the message still goes, without the quote.
+    return await this.request<{ key: string }>("chat.send", { text, sender, ...(sent.length ? { files: sent } : {}), ...(reply ? { reply } : {}) });
     } catch (e) {
       // The main daemon keeps unfinished uploads a while, only a few at once: these go now, so a retry can start.
       if (started.length) await this.request("chat.drop", { uploads: started }).catch(() => { /* gone with the link, or an old daemon */ });

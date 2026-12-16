@@ -20,7 +20,9 @@ export interface ToolCall { id: string; key: string; name: string; line: string;
 
 export type Item =
   | { type: "msg"; key: string; at: number; from: From; text: string; reply?: Reply; files?: { kind: string; name?: string }[] }
-  | { type: "agent"; key: string; at: number; text: string; silent: boolean }
+  /** shown: false = it went to no chat people read (an answer to another agent, background output kept here);
+   *  absent (older entries) = shown. */
+  | { type: "agent"; key: string; at: number; text: string; silent: boolean; shown?: boolean }
   | { type: "tools"; key: string; at: number; calls: ToolCall[] }
   | { type: "thinking"; key: string; at: number; text: string }
   | { type: "note"; key: string; at: number; text: string; tone: "info" | "warn" | "error" };
@@ -100,7 +102,8 @@ export function toChat(entries: Entry[]): Item[] {
       case "prompt": out.push(...msgsOf(e)); break;
       case "assistant": {
         const silent = SILENT.test(e.text);
-        out.push({ type: "agent", key: String(e.id), at: e.at, text: silent ? "" : agentText(e.text), silent });
+        out.push({ type: "agent", key: String(e.id), at: e.at, text: silent ? "" : agentText(e.text), silent,
+          ...(typeof e.meta?.shown === "boolean" ? { shown: e.meta.shown } : {}) });
         break;
       }
       case "thinking": out.push({ type: "thinking", key: String(e.id), at: e.at, text: e.text }); break;

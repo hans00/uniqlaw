@@ -4,7 +4,7 @@ import type { AgentProvider, Attachment, AgentQuestion, PaneInspection, Profile,
 import type { ChannelHealth } from "./channel-supervisor.ts";
 import { insideRoots, type HealthMonitor, type SessionHealth } from "./health.ts";
 import type { ChatCommand, InboundRequest, RemoteAgent, RemoteDirectory, ScheduledFire, SessionInfo, Transcriber } from "./plugin.ts";
-import type { ChoiceRequest, InboundMessage, OutboundFile, PlatformAdapter, Target } from "./platform.ts";
+import type { ChoiceRequest, InboundMessage, OutboundFile, PlatformAdapter, ReplyContext, Target } from "./platform.ts";
 import type { Origin } from "./origin.ts";
 import type { GroupMode } from "./config.ts";
 import { ChannelRuntime, type QueuedInput, type RuntimeHost } from "./runtime.ts";
@@ -18,7 +18,7 @@ import { resolvePermissions, ruleGaps, type PermissionsFile } from "./permission
 import type { PermissionPolicy } from "./permissions.ts";
 import { BEAT_JOBS, ChatActivity, type ChatActivityInfo } from "./chat-activity.ts";
 import { a2aCallerOf, a2aSessionKey, isA2ASession } from "./a2a-policy.ts";
-import { formatTimestamp, isPassthroughSlashCommand, renderReplyLine, renderSourceLine } from "./format.ts";
+import { formatTimestamp, isPassthroughSlashCommand, renderReplyLine, renderSourceLine, replySnippet } from "./format.ts";
 import { EventEmitter } from "node:events";
 import type { BusMode, RuntimeEvent, TranscriptStore } from "./transcript.ts";
 import { realpathSync, statSync } from "node:fs";
@@ -209,6 +209,9 @@ export class ChannelManager {
       deferInput: (k, input) => this.deferInput(k, input),
       releaseDeferred: (ids) => deps.store.deleteDeferred(ids),
       backgroundTarget: (k) => {
+        // A computer's chat: its background output (a worker's result coming in, say) is for the person at that
+        // computer, so it goes back to that chat, not to the operators.
+        if (k.startsWith(COMPUTER_CHAT_PREFIX)) return this.deps.settings.backgroundNotify.mode === "off" ? null : { platform: CONSOLE_PLATFORM, chatId: k, threadId: k };
         if (!k.startsWith(WORKER_PREFIX)) return undefined;
         // Workers have no chat: background output (e.g. a human typing in its terminal) goes to the
         // chat attached to it, else nowhere (it stays in the transcript).
@@ -467,13 +470,16 @@ export class ChannelManager {
    *  paired by an operator) in that computer's own chat session `computer:<name>`; replies, live output and
    *  permission prompts come back as console events for `computer:<name>`, which the link forwards. */
   /** The person at a computer writes to the main agent (files: already kept on this daemon's disk). */
-  async computerChat(computer: string, text: string, sender: string, attachments: Attachment[] = []) {
+  async computerChat(computer: string, text: string, sender: string, attachments: Attachment[] = [], replyTo?: ReplyContext) {
     if (!this.computers.has(computer)) throw new Error(`unknown computer "${computer}"`);
     if (!text.trim() && !attachments.length) throw new Error("empty message");
     const key = `${COMPUTER_CHAT_PREFIX}${computer}`;
     const replyTarget = { platform: CONSOLE_PLATFORM, chatId: key, threadId: key };
+    // What it replies to, as the app quoted it: shortened here like a platform's (the prompt shows it).
+    const snippet = replyTo ? replySnippet(replyTo.snippet) : "";
+    const reply = snippet ? { replyTo: { messageId: replyTo!.messageId.slice(0, 64), author: replyTo!.author.slice(0, 64), fromBot: replyTo!.fromBot, snippet } } : {};
     await this.handleInbound({ platform: CONSOLE_PLATFORM, channelKey: key, replyTarget, ref: { ...replyTarget, messageId: `in${Date.now().toString(36)}` },
-      sender: { id: key, name: sender.slice(0, 64) || computer }, trusted: true, multiparty: false, text: text.slice(0, 100_000), attachments, receivedAt: Date.now() });
+      sender: { id: key, name: sender.slice(0, 64) || computer }, trusted: true, multiparty: false, text: text.slice(0, 100_000), attachments, receivedAt: Date.now(), ...reply });
   }
 
   /** Tell each session waiting on a task at this computer, once, as a note it reads on its next turn (no turn of its
@@ -558,12 +564,22 @@ export class ChannelManager {
     // A worker a chat here is attached to: asked in that chat.
     const att = taskId.startsWith(ATTACH_CHAT_PREFIX) ? this.remoteAttach(taskId.slice(ATTACH_CHAT_PREFIX.length)) : undefined;
     if (att && att.computer !== computer) return null;
-    const target = att?.target ?? meta?.route ?? this.host.operatorTargets()[0];
+    const route = att?.target ?? meta?.route;
+    // Routed to this computer's own chat: the person there already sees the computer's own approval, so not a
+    // second copy in that chat; only the operators are asked. Without an answer from them (none, or their ask
+    // failed) the computer's approval decides: this waits until withdrawn, as null would settle it as deny there.
+    const ownChat = !att && route?.platform === CONSOLE_PLATFORM && route.chatId === `${COMPUTER_CHAT_PREFIX}${computer}`;
+    const target = ownChat ? this.host.operatorTargets()[0] : route ?? this.host.operatorTargets()[0];
     const platform = target && this.platformOf(target.platform);
-    if (!target || !platform?.askChoice) return null;
+    const untilWithdrawn = () => new Promise<null>((resolve) => {
+      if (!signal || signal.aborted) return resolve(null);
+      signal.addEventListener("abort", () => resolve(null), { once: true });
+    });
+    if (!target || !platform?.askChoice) return ownChat ? untilWithdrawn() : null;
     const where = `on computer **${computer}**${req.worker ? ` (worker ${req.worker})` : ""}`;
-    return platform.askChoice({ platform: target.platform, chatId: target.chatId, ...(target.threadId ? { threadId: target.threadId } : {}) },
+    const choice = await platform.askChoice({ platform: target.platform, chatId: target.chatId, ...(target.threadId ? { threadId: target.threadId } : {}) },
       { title: req.title, body: `${where}\n${req.body ?? ""}`, options: req.options, approverIds: [], timeoutMs: req.timeoutMs, ...(signal ? { signal } : {}) }).catch(() => null);
+    return choice === null && ownChat ? untilWithdrawn() : choice;
   }
 
   /** Sessions pinned to a profile by a scheduled job/heartbeat (`profile:` option), persisted across restarts. */

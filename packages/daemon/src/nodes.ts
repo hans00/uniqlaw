@@ -274,7 +274,11 @@ class NodeLink implements ComputerLink {
     if (op === "chat.send") {
       const files = Array.isArray(args.files) ? (args.files as { upload?: unknown; name?: unknown }[]).slice(0, CHAT_FILES_MAX) : [];
       const attachments = files.map((f) => this.keepUpload(String(f.upload ?? ""), String(f.name ?? "")));
-      await this.hub.manager.computerChat(this.name, String(args.text ?? ""), String(args.sender ?? ""), attachments);
+      // What the message replies to (newer apps): shortened and capped by computerChat.
+      const r = args.reply as { snippet?: unknown; author?: unknown; fromBot?: unknown; messageId?: unknown } | undefined;
+      const reply = r && typeof r.snippet === "string" && r.snippet.trim()
+        ? { snippet: r.snippet.slice(0, 1000), author: String(r.author ?? ""), fromBot: r.fromBot === true, messageId: typeof r.messageId === "string" ? r.messageId : "" } : undefined;
+      await this.hub.manager.computerChat(this.name, String(args.text ?? ""), String(args.sender ?? ""), attachments, reply);
       return { key: chatKey };
     }
     if (op === "chat.history") {

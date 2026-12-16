@@ -419,6 +419,63 @@ test("an approval answered at the computer while connected is withdrawn at the m
   expect(p.main.manager.taskStatus(r.taskId!)?.result).toBe("denied wipe");
 }, 40_000);
 
+test("a worker the computer's own chat started asks its approval once there (not again as a chat prompt), and of the operators", async () => {
+  const p = await pair({ nodeWeb: true });
+  const tg = instances.at(-1)!;
+  tg.holdChoices = true;
+  const chat = (text: string) => fetch(`${p.nodeBase}/api/node/chat`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }) }).then((r) => r.json() as Promise<{ ok: boolean }>);
+  const history = async () => (await (await fetch(`${p.nodeBase}/api/node/chat`)).json()) as { entries: { kind: string }[]; choices: unknown[] };
+  expect((await chat("hi")).ok).toBe(true);
+  await waitFor(async () => (await history()).entries.some((e) => e.kind === "assistant"), 10_000, "chat up");
+  const from = `computer:${p.computer}`;
+  const result = (id: string) => p.main.manager.taskStatus(id);
+  // The agent starts the worker in a turn answering the person at the computer, so its approvals route to that chat.
+  const inTurn = async (n: number) => {
+    await chat(`slow 20000 busy${n}`);
+    await waitFor(() => p.main.manager.runtimes.get(from)?.approvalRoute()?.chatId === from, 10_000, "a turn of the computer's chat");
+  };
+  // 1. The operator answers: the computer's copy goes away.
+  await inTurn(1);
+  const r1 = await p.main.manager.startWorker(from, { name: "cw1", profile: "main", computer: p.computer, task: "perm deploy", wait: false });
+  await waitFor(() => tg.held.length === 1, 10_000, "operators asked");
+  await waitFor(async () => (await nodeApi(p)).approvals.length === 1, 5000, "open at the computer");
+  await Bun.sleep(300);
+  expect((await history()).choices).toEqual([]); // not a second card in the chat
+  expect(tg.choices[0]!.body).toContain(`on computer **${p.computer}**`);
+  tg.held[0]!(0); // Allow
+  await waitFor(() => result(r1.taskId!)?.state === "completed", 10_000, "task 1 done");
+  expect(result(r1.taskId!)?.result).toBe("allowed deploy");
+  expect((await nodeApi(p)).approvals).toEqual([]);
+  // The agent's reply to the worker's result is for the person at the computer: in its chat, not the operators'.
+  const shownHere = async () => (await history()).entries.some((e) => e.kind === "assistant" && /allowed deploy/.test((e as { text?: string }).text ?? "") && (e as { meta?: { shown?: boolean } }).meta?.shown === true);
+  // After the busy turn (slow 20000) it is queued behind.
+  await waitFor(shownHere, 30_000, "the result's reply in the computer's chat");
+  expect(tg.sent.some((m) => /allowed deploy/.test(m.text))).toBe(false);
+  // 2. Answered at the computer: the operators' copy is withdrawn.
+  await inTurn(2);
+  const r2 = await p.main.manager.startWorker(from, { name: "cw2", profile: "main", computer: p.computer, task: "perm wipe", wait: false });
+  await waitFor(async () => (await nodeApi(p)).approvals.length === 1 && tg.held.length === 2, 10_000, "asked again");
+  const a2 = (await nodeApi(p)).approvals[0]!;
+  await nodeApi(p, { action: "answer", id: a2.id, choice: a2.options.findIndex((o) => /deny/i.test(o)) });
+  await waitFor(() => !!tg.choices[1]!.signal?.aborted, 5000, "withdrawn at the operators");
+  await waitFor(() => result(r2.taskId!)?.state === "completed", 10_000, "task 2 done");
+  expect(result(r2.taskId!)?.result).toBe("denied wipe");
+  // 3. No operator to ask: the main daemon does not decide (no deny); the computer's own approval does.
+  tg.operatorTargets = () => [];
+  await inTurn(3);
+  const r3 = await p.main.manager.startWorker(from, { name: "cw3", profile: "main", computer: p.computer, task: "perm reboot", wait: false });
+  await waitFor(async () => (await nodeApi(p)).approvals.length === 1, 10_000, "open at the computer");
+  await Bun.sleep(500);
+  expect((await nodeApi(p)).approvals.length).toBe(1);
+  expect(result(r3.taskId!)?.state).toBe("working");
+  expect((await history()).choices).toEqual([]);
+  expect(tg.choices.length).toBe(2);
+  const a3 = (await nodeApi(p)).approvals[0]!;
+  await nodeApi(p, { action: "answer", id: a3.id, choice: a3.options.findIndex((o) => /allow/i.test(o)) });
+  await waitFor(() => result(r3.taskId!)?.state === "completed", 10_000, "task 3 done");
+  expect(result(r3.taskId!)?.result).toBe("allowed reboot");
+}, 90_000);
+
 test("sessions waiting on a computer whose link stays down are told once", async () => {
   const p = await pair({ linkDownNoticeMs: 300 });
   const tg = instances.at(-1)!;
@@ -442,6 +499,22 @@ test("the person at a computer chats with the main agent over the link, also whi
   expect(sent).toMatchObject({ ok: true, key: `computer:${p.computer}` });
   await waitFor(() => seen.some((e) => e.text?.includes("echo: hello there")), 10_000, "reply streamed to the node");
   expect(seen.every((e) => e.channelKey === `computer:${p.computer}`)).toBe(true);
+  // A reply to an earlier message: the main daemon shortens the quote; the transcript row carries it, the agent sees it.
+  const post = (body: unknown) => fetch(`${p.nodeBase}/api/node/chat`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+    .then(async (r) => ({ status: r.status, ...(await r.json() as { ok: boolean; error?: string }) }));
+  const quote = `${"x".repeat(80)}. ${"y".repeat(200)}`;
+  expect(await post({ text: "about that", reply: { snippet: `  ${quote}  `, author: "UniQlaw", fromBot: true } })).toMatchObject({ ok: true });
+  type Row = { kind: string; text: string; meta?: { msgs?: { text: string; reply?: unknown }[] } };
+  const rows = async () => ((await (await fetch(`${p.nodeBase}/api/node/chat`)).json()) as { entries: Row[] }).entries;
+  await waitFor(async () => (await rows()).some((e) => e.kind === "prompt" && e.meta?.msgs?.some((m) => m.text === "about that" && !!m.reply)), 10_000, "reply in the transcript");
+  const row = (await rows()).find((e) => e.meta?.msgs?.some((m) => m.text === "about that"))!;
+  expect(row.meta!.msgs!.find((m) => m.text === "about that")!.reply).toEqual({ author: "UniQlaw", fromBot: true, snippet: `${"x".repeat(80)}.…` });
+  expect(row.text).toContain(`[Replying to you`);
+  // Refused by the computer's API: a bad quote is an error, not a message without it.
+  for (const reply of [{ snippet: "", author: "a", fromBot: false }, { snippet: "s".repeat(1001), author: "a", fromBot: false }, { snippet: "s", author: "a".repeat(65), fromBot: false },
+    { snippet: "s", author: "a" }, { snippet: "s", fromBot: true }, "quote"]) {
+    expect(await post({ text: "bad", reply })).toMatchObject({ status: 400, ok: false });
+  }
   // Disconnected: the agent can't act there, but chatting still works.
   await nodeApi(p, { action: "disconnect" });
   await waitFor(() => mainLink(p).access() === "disconnected", 5000, "disconnected");
