@@ -169,7 +169,7 @@ describe("C: conflict", () => {
       + `conflict:${m.match(/Hsinchu <!-- src:(m:[a-z0-9]+)/)![1]} -->`);
     // the candidate goes right after the entry it contradicts
     expect(lines[3]).toMatch(/^- ⚠️未定（與 2026-11-01 telegram:1 的紀錄矛盾，先查來源）Office is in Hsinchu <!-- src:m:[a-z0-9]+ memory\/2026-11-07\.md; by:telegram:1; conflict:m:c000000001 -->$/);
-    expect(lines[4]).toBe("- Hand-kept note <!-- by:unknown -->");
+    expect(lines[4]).toBe("- Hand-kept note"); // hand-written: no by:, read as unknown
     expect(readFileSync(join(t.dir, "memory", "DREAMS.md"), "utf8")).toContain("1 conflicting");
     expect(readFileSync(join(t.dir, "memory", "DREAMS.md"), "utf8")).not.toContain("~~");
 
@@ -307,14 +307,13 @@ describe("migration", () => {
       { by: "telegram:116013788", how: "meta", written: "2026-11-03" },
       { by: "worker:xxx", how: "hash", written: "2026-11-04" },
       { by: "unknown", how: "unknown", written: "2026-11-05" },
-      { by: "unknown", how: "hand-written", written: "unknown" },
     ]);
     expect(t.readMemory()).toBe(original);
     expect(existsSync(join(t.dir, "memory", ".history"))).toBe(false);
     expect(t.mem.stateGet("provenance")).toBeUndefined();
 
     const run = migrateMemoryProvenance(t.mem, { now: new Date("2026-11-07T04:00:00Z") });
-    expect(run.changed).toHaveLength(4);
+    expect(run.changed).toHaveLength(3);
     expect(readFileSync(run.backup!, "utf8")).toBe(original);
     expect(run.backup).toContain(join("memory", ".history", "premigration-MEMORY-"));
     expect(t.readMemory()).toBe([
@@ -322,7 +321,7 @@ describe("migration", () => {
       `- Uses fish shell <!-- src:${a.key} memory/${a.path}; by:telegram:116013788 -->`,
       `- Moved to a new flat with a balcony <!-- src:${b.key} memory/${b.path}; by:worker:xxx -->`,
       `- Prefers dark roast <!-- src:${c.key} memory/${c.path}; by:unknown -->`,
-      "- Written by hand <!-- by:unknown -->", "",
+      "- Written by hand", "", // hand-written: left alone (no by: = unknown)
     ].join("\n"));
     expect(t.mem.stateGet("provenance")).toBe("1");
 
@@ -384,7 +383,7 @@ describe("follow-ups", () => {
   test("settling a conflict pair counts as one entry against the loss limit (default thresholds)", async () => {
     const t = setup();
     t.setMemory("- ⚠️未定（與 2026-11-02 telegram:1 的紀錄矛盾，先查來源）A is 1 <!-- src:m:h000000001 memory/2026-11-01.md; by:telegram:1; conflict:m:h000000002 -->\n"
-      + "- ⚠️未定（與 2026-11-01 telegram:1 的紀錄矛盾，先查來源）A is 2 <!-- src:m:h000000002 memory/2026-11-02.md; by:telegram:1; conflict:m:h000000001 -->\n- B <!-- by:unknown -->\n");
+      + "- ⚠️未定（與 2026-11-01 telegram:1 的紀錄矛盾，先查來源）A is 2 <!-- src:m:h000000002 memory/2026-11-02.md; by:telegram:1; conflict:m:h000000001 -->\n- B\n");
     t.mem.write("A is 3 since this week", { origin: "chat", source: "telegram:1", importance: 9 });
     t.script((p) => {
       const { c, e } = ids(p);
@@ -392,17 +391,17 @@ describe("follow-ups", () => {
     });
     const r = await runDreamSweep(t.deps()); // 3 entries: limit max(1, floor(0.75)) = 1
     expect(r.deep).toMatchObject({ superseded: 1, conflict: 0 });
-    expect(t.readMemory()).toMatch(/^- A is 3 since this week <!-- src:m:[a-z0-9]+ memory\/2026-11-07\.md; by:telegram:1; prev:m:h000000001,m:h000000002 -->\n- B <!-- by:unknown -->\n$/);
+    expect(t.readMemory()).toMatch(/^- A is 3 since this week <!-- src:m:[a-z0-9]+ memory\/2026-11-07\.md; by:telegram:1; prev:m:h000000001,m:h000000002 -->\n- B\n$/);
   });
 
-  test("migration annotates list items only: paragraphs, tables and code fences are left alone; sizes are reported", () => {
+  test("migration annotates promoted list items only: hand-written entries, paragraphs, tables and code fences are left alone; sizes are reported", () => {
     const t = setup();
-    const doc = "# Memory\n\nSome prose paragraph.\n\n| a | b |\n|---|---|\n\n```\n- not an entry\n```\n\n- an entry\n";
+    const doc = "# Memory\n\nSome prose paragraph.\n\n| a | b |\n|---|---|\n\n```\n- not an entry <!-- src:m:k000000002 memory/2026-11-01.md -->\n```\n\n- by hand\n- an entry <!-- src:m:k000000001 memory/2026-11-01.md -->\n";
     t.setMemory(doc);
     const r = migrateMemoryProvenance(t.mem);
-    expect(r.changed.map((c) => c.after)).toEqual(["- an entry <!-- by:unknown -->"]);
-    expect(t.readMemory()).toBe(doc.replace("- an entry\n", "- an entry <!-- by:unknown -->\n"));
-    expect(r.bytesAfter - r.bytesBefore).toBe(" <!-- by:unknown -->".length);
+    expect(r.changed.map((c) => c.after)).toEqual(["- an entry <!-- src:m:k000000001 memory/2026-11-01.md; by:unknown -->"]);
+    expect(t.readMemory()).toBe(doc.replace("- an entry <!-- src:m:k000000001 memory/2026-11-01.md -->", "- an entry <!-- src:m:k000000001 memory/2026-11-01.md; by:unknown -->"));
+    expect(r.bytesAfter - r.bytesBefore).toBe("; by:unknown".length);
   });
 });
 
@@ -475,7 +474,7 @@ describe("basis, merge check, removals in the diary, read-only dry run", () => {
     const ro = readOnlyMemory(join(t.dir, "memory"), "UTC", join(t.dir, "state.db"));
     const r = migrateMemoryProvenance(ro, { dryRun: true });
     ro.close();
-    expect(r.changed.map((c) => [c.by, c.how])).toEqual([["telegram:1", "meta"], ["unknown", "hand-written"]]);
+    expect(r.changed.map((c) => [c.by, c.how])).toEqual([["telegram:1", "meta"]]); // the hand-written line is not touched
     expect(snapshot()).toEqual(before);
     expect(() => ro.stateSet("x", "y")).toThrow("read-only");
   });

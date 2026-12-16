@@ -88,12 +88,12 @@ describe("deep phase", () => {
     const r = await runDreamSweep(t.deps());
     expect(r.deep).toMatchObject({ mode: "consolidated", superseded: 1, added: 0, removedEntries: ["Deploys happen on Thursdays"] });
     const m = t.readMemory();
-    // provenance: the channel that wrote it and the replaced entry's src (prev:); the hand-written line was migrated
-    expect(m).toMatch(/^# Memory\n\n- Hans uses vim <!-- by:unknown -->\n- Deploys happen on Fridays now <!-- src:m:[a-z0-9]+ memory\/2026-11-07\.md; by:telegram:1; prev:m:0ld0000001 -->\n$/);
+    // provenance: the channel that wrote it and the replaced entry's src (prev:); the hand-written line is left as is
+    expect(m).toMatch(/^# Memory\n\n- Hans uses vim\n- Deploys happen on Fridays now <!-- src:m:[a-z0-9]+ memory\/2026-11-07\.md; by:telegram:1; prev:m:0ld0000001 -->\n$/);
     expect(m).not.toContain("INVENTED");
     const hist = readdirSync(join(t.dir, "memory", ".history"));
     expect(hist.filter((f) => f.startsWith("MEMORY-"))).toHaveLength(1);
-    expect(hist.filter((f) => f.startsWith("premigration-MEMORY-"))).toHaveLength(1); // the one-time migration's backup
+    expect(hist.filter((f) => f.startsWith("premigration-MEMORY-"))).toHaveLength(0); // nothing to migrate (by: already there; the other line is hand-written)
     const diary = readFileSync(join(t.dir, "memory", "DREAMS.md"), "utf8");
     expect(diary).toContain("## 2026-11-07");
     expect(diary).toContain("A quiet night of tidy thoughts.");
@@ -134,15 +134,15 @@ describe("deep phase", () => {
     const r = await runDreamSweep(t.deps());
     expect(r.deep).toMatchObject({ mode: "consolidated", added: 1, merged: 0, waiting: 0 }); // the blocked merge goes in as an addition
     expect(r.deep.reason).toContain("would replace 3 of 4 entries (limit 1)");
-    expect(t.readMemory()).toStartWith("- a one <!-- by:unknown -->\n- b two <!-- by:unknown -->\n- c three <!-- by:unknown -->\n- d four <!-- by:unknown -->\n- Everything changed");
+    expect(t.readMemory()).toStartWith("- a one\n- b two\n- c three\n- d four\n- Everything changed");
 
     const u = setup();
-    u.setMemory("- already quite a long entry here <!-- by:unknown -->\n");
+    u.setMemory("- already quite a long entry here\n");
     u.mem.write("One more fact that does not fit", { origin: "chat", source: "telegram:1", importance: 9 });
     u.script(() => ({ ok: true, text: "{\"operations\":[]}" }));
     const r2 = await runDreamSweep(u.deps({ maxMemoryBytes: 50 }));
     expect(r2.deep.mode).toBe("unchanged");
-    expect(u.readMemory()).toBe("- already quite a long entry here <!-- by:unknown -->\n");
+    expect(u.readMemory()).toBe("- already quite a long entry here\n");
     // still eligible next time
     expect((await runDreamSweep(u.deps(), DEFAULT_DREAMING, { dryRun: true })).candidates).toHaveLength(1);
   });
@@ -153,7 +153,6 @@ describe("deep phase", () => {
     t.mem.write("Prefers short replies", { origin: "chat", source: "telegram:1", importance: 9 });
     t.mem.write("Works at Acme on the infra team", { origin: "chat", source: "telegram:1", importance: 9 });
     t.script(() => ({ ok: true, text: "{\"operations\":[]}" }));
-    migrateMemoryProvenance(t.mem); // (adds by:unknown to the hand-written lines: measure after it)
     const before = Buffer.byteLength(t.readMemory());
     // Room for exactly one candidate line (each is ~80 bytes with its source comment).
     const r = await runDreamSweep(t.deps({ maxMemoryBytes: before + 120 }));

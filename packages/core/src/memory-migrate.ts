@@ -1,10 +1,12 @@
 // One-time provenance migration of MEMORY.md (dreaming conflicts / provenance, docs §8.7).
 // Before it, promoted lines carried only `<!-- src:<key> memory/<note> -->`; the deep phase now needs each entry's day
 // (written:) and the channel that wrote it (by:). For every MEMORY.md entry without by:
-//   written  not stored: it is the day of the daily note src: points at (hand-written entries have none: "unknown")
+//   written  not stored: it is the day of the daily note src: points at
 //   by       memory_write's record in state.db (memory_meta), else recovered from the id: an id is
 //            sha1("<ms>:<source>:<text>")[0..10], so the daily-note line (its day, HH:MM and exact text) is hashed with
-//            every known session name over the 60 000 ms of that minute; else "unknown" (also for hand-written entries)
+//            every known session name over the 60 000 ms of that minute; else "unknown"
+// Hand-written entries (no src:) are not touched: an entry without by: is read as unknown, so a mark would only cost
+// bytes in a file that is injected into every prompt.
 // It runs once (state.db kv "memory:provenance" = version) on the daemon's start and before a dreaming sweep, keeps a
 // copy of the old file in memory/.history/premigration-MEMORY-*.md (not pruned), and is idempotent: entries that
 // already have by: are left alone, so running it again changes nothing. dryRun lists the changes and writes nothing.
@@ -69,7 +71,7 @@ export interface MigrationChange {
   written: string;
   by: string;
   /** Where by: came from. */
-  how: "meta" | "note" | "hash" | "unknown" | "hand-written";
+  how: "meta" | "note" | "hash" | "unknown";
 }
 export interface MigrationResult {
   version: string; skipped: boolean; dryRun: boolean; changed: MigrationChange[]; backup?: string;
@@ -160,9 +162,9 @@ export function migrateMemoryProvenance(memory: ProvenanceSource, opts: { dryRun
   const chunks = chunkMarkdown(MEMORY_FILE, before).filter((c) => !fenced.has(c.startLine) && /^\s*[-*]\s+/.test(lines[c.startLine - 1]!));
   for (const c of [...chunks].reverse()) {
     const a = c.annot;
-    if (a?.by) continue; // already migrated (or written by the new dreaming)
+    if (a?.by || !a?.src) continue; // already migrated (or written by the new dreaming), or hand-written (unknown as is)
     const written = a?.written ?? a?.src?.path?.match(/^(\d{4}-\d{2}-\d{2})/)?.[1];
-    const r = a?.src ? resolve(a.src.key, a.src.path) : { by: "unknown", how: "hand-written" as const };
+    const r = resolve(a.src.key, a.src.path);
     // written: comes from the src note's day when the entry is read; it is not stored.
     const annot: EntryAnnotation = { ...(a ?? { prev: [], conflict: [] }), by: r.by };
     const raw = lines.slice(c.startLine - 1, c.endLine);

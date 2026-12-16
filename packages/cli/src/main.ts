@@ -35,7 +35,7 @@ const USAGE = `uniqlaw <command> [options]
                                                crash): systemd user unit on Linux, LaunchAgent on macOS. start/stop then
                                                go through it. Secrets for {"env": …} references: .uniqlaw/service.env
   memory   migrate [--project DIR] [--dry-run] one-time provenance migration of memory/MEMORY.md (adds by: to every
-                                               entry: the channel that wrote it, or unknown). The daemon runs it by itself
+                                               promoted entry: the channel that wrote it, or unknown). The daemon runs it by itself
                                                on start; --dry-run prints what it would change and writes nothing
   run      [--project DIR]                     run the daemon in the foreground
   start    [--project DIR]                     start the daemon in the background
