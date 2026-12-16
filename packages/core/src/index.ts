@@ -21,6 +21,7 @@ export * from "./transcript.ts";
 export * from "./memory.ts";
 export * from "./recall-hints.ts";
 export * from "./dreaming.ts";
+export * from "./memory-migrate.ts";
 export * from "./pairing.ts";
 export * from "./console-devices.ts";
 export * from "./console-platform.ts";

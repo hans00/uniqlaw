@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { silentLogger } from "@uniqlaw/core";
@@ -347,8 +347,10 @@ test("console chat over HTTP and the dreams view", async () => {
 
   const dr = await (await fetch(`${base}/api/dreams`)).json() as { diary: string; memory: string; history: string[] };
   expect(dr.diary).toContain("I dreamt of tests.");
-  expect(dr.memory).toBe("- likes tea\n");
+  // The daemon's start ran the one-time provenance migration; its backup (premigration-MEMORY-…) is not a dream version.
+  expect(dr.memory).toBe("- likes tea <!-- by:unknown -->\n");
   expect(dr.history).toEqual(["MEMORY-2026-11-30T00-00-00-000Z.md"]);
+  expect(readdirSync(join(dir, "memory", ".history")).some((f) => f.startsWith("premigration-MEMORY-"))).toBe(true);
   const h = await (await fetch(`${base}/api/dreams/history/${dr.history[0]}`)).json() as { text: string };
   expect(h.text).toBe("- likes coffee\n");
   // What the next sweep will look at; dreaming has no manual trigger.

@@ -16,7 +16,14 @@ import type { StateStore } from "./state.ts";
 export const MEMORY_FILE = "MEMORY.md";
 export const DREAMS_FILE = "DREAMS.md";
 const DAILY_RE = /^\d{4}-\d{2}-\d{2}(-[a-z0-9._-]+)?\.md$/;
-const ID_RE = /<!--\s*m:([a-z0-9]+)\s*-->/;
+/** A daily-note id comment: `<!-- m:<id> -->` (before provenance) or `<!-- m:<id> by:<channel> -->`. Anchored on
+ *  "<!-- m:", so the `src:m:…`, `prev:m:…` and `conflict:m:…` references in MEMORY.md annotations never match. */
+const ID_RE = /<!--\s*m:([a-z0-9]+)(?:\s+by:([^\s<>]+))?\s*-->/g;
+/** MEMORY.md provenance annotation: `<!-- src:<key> memory/<note>; written:<day>; by:<channel>; prev:<k>,…; conflict:<k>,… -->`. */
+const ANNOT_RE = /<!--\s*((?:src|written|by|prev|conflict):[^]*?)\s*-->/;
+/** Prefix the program puts on entries that contradict each other (dreaming "conflict"); the text inside is generated. */
+export const CONFLICT_MARK = "⚠️未定";
+export const CONFLICT_PREFIX_RE = /^⚠️未定（[^）]*）\s*/;
 const DAY_MS = 86_400_000;
 
 /** Who wrote or searched. Only "chat" (a one-to-one chat with an allowed user), "human" and "file" (edited by hand)
@@ -31,7 +38,61 @@ export interface MemoryChunk {
   endLine: number;
   text: string;
   day?: string; // YYYY-MM-DD for daily notes
+  /** Daily notes: the channel that wrote it, from `<!-- m:<id> by:<channel> -->` (absent on older lines). */
+  by?: string;
+  /** MEMORY.md: the provenance annotation, when the entry has one. */
+  annot?: EntryAnnotation;
 }
+
+/** Provenance of a MEMORY.md entry. `src`: the daily-note entry it was promoted from; `prev`: the src keys of the entries
+ *  it replaced (and theirs, a chain); `conflict`: the refs of entries it contradicts (see entryRef). */
+export interface EntryAnnotation {
+  src?: { key: string; path?: string };
+  written?: string;
+  by?: string;
+  prev: string[];
+  conflict: string[];
+}
+
+export function parseAnnotation(raw: string): EntryAnnotation | undefined {
+  const m = raw.match(ANNOT_RE);
+  if (!m) return undefined;
+  const a: EntryAnnotation = { prev: [], conflict: [] };
+  for (const part of m[1]!.split(";")) {
+    const i = part.indexOf(":");
+    if (i < 0) continue;
+    const name = part.slice(0, i).trim();
+    const value = part.slice(i + 1).trim();
+    if (!value) continue;
+    if (name === "src") { const [key, path] = value.split(/\s+/); a.src = { key: key!, ...(path ? { path: path.replace(/^memory\//, "") } : {}) }; }
+    else if (name === "written") a.written = value;
+    else if (name === "by") a.by = value;
+    else if (name === "prev") a.prev = list(value);
+    else if (name === "conflict") a.conflict = list(value);
+  }
+  return a;
+}
+const list = (v: string) => [...new Set(v.split(",").map((x) => x.trim()).filter(Boolean))];
+
+export function formatAnnotation(a: EntryAnnotation): string {
+  const parts = [
+    a.src ? `src:${a.src.key}${a.src.path ? ` memory/${a.src.path}` : ""}` : "",
+    a.written ? `written:${a.written}` : "",
+    a.by ? `by:${a.by}` : "",
+    a.prev.length ? `prev:${[...new Set(a.prev)].join(",")}` : "",
+    a.conflict.length ? `conflict:${[...new Set(a.conflict)].join(",")}` : "",
+  ].filter(Boolean);
+  return parts.length ? `<!-- ${parts.join("; ")} -->` : "";
+}
+
+/** A channel name as it goes into a comment: no whitespace, no comment delimiters, no annotation separators. */
+export function cleanChannel(s: string): string {
+  return s.replace(/<!--|-->|[\s<>;,]/g, "_").slice(0, 120) || "unknown";
+}
+
+/** The handle other entries use for a MEMORY.md entry (`prev:` / `conflict:`): its src key, else its own chunk key
+ *  (a hash of its text without annotations or conflict prefix, so it survives being marked). */
+export function entryRef(c: MemoryChunk): string { return c.annot?.src?.key ?? c.key; }
 
 export interface MemoryHit extends MemoryChunk { score: number }
 
@@ -60,7 +121,7 @@ export interface MemoryOptions {
 }
 
 /** Wall-clock parts in a timezone given as an IANA name or a UTC offset ("UTC+8", "+08:00"). */
-function wallClock(d: Date, tz: string): { date: string; time: string } {
+export function wallClock(d: Date, tz: string): { date: string; time: string } {
   const off = parseUtcOffset(tz);
   if (off !== null) {
     const iso = new Date(d.getTime() + off * 60_000).toISOString();
@@ -79,7 +140,7 @@ function localTime(d: Date, tz: string): string { return wallClock(d, tz).time; 
 const hash = (s: string) => new Bun.CryptoHasher("sha1").update(s).digest("hex");
 /** Normalised text for dedupe: no ids/annotations, collapsed whitespace, lower case. */
 export function normalizeEntry(s: string): string {
-  return s.replace(/<!--[\s\S]*?-->/g, "").replace(/^\s*[-*]\s+(\d{1,2}:\d{2}\s+)?/, "").replace(/\s+/g, " ").trim().toLowerCase();
+  return s.replace(/<!--[\s\S]*?-->/g, "").replace(/^\s*[-*]\s+(\d{1,2}:\d{2}\s+)?/, "").replace(CONFLICT_PREFIX_RE, "").replace(/\s+/g, " ").trim().toLowerCase();
 }
 /** Entry text without list marker, time stamp or HTML comments. */
 export function entryText(s: string): string {
@@ -96,8 +157,11 @@ export function chunkMarkdown(path: string, content: string): MemoryChunk[] {
     const raw = cur.lines.join("\n");
     const text = entryText(raw);
     if (text) {
-      const id = raw.match(ID_RE)?.[1];
-      out.push({ key: id ? `m:${id}` : `${path}#${hash(normalizeEntry(raw)).slice(0, 12)}`, path, startLine: cur.start, endLine: end, text });
+      // The last id comment is the one memory_write appended (text can't carry a complete comment of its own).
+      const m = [...raw.matchAll(ID_RE)].at(-1);
+      const annot = parseAnnotation(raw);
+      out.push({ key: m ? `m:${m[1]}` : `${path}#${hash(normalizeEntry(raw)).slice(0, 12)}`, path, startLine: cur.start, endLine: end, text,
+        ...(m?.[2] ? { by: m[2] } : {}), ...(annot ? { annot } : {}) });
     }
     cur = undefined;
   };
@@ -193,7 +257,8 @@ export class MemoryStore {
 
   /** Append an entry to today's daily note. Identical text already in today's note is not repeated. */
   write(text: string, o: { origin: MemoryOriginKind; source: string; importance?: number }): { path: string; key: string; duplicate: boolean } {
-    const clean = text.replace(/<!--[\s\S]*?-->/g, "").trim();
+    // Comments are the daemon's (id, by:): the text can't bring its own, not even an unterminated one.
+    const clean = text.replace(/<!--[\s\S]*?-->/g, "").replace(/<!--/g, "<!-").replace(/-->/g, "->").trim();
     if (!clean) throw new Error("empty memory entry");
     if (clean.length > 4000) throw new Error("memory entry too long (max 4000 chars); keep entries short and factual");
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
@@ -209,12 +274,26 @@ export class MemoryStore {
     const body = [`- ${localTime(now, this.tz)} ${first}`, ...rest.map((l) => `  ${l}`)].join("\n");
     const header = existing ? "" : `# ${localDate(now, this.tz)}\n\n`;
     // One append per entry: concurrent sessions never read-modify-write the note.
-    appendFileSync(abs, `${header}${existing && !existing.endsWith("\n") ? "\n" : ""}${body} <!-- m:${id} -->\n`, { mode: 0o600 });
+    // by: is the calling session as the daemon knows it (the gateway's caller), never a model-supplied value.
+    appendFileSync(abs, `${header}${existing && !existing.endsWith("\n") ? "\n" : ""}${body} <!-- m:${id} by:${cleanChannel(o.source)} -->\n`, { mode: 0o600 });
     const key = `m:${id}`;
     this.store.db.query("INSERT OR REPLACE INTO memory_meta (key, origin, source, importance, created_at) VALUES (?, ?, ?, ?, ?)")
       .run(key, o.origin, o.source, o.importance ?? null, now.getTime());
     return { path, key, duplicate: false };
   }
+
+  /** Small persistent values (state.db kv), namespaced "memory:". */
+  stateGet(k: string): string | undefined { return this.store.get(`memory:${k}`); }
+  stateSet(k: string, v: string) { this.store.set(`memory:${k}`, v); }
+
+  /** Channel names that may have written memory: every memory_write source on record, every session, the internal ones. */
+  knownSources(): string[] {
+    const fromMeta = (this.store.db.query("SELECT DISTINCT source FROM memory_meta").all() as { source: string }[]).map((r) => r.source);
+    return [...new Set([...fromMeta, ...this.store.listSessions().map((s) => s.channelKey), "heartbeat", "dream"])];
+  }
+
+  /** Who wrote a daily-note entry: the daemon's record, else the entry's own by: comment, else "unknown". */
+  sourceOf(key: string, by?: string): string { const m = this.meta(key)?.source; return m ? cleanChannel(m) : by ?? "unknown"; }
 
   meta(key: string): MemoryMeta | undefined {
     const r = this.store.db.query("SELECT * FROM memory_meta WHERE key = ?").get(key) as Record<string, unknown> | null;

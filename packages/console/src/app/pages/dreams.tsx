@@ -9,7 +9,7 @@ import { t } from "../i18n.ts";
 import { ago } from "../labels.ts";
 import { Md } from "../md.tsx";
 
-interface Deep { mode: string; added: number; merged: number; superseded: number; skipped: number; reason?: string }
+interface Deep { mode: string; added: number; merged: number; superseded: number; skipped: number; conflict?: number; reason?: string }
 interface Status { schedule: string; timezone: string; next?: number; running: boolean; scheduled: boolean; diary: boolean; last?: { at: number; day: string; candidates: number; deep: Deep } }
 interface Stats { shortTerm: number; ready: number; recalled: number; recurring: number; reinforced: number }
 interface DreamsData { diary: string; memory: string; history: string[]; dreaming: boolean; status?: Status; stats?: Stats }
@@ -54,7 +54,7 @@ export function Dreams() {
   const st = data.status, s = data.stats, last = st?.last;
   const entries = diaryEntries(data.diary);
   const shown = showAll ? entries : entries.slice(0, 5);
-  const promoted = last ? last.deep.added + last.deep.merged + last.deep.superseded : 0;
+  const promoted = last ? last.deep.added + last.deep.merged + last.deep.superseded + (last.deep.conflict ?? 0) : 0;
 
   return (
     <div class="stack">
@@ -68,8 +68,8 @@ export function Dreams() {
           ) : (
             <p class="muted">{t("Every night it can promote notes that keep coming up into long-term memory and write a diary entry. Turn it on with plugins.dreaming in Settings.")} <a href="#settings/plugins">{t("Open settings")}</a></p>
           )}
-          {last && <p class="muted small">{t("Last dream {ago}: {n} candidates; {added} added, {merged} merged, {superseded} superseded, {skipped} skipped.", {
-            ago: ago(last.at), n: last.candidates, added: last.deep.added, merged: last.deep.merged, superseded: last.deep.superseded, skipped: last.deep.skipped })}</p>}
+          {last && <p class="muted small">{t("Last dream {ago}: {n} candidates; {added} added, {merged} merged, {superseded} superseded, {conflict} conflicting, {skipped} skipped.", {
+            ago: ago(last.at), n: last.candidates, added: last.deep.added, merged: last.deep.merged, superseded: last.deep.superseded, conflict: last.deep.conflict ?? 0, skipped: last.deep.skipped })}</p>}
         </div>
       </section>
 
@@ -79,7 +79,7 @@ export function Dreams() {
           <Tile n={s.recalled} label={t("Recalled")} hint={t("Notes agents looked up again (memory search)")} />
           <Tile n={s.recurring} label={t("Recurring")} hint={t("Notes that came up on several days")} />
           <Tile n={s.ready} label={t("Ready to promote")} hint={t("Notes that pass the rules today")} tone="accent" />
-          <Tile n={promoted} label={t("Promoted last time")} hint={t("Added, merged or superseded in long-term memory")} />
+          <Tile n={promoted} label={t("Promoted last time")} hint={t("Added, merged, superseded or marked as conflicting in long-term memory")} />
           <Tile n={entryCount(data.memory)} label={t("Long-term")} hint={t("Entries in MEMORY.md")} />
         </section>
       )}
