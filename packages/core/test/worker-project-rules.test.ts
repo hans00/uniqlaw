@@ -84,7 +84,7 @@ test("a provider with its own hook gets SessionSpec.projectRules and no steer; o
   // a chat session is no worker: nothing
   expect((provider.specs.find((x) => x.sessionId !== "worker:w") as { projectRules?: unknown } | undefined)?.projectRules).toBeUndefined();
 
-  const off = setup(reads("repo/x.ts"), CAPS, { workers: { projectRules: { enabled: false, taskNote: "" } } });
+  const off = setup(reads("repo/x.ts"), CAPS, { workers: { projectRules: { enabled: false } } });
   await off.mgr.startWorker("cli", { name: "v", profile: "coder", cwd: ".", task: "one", wait: true });
   const s = off.provider.sessions.get("worker:v")!;
   expect(s.steered.length).toBe(0);

@@ -76,6 +76,9 @@ export const profileOptionsSchema = z.object({
 }).passthrough();
 
 export const PI_CAPABILITIES: ProviderCapabilities = {
+  // pi (contextFiles, on by default) loads AGENTS.md, else CLAUDE.md, of its cwd and the cwd's ancestors
+  // (resource-loader loadContextFileFromDir); core gives the rest of a project's rules (docs §8.6.1).
+  nativeProjectRules: { firstOf: ["AGENTS.md", "CLAUDE.md"] },
   // pi's bash tool: /bin/bash, else bash on PATH, else sh (a custom shellPath is not read here).
   shellDialects: { bash: "bash" },
   streaming: "token",

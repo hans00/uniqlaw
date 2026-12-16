@@ -17,7 +17,7 @@ afterEach(() => rmSync(home, { recursive: true, force: true }));
 const put = (p: string, text = "") => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, text); return p; };
 const claims = (): RulesClaims & { roots: string[] } => {
   const roots: string[] = [];
-  return { roots, claim: (r) => (roots.includes(r) ? false : (roots.push(r), true)) };
+  return { roots, has: (r) => roots.includes(r), claim: (r) => (roots.includes(r) ? false : (roots.push(r), true)) };
 };
 const opts = (o: Partial<ProjectRulesOptions> = {}): ProjectRulesOptions => ({ bounds: [base], maxBytes: 8000, cwd: base, home, ...o });
 const read = (file: string) => ({ file_path: file });
@@ -149,4 +149,48 @@ test("paths of tool calls", () => {
   expect(pathsOfToolCall("Bash", { command: "cd repo && cd sub && ls", cwd: "/w" }, "/x")).toEqual(["/w", "/w/repo", "/w/repo/sub"]);
   expect(pathsOfToolCall("Bash", { command: "cd $HOME" }, "/w")).toEqual([]);
   expect(pathsOfToolCall("WebFetch", { url: "https://x/y" }, "/w")).toEqual([]);
+});
+
+test("cut to one message: skills and templates come before a long file; a root that does not fit waits for the next call", () => {
+  const repo = join(base, "long");
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  put(join(repo, "AGENTS.md"), "x".repeat(20_000));
+  put(join(repo, ".github", "pull_request_template.md"), "t");
+  put(join(repo, ".claude", "skills", "create-pr", "SKILL.md"), "---\nname: create-pr\ndescription: d\n---");
+  put(join(repo, "pkg", "CLAUDE.md"), "y".repeat(3000));
+  const o = opts({ maxBytes: 20_000, maxChars: 4000 });
+  const c = claims();
+  const first = projectRulesForToolCall("Read", read(join(repo, "pkg", "a.ts")), base, o, c)!;
+  expect(first.length).toBeLessThanOrEqual(4000);
+  expect(first).toContain(`- Pull request: ${join(repo, ".github", "pull_request_template.md")}`);
+  expect(first).toContain("- create-pr: d");
+  expect(first).toContain(`read the rest of ${join(repo, "AGENTS.md")}`);
+  expect(c.roots).toEqual([repo]); // the package's rules did not fit: not claimed
+  const second = projectRulesForToolCall("Read", read(join(repo, "pkg", "b.ts")), base, o, c)!;
+  expect(second).toContain(`## Project rules: ${join(repo, "pkg")}`);
+});
+
+test("an instruction file or skill that links outside the worker roots is not read", () => {
+  const { symlinkSync } = require("node:fs") as typeof import("node:fs");
+  put(join(home, "private.md"), "PRIVATE");
+  put(join(home, "skill", "SKILL.md"), "---\nname: leaked\ndescription: PRIVATE\n---");
+  mkdirSync(join(base, "ln", ".claude", "skills"), { recursive: true });
+  symlinkSync(join(home, "private.md"), join(base, "ln", "AGENTS.md"));
+  symlinkSync(join(home, "skill"), join(base, "ln", ".claude", "skills", "leaked"));
+  put(join(base, "ln", ".github", "pull_request_template.md"));
+  const text = renderProjectRules(join(base, "ln"), opts())!;
+  expect(text).not.toContain("PRIVATE");
+  expect(text).not.toContain("leaked");
+});
+
+test("a provider that loads the first of several files (pi: AGENTS.md, else CLAUDE.md)", () => {
+  const r = join(base, "pi");
+  put(join(r, "CLAUDE.md"), "claude rules");
+  put(join(r, ".github", "pull_request_template.md"));
+  const pi = { firstOf: ["AGENTS.md", "CLAUDE.md"] };
+  expect(renderProjectRules(r, opts({ cwd: r, native: pi }))).not.toContain("claude rules");
+  put(join(r, "AGENTS.md"), "agents rules");
+  const both = renderProjectRules(r, opts({ cwd: r, native: pi }))!;
+  expect(both).not.toContain("agents rules");
+  expect(both).toContain("claude rules");
 });

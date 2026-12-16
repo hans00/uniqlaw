@@ -3,10 +3,11 @@
 // claude-tmux runs it as a command hook (project-rules-hook.ts, in the `--settings` file), claude-sdk as an SDK hook
 // callback. Fails open: an error gives no context and never blocks the tool call (the rules hook is separate).
 //
-// Checked against the Claude Code hooks docs (claude 2.1.346): PostToolUse `hookSpecificOutput.additionalContext` is
-// added to the context next to the tool result; over 10,000 characters it is moved to a file (path and a 2,000
-// character preview), hence `maxChars`. The payload's `cwd` is the directory after a Bash `cd`. A SessionStart hook
-// with source `compact` starts the conversation's claims over (the summary no longer holds the rules).
+// From the Claude Code hooks docs, and one `claude -p` run on claude 2.1.348 (the agent quoted the injected rule):
+// PostToolUse `hookSpecificOutput.additionalContext` is added to the context next to the tool result; over 10,000
+// characters it is moved to a file (path and a 2,000 character preview), hence `maxChars`. Per the docs (not run
+// here): the payload's `cwd` is the directory after a Bash `cd`, and a SessionStart hook with source `compact` runs
+// after a compaction, which starts the conversation's claims over (the summary no longer holds the rules).
 import { rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileClaims, projectRulesForToolCall, type RulesClaims, shellQuote, type NativeProjectRules, type ProjectRulesOptions, type ProjectRulesSpec } from "@uniqlaw/core";
@@ -45,7 +46,7 @@ export function dirClaims(dir: string): ConversationClaims {
 export function memoryClaims(): ConversationClaims {
   const m = new Map<string, Set<string>>();
   return {
-    for: (sid) => ({ claim: (root) => { const s = m.get(sid) ?? new Set<string>(); m.set(sid, s); if (s.has(root)) return false; s.add(root); return true; } }),
+    for: (sid) => ({ has: (root) => !!m.get(sid)?.has(root), claim: (root) => { const s = m.get(sid) ?? new Set<string>(); m.set(sid, s); if (s.has(root)) return false; s.add(root); return true; } }),
     reset: (sid) => { m.delete(sid); },
   };
 }

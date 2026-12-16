@@ -716,11 +716,16 @@ export class ChannelRuntime {
   /** Which rules roots this conversation was given (kv, per provider session: a new conversation starts over). */
   private rulesClaims(): RulesClaims {
     const key = `project-rules:${this.channelKey}`;
+    const load = () => {
+      const psid = this.host.store.getSession(this.channelKey)?.providerSessionId ?? "";
+      let st: { psid: string; roots: string[] } = { psid, roots: [] };
+      try { const v = this.host.store.get(key); if (v) { const p = JSON.parse(v) as typeof st; if (p.psid === psid) st = p; } } catch {}
+      return st;
+    };
     return {
+      has: (root) => load().roots.includes(root),
       claim: (root) => {
-        const psid = this.host.store.getSession(this.channelKey)?.providerSessionId ?? "";
-        let st: { psid: string; roots: string[] } = { psid, roots: [] };
-        try { const v = this.host.store.get(key); if (v) { const p = JSON.parse(v) as typeof st; if (p.psid === psid) st = p; } } catch {}
+        const st = load();
         if (st.roots.includes(root)) return false;
         st.roots.push(root);
         this.host.store.set(key, JSON.stringify(st));

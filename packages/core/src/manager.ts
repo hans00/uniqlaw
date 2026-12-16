@@ -1650,7 +1650,8 @@ export class ChannelManager {
   /** A task to a worker carries workers.projectRules.taskNote (its own line under the source line; not in the stored
    *  request). */
   private workerTaskNote(target: string): string {
-    const note = this.deps.settings.workers.projectRules.taskNote.trim();
+    const cfg = this.deps.settings.workers.projectRules;
+    const note = cfg.enabled ? cfg.taskNote.trim() : "";
     return note && this.workerMeta(target) ? `\n[${note}]` : "";
   }
 

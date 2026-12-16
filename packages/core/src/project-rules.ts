@@ -25,6 +25,8 @@ export interface ProjectRulesSpec {
 export interface NativeProjectRules {
   /** Instruction file names, e.g. ["CLAUDE.md", "CLAUDE.local.md"] (Claude Code) or ["AGENTS.md"] (Codex). */
   files?: string[];
+  /** Of these, the first that exists in a directory (pi: AGENTS.md, else CLAUDE.md). */
+  firstOf?: string[];
   /** The `.claude/skills` of its cwd and the cwd's ancestors. */
   skills?: boolean;
 }
@@ -229,8 +231,14 @@ function nativeLoaded(root: string, o: ProjectRulesOptions): Set<string> {
     try { text = readFileSync(r, "utf8"); } catch { return; }
     for (const imp of importsOf(text)) if (!imp.startsWith("~")) add(isAbsolute(imp) ? imp : resolve(dirname(r), imp), depth + 1);
   };
-  for (const f of o.native?.files ?? []) add(join(root, f), 0);
+  for (const f of nativeNames(root, o.native)) add(join(root, f), 0);
   return loaded;
+}
+
+/** The instruction files of `root` the provider loads by itself (when the root is at or above its cwd). */
+function nativeNames(root: string, n: NativeProjectRules | undefined): string[] {
+  const first = n?.firstOf?.find((f) => isFile(join(root, f)));
+  return [...(n?.files ?? []), ...(first ? [first] : [])];
 }
 
 function frontmatter(text: string): Record<string, string> {
@@ -247,31 +255,56 @@ function frontmatter(text: string): Record<string, string> {
 }
 
 /** The skills of `<root>/.claude/skills`: name, description and SKILL.md path. */
-export function listSkills(root: string): { name: string; description: string; path: string }[] {
+export function listSkills(root: string, inside: (p: string) => boolean = () => true): { name: string; description: string; path: string }[] {
   const dir = join(root, ".claude", "skills");
   let names: string[];
   try { names = readdirSync(dir).sort(); } catch { return []; }
   const out: { name: string; description: string; path: string }[] = [];
   for (const n of names) {
     const p = join(dir, n, "SKILL.md");
-    if (!isFile(p)) continue;
+    const r = real(p);
+    if (!r || !isFile(r) || !inside(r)) continue;
     let fm: Record<string, string> = {};
-    try { fm = frontmatter(readFileSync(p, "utf8").slice(0, 8192)); } catch {}
+    try { fm = frontmatter(readFileSync(r, "utf8").slice(0, 8192)); } catch {}
     const d = (fm.description ?? "").replace(/\s+/g, " ").trim();
     out.push({ name: fm.name || n, description: d.length > MAX_DESCRIPTION ? d.slice(0, MAX_DESCRIPTION - 1) + "…" : d, path: p });
   }
   return out;
 }
 
-/** The context for one rules root, or undefined when nothing is left once what the provider loads by itself is out. */
+/** The context for one rules root, or undefined when nothing is left once what the provider loads by itself is out.
+ *  The skills and templates come first (short, and what a task's own format instructions most often contradict), the
+ *  instruction files after them, cut to `maxBytes` and to `maxChars` for the whole block. */
 export function renderProjectRules(root: string, o: ProjectRulesOptions): string | undefined {
-  const canRead = o.canRead ?? (() => true);
+  // A file that links out of the worker roots is not read (nor an import: renderFile keeps them inside the root).
+  const inside = (p: string) => !!boundOf(p, o.bounds);
+  const canRead = (p: string) => inside(p) && (o.canRead ?? (() => true))(p);
   const startCwd = real(o.cwd) ?? resolve(o.cwd);
   // A root at or above the provider's cwd: it loaded that root's native files (and their imports) and skills itself.
   const nativeRoot = within(startCwd, root);
   const loaded = nativeRoot ? nativeLoaded(root, o) : new Set<string>();
-  const nativeFiles = new Set(nativeRoot ? o.native?.files ?? [] : []);
-  const b: Budget = { left: o.maxBytes };
+  const nativeFiles = new Set(nativeRoot ? nativeNames(root, o.native) : []);
+  const head = [
+    `## Project rules: ${root}`,
+    `You are now working in \`${root}\`. Its own rules below apply to work there and take precedence over formatting instructions in your task (commit messages, branch names, PR and issue bodies, …). Given once per project by UniQlaw.`,
+  ];
+  const skills = nativeRoot && o.native?.skills ? [] : listSkills(root, inside).filter((sk) => canRead(sk.path));
+  if (skills.length) {
+    head.push("", `### Skills (${join(root, ".claude", "skills")})`, "Before doing what a skill covers, read its SKILL.md and follow it.");
+    for (const sk of skills.slice(0, MAX_SKILLS)) head.push(`- ${sk.name}${sk.description ? `: ${sk.description}` : ""} (${sk.path})`);
+    if (skills.length > MAX_SKILLS) head.push(`- … and ${skills.length - MAX_SKILLS} more in that directory`);
+  }
+  const t = githubTemplates(root);
+  const pr = t.pr.filter(canRead).slice(0, MAX_TEMPLATES);
+  const issue = t.issue.filter(canRead).slice(0, MAX_TEMPLATES);
+  if (pr.length || issue.length) {
+    head.push("", "### Templates", "Fill in the repository's template when you open a pull request or an issue.");
+    for (const p of pr) head.push(`- Pull request: ${p}`);
+    for (const p of issue) head.push(`- Issue: ${p}`);
+  }
+  const headText = head.join("\n");
+  // Bytes are at least characters, so a byte budget taken from the characters left is safe.
+  const b: Budget = { left: Math.min(o.maxBytes, o.maxChars ? o.maxChars - headText.length - 200 : Infinity) };
   const seen = new Set<string>(); // files already shown in this block
   const files: string[] = [];
   for (const f of INSTRUCTION_FILES) {
@@ -281,43 +314,28 @@ export function renderProjectRules(root: string, o: ProjectRulesOptions): string
     if (!r || loaded.has(r) || !canRead(r)) continue;
     files.push(...renderFile(p, root, f, seen, loaded, b, canRead));
   }
-  const skills = nativeRoot && o.native?.skills ? [] : listSkills(root).filter((s) => canRead(s.path));
-  const t = githubTemplates(root);
-  const pr = t.pr.filter(canRead).slice(0, MAX_TEMPLATES);
-  const issue = t.issue.filter(canRead).slice(0, MAX_TEMPLATES);
   if (!files.length && !skills.length && !pr.length && !issue.length) return undefined;
-  const out = [
-    `## Project rules: ${root}`,
-    `You are now working in \`${root}\`. Its own rules below apply to work there and take precedence over formatting instructions in your task (commit messages, branch names, PR and issue bodies, …). Given once per project by UniQlaw.`,
-  ];
-  if (files.length) out.push("", ...files);
-  if (skills.length) {
-    out.push("", `### Skills (${join(root, ".claude", "skills")})`, "Before doing what a skill covers, read its SKILL.md and follow it.");
-    for (const s of skills.slice(0, MAX_SKILLS)) out.push(`- ${s.name}${s.description ? `: ${s.description}` : ""} (${s.path})`);
-    if (skills.length > MAX_SKILLS) out.push(`- … and ${skills.length - MAX_SKILLS} more in that directory`);
-  }
-  if (pr.length || issue.length) {
-    out.push("", "### Templates", "Fill in the repository's template when you open a pull request or an issue.");
-    for (const p of pr) out.push(`- Pull request: ${p}`);
-    for (const p of issue) out.push(`- Issue: ${p}`);
-  }
-  return out.join("\n");
+  const text = files.length ? `${headText}\n\n${files.join("\n")}` : headText;
+  if (!o.maxChars || text.length <= o.maxChars) return text;
+  const note = "\n… (cut: too long for one message; read the files named above)";
+  return text.slice(0, Math.max(0, o.maxChars - note.length)) + note;
 }
 
 // ── once per root ─────────────────────────────────────────────────────────
 
 /** Remembers which roots a conversation was given. claim(root) is true the first time only. */
-export interface RulesClaims { claim(root: string): boolean }
+export interface RulesClaims { has(root: string): boolean; claim(root: string): boolean }
 
 /** Claims as files created with O_EXCL under `dir` (one per root): safe across processes (Claude Code runs hooks
  *  of parallel tool calls at once). */
 export function fileClaims(dir: string): RulesClaims {
+  const name = (root: string) => Bun.hash(root).toString(16);
   return {
+    has: (root) => existsSync(join(dir, name(root))),
     claim(root) {
-      const name = Bun.hash(root).toString(16);
       try {
         mkdirSync(dir, { recursive: true, mode: 0o700 });
-        closeSync(openSync(join(dir, name), "wx", 0o600));
+        closeSync(openSync(join(dir, name(root)), "wx", 0o600));
         return true;
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code === "EEXIST") return false;
@@ -335,15 +353,17 @@ export function projectRulesForToolCall(tool: string, input: unknown, cwd: strin
   // Claude) on its first tool call.
   for (const p of [cwd, ...pathsOfToolCall(tool, input, cwd, o.home)]) for (const r of rulesRootsFor(p, o)) if (!roots.includes(r)) roots.push(r);
   const blocks: string[] = [];
-  // Outermost first: the repository's rules, then a package's own.
+  let left = o.maxChars ?? Infinity;
+  // Outermost first: the repository's rules, then a package's own. A root is claimed only once its rules are in the
+  // context: one that does not fit after another waits for the next tool call (parallel hooks: one claim wins).
   for (const r of roots.sort((a, b) => a.length - b.length)) {
-    if (!claims.claim(r)) continue;
+    if (claims.has(r)) continue;
     const text = renderProjectRules(r, o);
-    if (text) blocks.push(text);
+    if (text && blocks.length && text.length > left) break;
+    if (!claims.claim(r) || !text) continue;
+    blocks.push(text);
+    left -= text.length + 2;
+    if (left < 500) break;
   }
-  if (!blocks.length) return undefined;
-  const text = blocks.join("\n\n");
-  if (!o.maxChars || text.length <= o.maxChars) return text;
-  const note = "\n… (cut: too long for one message; read the files named above)";
-  return text.slice(0, Math.max(0, o.maxChars - note.length)) + note;
+  return blocks.length ? blocks.join("\n\n") : undefined;
 }
