@@ -21,6 +21,9 @@ cp "$root/packages/desktop/assets/uniqlaw.svg" "$app/uniqlaw.svg"
 mkdir -p "$app/usr/share/icons/hicolor/256x256/apps"
 cp "$root/packages/desktop/assets/uniqlaw.png" "$app/.DirIcon"
 cp "$root/packages/desktop/assets/uniqlaw.png" "$app/usr/share/icons/hicolor/256x256/apps/uniqlaw.png"
+# No StartupWMClass: AppImage integrators (appimaged) copy this entry under their own name, and GNOME matches the
+# window (app_id uniqlaw-desktop) to whichever entry claims that class, keeping that entry's icon. Without it the
+# window can only match the entry the app installs (uniqlaw-desktop.desktop, src/desktop-entry.ts) by its name.
 cat > "$app/uniqlaw-desktop.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
@@ -30,7 +33,6 @@ Exec=uniqlaw-desktop
 Icon=uniqlaw
 Categories=Development;Utility;
 Terminal=false
-StartupWMClass=uniqlaw-desktop
 DESKTOP
 # The app; `AppRun uniqlaw …` runs the CLI instead.
 cat > "$app/AppRun" <<'APPRUN'
