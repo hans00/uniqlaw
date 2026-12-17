@@ -90,6 +90,31 @@ test("doctor --fix refuses to write when the result would still be invalid", asy
   expect(text).toMatch(/✗ \[legacy\] still refused after the conversion, fix by hand: settings\.json: /);
 });
 
+test("doctor never prints a secret near a converted field", async () => {
+  project({
+    env: { API_KEY: "env-secret-1" },
+    web: { token: { command: "printf web-secret-2" } },
+    profiles: { main: { provider: "claude-tmux", env: { REF: { env: "SOME_VAR" }, API_KEY: "profile-secret-3" }, permissions: { level: "strict" } } },
+    plugins: { telegram: { enabled: false, token: "123:bot-secret-4", allowedUserIds: [1] } },
+  });
+  const text = await doctor();
+  expect(text).toMatch(/^\s+-\s+"permissions": \{/m); // the diff is there, with the secrets next to it masked
+  expect(text).toContain('"API_KEY": "<hidden>"');
+  expect(text).toContain('"env": "SOME_VAR"'); // a reference names where the secret is, not the secret
+  for (const secret of ["env-secret-1", "web-secret-2", "profile-secret-3", "bot-secret-4"]) expect(text).not.toContain(secret);
+  // --fix still writes the real values.
+  await doctor(true);
+  expect(readFileSync(join(dir, ".uniqlaw", "settings.json"), "utf8")).toContain("profile-secret-3");
+});
+
+test("doctor --fix writes nothing when a plugin's own config would still be refused", async () => {
+  project({ ...OLD, plugins: { a2a: { expose: { main: { description: "d" } }, port: "not-a-port" } } });
+  const before = snapshot(dir);
+  const text = await doctor(true);
+  expect(snapshot(dir)).toEqual(before);
+  expect(text).toMatch(/✗ \[legacy\] still refused after the conversion, fix by hand: settings\.json: plugins\.a2a: port: /);
+});
+
 test("lineDiff marks removed and added lines with context", () => {
   expect(lineDiff("a\nb\nc", "a\nB\nc")).toBe(" a\n-b\n+B\n c");
   expect(lineDiff("x", "x")).toBe("");

@@ -4,7 +4,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { convertLegacySettings, legacySettingsFields, parsePermissionsFile, parseSettings, permissionsPath } from "@uniqlaw/core";
-import { stateDirOf, writePermissionsDoc, writeSettingsFile } from "@uniqlaw/daemon";
+import { pluginConfigProblems, stateDirOf, writePermissionsDoc, writeSettingsFile } from "@uniqlaw/daemon";
 
 /** A unified-style line diff (LCS), with `context` unchanged lines around each change. */
 export function lineDiff(a: string, b: string, context = 3): string {
@@ -44,9 +44,27 @@ export interface LegacyPlan {
   preview: string;
 }
 
+const SECRET_KEY = /token|secret|passw|passphrase|api.?key|private.?key|^key$|_key$|credential|^auth(orization)?$|cookie|bearer/i;
+/** Under these keys every value can be a secret (env maps, credentials, HTTP headers). */
+const SECRET_MAP = /^(env|credentials|headers)$/;
+export const MASK = "<hidden>";
+
+/** A copy with every value that may be a secret replaced by MASK, for printing (doctor never prints secrets). Only
+ *  {"env": …} / {"file": …} references stay readable: they name where a secret is, not the secret. */
+export function maskSecrets(v: unknown, secret = false): unknown {
+  if (Array.isArray(v)) return v.map((x) => maskSecrets(x, secret));
+  if (v && typeof v === "object") {
+    const o = v as Record<string, unknown>;
+    const keys = Object.keys(o);
+    if (keys.length === 1 && (keys[0] === "env" || keys[0] === "file") && typeof o[keys[0]!] === "string") return o;
+    return Object.fromEntries(keys.map((k) => [k, maskSecrets(o[k], secret || SECRET_KEY.test(k) || SECRET_MAP.test(k))]));
+  }
+  return secret && (typeof v === "string" || typeof v === "number") ? MASK : v;
+}
+
 /** Read-only: the conversion `doctor --fix` would do, or null when settings.json has no old fields (or is missing /
  *  not JSON: the settings check reports that). */
-export function planLegacySettings(projectDir: string): LegacyPlan | null {
+export async function planLegacySettings(projectDir: string): Promise<LegacyPlan | null> {
   const sPath = join(stateDirOf(projectDir), "settings.json");
   const pPath = permissionsPath(projectDir);
   if (!existsSync(sPath)) return null;
@@ -58,13 +76,17 @@ export function planLegacySettings(projectDir: string): LegacyPlan | null {
   const pText = existsSync(pPath) ? readFileSync(pPath, "utf8") : undefined;
   const c = convertLegacySettings(raw, pText === undefined ? undefined : JSON.parse(pText));
   const problems: string[] = [];
-  try { parseSettings(c.settings); } catch (e) { problems.push(`settings.json: ${(e as Error).message}`); }
+  try {
+    // The plugins' own config too (the daemon checks it at start, after the settings), e.g. plugins.a2a.
+    problems.push(...(await pluginConfigProblems(parseSettings(c.settings), projectDir)).map((p) => `settings.json: ${p}`));
+  } catch (e) { problems.push(`settings.json: ${(e as Error).message}`); }
   try { parsePermissionsFile(c.permissions); } catch (e) { problems.push((e as Error).message); }
-  const fmt = (t: string) => JSON.stringify(JSON.parse(t), null, 2);
-  const sNew = JSON.stringify(c.settings, null, 2), pNew = JSON.stringify(c.permissions, null, 2);
-  const preview = [`--- ${sPath}\n+++ ${sPath} (after --fix)\n${lineDiff(fmt(sText), sNew)}`,
+  // Both sides masked alike, so the diff shows what changes and never a secret value.
+  const fmt = (v: unknown) => JSON.stringify(maskSecrets(v), null, 2);
+  const sNew = fmt(c.settings), pNew = fmt(c.permissions);
+  const preview = [`--- ${sPath}\n+++ ${sPath} (after --fix)\n${lineDiff(fmt(raw), sNew)}`,
     pText === undefined ? `+++ ${pPath} (new file)\n${pNew.split("\n").map((l) => `+${l}`).join("\n")}`
-      : `--- ${pPath}\n+++ ${pPath} (after --fix)\n${lineDiff(fmt(pText), pNew)}`].join("\n\n");
+      : `--- ${pPath}\n+++ ${pPath} (after --fix)\n${lineDiff(fmt(JSON.parse(pText)), pNew)}`].join("\n\n");
   return { fields, notes: c.notes, problems, settings: c.settings as Record<string, unknown>, permissions: c.permissions as Record<string, unknown>, preview };
 }
 

@@ -53,7 +53,7 @@ export async function runDoctor(projectDirIn: string, deps: DoctorDeps = default
   add("ok", "runtime", `bun ${Bun.version}`);
 
   // ── settings from before docs §10.5 / §20: the daemon refuses them ──
-  let legacy = planLegacySettings(projectDir);
+  let legacy = await planLegacySettings(projectDir);
   if (legacy) {
     const notes = legacy.notes.map((n) => `stricter or lost in the conversion: ${n}`);
     if (opts.fix && !legacy.problems.length) {
@@ -80,7 +80,7 @@ export async function runDoctor(projectDirIn: string, deps: DoctorDeps = default
   try {
     const f = legacy ? parsePermissionsFile(legacy.permissions) : loadPermissionsFile(projectDir);
     const p = permissionsPath(projectDir);
-    add("ok", "permissions", existsSync(p) ? `${p} is valid` : `no ${p}: the defaults apply (\`uniqlaw init\` writes them out)`);
+    add("ok", "permissions", legacy ? "the converted permissions.json is valid" : existsSync(p) ? `${p} is valid` : `no ${p}: the defaults apply (\`uniqlaw init\` writes them out)`);
     for (const w of permissionsWarnings(f, Object.keys(settings.profiles))) add("warn", "permissions", w);
   } catch (e) { add("fail", "permissions", e instanceof Error ? e.message : String(e)); }
 
