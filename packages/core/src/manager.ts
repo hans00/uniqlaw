@@ -26,7 +26,7 @@ import { expandHome } from "./credentials.ts";
 import { basename, extname, isAbsolute, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 
-export interface ManagerDeps extends Omit<RuntimeHost, "onTaskResult" | "onUsageLimit" | "platform" | "operatorTargets" | "emit" | "isInternal" | "cwdFor" | "workerOf" | "onBackgroundOutput" | "backgroundTarget" | "permissionsFor" | "a2a" | "deferInput"> {
+export interface ManagerDeps extends Omit<RuntimeHost, "onTaskResult" | "onUsageLimit" | "platform" | "operatorTargets" | "emit" | "isInternal" | "cwdFor" | "workerOf" | "projectRulesFor" | "onBackgroundOutput" | "backgroundTarget" | "permissionsFor" | "a2a" | "deferInput"> {
   providers: Map<string, AgentProvider>;
   platforms: Map<string, PlatformAdapter>;
   profiles: Map<string, Profile>;
@@ -205,6 +205,10 @@ export class ChannelManager {
       a2a: (k) => isA2ASession(k) ? { ...(this.a2aPrompt ? { prompt: this.a2aPrompt } : {}) } : undefined,
       permissionsFor: (k, profile) => this.permissionsFor(k, profile),
       workerOf: (k) => { const m = this.workerMeta(k); return m ? { owner: m.owner } : undefined; },
+      projectRulesFor: (k) => {
+        const cfg = this.deps.settings.workers.projectRules;
+        return cfg.enabled && this.workerMeta(k) ? { bounds: this.workerRoots(), maxBytes: cfg.maxBytes } : undefined;
+      },
       onBackgroundOutput: (k, result, origins) => this.deliverWorkerOutput(k, result, origins),
       deferInput: (k, input) => this.deferInput(k, input),
       releaseDeferred: (ids) => deps.store.deleteDeferred(ids),
@@ -1232,7 +1236,7 @@ export class ChannelManager {
       await this.runtime(target).enqueue({
         // rounds/chain ride on the ask too, so a task re-armed after a restart answers with the same budget.
         origin: { kind: "peer", fromSession: from, hop, rounds, mode: "ask", taskId, chain, rootTarget: extra.rootTarget ?? this.runtimes.get(from)?.rootTarget() },
-        item: { text: message, receivedAt: Date.now(), sourceLine: `[Agent message from session ${from} — reply here; your reply is returned to that agent, no human sees it]`, raw: true },
+        item: { text: message, receivedAt: Date.now(), sourceLine: `[Agent message from session ${from} — reply here; your reply is returned to that agent, no human sees it]${this.workerTaskNote(target)}`, raw: true },
         attachments: [],
       });
     } catch (e) { fan.release(); throw e; }
@@ -1641,6 +1645,14 @@ export class ChannelManager {
     const n = name.startsWith(WORKER_PREFIX) ? name.slice(WORKER_PREFIX.length) : name;
     if (!WORKER_NAME.test(n)) throw new Error(`invalid worker name "${name}" (lowercase letters, digits, . _ -; max 48)`);
     return WORKER_PREFIX + n;
+  }
+
+  /** A task to a worker carries workers.projectRules.taskNote (its own line under the source line; not in the stored
+   *  request). */
+  private workerTaskNote(target: string): string {
+    const cfg = this.deps.settings.workers.projectRules;
+    const note = cfg.enabled ? cfg.taskNote.trim() : "";
+    return note && this.workerMeta(target) ? `\n[${note}]` : "";
   }
 
   /** Directories workers may use: settings.workers.roots (realpath), default the project dir. */

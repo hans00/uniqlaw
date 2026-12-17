@@ -10,6 +10,7 @@ import {
   claudeShellDialects,
   JsonlTailer, locateJsonl, expectedJsonlPath, classifyInternalOutput, isInterruptMarker,
   isRejectionText, isCrossSessionMessage, MCP_SERVER_NAME, type JsonlEvent,
+  CLAUDE_NATIVE_PROJECT_RULES,
 } from "@uniqlaw/claude-common";
 import { answerStartupPrompt, classifyBlocker, closeMcpDialog, reconnectMcp as driveMcpReconnect } from "./mcp.ts";
 import type { Tmux } from "./tmux.ts";
@@ -39,6 +40,10 @@ export const CLAUDE_TMUX_CAPABILITIES: ProviderCapabilities = {
   pathRules: "tools",
   // A PreToolUse command hook (claude-common rules-hook.ts) checks every tool call against the rules.
   liveRules: true,
+  // Project rules of the projects a worker enters: a PostToolUse hook (claude-common project-rules.ts). Claude Code
+  // loads CLAUDE.md / CLAUDE.local.md and .claude/skills of its cwd and the cwd's ancestors itself.
+  projectRulesHook: true,
+  nativeProjectRules: CLAUDE_NATIVE_PROJECT_RULES,
 };
 
 export interface Timings {

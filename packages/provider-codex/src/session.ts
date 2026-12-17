@@ -29,6 +29,10 @@ export const CODEX_CAPABILITIES: ProviderCapabilities = {
   // profile.permissions.rules → a PreToolUse hook in the thread config, run before every tool call codex executes
   // (mapping.ts codexHookDecision; web_search runs on the model's side and is turned off when a rule denies it).
   liveRules: true,
+  // codex reads, in each directory from the repository root down to its cwd (the cwd only outside a repository),
+  // AGENTS.override.md, else AGENTS.md, and the `.agents/skills` there (codex docs: AGENTS.md discovery, skills; not
+  // run here). Core gives the rest of a project's rules, CLAUDE.md and GEMINI.md among them (docs §8.6.1).
+  nativeProjectRules: { firstOf: ["AGENTS.override.md", "AGENTS.md"], skills: [".agents/skills"], scope: "repo" },
 };
 
 export interface CodexSessionInit {

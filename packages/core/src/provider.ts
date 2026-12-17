@@ -42,6 +42,11 @@ export interface ProviderCapabilities {
   /** Checks every tool call against SessionSpec.profile.permissions.rules live, before it runs (a hook or the
    *  provider's own gate): command, domain and MCP rules. */
   liveRules?: boolean;
+  /** Gives a worker the rules of the projects it enters (SessionSpec.projectRules) by itself, e.g. from a tool hook
+   *  (Claude Code). Without it core does (docs §8.6.1): it watches tool_start and steers the rules into the turn. */
+  projectRulesHook?: boolean;
+  /** What the provider loads by itself from its cwd and the cwd's ancestors, left out of the project rules. */
+  nativeProjectRules?: import("./project-rules.ts").NativeProjectRules;
 }
 
 /** Named agent configuration (provider + model + prompt + permissions). */
@@ -122,6 +127,9 @@ export interface SessionSpec {
   /** The Read / Edit rules of this session, resolved and compiled (docs §10.5). Absent = no rule closes a path. A
    *  provider with the `pathRules` capability enforces them on its own tools. */
   pathRules?: SessionPathRules;
+  /** A worker: give it the rules of each project it enters (docs §8.6.1). Only for a provider with
+   *  `capabilities.projectRulesHook`; core does it for the others. */
+  projectRules?: import("./project-rules.ts").ProjectRulesSpec;
 }
 
 /** One multiple-choice question an agent asks its human (Claude Code's AskUserQuestion). */

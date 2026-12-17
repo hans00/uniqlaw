@@ -11,7 +11,7 @@ import { InMemoryCredentialStore, type Api, type ImageContent, type Model } from
 import { Type } from "typebox";
 import { z } from "zod";
 import type {
-  AgentEvent, AgentProvider, AgentSession, Logger, PermissionDecision, Profile, ProviderCapabilities, SessionSpec, ToolDef, TurnInput,
+  AgentEvent, AgentProvider, AgentSession, Logger, NativeProjectRules, PermissionDecision, Profile, ProviderCapabilities, SessionSpec, ToolDef, TurnInput,
 } from "@uniqlaw/core";
 import { expandHome, groupAllowed } from "@uniqlaw/core";
 import { PI_COMPAT_PROVIDER, PI_PROVIDER_FOR_KIND, azureDeploymentMap, piAuthFor, resolveCredential, type ResolvedCredential } from "@uniqlaw/credentials";
@@ -75,7 +75,22 @@ export const profileOptionsSchema = z.object({
   requestImageBytes: z.number().int().nonnegative().default(20_000_000),
 }).passthrough();
 
+/** What pi 1.8 loads by itself (read in its source): with `contextFiles`, the first of AGENTS.override.md, AGENTS.md,
+ *  AGENTS.MD, CLAUDE.md, CLAUDE.MD in its cwd and each ancestor (resource-loader loadProjectContextFiles; never
+ *  GEMINI.md); with `skills` and a trusted project, `.agents/skills` from the cwd up to the repository root and the
+ *  cwd's `.pi/skills` (package-manager collectAncestorAgentsSkillDirs). Nothing for a remote (A2A) session. */
+export function piNativeProjectRules(o: { contextFiles?: boolean; skills?: boolean; trustProject?: boolean }, remote = false): NativeProjectRules {
+  const files = (o.contextFiles ?? true) && !remote;
+  const skills = (o.skills ?? true) && (o.trustProject ?? true);
+  return {
+    ...(files ? { firstOf: ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"] } : {}),
+    ...(skills ? { skills: [".agents/skills"], cwdSkills: [".pi/skills"] } : {}),
+  };
+}
+
 export const PI_CAPABILITIES: ProviderCapabilities = {
+  // What pi loads with the default options (piNativeProjectRules); core gives the rest of a project's rules (docs §8.6.1).
+  nativeProjectRules: piNativeProjectRules({}),
   // pi's bash tool: /bin/bash, else bash on PATH, else sh (a custom shellPath is not read here).
   shellDialects: { bash: "bash" },
   streaming: "token",
@@ -128,7 +143,10 @@ export class PiProvider implements AgentProvider {
     } catch (e) { deps.log.warn("pi: reaping old background jobs failed", { e: String(e) }); }
   }
 
-  capabilities(_p: Profile): ProviderCapabilities { return PI_CAPABILITIES; }
+  capabilities(p: Profile): ProviderCapabilities {
+    const o = profileOptionsSchema.safeParse(p.options ?? {});
+    return o.success ? { ...PI_CAPABILITIES, nativeProjectRules: piNativeProjectRules(o.data) } : PI_CAPABILITIES;
+  }
 
   async open(spec: SessionSpec): Promise<AgentSession> {
     const opts = profileOptionsSchema.parse(spec.profile.options ?? {});

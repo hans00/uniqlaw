@@ -1,13 +1,20 @@
 // Pure mapping helpers for the agy adapter (unit-tested).
 import {
-  decide, groupAllowed, pathArgs, ruleRequest, type Decision, type ParsedRule, type PermissionPolicy, type ProviderCapabilities,
+  decide, fileClaims, groupAllowed, projectRulesForToolCall, type NativeProjectRules, type ProjectRulesSpec, pathArgs, ruleRequest, type Decision, type ParsedRule, type PermissionPolicy, type ProviderCapabilities,
   type RuleAction, type RuleRequest, type SessionPathRules, type ToolGroup, type ToolPolicy,
 } from "@uniqlaw/core";
 import type { ResolvedCredential } from "@uniqlaw/credentials";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
+export const AGY_NATIVE_PROJECT_RULES: NativeProjectRules = { files: ["AGENTS.md", "GEMINI.md"], skills: [".agents/skills"], scope: "repo" };
+
 export const AGY_CAPABILITIES: ProviderCapabilities = {
+  // agy reads, in each directory from where it starts up to the repository root, AGENTS.md and GEMINI.md, both (an agy
+  // 1.5.30 run quoted both and not CLAUDE.md), and the skills of .agents/skills (antigravity.google docs: rules,
+  // skills). The PreToolUse hook gives the rest of a project's rules (projectRulesHookDecision; docs §8.6.1).
+  nativeProjectRules: AGY_NATIVE_PROJECT_RULES,
+  projectRulesHook: true,
   streaming: "token",
   interrupt: true,          // SIGINT + respawn with --conversation (slower than other providers)
   steer: false,             // a second stdin line is queued as its own turn
@@ -106,6 +113,8 @@ export interface AgyHookPolicy {
    *  sandbox holds for commands (from the compiled --settings deny rules), and an unsandboxed command would get
    *  around them. */
   sandboxOnly?: boolean;
+  /** Project rules (docs §8.6.1): given through the hook (projectRulesHookDecision); claims of this conversation. */
+  projectRules?: ProjectRulesSpec & { claimsDir: string };
 }
 
 export type AgyHookDecision = { decision: "auto_approve" | "allow" | "deny"; reason?: string };
@@ -158,6 +167,33 @@ export function hookDecision(h: AgyHookPolicy, call: { name?: string; args?: Rec
   // similar command (agy remembers approvals for the conversation).
   if (AGY_TERMINAL_READS.has(name) || reqs.every((r) => r.tool === "Read" || r.tool === "WebSearch" || r.tool === "UniQlaw")) return { decision: "allow" };
   return { decision: "deny", reason: `Blocked: no permission rule allows this, and it needs the operator's approval, which agy can't ask for here. Tell the user what you wanted to do.` };
+}
+
+// ── Project rules through the hook ───────────────────────────────────────────
+// agy's hooks can't add text next to a tool result (PostToolUse only replaces the output; SessionStart /
+// PreInvocation / PostInvocation inject steps, not tied to a tool call), and it can't be steered (a second stdin line
+// is its own turn). So the first call that enters a project is answered `deny` with the project's rules as the
+// reason, and the agent runs it again: a denied call is a tool error and the turn goes on (agy 1.5.30, above; a `-p`
+// run started above a project read a file in it this way and quoted the project's rule). Only
+// a call the permission rules let through, never agy's turn plumbing.
+
+/** agy keeps the whole reason; leave it at a size the model reads whole. */
+export const AGY_RULES_MAX_CHARS = 12_000;
+const RULES_RETRY = "UniQlaw held this call back once so that you read the project's rules above before working there. Nothing is wrong with the call: run it again now, following those rules.";
+
+/** The hook's decision with the project rules: `d` (from hookDecision), or a one-time `deny` carrying the rules of a
+ *  project the call enters for the first time in this conversation. */
+export function projectRulesHookDecision(h: AgyHookPolicy, call: { name?: string; args?: Record<string, unknown> }, d: AgyHookDecision, home?: string): AgyHookDecision {
+  const name = String(call.name ?? "");
+  if (!h.projectRules || d.decision === "deny" || AGY_INTERNAL_TOOLS.has(name)) return d;
+  const ctx = { cwd: h.cwd, ...(h.dirScope ? { dirScope: h.dirScope } : {}), dialect: "unknown" as const };
+  const text = projectRulesForToolCall(name, call.args ?? {}, h.cwd, {
+    bounds: h.projectRules.bounds, maxBytes: h.projectRules.maxBytes, cwd: h.cwd, native: AGY_NATIVE_PROJECT_RULES,
+    maxChars: AGY_RULES_MAX_CHARS - RULES_RETRY.length - 2,
+    canRead: (p) => decide(h.rules, ruleRequest("Read", { file_path: p }), ctx).action !== "deny",
+    ...(home ? { home } : {}),
+  }, fileClaims(h.projectRules.claimsDir));
+  return text ? { decision: "deny", reason: `${text}\n\n${RULES_RETRY}` } : d;
 }
 
 /** The decision of the rules for every request of a tool, by its spec-less rules only (a browser tool: its code). */

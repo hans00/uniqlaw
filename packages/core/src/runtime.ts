@@ -18,6 +18,7 @@ import { isA2ASession } from "./a2a-policy.ts";
 import { STREAM_CURSOR } from "./settle.ts";
 import { describeTargets, SessionLedger, type TargetReport } from "./targets.ts";
 import { requestDialect } from "./shell.ts";
+import { projectRulesForToolCall, type ProjectRulesOptions, type ProjectRulesSpec, type RulesClaims } from "./project-rules.ts";
 import { DEFAULT_LOCAL_TOOLS, compileToolPatterns, detectTaint, type TaintSource } from "./taint.ts";
 import {
   allowBlockers, buildJudgeInput, decideOutcome, hardPolicyDeny, inputFingerprint, inputHash, judgeNote, redactInput, runJudge, bindingKind, thresholdFor, writeScope, DEFAULT_INDUCED_ABOVE,
@@ -70,6 +71,8 @@ export interface RuntimeHost {
   cwdFor?(channelKey: string): string | undefined;
   /** Worker sessions: who started it. */
   workerOf?(channelKey: string): { owner?: string } | undefined;
+  /** Workers: the project rules to give it (docs §8.6.1); undefined = none (not a worker, or turned off). */
+  projectRulesFor?(channelKey: string): ProjectRulesSpec | undefined;
   /** Inbound A2A sessions (undefined for every other session): `prompt` = the instance's A2A prompt. */
   a2a?(channelKey: string): { prompt?: string } | undefined;
   /** Override where background output goes: a target, null = nowhere, undefined = backgroundNotify policy. */
@@ -343,6 +346,9 @@ export class ChannelRuntime {
   private carriedTaint: (TaintSource & { turnsLeft: number })[] = [];
   /** The Read / Edit rules of this session, resolved at open (docs §10.5). */
   private pathRules: SessionPathRules | undefined;
+  /** Project rules core gives this worker (provider without projectRulesHook), and rules waiting for the next turn. */
+  private rulesOpts: ProjectRulesOptions | undefined;
+  private rulesPending: string[] = [];
   /** This session's permissions, resolved at open. */
   private permsAtOpen: PermissionPolicy | undefined;
   /** The agent's last reply a human read (a delivered turn with a human origin): what a short "yes, go on" answers. */
@@ -586,6 +592,7 @@ export class ChannelRuntime {
     this.ledger = new SessionLedger(Date.now(), { processRoot: () => this.session?.processRoot?.() });
     this.clearTaint();
     this.host.recall?.forget(this.channelKey);
+    this.forgetProjectRules();
     this.host.store.patchSession(this.channelKey, { providerSessionId: null, adapterState: null });
   }
 
@@ -685,6 +692,52 @@ export class ChannelRuntime {
     return this.opening;
   }
 
+  /** Project rules for a provider without its own hook (docs §8.6.1): a tool call that enters a project for the first
+   *  time in this conversation brings its rules, steered into the running turn (a worker's task is often one long
+   *  turn), else put in front of the next turn. Not an input: no origin, no steer log. */
+  private observeProjectRules(ev: Extract<AgentEvent, { type: "tool_start" }>) {
+    const o = this.rulesOpts;
+    if (!o) return;
+    let text: string | undefined;
+    try { text = projectRulesForToolCall(ev.name, ev.input, o.cwd, o, this.rulesClaims()); }
+    catch (e) { this.log.warn("project rules failed", { e: String(e) }); return; }
+    if (!text) return;
+    this.record("system", text, { projectRules: true });
+    const s = this.session;
+    if (this.state === "running" && s?.steer && this.capabilities.steer) {
+      void s.steer({ text, attachments: [] }).catch((e) => { this.log.warn("steering project rules failed; they go with the next turn", { e: String(e) }); this.rulesPending.push(text!); });
+      return;
+    }
+    this.rulesPending.push(text);
+  }
+
+  /** Which rules roots this conversation was given (kv, per provider session: a new conversation starts over). */
+  private rulesClaims(): RulesClaims {
+    const key = `project-rules:${this.channelKey}`;
+    const load = () => {
+      const psid = this.host.store.getSession(this.channelKey)?.providerSessionId ?? "";
+      let st: { psid: string; roots: string[] } = { psid, roots: [] };
+      try { const v = this.host.store.get(key); if (v) { const p = JSON.parse(v) as typeof st; if (p.psid === psid) st = p; } } catch {}
+      return st;
+    };
+    return {
+      has: (root) => load().roots.includes(root),
+      claim: (root) => {
+        const st = load();
+        if (st.roots.includes(root)) return false;
+        st.roots.push(root);
+        this.host.store.set(key, JSON.stringify(st));
+        return true;
+      },
+    };
+  }
+
+  /** The conversation starts over (/clear, /compact, /new): its project rules are given again. */
+  private forgetProjectRules() {
+    this.rulesPending = [];
+    this.host.store.del(`project-rules:${this.channelKey}`);
+  }
+
   /** Record a tool action for the approval judge (actionTrace) and the session ledger (what this session created). */
   private observeTool(ev: Extract<AgentEvent, { type: "tool_start" | "tool_end" }>) {
     try {
@@ -742,6 +795,11 @@ export class ChannelRuntime {
         throw new Error(`permissions.json: provider "${this.profile.provider}" can't enforce ${strictGaps.map((r) => `"${r.source}"`).join(", ")} (strict) for this ${a2a ? "A2A channel" : "session"}; bind it to a profile whose provider can`);
       }
       if (gaps.length) this.log.warn("permissions.json: this provider can't enforce these rules; only the requests it asks about are checked", { provider: this.profile.provider, rules: gaps.map((r) => r.source) });
+      const rulesSpec = this.host.projectRulesFor?.(this.channelKey);
+      this.rulesOpts = rulesSpec && !this.capabilities.projectRulesHook ? {
+        ...rulesSpec, cwd, ...(this.capabilities.nativeProjectRules ? { native: this.capabilities.nativeProjectRules } : {}),
+        canRead: (p) => decide(perms.rules, ruleRequest("Read", { file_path: p }), { cwd, ...(perms.dirScope ? { dirScope: perms.dirScope } : {}) }).action !== "deny",
+      } : undefined;
       const session = await this.provider.open({
         sessionId: this.channelKey,
         providerSessionId: cur.providerSessionId ?? undefined,
@@ -755,6 +813,7 @@ export class ChannelRuntime {
         ...(toolPolicy ? { toolPolicy } : {}),
         ...(a2a ? { remote: true } : {}),
         ...(pathRules ? { pathRules } : {}),
+        ...(rulesSpec && this.capabilities.projectRulesHook ? { projectRules: rulesSpec } : {}),
         mcp: gw,
         // UNIQLAW_SESSION: lets `uniqlaw restart` / `reload` run from the agent's shell name the session asking.
         env: { ...(await this.host.providerEnv(this.profile, a2a ? { isolated: true } : undefined)), UNIQLAW_SESSION: this.channelKey },
@@ -777,7 +836,7 @@ export class ChannelRuntime {
       this.mcpEnabled = !!gw;
       this.recallHints = !!this.host.recall && !!gw?.toolNames.includes("memory_search") && !worker && !a2a;
       // A new provider session starts with an empty context: what was pointed out before is gone with it.
-      if (!cur.providerSessionId) this.host.recall?.forget(this.channelKey);
+      if (!cur.providerSessionId) { this.host.recall?.forget(this.channelKey); this.forgetProjectRules(); }
       this.firstTurnChecked = false;
       this.died = undefined;
       this.state = "idle";
@@ -832,7 +891,7 @@ export class ChannelRuntime {
       this.queue.shift();
       this.release([first]);
       // /clear, /compact, /new, /reset: what earlier turns read leaves the context (compaction keeps only a summary).
-      if (/^\/(clear|compact|new|reset)\b/i.test(first.item.text.trim())) { this.clearTaint(); this.setLastReply(undefined); this.host.recall?.forget(this.channelKey); }
+      if (/^\/(clear|compact|new|reset)\b/i.test(first.item.text.trim())) { this.clearTaint(); this.setLastReply(undefined); this.host.recall?.forget(this.channelKey); this.forgetProjectRules(); }
       return this.startTurn([first.origin], { text: first.item.text.trim(), attachments: [], slashCommand: true }, 0, [first]);
     }
     const batch: QueuedInput[] = [];
@@ -846,7 +905,8 @@ export class ChannelRuntime {
     const hinted = batch.map((b) => this.withRecallHint(b));
     for (const h of hinted) h.commit();
     const body = mergeQueued(hinted.map((h) => h.item), tz, this.dropped.splice(0));
-    const text = [...handoff, formatPendingForPrompt(pending, tz), body].filter(Boolean).join("\n\n");
+    const rules = this.rulesPending.splice(0);
+    const text = [...handoff, ...rules, formatPendingForPrompt(pending, tz), body].filter(Boolean).join("\n\n");
     this.release(batch);
     await this.startTurn(batch.map((b) => b.origin), { text, attachments: batch.flatMap((b) => b.attachments) }, 0, batch);
   }
@@ -982,7 +1042,7 @@ export class ChannelRuntime {
 
   private async onEvent(ev: AgentEvent): Promise<void> {
     if (ev.type === "tool_start" || ev.type === "tool_end") this.emitTool(ev);
-    if (ev.type === "tool_start") this.toolsInFlight.set(ev.id, ev.name);
+    if (ev.type === "tool_start") { this.toolsInFlight.set(ev.id, ev.name); this.observeProjectRules(ev); }
     else if (ev.type === "tool_end") this.toolsInFlight.delete(ev.id);
     if (ev.type !== "session" && ev.type !== "turn_end") this.armStall();
     switch (ev.type) {

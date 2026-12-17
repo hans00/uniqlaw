@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { AgentProvider, AgentSession, Logger, PaneInspection, Profile, ProviderCapabilities, SessionSpec } from "@uniqlaw/core";
 import {
   baseChildEnv, buildPermissionArgs, claudeSettingsArgs, claudeEnvForCredential, composeAppendSystemPrompt, locateJsonl,
-  MCP_SERVER_NAME, mcpToolId, rulesHookCommand, rulesHookPolicy, writeMcpConfig,
+  MCP_SERVER_NAME, mcpToolId, projectRulesHookCommand, projectRulesHookConfig, rulesHookCommand, rulesHookPolicy, writeMcpConfig,
 } from "@uniqlaw/claude-common";
 import { Tmux } from "./tmux.ts";
 import { ClaudeTmuxSession, CLAUDE_TMUX_CAPABILITIES, newProviderSessionId, type Timings } from "./session.ts";
@@ -91,6 +91,7 @@ export class ClaudeTmuxProvider implements AgentProvider {
     mkdirSync(dir, { recursive: true });
     const settingsFile = join(dir, "settings.json");
     const rulesFile = join(dir, "rules.json");
+    const projectRulesFile = join(dir, "project-rules.json");
     const launchArgs = (resume: boolean) => {
       const argv = [this.cfg.claudePath, resume ? "--resume" : "--session-id", providerSessionId];
       if (spec.profile.model) argv.push("--model", spec.profile.model);
@@ -121,19 +122,27 @@ export class ClaudeTmuxProvider implements AgentProvider {
       else rmSync(rulesFile, { force: true });
       // Approval judge on: Claude Code's PermissionRequest hook hands the structured request to the daemon first
       // (judge off: no hook).
+      // A worker: the rules of each project it enters (docs §8.6.1), from a PostToolUse command hook; its claims (which
+      // projects this conversation was given) live next to it, per Claude session id.
+      if (spec.projectRules) writeFileSync(projectRulesFile, JSON.stringify(projectRulesHookConfig(spec.projectRules, spec.cwd, join(dir, "project-rules"), rules)), { mode: 0o600 });
+      else rmSync(projectRulesFile, { force: true });
       const judge = perms.judge;
       const hookUrl = judge && judge.mode !== "off" ? spec.mcp?.permissionHookUrl : undefined;
       argv.push(...claudeSettingsArgs({ nativeMemory: spec.nativeMemory, file: settingsFile,
         ...(rules ? { rulesHook: { command: rulesHookCommand(rulesFile) } } : {}),
+        ...(spec.projectRules ? { projectRulesHook: { command: projectRulesHookCommand(projectRulesFile) } } : {}),
         ...(hookUrl ? { permissionHook: { url: hookUrl, timeoutSec: Math.ceil(judge!.timeoutMs / 1000) + 5 } } : {}) }));
       // No hook now: a settings file left from an earlier launch (it may hold the judge hook's token) goes.
-      if (!hookUrl && !rules) rmSync(settingsFile, { force: true });
+      if (!hookUrl && !rules && !spec.projectRules) rmSync(settingsFile, { force: true });
       // A remote-driven (A2A) session loads no settings files (no CLAUDE.md, hooks, plugins, skills, settings env;
       // the --settings file above still applies), and operator extras could re-add them or MCP servers.
       if (spec.remote) argv.push("--setting-sources", "");
       else if (opts.extraArgs?.length) argv.push(...opts.extraArgs);
       return argv;
     };
+    // Hooks in the --settings file are not in argv: a session launched without the project rules hook (an older
+    // daemon) is stale for a worker that should have it, and respawns (--resume) to get it.
+    const hookMarks = spec.projectRules ? ["project-rules-hook"] : [];
     const launchFile = join(dir, "launch.sha");
     // Kept apart from launch.sha: a session launched before env was fingerprinted has no file and is not stale.
     const envFile = join(dir, "env.sha");
@@ -141,7 +150,7 @@ export class ClaudeTmuxProvider implements AgentProvider {
     const spawn = async (resume: boolean) => {
       const argv = launchArgs(resume);
       await tmux.newSession(name, { cwd: spec.cwd, env, argv, width: this.cfg.width, height: this.cfg.height });
-      writeFileSync(launchFile, launchFingerprint(argv));
+      writeFileSync(launchFile, launchFingerprint(argv, hookMarks));
       writeFileSync(envFile, envFingerprint(env));
     };
     // Restart claude with the current profile flags, keeping the conversation (stale launch flags, MCP recovery).
@@ -155,7 +164,7 @@ export class ClaudeTmuxProvider implements AgentProvider {
     if (spec.providerSessionId && (await tmux.hasSession(name)) && !(await tmux.paneDead(name))) {
       // The live claude keeps the flags it was started with (permission mode, model, tools, …). If the profile
       // changed since, respawn it with --resume once it is idle; the conversation is kept.
-      const want = launchFingerprint(launchArgs(true));
+      const want = launchFingerprint(launchArgs(true), hookMarks);
       const had = existsSync(launchFile) ? readFileSync(launchFile, "utf8").trim() : undefined;
       // Same for its environment (settings env / profiles.<name>.env, credential env): a tmux pane keeps the one it
       // was started with, so a reload with a changed env respawns it too.
@@ -199,8 +208,8 @@ async function inspectPane(tmux: Tmux, name: string): Promise<PaneInspection> {
 }
 
 /** Launch flags that matter for a live process: everything but the session-id/resume pair. */
-export function launchFingerprint(argv: string[]): string {
-  return new Bun.CryptoHasher("sha256").update(JSON.stringify([argv[0], ...argv.slice(3)])).digest("hex");
+export function launchFingerprint(argv: string[], marks: string[] = []): string {
+  return new Bun.CryptoHasher("sha256").update(JSON.stringify([argv[0], ...argv.slice(3), ...marks])).digest("hex");
 }
 
 /** Hash of a launch environment, key order ignored (values never stored). */
