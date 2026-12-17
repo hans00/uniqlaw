@@ -5,7 +5,7 @@ import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { presetRules, parsePermissionsFile, resolvePermissions, approvalJudgeSchema, parseRules,
-  ApprovalAudit, ChannelManager, DEFAULT_PERMISSIONS, McpGateway, StateStore, buildJudgeInput, decideOutcome, hardPolicyDeny, parseSettings,
+  ApprovalAudit, ChannelManager, auditContext, DEFAULT_PERMISSIONS, McpGateway, StateStore, buildJudgeInput, decideOutcome, hardPolicyDeny, parseSettings,
   INPUT_TRUST, RATIONALE_TRUST, allowBlockers, analyzeShell, commandsOf, redactInput, redactInputDetailed, runJudge, silentLogger, bindingKind, thresholdFor,
   type ApprovalJudge, type ApprovalJudgeConfig, type InboundMessage, type JudgeInput, type PermissionPolicy, type Profile,
   sessionLabel,
@@ -644,5 +644,7 @@ describe("judge environment (operator prose)", () => {
     const e = buildJudgeInput({ ...o, environment: ["Source control: github.com/acme", "x".repeat(900)] }).environment!;
     expect(e[0]).toBe("Source control: github.com/acme");
     expect(e[1]!.length).toBe(600);
+    // The audit row keeps what the judge was given.
+    expect(auditContext(buildJudgeInput({ ...o, environment: ["Source control: github.com/acme"] })).environment).toEqual(["Source control: github.com/acme"]);
   });
 });

@@ -760,7 +760,7 @@ export interface ApprovalAuditRecord {
 }
 
 const CONTEXT_KEYS = ["humanRequest", "humanRequestQuoted", "previousAgentMessage", "humanAttachments", "scheduledTask", "cwd", "scope",
-  "level", "channelPolicy", "shape", "reviewerAddressedComment"] as const;
+  "level", "channelPolicy", "shape", "reviewerAddressedComment", "environment"] as const;
 export type AuditContext = Partial<Omit<Pick<JudgeInput, (typeof CONTEXT_KEYS)[number]>, "previousAgentMessage" | "scheduledTask">
   & { previousAgentMessage: string; scheduledTask: { job: string; text: string } }>;
 /** The judge input's fields the audit row does not already carry. Trust labels are dropped (the code restores them). */
