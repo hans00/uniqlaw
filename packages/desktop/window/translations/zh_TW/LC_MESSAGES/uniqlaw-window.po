@@ -197,3 +197,15 @@ msgstr "複製程式碼"
 
 msgid "Copied"
 msgstr "已複製"
+
+msgid "Downloading…"
+msgstr "下載中…"
+
+msgid "{} · Open"
+msgstr "{} · 開啟"
+
+msgid "{} · Try again"
+msgstr "{} · 重試"
+
+msgid "{} · Download"
+msgstr "{} · 下載"

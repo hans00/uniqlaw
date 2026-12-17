@@ -314,7 +314,7 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     const transcriber = engine === "none" ? undefined : transcribers.get(engine);
     if (engine !== "none" && !transcriber) throw new Error(`transcription.engine "${engine}" is not a loaded transcriber plugin; add "plugins": { "${engine}": { … } } (built-in: whisper, transcribe-api)`);
     manager = new ChannelManager({
-      log, settings, store, transcript, projectDir, instanceId, providers, platforms, profiles, ...(transcriber ? { transcriber } : {}),
+      log, settings, store, transcript, projectDir, instanceId, providers, platforms, profiles, ...(transcriber ? { transcriber } : {}), attachmentsDir: join(stateDir, "attachments"),
       chatCommands: [...schedulers.values()].flatMap((s) => s.chatCommands?.() ?? []),
       gatewayFor: (key) => gateway.endpointFor(key),
       approvalJudge: (cfg) => judges.get(judgeKey(cfg)),

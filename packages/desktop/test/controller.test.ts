@@ -22,6 +22,7 @@ function fakeNode() {
     worker: [] as ChatEntry[],
     sends: [] as unknown[][],
     transcripts: [] as string[],
+    downloads: [] as string[],
     fail: false,
     on: undefined as ((e: LiveEvent) => void) | undefined,
   };
@@ -30,13 +31,14 @@ function fakeNode() {
     avatar: async () => undefined,
     chatHistory: async (after: number, link = "") => ({ key: "", entries: (n.chat.get(link) ?? []).filter((e) => e.id > after), choices: [] }),
     chatSend: async (...a: unknown[]) => { if (n.fail) throw new Error("link down"); n.sends.push(a); return { key: "" }; },
+    chatFile: async (id: string) => { n.downloads.push(id); if (n.fail) throw new Error("link down"); return new TextEncoder().encode(`body of ${id}`); },
     sessionTranscript: async (key: string, after = 0) => { n.transcripts.push(`${key}@${after}`); return { key, entries: n.worker.filter((e) => e.id > after) }; },
     events: async (on: (e: LiveEvent) => void) => { n.on = on; },
   } as unknown as NodeClient;
   return { n, client };
 }
 
-async function started(remembered: string[][] = []) {
+async function started(remembered: string[][] = [], received?: import("../src/received-files.ts").ReceivedFiles) {
   const { n, client } = fakeNode();
   let prefs: Prefs = { ...DEFAULT_PREFS };
   const cmds: Command[] = [];
@@ -44,7 +46,7 @@ async function started(remembered: string[][] = []) {
     locate: async () => ({ client }), needsSetup: () => false, setup: async () => {}, startDaemon: async () => client,
     setupInfo: () => ({ dir: "/x", agents: [] }), atLogin: { get: async () => false, set: async () => {} }, avatarDir: "/nowhere",
     send: (x) => { if (x.t !== "state") cmds.push(x); }, prefs: { get: () => prefs, set: (p) => { prefs = p; } }, pollMs: 60_000,
-    sentFiles: { remember: (p) => remembered.push(p), imageOf: () => undefined },
+    sentFiles: { remember: (p) => remembered.push(p), imageOf: () => undefined }, ...(received ? { received } : {}),
   });
   await c.start();
   await Bun.sleep(5);
@@ -159,4 +161,38 @@ test("a chat's link back after it was down: what changed meanwhile is read again
   expect(m.at(-1)).toMatchObject({ kind: "agent", text: "all done" });
   expect(JSON.stringify(m.find((x) => x.kind === "tools"))).toContain("a b");
   c.stop();
+});
+
+test("a file the agent sent: a click downloads it to Downloads and opens it; again: opens it; a picture is fetched ahead and drawn", async () => {
+  const { mkdtempSync, rmSync, readFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { ReceivedFiles } = await import("../src/received-files.ts");
+  const d = mkdtempSync(join(tmpdir(), "uq-ctl-files-"));
+  const opened: string[] = [];
+  const received = new ReceivedFiles({ file: join(d, "r.json"), downloads: () => join(d, "Downloads"), cache: join(d, "cache"), open: (p) => opened.push(p) });
+  const { c, n } = await started([], received);
+  n.chat.get("")!.push({ id: 3, kind: "system", text: "📎 r.pdf", at: 3, meta: { file: { id: "file-pdf-1", name: "r.pdf", kind: "file", size: 2048 }, caption: "the report" } },
+    { id: 4, kind: "system", text: "📎 p.png", at: 4, meta: { file: { id: "file-png-1", name: "p.png", kind: "image", size: 10 } } });
+  await c.refresh(); await Bun.sleep(5);
+  n.on?.({ type: "transcript", channelKey: "computer:desk" } as never); await Bun.sleep(20);
+  const file = () => c.view().messages.find((m) => m.file.id === "file-pdf-1")!;
+  expect(file()).toMatchObject({ kind: "agent", text: "the report", file: { name: "r.pdf", size: "2 KB", state: "" } });
+  // The picture: fetched once, without a click, and drawn.
+  await Bun.sleep(20);
+  expect(n.downloads).toEqual(["file-png-1"]);
+  expect(c.view().messages.find((m) => m.file.id === "file-png-1")!.images).toEqual([join(d, "cache", "file-png-1.img")]);
+  await c.handle({ t: "file", id: "file-pdf-1" });
+  expect(opened).toEqual([join(d, "Downloads", "r.pdf")]);
+  expect(readFileSync(opened[0]!, "utf8")).toBe("body of file-pdf-1");
+  expect(file().file.state).toBe("saved");
+  await c.handle({ t: "file", id: "file-pdf-1" });
+  expect([n.downloads.length, opened.length]).toEqual([2, 2]); // opened again, not downloaded again
+  // A failed download: told, and the card offers to try again.
+  rmSync(opened[0]!);
+  n.fail = true;
+  await c.handle({ t: "file", id: "file-pdf-1" });
+  expect([file().file.state, c.view().error]).toEqual(["error", "Couldn't download r.pdf: link down"]);
+  c.stop();
+  rmSync(d, { recursive: true, force: true });
 });

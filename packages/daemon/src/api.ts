@@ -78,6 +78,21 @@ export interface ApiOptions {
 }
 
 /** The agent's identity as saved now (settings.json `identity` over the identity prompt file). */
+/** Raster images a browser may show inline; anything else (SVG, HTML, …) is only ever a download. */
+const INLINE_TYPES: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
+
+/** A file an agent sent (send_file), as a download: it must not run in this origin, whatever is in it. `inline`:
+ *  a raster image shown in the page. */
+function sentFile(body: Uint8Array, name: string, inline: boolean): Response {
+  const ext = name.toLowerCase().match(/\.[a-z0-9]+$/)?.[0] ?? "";
+  const type = INLINE_TYPES[ext];
+  const show = inline && !!type;
+  const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, "_");
+  return new Response(new Uint8Array(body), { headers: { "content-type": show ? type! : "application/octet-stream",
+    "content-disposition": `${show ? "inline" : "attachment"}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`,
+    "cache-control": "private, max-age=3600", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox", "x-content-type-options": "nosniff" } });
+}
+
 export function identityFrom(projectDir: string | undefined, stateDir: string | undefined) {
   let raw: { identity?: IdentityFields & { file?: string }; prompts?: { files?: string[] } } = {};
   try { if (stateDir) raw = readSettingsFile(stateDir).raw as typeof raw; } catch { /* no settings file */ }
@@ -373,6 +388,13 @@ export function startApi(o: ApiOptions) {
             return new Response(img.body as Uint8Array<ArrayBuffer>, { headers: { "content-type": img.type, "cache-control": "private, max-age=300",
               "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox", "x-content-type-options": "nosniff" } });
           }
+          // A file an agent sent into a console chat (send_file): by its id, never by path.
+          const fm = req.method === "GET" ? path.match(/^\/api\/files\/([\w-]{8,64})$/) : null;
+          if (fm) {
+            const f = manager.chatFile(fm[1]!);
+            if (!f || !existsSync(f.path)) return json({ ok: false, error: "no such file (it was removed)" }, 404);
+            return sentFile(readFileSync(f.path), f.name, url.searchParams.get("inline") === "1");
+          }
           if (req.method === "GET" && path === "/api/agents") return json({ ok: true, agents: agentsDetail() });
           // Profile pictures of chat users and groups, fetched from the platform by the daemon (a Telegram file URL
           // carries the bot token) and kept for a while.
@@ -596,6 +618,12 @@ export function startApi(o: ApiOptions) {
             // Chat with a main agent from this computer (docs §18.6d): `link` picks which (default: the first);
             // output streams on /api/events (console events, tagged with the link).
             try {
+              if (req.method === "GET" && path === "/api/node/chat/file") {
+                const id = url.searchParams.get("id") ?? "";
+                if (!/^[\w-]{8,64}$/.test(id)) return json({ ok: false, error: "id is required" }, 400);
+                const f = await live.pick(url.searchParams.get("link"))!.chatFile(id);
+                return sentFile(f.body, f.name, url.searchParams.get("inline") === "1");
+              }
               if (req.method === "GET" && path === "/api/node/chat") {
                 const u = live.pick(url.searchParams.get("link"))!;
                 return json({ ok: true, link: u.id, ...(await u.chatHistory(Number(url.searchParams.get("after") ?? 0) || 0, Number(url.searchParams.get("limit") ?? 200) || 200)) });

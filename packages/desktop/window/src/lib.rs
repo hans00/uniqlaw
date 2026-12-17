@@ -31,7 +31,13 @@ pub struct ReplyJ { pub who: String, pub text: String }
 pub struct MsgJ {
     pub key: String, pub kind: String, pub who: String, pub text: String, pub time: String, pub live: bool, pub tone: String,
     pub files: Vec<String>, pub images: Vec<String>, pub reply: ReplyJ, pub calls: Vec<CallJ>, pub group_start: bool, pub group_end: bool,
+    pub file: FileJ,
 }
+
+/// A file the agent sent (id empty: none).
+#[derive(Deserialize, Default, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FileJ { pub id: String, pub name: String, pub size: String, pub state: String }
 
 #[derive(Deserialize, Default, Debug, Clone)]
 #[serde(rename_all = "camelCase", default)]
@@ -432,7 +438,7 @@ impl Ui {
             let text = StyledText::from_markdown(&mdx).or_else(|_| StyledText::from_markdown(&t)).unwrap_or_else(|_| StyledText::from_plain_text(&t));
             Part { code: false, text, raw: t.into(), lang: SharedString::new() }
         }).collect();
-        if parts.is_empty() && m.files.is_empty() && m.images.is_empty() { parts.push(Part::default()); }
+        if parts.is_empty() && m.files.is_empty() && m.images.is_empty() && m.file.id.is_empty() { parts.push(Part::default()); }
         let codes: Vec<SharedString> = codes.iter().map(|c| c.as_str().into()).collect();
         Msg { key: m.key.as_str().into(), kind: m.kind.as_str().into(), who: m.who.as_str().into(), text: md(&m.text), plain: m.text.as_str().into(),
             time: m.time.as_str().into(), live: m.live, tone: m.tone.as_str().into(), files: m.files.join(" · ").into(),
@@ -440,7 +446,8 @@ impl Ui {
             reply_who: m.reply.who.as_str().into(), reply_text: m.reply.text.replace('\n', " ").into(),
             calls: model(m.calls.iter().map(|c| Call { name: c.name.as_str().into(), line: c.line.as_str().into(), state: c.state.as_str().into(), detail: c.detail.as_str().into() }).collect()),
             expanded: self.expanded.borrow().contains(&m.key), running,
-            group_start: m.group_start, group_end: m.group_end, fresh, parts: model(parts), codes: model(codes), time_inline }
+            group_start: m.group_start, group_end: m.group_end, fresh, parts: model(parts), codes: model(codes), time_inline,
+            file_id: m.file.id.as_str().into(), file_name: m.file.name.as_str().into(), file_size: m.file.size.as_str().into(), file_state: m.file.state.as_str().into() }
     }
 
     fn chat_item(&self, c: &ChatJ) -> ChatItem {
@@ -667,6 +674,8 @@ pub fn wire(ui: &Rc<Ui>, out: Rc<dyn Fn(Value)>) {
     w.on_cancel_reply(move || o(json!({ "t": "cancelReply" })));
     let o = out.clone();
     w.on_open_worker(move |n| o(json!({ "t": "openWorker", "name": n.as_str() })));
+    let o = out.clone();
+    w.on_open_file(move |id| o(json!({ "t": "file", "id": id.as_str() })));
     let o = out.clone();
     w.on_close_worker(move || o(json!({ "t": "closeWorker" })));
     let o = out.clone();

@@ -74,3 +74,14 @@ describe("transcript to chat", () => {
     expect("shown" in chat[2]!).toBe(false);
   });
 });
+
+test("a file the agent sent (send_file) is its message with the file; other system rows stay notes", () => {
+  const chat = toChat([
+    { id: 1, kind: "system", text: "📎 r.pdf — the report", at: 1, meta: { file: { id: "f-123456789", name: "r.pdf", kind: "file", size: 2048 }, caption: "the report" } },
+    { id: 2, kind: "system", text: "restarted", at: 2 },
+  ]);
+  expect(chat).toEqual([
+    { type: "agent", key: "1", at: 1, text: "the report", silent: false, file: { id: "f-123456789", name: "r.pdf", kind: "file", size: 2048 } },
+    { type: "note", key: "2", at: 2, text: "restarted", tone: "info" },
+  ]);
+});

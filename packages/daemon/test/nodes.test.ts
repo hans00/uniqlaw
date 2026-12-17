@@ -1,7 +1,7 @@
 // Computer nodes (docs §18): a node daemon pairs with a main daemon, dials in over the WebSocket link, and runs
 // workers the main daemon starts; approvals go back to the main daemon's human; results survive a dropped link.
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DBus, startDaemon, stateDirOf, writeNodeConfig, linkUrl, type Daemon } from "../src/index.ts";
@@ -740,6 +740,60 @@ test("relayed tools: agent_trigger makes a main daemon session answer its own ch
   // Without a target there is no chat here to post to.
   await expect(nm.sendFile("worker:w", { path: big })).rejects.toThrow(/pass target/);
 }, 40_000);
+
+test("send_file between agents across the link (both ways), and into a computer's chat to be downloaded there, also while disconnected", async () => {
+  const p = await pair({ nodeWeb: true, mainExtra: { files: { maxMB: 10 } } });
+  const tg = instances.at(-1)!;
+  await dm(tg, "5", "hi");
+  await waitFor(() => tg.sent.some((m) => m.text.includes("echo: hi")), 5000, "chat 5 up");
+  await p.main.manager.startWorker("global", { name: "w1", profile: "main", computer: p.computer, task: "hello", wait: true });
+  // Main daemon → a worker on the computer: 9 MB in pieces, kept in the worker's inbox there, told at its next turn.
+  const big = join(p.mainDir, "report.bin");
+  writeFileSync(big, Buffer.alloc(9 * 1024 * 1024, 7));
+  const r = await p.main.manager.sendFile("tg:5", { path: big, target: `worker:w1@${p.computer}`, caption: "read this" });
+  expect(r.target).toBe(`worker:w1@${p.computer}`);
+  expect(r.path!.startsWith(join(stateDirOf(p.nodeDir), "attachments", "agent", "worker_w1") + "/")).toBe(true);
+  expect(readFileSync(r.path!).equals(readFileSync(big))).toBe(true);
+  const note = pendingNotes(p.node, "worker:w1")[0];
+  expect(note).toEqual({ label: "file from main:tg:5", text: `file "report.bin" (sent with send_file) is at ${r.path} — read this` });
+  // A computer's worker → a main daemon session (main:<name>): kept in its inbox on the main daemon.
+  const back = join(p.nodeDir, "answer.txt");
+  writeFileSync(back, "the answer");
+  await p.node.uplink!.refreshMainAgents();
+  const b = await p.node.manager.sendFile("worker:w1", { path: back, target: "main:tg:5" });
+  expect(b.path!.startsWith(join(stateDirOf(p.mainDir), "attachments", "agent", "tg_5") + "/")).toBe(true);
+  expect(readFileSync(b.path!, "utf8")).toBe("the answer");
+  expect(pendingNotes(p.main, "tg:5").at(-1)!.label).toBe(`file from worker:w1@${p.computer}`);
+  // Into the computer's chat: a row there; the app downloads it by id through the computer, also while disconnected.
+  await p.main.manager.sendFile("tg:5", { path: big, target: `computer:${p.computer}`, name: "report.bin" });
+  type Row = { kind: string; meta?: { file?: { id: string; name: string; size: number } } };
+  const rows = async () => ((await (await fetch(`${p.nodeBase}/api/node/chat`)).json()) as { entries: Row[] }).entries;
+  const f = (await rows()).find((e) => e.meta?.file)!.meta!.file!;
+  expect(f).toMatchObject({ name: "report.bin", size: 9 * 1024 * 1024 });
+  await nodeApi(p, { action: "disconnect" });
+  await waitFor(() => mainLink(p).access() === "disconnected", 5000, "disconnected");
+  const dl = await fetch(`${p.nodeBase}/api/node/chat/file?id=${f.id}`);
+  expect(dl.headers.get("content-disposition")).toBe(`attachment; filename="report.bin"; filename*=UTF-8''report.bin`);
+  expect(dl.headers.get("content-type")).toBe("application/octet-stream");
+  expect(Buffer.from(await dl.arrayBuffer()).equals(readFileSync(big))).toBe(true);
+  // The web console downloads it from the main daemon by id; a raster image may be shown inline, an SVG never.
+  expect(Buffer.from(await (await fetch(`${p.base}/api/files/${f.id}`)).arrayBuffer()).length).toBe(9 * 1024 * 1024);
+  writeFileSync(join(p.mainDir, "pic.svg"), "<svg onload='alert(1)'/>");
+  writeFileSync(join(p.mainDir, "pic.png"), "PNG");
+  await p.main.manager.sendFile("tg:5", { path: join(p.mainDir, "pic.svg"), target: `computer:${p.computer}` });
+  await p.main.manager.sendFile("tg:5", { path: join(p.mainDir, "pic.png"), target: `computer:${p.computer}` });
+  const ids = Object.fromEntries((await rows()).filter((e) => e.meta?.file).map((e) => [e.meta!.file!.name, e.meta!.file!.id]));
+  const svg = await fetch(`${p.base}/api/files/${ids["pic.svg"]}?inline=1`);
+  expect([svg.headers.get("content-type"), svg.headers.get("content-disposition")?.split(";")[0], svg.headers.get("x-content-type-options")]).toEqual(["application/octet-stream", "attachment", "nosniff"]);
+  const png = await fetch(`${p.base}/api/files/${ids["pic.png"]}?inline=1`);
+  expect([png.headers.get("content-type"), png.headers.get("content-disposition")?.split(";")[0]]).toEqual(["image/png", "inline"]);
+  expect((await fetch(`${p.base}/api/files/not-a-file-id`)).status).toBe(404);
+  // Only files of this computer's own chat.
+  (p.main.manager as unknown as { deps: { store: StateStore } }).deps.store.set("chat-file:other-file-id", JSON.stringify({ id: "other-file-id", path: big, name: "x", kind: "file", size: 1, chat: "computer:other", at: 1 }));
+  expect((await fetch(`${p.nodeBase}/api/node/chat/file?id=other-file-id`)).status).toBe(503);
+  // While disconnected the main daemon's agents can't hand the computer files.
+  await expect(p.main.manager.sendFile("tg:5", { path: big, target: `worker:w1@${p.computer}` })).rejects.toThrow(/disconnected/);
+}, 60_000);
 
 test("outbox: a notify made while the link is down survives a restart of the computer and is posted once when the link is back", async () => {
   const p = await pair({ nodeWeb: true });

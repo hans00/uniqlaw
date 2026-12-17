@@ -3,7 +3,8 @@
 // approvals go back over the link through a virtual "uplink" platform, so the human at the top of the main agent's
 // chain answers them. The node opens no port for this.
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -331,7 +332,7 @@ export class NodeUplink {
   trigger: (from: string, to: string, prompt: string, hop: number, replyTo?: Target) =>
     this.relayed<{ taskId: string }>("agent.trigger", { from, to, prompt, hop, ...(replyTo ? { replyTo } : {}) }),
   /** The file in pieces (a link frame is at most 8 MB), then posted by the main daemon. */
-  sendFile: async (from: string, o: { path: string; target: string; name: string; kind?: string; caption?: string }) => {
+  sendFile: async (from: string, o: { path: string; target: string; name: string; kind?: string; caption?: string; agent?: boolean }) => {
     const upload = crypto.randomUUID();
     const fh = await open(o.path, "r");
     try {
@@ -343,8 +344,10 @@ export class NodeUplink {
         if (bytesRead < FILE_CHUNK) break;
       }
     } finally { await fh.close(); }
-    return this.relayed<{ target: string; file: string }>("file.send", { from, upload, target: o.target, name: o.name,
-      ...(o.kind ? { kind: o.kind } : {}), ...(o.caption ? { caption: o.caption } : {}) }, FILE_TIMEOUT_MS);
+    // To one of the main daemon's sessions (`agent`): kept in its inbox there; an older main daemon reads the target
+    // as a chat and refuses it.
+    return this.relayed<{ target: string; file: string; path?: string }>("file.send", { from, upload, target: o.target, name: o.name,
+      ...(o.agent ? { agent: true } : {}), ...(o.kind ? { kind: o.kind } : {}), ...(o.caption ? { caption: o.caption } : {}) }, FILE_TIMEOUT_MS);
   } };
 
   /** This main daemon's access to this computer: each link has its own switch (link "" keeps the key of before). */
@@ -421,6 +424,21 @@ export class NodeUplink {
       throw e;
     }
   }
+  /** A file the main agent sent into this computer's chat, fetched a piece at a time (≤ files.maxMB there). */
+  async chatFile(id: string): Promise<{ name: string; kind: string; size: number; body: Buffer }> {
+    const parts: Buffer[] = [];
+    for (let index = 0; ; index++) {
+      let r: { name: string; kind: string; size: number; data: string; last: boolean };
+      try { r = await this.request("chat.download", { id, index }, FILE_TIMEOUT_MS); }
+      catch (e) {
+        if (e instanceof Error && e.message.includes('unknown request "chat.download"')) throw new Error("the main agent's UniQlaw is too old to send files into this chat (update it)");
+        throw e;
+      }
+      parts.push(Buffer.from(r.data, "base64"));
+      if (r.last || index > 4096) return { name: r.name, kind: r.kind, size: r.size, body: Buffer.concat(parts) };
+    }
+  }
+
   chatHistory(after = 0, limit = 200) { return this.request<{ key: string; entries: unknown[]; choices: unknown[] }>("chat.history", { after, limit }); }
   chatChoice(id: string, index: number) { return this.request<{ ok: boolean }>("chat.choice", { id, index }); }
 
@@ -673,8 +691,51 @@ export class NodeUplink {
         if (t.state === "submitted" || t.state === "working") return { state: "working" };
         return { state: t.state === "completed" ? "completed" : "failed", text: t.result ?? "" };
       }
+      case "file.put": { this.putChunk(String(a.upload ?? ""), Number(a.index), String(a.data ?? "")); return {}; }
+      case "worker.file": {
+        // send_file of a main daemon's session to a worker here: kept in the worker's inbox, told at its next turn.
+        const id = String(a.upload ?? "");
+        const u = this.puts.get(id);
+        if (!u) throw new Error("unknown upload (it expired, or the link dropped meanwhile; send the file again)");
+        try {
+          const kind = ["image", "audio", "voice", "video", "file"].includes(String(a.kind)) ? String(a.kind) as "file" : "file";
+          const from = String(a.from ?? "");
+          if (!/^[\w:.-]{1,120}$/.test(from)) throw new Error("bad caller");
+          const r = m.deliverFile(`${MAIN_AGENT_PREFIX}${from}`, this.ownWorker(String(a.worker)), u.path, String(a.name ?? "file"), kind,
+            typeof a.caption === "string" ? a.caption.slice(0, 4000) : undefined);
+          return { path: r.path };
+        } finally { this.dropPut(id); }
+      }
       default: throw new Error(`unknown request "${op}"`);
     }
+  }
+
+  /** Files from the main daemon for a worker here (send_file): pieces in order into a temp file, at most this
+   *  computer's files.maxMB, four at once, ten minutes to finish. */
+  private readonly puts = new Map<string, { dir: string; path: string; size: number; next: number; timer: ReturnType<typeof setTimeout> }>();
+  private putChunk(id: string, index: number, data: string) {
+    if (!/^[\w-]{8,64}$/.test(id)) throw new Error("bad upload id");
+    let u = this.puts.get(id);
+    if (!u) {
+      if (index !== 0) throw new Error("unknown upload");
+      if (this.puts.size >= 4) throw new Error("too many files coming to this computer at once");
+      const dir = mkdtempSync(join(tmpdir(), "uniqlaw-main-file-"));
+      u = { dir, path: join(dir, "upload"), size: 0, next: 0, timer: setTimeout(() => this.dropPut(id), 10 * 60_000) };
+      this.puts.set(id, u);
+    }
+    if (index !== u.next) { this.dropPut(id); throw new Error(`upload piece ${index} out of order (expected ${u.next})`); }
+    const bytes = Buffer.from(data, "base64");
+    u.size += bytes.length;
+    if (u.size > this.o.manager.maxFileBytes()) { this.dropPut(id); throw new Error(`the file is over this computer's limit (${this.o.manager.maxFileBytes() / 1048576} MB, settings files.maxMB)`); }
+    appendFileSync(u.path, bytes);
+    u.next++;
+  }
+  private dropPut(id: string) {
+    const u = this.puts.get(id);
+    if (!u) return;
+    clearTimeout(u.timer);
+    this.puts.delete(id);
+    rmSync(u.dir, { recursive: true, force: true });
   }
 
   /** A task the main daemon handed us finished: report it (sent again until acknowledged). */
