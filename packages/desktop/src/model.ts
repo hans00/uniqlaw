@@ -23,14 +23,31 @@ export function addEntries(s: ChatState, rows: ChatEntry[]): ChatState {
   return { ...s, entries: [...s.entries, ...fresh].slice(-300), lastId: fresh.at(-1)!.id, ...(hasReply ? { drafts: {} } : {}) };
 }
 
+/** Rows read again (after a link was down): ones already here take the new copy (a tool row gets its result in
+ *  place), new ones are added. */
+export function updateEntries(s: ChatState, rows: ChatEntry[]): ChatState {
+  const byId = new Map(rows.map((e) => [e.id, e]));
+  const kept = { ...s, entries: s.entries.map((e) => byId.get(e.id) ?? e) };
+  return addEntries(kept, rows);
+}
+
 /** A live event of the chat session. `reload`: the transcript has new rows to fetch. */
 export function applyEvent(s: ChatState, ev: LiveEvent): { state: ChatState; reload: boolean } {
   switch (ev.type) {
     case "turn_start": return { state: { ...s, working: true }, reload: false };
     case "turn_end": return { state: { ...s, working: false, drafts: {} }, reload: true };
     case "transcript": return { state: s, reload: true };
-    // A tool call ended: its row (in the transcript since it started) gets its result.
-    case "tool": return { state: s, reload: ev.op === "end" };
+    // A tool call ended: its row (in the transcript since it started) gets its result, as the transcript does (the
+    // row is changed in place, so it is not among new rows to fetch).
+    case "tool": {
+      if (ev.op !== "end") return { state: s, reload: false };
+      const i = s.entries.findLastIndex((e) => e.kind === "tool" && (e.meta as { id?: unknown } | undefined)?.id === ev.id);
+      if (i < 0) return { state: s, reload: true };
+      const e = s.entries[i]!;
+      const result = typeof ev.summary === "string" && ev.summary ? { result: ev.summary } : {};
+      const entries = s.entries.with(i, { ...e, meta: { ...e.meta, ok: ev.ok === true, ...result } });
+      return { state: { ...s, entries }, reload: false };
+    }
     case "console": {
       const id = String(ev.id ?? "");
       if (ev.op === "send" || ev.op === "edit") return { state: { ...s, drafts: { ...s.drafts, [id]: String(ev.text ?? "") } }, reload: false };

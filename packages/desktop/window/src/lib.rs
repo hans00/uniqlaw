@@ -605,6 +605,12 @@ impl Ui {
                 self.window.set_settings_open(p == "settings");
                 if p == "info" { self.window.set_info_open(true); }
             }
+            // A message that wasn't sent: its text back in the box, before what was typed since.
+            Some("unsent") => {
+                let t = v.get("text").and_then(Value::as_str).unwrap_or("");
+                let now = self.window.get_draft();
+                self.window.set_draft(if now.is_empty() { t.into() } else { format!("{t}\n{now}").into() });
+            }
             Some("askKill") => { let _ = self.window.show(); self.window.window().set_minimized(false); self.window.set_kill_open(true); }
             other => return Err(format!("unknown command {other:?}")),
         }

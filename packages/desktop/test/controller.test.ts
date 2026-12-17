@@ -1,7 +1,7 @@
 // The window's logic against a stand-in node API: replying to a message, a worker's session, unread counts.
 import { expect, test } from "bun:test";
 import type { ChatEntry, LiveEvent, NodeClient, NodeStatus } from "../src/client.ts";
-import { Controller } from "../src/controller.ts";
+import { Controller, type Command } from "../src/controller.ts";
 import { DEFAULT_PREFS, type Prefs } from "../src/prefs.ts";
 
 const desk = { kind: "human", platform: "console", name: "Desk", id: "computer:desk" };
@@ -39,20 +39,21 @@ function fakeNode() {
 async function started(remembered: string[][] = []) {
   const { n, client } = fakeNode();
   let prefs: Prefs = { ...DEFAULT_PREFS };
+  const cmds: Command[] = [];
   const c = new Controller({
     locate: async () => ({ client }), needsSetup: () => false, setup: async () => {}, startDaemon: async () => client,
     setupInfo: () => ({ dir: "/x", agents: [] }), atLogin: { get: async () => false, set: async () => {} }, avatarDir: "/nowhere",
-    send: () => {}, prefs: { get: () => prefs, set: (p) => { prefs = p; } }, pollMs: 60_000,
+    send: (x) => { if (x.t !== "state") cmds.push(x); }, prefs: { get: () => prefs, set: (p) => { prefs = p; } }, pollMs: 60_000,
     sentFiles: { remember: (p) => remembered.push(p), imageOf: () => undefined },
   });
   await c.start();
   await Bun.sleep(5);
-  return { c, n };
+  return { c, n, cmds };
 }
 
 test("reply to a message, or quote part of it: sent with the message, cleared once sent, back when the send fails", async () => {
   const sent: string[][] = [];
-  const { c, n } = await started(sent);
+  const { c, n, cmds } = await started(sent);
   const v = c.view();
   const answer = v.messages.find((m) => m.kind === "agent")!;
   await c.handle({ t: "reply", key: answer.key });
@@ -68,6 +69,13 @@ test("reply to a message, or quote part of it: sent with the message, cleared on
   expect(c.view().attachments).toEqual([{ name: "shot.png", path: "/tmp/shot.png", image: true }, { name: "notes.txt", path: "/tmp/notes.txt", image: false }]);
   await c.handle({ t: "send", link: "", text: "why?" });
   expect([c.view().replying.text, c.view().attachments.length, sent]).toEqual(["the long answer", 2, []]);
+  // Its words back in the box (the window cleared it on Send); in a chat not open, when that chat is opened.
+  expect(cmds).toEqual([{ t: "unsent", text: "why?" }]);
+  await c.handle({ t: "select", id: "k2" });
+  await c.handle({ t: "send", link: "", text: "lost?" });
+  expect(cmds.length).toBe(1);
+  await c.handle({ t: "select", id: "" });
+  expect(cmds.at(-1)).toEqual({ t: "unsent", text: "lost?" });
   n.fail = false;
   await c.handle({ t: "send", link: "", text: "why?" });
   expect(n.sends).toEqual([["why?", "", ["/tmp/shot.png", "/tmp/notes.txt"], { snippet: "the long answer", author: "Mo", fromBot: true, messageId: answer.key }]]);
@@ -133,5 +141,22 @@ test("unread: replies that went to a chat for people only", async () => {
   n.on!({ type: "transcript", channelKey: "computer:studio", link: "k2" });
   await Bun.sleep(5);
   expect(c.view().chats.find((x) => x.id === "k2")!.unread).toBe(1);
+  c.stop();
+});
+
+test("a chat's link back after it was down: what changed meanwhile is read again", async () => {
+  const { c, n } = await started();
+  const ask = async () => { await c.refresh(); await Bun.sleep(5); };
+  n.chat.get("")!.push({ id: 3, kind: "tool", at: 3, text: "🛠️ Bash · ls", meta: { id: "t1", name: "Bash" } });
+  n.status = status({ links: [{ ...status().links![0]!, linked: false }, status().links![1]!] });
+  await ask();
+  // Meanwhile the call ended (its row changed in place) and a reply came: no events reached this computer.
+  n.chat.get("")![2] = { id: 3, kind: "tool", at: 3, text: "🛠️ Bash · ls", meta: { id: "t1", name: "Bash", ok: true, result: "a b" } };
+  n.chat.get("")!.push({ id: 4, kind: "assistant", text: "all done", at: 4 });
+  n.status = status();
+  await ask();
+  const m = c.view().messages;
+  expect(m.at(-1)).toMatchObject({ kind: "agent", text: "all done" });
+  expect(JSON.stringify(m.find((x) => x.kind === "tools"))).toContain("a b");
   c.stop();
 });

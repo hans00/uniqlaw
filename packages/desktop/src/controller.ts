@@ -6,7 +6,7 @@ import { basename, join } from "node:path";
 import { CHAT_FILES_MAX } from "@uniqlaw/core";
 import type { NodeClient, NodeStatus } from "./client.ts";
 import { EN, isLang, resolveLang, tr, type Lang, type T } from "./i18n.ts";
-import { addEntries, applyEvent, emptyChat, linkLabel, rows, shownReplies, type ChatState } from "./model.ts";
+import { addEntries, applyEvent, emptyChat, updateEntries, linkLabel, rows, shownReplies, type ChatState } from "./model.ts";
 import { clampWidth, FONT_SIZES, INFO_WIDTH, SIDE_WIDTH, type Prefs } from "./prefs.ts";
 import { isImage } from "./sent-files.ts";
 import { buildView, currentOf, emptyView, linksOf, type ThemeSetting, type ViewState } from "./view.ts";
@@ -31,7 +31,9 @@ export type Intent =
   | { t: "lang"; value: string } | { t: "font"; family: string } | { t: "fontSize"; size: number };
 
 /** A command for the window. */
-export type Command = { t: "state"; state: ViewState } | { t: "raise" } | { t: "askKill" } | { t: "open"; panel: "settings" | "info" | "" };
+export type Command = { t: "state"; state: ViewState } | { t: "raise" }
+  /** Text of a message that wasn't sent, back into the open chat's message box. */
+  | { t: "unsent"; text: string } | { t: "askKill" } | { t: "open"; panel: "settings" | "info" | "" };
 
 /** Start at login (an autostart entry for the app, which runs the node daemon). */
 export interface AtLogin { get(): Promise<boolean>; set(on: boolean): Promise<void> }
@@ -87,6 +89,10 @@ export class Controller {
   private atLoginOn = false;
   private atLoginError?: string;
   private pairReset = 0;
+  /** Text that failed to send in a chat that isn't open: back in its box when it is opened. */
+  private unsent = new Map<string, string>();
+  /** Whether each chat's link was up at the last status. */
+  private wasLinked = new Map<string, boolean>();
   private lastPairing = "";
   private timer?: ReturnType<typeof setInterval>;
   private events?: AbortController;
@@ -185,7 +191,10 @@ export class Controller {
     }
     for (const l of linksOf(this.status)) {
       if (!this.chats.has(l.id)) this.chats.set(l.id, emptyChat());
-      if (l.linked && this.chats.get(l.id)!.lastId === 0) void this.load(l.id);
+      // Back after the link was down: what happened meanwhile (events then were not sent here).
+      const back = l.linked && this.wasLinked.get(l.id) === false;
+      this.wasLinked.set(l.id, l.linked);
+      if (l.linked && (this.chats.get(l.id)!.lastId === 0 || back)) void this.load(l.id, back);
       const hash = l.identity?.avatar ?? "";
       if (hash !== (this.avatarHash.get(l.id) ?? "")) void this.loadAvatar(l.id, hash);
     }
@@ -208,14 +217,15 @@ export class Controller {
   }
 
   /** New rows of a main agent's chat. Replies arriving in a chat that is not open count as unread. */
-  private async load(link: string) {
+  private async load(link: string, again = false) {
     if (!this.client || this.loading.has(link)) return;
     this.loading.add(link);
     try {
       const before = this.chats.get(link) ?? emptyChat();
-      const r = await this.client.chatHistory(before.lastId, link);
+      // Again (the link was down): the recent rows, ones already here too (a tool row may have its result since).
+      const r = await this.client.chatHistory(again ? 0 : before.lastId, link);
       const now = this.chats.get(link) ?? emptyChat();
-      const next = { ...addEntries(now, r.entries), ...(now.lastId === 0 ? { choices: r.choices } : {}) };
+      const next = { ...(again ? updateEntries(now, r.entries) : addEntries(now, r.entries)), ...(now.lastId === 0 || again ? { choices: r.choices } : {}) };
       if (now.lastId > 0 && link !== this.currentId()) {
         const replies = shownReplies(r.entries.filter((e) => e.id > now.lastId));
         if (replies) this.unread.set(link, (this.unread.get(link) ?? 0) + replies);
@@ -276,7 +286,12 @@ export class Controller {
   async handle(i: Intent) {
     const c = this.client;
     switch (i.t) {
-      case "select": this.picked = i.id; this.unread.delete(i.id); this.closeWorker(); this.render(); return;
+      case "select": {
+        this.picked = i.id; this.unread.delete(i.id); this.closeWorker(); this.render();
+        const text = this.unsent.get(i.id);
+        if (text !== undefined) { this.unsent.delete(i.id); this.d.send({ t: "unsent", text }); }
+        return;
+      }
       case "dismissError": this.problem = undefined; this.render(); return;
       case "theme": this.setPrefs({ theme: i.value === "light" || i.value === "dark" ? i.value : "system" }); return;
       case "showInternal": this.setPrefs({ showInternal: i.on }); return;
@@ -320,6 +335,11 @@ export class Controller {
           if (files.length) this.attached.set(i.link, [...new Set([...files, ...(this.attached.get(i.link) ?? [])])].slice(0, CHAT_FILES_MAX));
           if (r && !this.replying.has(i.link)) this.replying.set(i.link, r);
           this.render();
+          // The window cleared its box on Send: the words go back (the open chat's box, or when that chat is opened).
+          if (i.text.trim()) {
+            if (this.currentId() === i.link) this.d.send({ t: "unsent", text: i.text });
+            else this.unsent.set(i.link, [i.text, this.unsent.get(i.link)].filter(Boolean).join("\n"));
+          }
         }
         return;
       }
