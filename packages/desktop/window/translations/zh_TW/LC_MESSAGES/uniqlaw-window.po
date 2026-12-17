@@ -21,14 +21,14 @@ msgstr "需要核准"
 msgid "Approve this computer on the main agent's Computers page. It shows this code:"
 msgstr "請在主代理的「電腦」頁面核准這台電腦，頁面上會顯示這組代碼："
 
-msgid "Can act here"
-msgstr "可以在這裡操作"
+msgid "Allowed to control"
+msgstr "已允許操控"
 
 msgid "Cancel"
 msgstr "取消"
 
-msgid "Can't act here"
-msgstr "無法在這裡操作"
+msgid "No access to this computer"
+msgstr "無權操控這台電腦"
 
 msgid "Copy"
 msgstr "複製"
@@ -191,3 +191,9 @@ msgstr "工作中"
 
 msgid "Your main agent can start coding agents (workers) here, in the folders you allow."
 msgstr "你的主代理可以在你允許的資料夾中，於這台電腦啟動程式代理（worker）。"
+
+msgid "Copy code"
+msgstr "複製程式碼"
+
+msgid "Copied"
+msgstr "已複製"

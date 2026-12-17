@@ -16,6 +16,11 @@ bun build --compile --minify "$root/packages/cli/src/main.ts" --outfile "$app/us
   --external '@fugood/dns-sd-darwin-*' --external '@fugood/dns-sd-win32-*' --external '@fugood/dns-sd-linux-arm64-*' --external '@fugood/dns-sd-linux-x64-musl'
 sh "$root/packages/desktop/scripts/build.sh" "$app/usr/bin/uniqlaw-desktop"
 cp "$root/packages/desktop/assets/uniqlaw.svg" "$app/uniqlaw.svg"
+# A PNG too: appimaged (and other AppImage integrators) read .DirIcon and can't use an SVG; with no usable icon its
+# menu entry, which claims the same StartupWMClass, shows a generic gear in the GNOME dock.
+mkdir -p "$app/usr/share/icons/hicolor/256x256/apps"
+cp "$root/packages/desktop/assets/uniqlaw.png" "$app/.DirIcon"
+cp "$root/packages/desktop/assets/uniqlaw.png" "$app/usr/share/icons/hicolor/256x256/apps/uniqlaw.png"
 cat > "$app/uniqlaw-desktop.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application

@@ -21,14 +21,14 @@ msgstr "承認が必要です"
 msgid "Approve this computer on the main agent's Computers page. It shows this code:"
 msgstr "メインエージェントの「コンピュータ」ページでこのコンピュータを承認してください。次のコードが表示されます："
 
-msgid "Can act here"
-msgstr "ここで操作できます"
+msgid "Allowed to control"
+msgstr "操作を許可中"
 
 msgid "Cancel"
 msgstr "キャンセル"
 
-msgid "Can't act here"
-msgstr "ここでは操作できません"
+msgid "No access to this computer"
+msgstr "このPCの操作権限なし"
 
 msgid "Copy"
 msgstr "コピー"
@@ -191,3 +191,9 @@ msgstr "作業中"
 
 msgid "Your main agent can start coding agents (workers) here, in the folders you allow."
 msgstr "メインエージェントは、許可したフォルダでこのコンピュータ上にコーディングエージェント（ワーカー）を起動できます。"
+
+msgid "Copy code"
+msgstr "コードをコピー"
+
+msgid "Copied"
+msgstr "コピーしました"

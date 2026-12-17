@@ -121,6 +121,8 @@ pub struct Ui {
     expanded: RefCell<HashSet<String>>,
     last: RefCell<State>,
     lang: RefCell<String>,
+    /// The monospace family for code, for this (UI family, language).
+    mono: RefCell<(String, String)>,
     /// Decoded pictures from the worker threads, waiting for the UI thread.
     decoded: Arc<Mutex<Vec<(String, Option<SharedPixelBuffer<Rgba8Pixel>>)>>>,
 }
@@ -128,7 +130,12 @@ pub struct Ui {
 /// Markdown for Slint's StyledText, which has no code blocks, headings, quotes, rules, images or HTML: those become
 /// what it does have (code lines as inline code, headings bold, quotes behind a bar, images as links). Whatever it
 /// still refuses is shown as plain text.
-pub fn slint_markdown(s: &str) -> String {
+pub fn slint_markdown(s: &str) -> String { convert(s, None) }
+
+/// [`slint_markdown`], collecting the inline code spans in `codes`.
+pub fn slint_markdown_codes(s: &str, codes: &mut Vec<String>) -> String { convert(s, Some(codes)) }
+
+fn convert(s: &str, mut codes: Option<&mut Vec<String>>) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut fence: Option<String> = None;
     for line in s.lines() {
@@ -159,15 +166,107 @@ pub fn slint_markdown(s: &str) -> String {
             line.to_string()
         };
         l = l.replace("![", "[");
-        // A tag-looking `<x` is text.
-        let mut esc = String::with_capacity(l.len());
-        let mut chars = l.chars().peekable();
-        while let Some(c) = chars.next() {
-            if c == '<' && chars.peek().is_some_and(|n| n.is_ascii_alphabetic() || *n == '/' || *n == '!') { esc.push_str("\\<"); } else { esc.push(c); }
-        }
-        out.push(esc);
+        out.push(inline(&l, codes.as_deref_mut()));
     }
     out.join("\n")
+}
+
+/// One line of markdown: a tag-looking `<x` outside code becomes text, and inline code gets a space of padding
+/// inside its box (Slint draws the box tight around the glyphs; a no-break space is in the monospace font, so the box
+/// stays one piece). With `codes`, the spans' code is collected there (the menu copies it).
+fn inline(l: &str, mut codes: Option<&mut Vec<String>>) -> String {
+    let b = l.as_bytes();
+    let run = |i: usize| b[i..].iter().take_while(|&&c| c == b'`').count();
+    let mut out = String::with_capacity(l.len() + 8);
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'`' {
+            let n = run(i);
+            let mut j = i + n;
+            let mut close = None;
+            while j < b.len() {
+                if b[j] == b'`' { let m = run(j); if m == n { close = Some(j); break; } j += m; } else { j += 1; }
+            }
+            let Some(j) = close else { out.push_str(&l[i..i + n]); i += n; continue };
+            let mut body = &l[i + n..j];
+            if body.len() >= 2 && body.starts_with(' ') && body.ends_with(' ') && !body.trim().is_empty() { body = &body[1..body.len() - 1]; }
+            let longest = body.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+            let ticks = "`".repeat(longest + 1);
+            let span = format!("{ticks}\u{a0}{body}\u{a0}{ticks}");
+            if let Some(c) = codes.as_deref_mut() { c.push(body.to_string()); }
+            out.push_str(&span);
+            i = j + n;
+            continue;
+        }
+        if b[i] == b'<' && b.get(i + 1).is_some_and(|n| n.is_ascii_alphabetic() || *n == b'/' || *n == b'!') { out.push_str("\\<"); i += 1; continue; }
+        let c = l[i..].chars().next().unwrap_or(' ');
+        out.push(c);
+        i += c.len_utf8();
+    }
+    out
+}
+
+/// A message's text split where fenced code blocks start and end: (code, its text, the fence's language). A block
+/// still open (the message is streaming) runs to the end.
+pub fn split_code(s: &str) -> Vec<(bool, String, String)> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut fence: Option<(char, usize, String)> = None;
+    let words = |out: &mut Vec<(bool, String, String)>, cur: &mut String| {
+        let w = cur.trim_matches('\n');
+        if !w.trim().is_empty() { out.push((false, w.to_string(), String::new())); }
+        cur.clear();
+    };
+    for line in s.split('\n') {
+        let t = line.trim_start();
+        if let Some((ch, n, _)) = &fence {
+            let (ch, n) = (*ch, *n);
+            if t.trim_end().len() >= n && t.trim_end().chars().all(|c| c == ch) {
+                let (_, _, lang) = fence.take().unwrap_or_default();
+                cur.pop();
+                out.push((true, std::mem::take(&mut cur), lang));
+            } else {
+                cur.push_str(line);
+                cur.push('\n');
+            }
+            continue;
+        }
+        if t.starts_with("```") || t.starts_with("~~~") {
+            words(&mut out, &mut cur);
+            let ch = t.chars().next().unwrap_or('`');
+            let n = t.chars().take_while(|c| *c == ch).count();
+            fence = Some((ch, n, t[n..].trim().to_string()));
+            continue;
+        }
+        cur.push_str(line);
+        cur.push('\n');
+    }
+    match fence {
+        Some((_, _, lang)) => { cur.pop(); out.push((true, cur, lang)) }
+        None => words(&mut out, &mut cur),
+    }
+    out
+}
+
+/// A real monospace family for code: Slint takes `monospace` as a family's name, not the generic one, and falls
+/// back to fonts of other widths. A CJK mono font (Chinese and Japanese line up too) when the UI font or the
+/// language is CJK, else fontconfig's `monospace`.
+fn mono_family(ui: &str, lang: &str) -> String {
+    let has = |f: &str| std::process::Command::new("fc-list").args([f, "family"]).output().is_ok_and(|o| !o.stdout.trim_ascii().is_empty());
+    let by_lang = match lang {
+        l if l.starts_with("zh") && (l.contains("CN") || l.contains("SG") || l.contains("Hans")) => "SC",
+        l if l.starts_with("zh") => "TC",
+        l if l.starts_with("ja") => "JP",
+        l if l.starts_with("ko") => "KR",
+        _ => "",
+    };
+    let mut tries = Vec::new();
+    if ui.contains("Sans CJK") { tries.push(ui.replace("Sans CJK", "Sans Mono CJK")); }
+    if !by_lang.is_empty() { tries.push(format!("Noto Sans Mono CJK {by_lang}")); }
+    if let Some(f) = tries.into_iter().find(|f| has(f)) { return f; }
+    std::process::Command::new("fc-match").args(["-f", "%{family[0]}", "monospace"]).output().ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|f| !f.is_empty())
+        .unwrap_or_else(|| if cfg!(target_os = "macos") { "Menlo" } else if cfg!(windows) { "Consolas" } else { "DejaVu Sans Mono" }.into())
 }
 
 fn md(s: &str) -> StyledText {
@@ -202,7 +301,21 @@ pub fn wrap_selection(text: &str, anchor: usize, cursor: usize, mark: &str) -> (
 
 #[cfg(test)]
 mod tests {
-    use super::{slint_markdown, wrap_selection};
+    use super::{slint_markdown, slint_markdown_codes, split_code, wrap_selection};
+
+    #[test]
+    fn code_blocks_and_inline_code() {
+        let parts = split_code("Run this:\n```sh\nls -la\n\necho `x`\n```\nthen `ok`.");
+        assert_eq!(parts, vec![(false, "Run this:".into(), String::new()), (true, "ls -la\n\necho `x`".into(), "sh".into()), (false, "then `ok`.".into(), String::new())]);
+        // Still streaming: the open block runs to the end.
+        assert_eq!(split_code("a\n```\nb"), vec![(false, "a".into(), String::new()), (true, "b".into(), String::new())]);
+        assert_eq!(split_code("plain"), vec![(false, "plain".into(), String::new())]);
+        let mut codes = Vec::new();
+        let m = slint_markdown_codes("use `a<b` and `` x`y ``", &mut codes);
+        assert_eq!(codes, vec!["a<b".to_string(), "x`y".to_string()]);
+        assert_eq!(m, "use `\u{a0}a<b\u{a0}` and ``\u{a0}x`y\u{a0}``");
+        assert!(slint::StyledText::from_markdown(&m).is_ok(), "{m:?}");
+    }
     #[test]
     fn markdown_slint_can_draw() {
         for s in ["a\n```js\nlet x = `y`;\n  z()\n```\nb", "# Head\ntext", "> quoted", "---", "![pic](x.png)", "<b>x</b> and a < b", "    indented", "**ok** `code`\n- a\n- b"] {
@@ -248,7 +361,7 @@ impl Ui {
         window.set_messages(ModelRc::from(messages.clone()));
         Rc::new(Ui { window, messages, shown: RefCell::new((String::from("\u{0}"), vec![])), avatars: RefCell::new(HashMap::new()),
             thumbs: RefCell::new(Thumbs::default()), expanded: RefCell::new(HashSet::new()), last: RefCell::new(State::default()),
-            lang: RefCell::new(String::from("\u{0}")), decoded: Arc::new(Mutex::new(Vec::new())) })
+            lang: RefCell::new(String::from("\u{0}")), mono: RefCell::new((String::from("\u{0}"), String::new())), decoded: Arc::new(Mutex::new(Vec::new())) })
     }
 
     fn avatar(&self, path: &str) -> Option<Image> {
@@ -296,13 +409,24 @@ impl Ui {
     fn msg(&self, m: &MsgJ, fresh: bool) -> Msg {
         let images: Vec<Image> = m.images.iter().filter_map(|p| self.thumb(p)).collect();
         let running = m.calls.last().is_some_and(|c| c.state == "run");
+        // Words and code blocks; the inline code spans for the menu's "Copy code".
+        let mut codes = Vec::new();
+        let mut parts: Vec<Part> = split_code(&m.text).into_iter().map(|(code, t, lang)| if code {
+            Part { code: true, text: StyledText::from_plain_text(&t), raw: t.into(), lang: lang.into() }
+        } else {
+            let mdx = slint_markdown_codes(&t, &mut codes);
+            let text = StyledText::from_markdown(&mdx).or_else(|_| StyledText::from_markdown(&t)).unwrap_or_else(|_| StyledText::from_plain_text(&t));
+            Part { code: false, text, raw: t.into(), lang: SharedString::new() }
+        }).collect();
+        if parts.is_empty() && m.files.is_empty() && m.images.is_empty() { parts.push(Part::default()); }
+        let codes: Vec<SharedString> = codes.iter().map(|c| c.as_str().into()).collect();
         Msg { key: m.key.as_str().into(), kind: m.kind.as_str().into(), who: m.who.as_str().into(), text: md(&m.text), plain: m.text.as_str().into(),
             time: m.time.as_str().into(), live: m.live, tone: m.tone.as_str().into(), files: m.files.join(" · ").into(),
             has_text: !m.text.trim().is_empty(), images: model(images),
             reply_who: m.reply.who.as_str().into(), reply_text: m.reply.text.replace('\n', " ").into(),
             calls: model(m.calls.iter().map(|c| Call { name: c.name.as_str().into(), line: c.line.as_str().into(), state: c.state.as_str().into(), detail: c.detail.as_str().into() }).collect()),
             expanded: self.expanded.borrow().contains(&m.key), running,
-            group_start: m.group_start, group_end: m.group_end, fresh }
+            group_start: m.group_start, group_end: m.group_end, fresh, parts: model(parts), codes: model(codes) }
     }
 
     fn chat_item(&self, c: &ChatJ) -> ChatItem {
@@ -350,6 +474,9 @@ impl Ui {
         w.global::<Theme>().set_dark(s.theme != "light");
         let size = if s.font_size > 0. { s.font_size } else { 14. };
         w.global::<Theme>().set_k(size / 14.);
+        let key = format!("{}|{}", s.font_family, s.lang);
+        if self.mono.borrow().0 != key { *self.mono.borrow_mut() = (key.clone(), mono_family(&s.font_family, &s.lang)); }
+        w.global::<Theme>().set_mono(self.mono.borrow().1.as_str().into());
         w.set_font_size(size as i32);
         w.set_font_family(s.font_family.as_str().into());
         // The font list: the system's first (named in this language), then the families.

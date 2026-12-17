@@ -8,6 +8,11 @@ import { ListView, ScrollView, LineEdit, ComboBox, Palette } from "std-widgets.s
 export global Theme {
     in-out property <bool> dark: true;
     in-out property <float> k: 1;
+    /// A monospace family installed here (lib.rs): code and tool output.
+    in-out property <string> mono: "DejaVu Sans Mono";
+    /// The side margin of the conversation in a pane this wide: the column is 70% of the pane (at least 760 px),
+    /// so it grows with the window instead of stopping at a fixed width.
+    public pure function gutter(w: length) -> length { max(16px, (w - max(760px, w * 0.7)) / 2) }
     // Surfaces, darkest to lightest: the conversation, the side columns, cards and bubbles, hover.
     out property <color> bg: dark ? #16181b : #ffffff;
     out property <color> chat-bg: dark ? #0e0f11 : #eef0f2;
@@ -78,6 +83,14 @@ export struct Call {
 
 /// A row of the conversation. kind: "me" | "agent" | "other" | "tools" | "note" | "day"; tone (notes): "info" |
 /// "warn" | "error".
+/// A piece of a message's text: words (markdown) or a fenced code block.
+export struct Part {
+    code: bool,
+    text: styled-text,
+    raw: string,
+    lang: string,
+}
+
 export struct Msg {
     key: string,
     kind: string,
@@ -102,6 +115,9 @@ export struct Msg {
     group-end: bool,
     /// Just arrived (or the chat was just opened): it fades in.
     fresh: bool,
+    parts: [Part],
+    /// Its inline code spans ("Copy code" in its menu).
+    codes: [string],
 }
 
 /// A file picked for the next message.
@@ -159,6 +175,7 @@ component IconButton inherits Rectangle {
     in property <length> icon-size: 18px;
     in property <bool> enabled: true;
     callback clicked();
+    out property <bool> hovered: ta.has-hover;
     width: size;
     height: size;
     border-radius: size / 2;
@@ -342,7 +359,7 @@ component ChatRow inherits Rectangle {
                     Text { text: @tr("working"); color: Theme.accent; font-size: Theme.s; }
                 }
                 if !working: Text {
-                    text: item.state == "disconnected" ? @tr("Can't act here") : item.preview;
+                    text: item.state == "disconnected" ? @tr("No access to this computer") : item.preview;
                     color: item.state == "disconnected" ? Theme.warn : Theme.muted;
                     font-size: Theme.m;
                     overflow: elide;
@@ -361,7 +378,8 @@ component ChatRow inherits Rectangle {
     ta := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
 }
 
-/// A run of tool calls in the conversation: one line that opens to the calls (like a web agent's "Used 3 tools").
+/// A run of tool calls in the conversation: one quiet line, lighter than a message, that opens to the calls
+/// (like a web agent's "Used 3 tools"). Opened, the calls hang under it behind a guide line; the line closes them.
 component ToolCard inherits Rectangle {
     in property <Msg> m;
     in property <length> maxw;
@@ -371,15 +389,14 @@ component ToolCard inherits Rectangle {
     col := VerticalLayout {
         padding-left: root.gutter;
         padding-right: root.gutter;
-        padding-top: 4px;
-        padding-bottom: 4px;
-        spacing: 4px;
+        padding-top: 2px;
+        padding-bottom: 2px;
         HorizontalLayout {
             alignment: start;
             Rectangle {
-                height: 32px;
-                border-radius: 8px;
-                background: ta.has-hover ? Theme.pressed : Theme.card;
+                height: 28px;
+                border-radius: 6px;
+                background: ta.has-hover ? Theme.hover : Theme.hover.transparentize(100%);
                 animate background { duration: Theme.fast; }
                 accessible-role: button;
                 accessible-label: m.plain;
@@ -387,28 +404,28 @@ component ToolCard inherits Rectangle {
                 accessible-checked: m.expanded;
                 accessible-action-default => { root.toggle(m.key); }
                 HorizontalLayout {
-                    padding-left: 10px;
-                    padding-right: 10px;
-                    spacing: 8px;
+                    padding-left: 6px;
+                    padding-right: 8px;
+                    spacing: 7px;
                     VerticalLayout {
                         alignment: center;
                         if m.running: Icon {
                             source: @image-url("icons/spinner.svg");
                             tint: Theme.accent;
-                            width: 15px;
-                            height: 15px;
+                            width: 14px;
+                            height: 14px;
                             transform-rotation: Math.mod(animation-tick() / 1ms, 900) / 900 * 360deg;
                         }
-                        if !m.running: Icon { source: @image-url("icons/tool.svg"); tint: Theme.faint; width: 15px; height: 15px; }
+                        if !m.running: Icon { source: @image-url("icons/tool.svg"); tint: Theme.faint; width: 14px; height: 14px; }
                     }
-                    Text { text: m.plain; color: Theme.muted; font-size: Theme.m; overflow: elide; max-width: root.maxw; vertical-alignment: center; }
+                    Text { text: m.plain; color: ta.has-hover ? Theme.muted : Theme.faint; font-size: Theme.s; overflow: elide; max-width: root.maxw; vertical-alignment: center; }
                     VerticalLayout {
                         alignment: center;
                         Icon {
                             source: @image-url("icons/chevron.svg");
                             tint: Theme.faint;
-                            width: 14px;
-                            height: 14px;
+                            width: 12px;
+                            height: 12px;
                             transform-rotation: m.expanded ? 90deg : 0deg;
                             animate transform-rotation { duration: Theme.mid; easing: ease-out; }
                         }
@@ -417,34 +434,39 @@ component ToolCard inherits Rectangle {
                 ta := TouchArea { clicked => { root.toggle(m.key); } mouse-cursor: pointer; }
             }
         }
+        // The calls, under the line that opened them.
         if m.expanded: HorizontalLayout {
-            alignment: start;
+            padding-left: 12px;
+            padding-top: 2px;
+            padding-bottom: 6px;
+            spacing: 0px;
             Rectangle {
-                border-radius: 12px;
-                background: Theme.card;
-                width: min(root.maxw + 40px, root.width - 40px);
-                height: calls.preferred-height;
-                calls := VerticalLayout {
-                    padding: 10px;
+                width: 2px;
+                border-radius: 1px;
+                background: Theme.faint.transparentize(70%);
+                ga := TouchArea { clicked => { root.toggle(m.key); } mouse-cursor: pointer; }
+            }
+            calls := VerticalLayout {
+                padding-left: 12px;
+                spacing: 8px;
+                width: min(root.maxw + 40px, root.width - root.gutter * 2 - 14px);
+                for c in m.calls: HorizontalLayout {
                     spacing: 8px;
-                    for c in m.calls: HorizontalLayout {
-                        spacing: 8px;
-                        Icon {
-                            source: c.state == "ok" ? @image-url("icons/check.svg") : c.state == "err" ? @image-url("icons/alert.svg") : c.state == "run" ? @image-url("icons/spinner.svg") : @image-url("icons/tool.svg");
-                            tint: c.state == "ok" ? Theme.ok : c.state == "err" ? Theme.danger : Theme.faint;
-                            width: 14px;
-                            height: 14px;
-                            y: 2px;
-                        }
-                        VerticalLayout {
-                            spacing: 4px;
-                            Text { text: c.line; color: Theme.fg; font-size: Theme.s; wrap: word-wrap; }
-                            if c.detail != "": Rectangle {
-                                border-radius: 6px;
-                                background: Theme.chat-bg;
-                                height: d.preferred-height + 12px;
-                                d := Text { x: 8px; width: parent.width - 16px; text: c.detail; color: Theme.muted; font-size: Theme.xs; font-family: "monospace"; wrap: word-wrap; max-lines: 8; overflow: elide; }
-                            }
+                    Icon {
+                        source: c.state == "ok" ? @image-url("icons/check.svg") : c.state == "err" ? @image-url("icons/alert.svg") : c.state == "run" ? @image-url("icons/spinner.svg") : @image-url("icons/tool.svg");
+                        tint: c.state == "ok" ? Theme.ok : c.state == "err" ? Theme.danger : Theme.faint;
+                        width: 13px;
+                        height: 13px;
+                        y: 2px;
+                    }
+                    VerticalLayout {
+                        spacing: 4px;
+                        Text { text: c.line; color: Theme.muted; font-size: Theme.s; wrap: word-wrap; }
+                        if c.detail != "": Rectangle {
+                            border-radius: 6px;
+                            background: Theme.dark ? #ffffff08 : #00000008;
+                            height: d.preferred-height + 12px;
+                            d := Text { x: 8px; width: parent.width - 16px; text: c.detail; color: Theme.faint; font-size: Theme.xs; font-family: Theme.mono; wrap: word-wrap; max-lines: 8; overflow: elide; }
                         }
                     }
                 }
@@ -507,7 +529,7 @@ component Bubble inherits Rectangle {
         // The reply button beside the bubble while the pointer is on it (mine: on its left).
         if !side-note && mine && can-reply: VerticalLayout {
             alignment: center;
-            IconButton { icon: @image-url("icons/reply.svg"); label: @tr("Reply"); size: 28px; icon-size: 15px; opacity: hover.has-hover ? 1 : 0; animate opacity { duration: Theme.fast; } clicked => { root.reply(m); } }
+            IconButton { icon: @image-url("icons/reply.svg"); label: @tr("Reply"); size: 28px; icon-size: 15px; opacity: hover.has-hover || self.hovered ? 1 : 0; animate opacity { duration: Theme.fast; } clicked => { root.reply(m); } }
         }
         if !side-note: Rectangle {
             property <length> r: 18px;
@@ -524,12 +546,11 @@ component Bubble inherits Rectangle {
             ContextMenuArea {
                 Menu {
                     if root.can-reply: MenuItem { title: @tr("Reply"); activated => { root.reply(m); } }
-                    if root.can-reply: MenuItem {
-                        title: @tr("Quote selection");
-                        enabled: st.has-selection;
-                        activated => { root.quote-start(); st.copy(); root.quote(m); }
+                    MenuItem { title: @tr("Copy"); activated => { root.copy(m.plain); } }
+                    if m.codes.length > 0: Menu {
+                        title: @tr("Copy code");
+                        for c in m.codes: MenuItem { title: c; activated => { root.copy(c); } }
                     }
-                    MenuItem { title: st.has-selection ? @tr("Copy selection") : @tr("Copy"); activated => { if st.has-selection { st.copy(); } else { root.copy(m.plain); } } }
                 }
                 VerticalLayout {
                     padding-left: 12px;
@@ -570,19 +591,69 @@ component Bubble inherits Rectangle {
                         VerticalLayout { alignment: center; Icon { source: @image-url("icons/attach.svg"); tint: mine ? Theme.me-fg.transparentize(25%) : Theme.muted; width: 15px; height: 15px; } }
                         Text { text: m.files; color: mine ? Theme.me-fg : Theme.fg; font-size: Theme.m; wrap: word-wrap; max-width: root.maxw - 45px; }
                     }
-                    // Wraps at the bubble's widest; narrower text keeps its own width. Selectable, like a web page.
-                    st := StyledText {
-                        visible: m.has-text || (m.files == "" && m.images.length == 0);
-                        height: self.visible ? self.preferred-height : 0px;
-                        text: m.text;
-                        selectable: true;
-                        default-color: mine ? Theme.me-fg : Theme.fg;
-                        default-font-size: Theme.body;
-                        link-color: Theme.accent;
-                        width: min(self.preferred-width, root.maxw - 24px);
-                        selection-background-color: Theme.accent.transparentize(50%);
-                        accessible-role: text;
-                        accessible-label: m.plain;
+                    for p in m.parts: VerticalLayout {
+                        // Words: wrap at the bubble's widest, narrower text keeps its own width. Selectable, like a
+                        // web page; a click on inline code copies it.
+                        if !p.code: ContextMenuArea {
+                            Menu {
+                                if root.can-reply: MenuItem { title: @tr("Reply"); activated => { root.reply(m); } }
+                                if root.can-reply: MenuItem {
+                                    title: @tr("Quote selection");
+                                    enabled: st.has-selection;
+                                    activated => { root.quote-start(); st.copy(); root.quote(m); }
+                                }
+                                MenuItem { title: st.has-selection ? @tr("Copy selection") : @tr("Copy"); activated => { if st.has-selection { st.copy(); } else { root.copy(m.plain); } } }
+                                if m.codes.length > 0: Menu {
+                                    title: @tr("Copy code");
+                                    for c in m.codes: MenuItem { title: c; activated => { root.copy(c); } }
+                                }
+                            }
+                            VerticalLayout {
+                                st := StyledText {
+                                    text: p.text;
+                                    selectable: true;
+                                    default-color: mine ? Theme.me-fg : Theme.fg;
+                                    default-font-size: Theme.body;
+                                    link-color: mine && Theme.dark ? #9ff0e2 : Theme.accent;
+                                    width: min(self.preferred-width, root.maxw - 24px);
+                                    selection-background-color: Theme.accent.transparentize(50%);
+                                    accessible-role: text;
+                                    accessible-label: p.raw;
+                                }
+                            }
+                        }
+                        // A code block: its own box, monospace, with a copy button.
+                        if p.code: Rectangle {
+                            border-radius: 8px;
+                            background: mine ? #00000024 : Theme.dark ? #00000038 : #0000000a;
+                            border-width: 1px;
+                            border-color: Theme.line;
+                            width: root.maxw - 24px;
+                            height: cb.preferred-height;
+                            cb := VerticalLayout {
+                                padding-left: 12px;
+                                padding-right: 4px;
+                                padding-top: 2px;
+                                padding-bottom: 10px;
+                                HorizontalLayout {
+                                    Text { text: p.lang; color: mine ? Theme.me-fg.transparentize(35%) : Theme.faint; font-size: Theme.xs; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                    IconButton { icon: @image-url("icons/copy.svg"); label: @tr("Copy code"); size: 28px; icon-size: 14px; tint: mine ? Theme.me-fg.transparentize(25%) : Theme.muted; clicked => { root.copy(p.raw); } }
+                                }
+                                HorizontalLayout {
+                                    padding-right: 8px;
+                                    StyledText {
+                                        text: p.text;
+                                        selectable: true;
+                                        default-color: mine ? Theme.me-fg : Theme.fg;
+                                        default-font-size: Theme.m;
+                                        default-font-family: Theme.mono;
+                                        selection-background-color: Theme.accent.transparentize(50%);
+                                        accessible-role: text;
+                                        accessible-label: p.raw;
+                                    }
+                                }
+                            }
+                        }
                     }
                     // The time once per run of messages, under its last one.
                     if m.group-end || m.live: HorizontalLayout {
@@ -596,7 +667,7 @@ component Bubble inherits Rectangle {
         }
         if !side-note && !mine && can-reply: VerticalLayout {
             alignment: center;
-            IconButton { icon: @image-url("icons/reply.svg"); label: @tr("Reply"); size: 28px; icon-size: 15px; opacity: hover.has-hover ? 1 : 0; animate opacity { duration: Theme.fast; } clicked => { root.reply(m); } }
+            IconButton { icon: @image-url("icons/reply.svg"); label: @tr("Reply"); size: 28px; icon-size: 15px; opacity: hover.has-hover || self.hovered ? 1 : 0; animate opacity { duration: Theme.fast; } clicked => { root.reply(m); } }
         }
     }
 }
@@ -605,8 +676,8 @@ component Bubble inherits Rectangle {
 component MsgRow inherits Rectangle {
     in property <Msg> m;
     in property <length> maxw;
-    /// The conversation is a column at most 760 px wide, centred.
-    property <length> gutter: max(16px, (root.width - 760px) / 2);
+    /// The conversation is a centred column that grows with the window.
+    property <length> gutter: Theme.gutter(root.width);
     in property <bool> can-reply;
     callback copy(string);
     callback reply(Msg);
@@ -772,7 +843,7 @@ component AgentPanel inherits Rectangle {
                             alignment: center;
                             horizontal-stretch: 1;
                             Text { text: computer; color: Theme.fg; font-size: Theme.m; font-weight: 600; overflow: elide; }
-                            Text { text: access == "connected" ? @tr("Can act here") : @tr("Access revoked"); color: access == "connected" ? Theme.ok : Theme.warn; font-size: Theme.xs; }
+                            Text { text: access == "connected" ? @tr("Allowed to control") : @tr("Access revoked"); color: access == "connected" ? Theme.ok : Theme.warn; font-size: Theme.xs; }
                         }
                         VerticalLayout {
                             alignment: center;
@@ -1046,8 +1117,8 @@ component Composer inherits Rectangle {
     height: col.preferred-height;
     Rectangle { y: 0; height: 1px; background: Theme.line; }
     col := VerticalLayout {
-        padding-left: max(12px, (root.width - 784px) / 2);
-        padding-right: max(12px, (root.width - 784px) / 2);
+        padding-left: max(12px, Theme.gutter(root.width) - 12px);
+        padding-right: max(12px, Theme.gutter(root.width) - 12px);
         padding-top: 10px;
         padding-bottom: 10px;
         spacing: 8px;
@@ -1356,6 +1427,8 @@ export component AppWindow inherits Window {
     callback wrap(string, int, int, string) -> Wrapped;
     /// Copy to the clipboard (through the hidden text input below: the window's own clipboard).
     callback copy-text(string);
+    /// "Copied" shows for a moment after a copy from the conversation.
+    in-out property <bool> copied-shown;
 
     /// Bumped (lib.rs) after new rows while the newest were in view: the list scrolls to the bottom.
     in property <int> scroll-tick;
@@ -1514,17 +1587,36 @@ export component AppWindow inherits Window {
                     vertical-stretch: 1;
                     list := ListView {
                         property <int> tick: root.scroll-tick;
-                        changed tick => { self.viewport-y = min(0px, self.visible-height - self.viewport-height); }
+                        // New rows: jump there, then let the follower finish (rows not drawn yet only had an estimated height).
+                        changed tick => { self.viewport-y = min(0px, self.visible-height - self.viewport-height); follow.steps = 0; follow.running = true; }
                         changed viewport-y => { root.at-bottom = self.viewport-y <= self.visible-height - self.viewport-height + 40px; }
                         for m in root.messages: MsgRow {
                             m: m;
-                            maxw: min(520px, min(760px, list.visible-width) * 0.72);
+                            maxw: (list.visible-width - 2 * Theme.gutter(list.visible-width)) * 0.75;
                             can-reply: root.worker-open == "" && root.blocked == "";
-                            copy(t) => { root.copy-text(t); }
+                            copy(t) => { root.copy-text(t); root.copied-shown = true; }
                             reply(x) => { root.reply(x.key); }
                             quote-start => { root.quote-start(); }
                             quote(x) => { root.quote-end(x.key); }
                             toggle(k) => { root.toggle-tools(k); }
+                        }
+                    }
+                    // Glides to the newest row: each frame closes part of the gap to the bottom as it is now, so the
+                    // list ends at the real bottom once the rows on the way have been laid out.
+                    follow := Timer {
+                        property <int> steps;
+                        interval: 16ms;
+                        running: false;
+                        triggered => {
+                            let target = min(0px, list.visible-height - list.viewport-height);
+                            let gap = target - list.viewport-y;
+                            steps += 1;
+                            if (abs(gap) < 1px && steps > 3) || steps > 90 {
+                                list.viewport-y = target;
+                                self.running = false;
+                            } else {
+                                list.viewport-y = abs(gap) < 2px ? target : list.viewport-y + gap * 0.25;
+                            }
                         }
                     }
                     if root.messages.length == 0: VerticalLayout {
@@ -1538,6 +1630,22 @@ export component AppWindow inherits Window {
                             horizontal-alignment: center;
                         }
                     }
+                    Timer { interval: 1400ms; running: root.copied-shown; triggered => { root.copied-shown = false; } }
+                    if root.copied-shown: Rectangle {
+                        property <float> shown: 0;
+                        init => { shown = 1; }
+                        animate shown { duration: Theme.mid; easing: ease-out; }
+                        opacity: shown;
+                        x: (parent.width - self.width) / 2;
+                        y: parent.height - self.height - 18px + (1 - shown) * 8px;
+                        width: tl.preferred-width + 28px;
+                        height: 32px;
+                        border-radius: 16px;
+                        background: Theme.raised;
+                        drop-shadow-blur: 8px;
+                        drop-shadow-color: Theme.shadow;
+                        tl := Text { text: @tr("Copied"); color: Theme.fg; font-size: Theme.s; vertical-alignment: center; horizontal-alignment: center; }
+                    }
                     // Back to the newest rows.
                     if !root.at-bottom && root.messages.length > 0: Rectangle {
                         x: parent.width - self.width - 20px;
@@ -1550,9 +1658,9 @@ export component AppWindow inherits Window {
                         drop-shadow-color: Theme.shadow;
                         accessible-role: button;
                         accessible-label: "Newest messages";
-                        accessible-action-default => { list.viewport-y = min(0px, list.visible-height - list.viewport-height); }
+                        accessible-action-default => { follow.steps = 0; follow.running = true; }
                         Icon { source: @image-url("icons/chevron.svg"); tint: Theme.muted; transform-rotation: 90deg; }
-                        TouchArea { clicked => { list.viewport-y = min(0px, list.visible-height - list.viewport-height); } mouse-cursor: pointer; }
+                        TouchArea { clicked => { follow.steps = 0; follow.running = true; } mouse-cursor: pointer; }
                     }
                 }
                 // The agent is writing.
