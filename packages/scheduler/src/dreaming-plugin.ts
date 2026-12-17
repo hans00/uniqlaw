@@ -96,9 +96,10 @@ export class DreamingScheduler implements Scheduler {
       const r = await this.running;
       if (!opts.dryRun) {
         this.api!.kvSet("lastReport", JSON.stringify({ at: this.now().getTime(), day: r.day, deep: r.deep, candidates: r.candidates.length }));
-        const changed = r.deep.added + r.deep.merged + r.deep.superseded;
+        const changed = r.deep.added + r.deep.merged + r.deep.superseded + r.deep.conflict;
         if (changed && this.cfg.notifySessions) {
-          api.noteToOpenChats?.("UniQlaw memory", `MEMORY.md was updated by the nightly consolidation (${r.deep.added} added, ${r.deep.merged} merged, ${r.deep.superseded} superseded). Your prompt still has the earlier copy; read the current one with memory_get("MEMORY.md") when it matters.`);
+          const conflicts = r.deep.conflict ? `, ${r.deep.conflict} conflicting (marked ⚠️未定 on both sides: check the source before relying on either)` : "";
+          api.noteToOpenChats?.("UniQlaw memory", `MEMORY.md was updated by the nightly consolidation (${r.deep.added} added, ${r.deep.merged} merged, ${r.deep.superseded} superseded${conflicts}). Your prompt still has the earlier copy; read the current one with memory_get("MEMORY.md") when it matters.`);
         }
         this.log.info("dreaming sweep done", { day: r.day, candidates: r.candidates.length, ...r.deep });
       }

@@ -25,7 +25,7 @@ describe("memory store", () => {
     expect(b.duplicate).toBe(true);
     const text = readFileSync(join(dir, "memory", "2026-11-08.md"), "utf8");
     expect(text).toStartWith("# 2026-11-08\n\n- 14:30 Hans prefers TypeScript");
-    expect(text.match(/<!-- m:[a-z0-9]+ -->/g)).toHaveLength(1);
+    expect(text.match(/<!-- m:[a-z0-9]+ by:telegram:1 -->/g)).toHaveLength(1); // by: is the caller the daemon passed
     expect(mem.meta(a.key)).toMatchObject({ origin: "chat", source: "telegram:1", importance: 7 });
   });
 

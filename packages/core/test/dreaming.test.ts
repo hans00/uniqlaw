@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_DREAMING, MemoryStore, StateStore, extractJson, rankCandidates, runDreamSweep, type DreamDeps } from "../src/index.ts";
+import { DEFAULT_DREAMING, MemoryStore, StateStore, extractJson, migrateMemoryProvenance, rankCandidates, runDreamSweep, type DreamDeps } from "../src/index.ts";
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -78,7 +78,7 @@ describe("ranking (light + deep gates)", () => {
 describe("deep phase", () => {
   test("superseded: the model picks the stale entry; the written line is the source entry, with its source", async () => {
     const t = setup();
-    t.setMemory("# Memory\n\n- Hans uses vim\n- Deploys happen on Thursdays\n");
+    t.setMemory("# Memory\n\n- Hans uses vim\n- Deploys happen on Thursdays <!-- src:m:0ld0000001 memory/2026-11-01.md; by:telegram:1 -->\n");
     t.mem.write("Deploys happen on Fridays now", { origin: "chat", source: "telegram:1", importance: 9 });
     t.script((p) => {
       const { c, e } = candidateIds(p);
@@ -88,9 +88,12 @@ describe("deep phase", () => {
     const r = await runDreamSweep(t.deps());
     expect(r.deep).toMatchObject({ mode: "consolidated", superseded: 1, added: 0, removedEntries: ["Deploys happen on Thursdays"] });
     const m = t.readMemory();
-    expect(m).toMatch(/^# Memory\n\n- Hans uses vim\n- Deploys happen on Fridays now <!-- src:m:[a-z0-9]+ memory\/2026-11-07\.md -->\n$/);
+    // provenance: the channel that wrote it and the replaced entry's src (prev:); the hand-written line is left as is
+    expect(m).toMatch(/^# Memory\n\n- Hans uses vim\n- Deploys happen on Fridays now <!-- src:m:[a-z0-9]+ memory\/2026-11-07\.md; by:telegram:1; prev:m:0ld0000001 -->\n$/);
     expect(m).not.toContain("INVENTED");
-    expect(readdirSync(join(t.dir, "memory", ".history"))).toHaveLength(1);
+    const hist = readdirSync(join(t.dir, "memory", ".history"));
+    expect(hist.filter((f) => f.startsWith("MEMORY-"))).toHaveLength(1);
+    expect(hist.filter((f) => f.startsWith("premigration-MEMORY-"))).toHaveLength(0); // nothing to migrate (by: already there; the other line is hand-written)
     const diary = readFileSync(join(t.dir, "memory", "DREAMS.md"), "utf8");
     expect(diary).toContain("## 2026-11-07");
     expect(diary).toContain("A quiet night of tidy thoughts.");

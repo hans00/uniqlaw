@@ -5,7 +5,7 @@ import { z } from "zod";
 import { basename, join, resolve } from "node:path";
 import {
   BRAND_PROMPT, ChannelManager, settingsWarnings, A2A_SCOPE_PROMPT, a2aSessionKey, McpGateway, REACTION_PROMPT, SILENT_REPLY_PROMPT, StateStore, TranscriptStore, busToolsPrompt, internalSessionPrompt, expandHome, workerSessionPrompt, workersPrompt,
-  createLogger, dirScopePrompt, legacySettingsFields, memoryPrompt, rankCandidates, DEFAULT_DREAMING, parseSettings, settingsSchema, describeSchema, resolveEnvLayers, resolveSecret, MemoryStore, RecallHinter, RestartCoordinator, type MemoryOriginKind, type RestartKind,
+  createLogger, dirScopePrompt, legacySettingsFields, memoryPrompt, rankCandidates, DEFAULT_DREAMING, parseSettings, settingsSchema, describeSchema, resolveEnvLayers, resolveSecret, MemoryStore, migrateMemoryProvenance, RecallHinter, RestartCoordinator, type MemoryOriginKind, type RestartKind,
   ApprovalAudit, type ApprovalJudge, type ApprovalJudgeConfig, loadPermissionsFile, permissionsWarnings, resolvePermissions, type PermissionsFile, ChannelSupervisor, withDeadline, type SupervisorOptions,
   HealthMonitor, type HealthOptions,
   type AgentProvider, type Credential, type Logger, type PlatformAdapter, type PluginContext, type PluginDef,
@@ -288,6 +288,14 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
       ? new MemoryStore(projectDir, store, { dir: settings.memory.dir, maxInjectBytes: settings.memory.maxInjectBytes, timezone: settings.timezone })
       : undefined;
     const recall = memory && settings.memory.recallHints.enabled ? new RecallHinter(memory, settings.memory.recallHints) : undefined;
+    if (memory) {
+      // One-time provenance migration of MEMORY.md (by:, for dreaming's conflict checks); a no-op once recorded.
+      try {
+        const m = migrateMemoryProvenance(memory);
+        if (m.changed.length) log.info("memory: provenance migration applied", { entries: m.changed.length, backup: m.backup, unknown: m.changed.filter((c) => c.by === "unknown").length, bytesBefore: m.bytesBefore, bytesAfter: m.bytesAfter });
+        if (m.changed.length && m.bytesAfter > memory.maxInjectBytes && m.bytesBefore <= memory.maxInjectBytes) log.warn("memory: MEMORY.md is over memory.maxInjectBytes after the provenance migration; prompts get a cut copy and dreaming adds nothing until entries are removed", { bytes: m.bytesAfter, limit: memory.maxInjectBytes });
+      } catch (e) { log.warn("memory: provenance migration failed (retried before the next dreaming sweep)", { e: String(e) }); }
+    }
 
     // ── gateway tools + manager ──
     if (memory) {

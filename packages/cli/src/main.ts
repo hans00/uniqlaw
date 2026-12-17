@@ -1,10 +1,10 @@
 #!/usr/bin/env bun
-// uniqlaw CLI: init | provider | doctor | slack-manifest | service | start | stop | reload | restart | status | logs | ls | send | trigger | workers | worker | attach | run | mcp-shim
+// uniqlaw CLI: init | provider | doctor | slack-manifest | service | memory | start | stop | reload | restart | status | logs | ls | send | trigger | workers | worker | attach | run | mcp-shim
 import { existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { findProjectDir } from "./project.ts";
 import { deriveInstanceId, findLink, isAlive, listInstances, loadSettings, readRuntime, runForever, selfCommand, readHubRuntime, startHubServer, stateDirOf, VERSION } from "@uniqlaw/daemon";
-import { createLogger } from "@uniqlaw/core";
+import { createLogger, MemoryStore, migrateMemoryProvenance, readOnlyMemory, StateStore } from "@uniqlaw/core";
 import { resolveSecret, type SecretRef } from "@uniqlaw/core";
 import { PLATFORM_SECRETS, PLATFORMS } from "./init.ts";
 
@@ -34,6 +34,9 @@ const USAGE = `uniqlaw <command> [options]
                                                run the daemon as your own user's service, started at login (and after a
                                                crash): systemd user unit on Linux, LaunchAgent on macOS. start/stop then
                                                go through it. Secrets for {"env": …} references: .uniqlaw/service.env
+  memory   migrate [--project DIR] [--dry-run] one-time provenance migration of memory/MEMORY.md (adds by: to every
+                                               promoted entry: the channel that wrote it, or unknown). The daemon runs it by itself
+                                               on start; --dry-run prints what it would change and writes nothing
   run      [--project DIR]                     run the daemon in the foreground
   start    [--project DIR]                     start the daemon in the background
   stop     [--project DIR]                     stop the daemon
@@ -112,7 +115,7 @@ const COMMAND_FLAGS: Record<string, string[]> = {
     ...PLATFORMS.flatMap((p) => [p, `${p}-users`, ...Object.keys(PLATFORM_SECRETS[p]).map((k) => `${p}-${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`)])],
   provider: ["provider", "model", "credential", "credential-name", "use-credential", "no-credential", "key", "base-url", "region",
     "aws-profile", "gcp-project", "location", "service-account", "endpoint", "deployment", "codex-home"],
-  doctor: ["fix"], "slack-manifest": ["agent", "no-agent", "name", "description", "long-description", "color", "bot-name", "agent-description"], logs: ["lines"], service: ["dry-run"], run: [], start: [], stop: [],
+  doctor: ["fix"], "slack-manifest": ["agent", "no-agent", "name", "description", "long-description", "color", "bot-name", "agent-description"], logs: ["lines"], service: ["dry-run"], memory: ["dry-run"], run: [], start: [], stop: [],
   reload: ["reason", "now", "cancel", "from", "json", "in", "at", "graceful"],
   restart: ["reason", "now", "cancel", "from", "json", "in", "at", "graceful"],
   status: [], ls: [], send: [], trigger: [], pairing: [], console: [], workers: [],
@@ -277,6 +280,29 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
       const checks = await runDoctor(projectDir, undefined, { fix: !!flags.fix });
       console.log(formatChecks(checks));
       process.exit(checks.some((c) => c.level === "fail") ? 1 : 0);
+    }
+    case "memory": {
+      if (pos[0] !== "migrate") throw new Error(usageFor("memory"));
+      const settings = loadSettings(projectDir);
+      if (!settings.memory.enabled) throw new Error("UniQlaw memory is disabled (settings.memory.enabled)");
+      const dry = !!flags["dry-run"];
+      const memoryDir = resolve(projectDir, settings.memory.dir);
+      const dbPath = join(stateDirOf(projectDir), "state.db");
+      // --dry-run is read-only: state.db opened read-only (never created), no MEMORY.md write, no backup, no version.
+      const ro = dry ? readOnlyMemory(memoryDir, settings.timezone, dbPath) : undefined;
+      const store = dry ? undefined : new StateStore(dbPath);
+      try {
+        const mem = ro ?? new MemoryStore(projectDir, store!, { dir: settings.memory.dir, timezone: settings.timezone });
+        if (dry && mem.stateGet("provenance")) console.log(`note: this project is already migrated (provenance v${mem.stateGet("provenance")}); showing what a forced run would still change`);
+        const r = migrateMemoryProvenance(mem, { dryRun: dry });
+        if (r.skipped) { console.log(`already migrated (provenance v${r.version}); nothing to do`); return; }
+        for (const c of r.changed) console.log(`L${c.line}  by:${c.by} (${c.how}), written ${c.written}\n  - ${c.before.replace(/\n/g, "\n    ")}\n  + ${c.after.replace(/\n/g, "\n    ")}`);
+        const unknown = r.changed.filter((c) => c.by === "unknown").length;
+        console.log(`${dry ? "would change" : "changed"} ${r.changed.length} entr${r.changed.length === 1 ? "y" : "ies"} (${unknown} unknown)${r.backup ? `; backup ${r.backup}` : ""}`);
+        const budget = settings.memory.maxInjectBytes;
+        console.log(`MEMORY.md: ${r.bytesBefore} → ${r.bytesAfter} bytes (prompt budget ${budget})${r.bytesAfter > budget ? " — over the budget: the prompt copy gets cut and dreaming adds nothing until entries are removed" : ""}`);
+      } finally { ro?.close(); store?.close(); }
+      return;
     }
     case "logs": {
       const p = join(stateDirOf(projectDir), "logs", "daemon.log");
