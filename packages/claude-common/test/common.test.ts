@@ -200,6 +200,11 @@ describe("classify + prompt + mcp + credentials", () => {
     expect(s).toContain("/w");
     expect(mcpConfigObject("http://x").mcpServers.uniqlaw.alwaysLoad).toBe(true);
   });
+  test("the dir-scope exception of the daemon's prompt (the inbox of files sent to the session) is kept in Claude's own", () => {
+    const parts = { fragments: [{ id: "dir-scope", text: "CRITICAL…\nOne exception: files other agents send you (send_file) are kept in /m/inbox; you may read them there." }] };
+    const s = composeAppendSystemPrompt({ parts, permissions: { ...DEFAULT_PERMISSIONS, level: "moderate" }, cwd: "/w" });
+    expect(s.split("One exception:").length).toBe(3); // the daemon's fragment, and Claude's own dir scope
+  });
   test("native memory off → Claude auto-memory and auto-dream disabled (CLI flag and SDK option)", () => {
     expect(nativeMemoryArgs(false)).toEqual(["--settings", '{"autoMemoryEnabled":false,"autoDreamEnabled":false}']);
     expect(nativeMemoryArgs(undefined)).toEqual([]);

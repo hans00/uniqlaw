@@ -307,7 +307,7 @@ class NodeLink implements ComputerLink {
       if (!this.hub.manager.console.openChoices(chatKey).some((c) => c.id === id)) throw new Error("that question is no longer open");
       return { ok: this.hub.manager.console.answer(id, Number(args.index)) };
     }
-    if (op === "agents.list" || op === "agent.ask" || op === "agent.trigger" || op === "notify" || op === "file.chunk" || op === "file.send") {
+    if (op === "agents.list" || op === "agent.ask" || op === "agent.trigger" || op === "notify" || op === "file.chunk" || op === "file.send" || op === "agent.file") {
       // Tools of the computer's sessions: refused here too while it is disconnected (the node refuses first).
       if (this.accessState === "disconnected") throw new Error(DISCONNECTED);
       const from = String(args.from ?? "");
@@ -329,13 +329,13 @@ class NodeLink implements ComputerLink {
         return this.hub.manager.triggerFromComputer(this.name, from, String(args.to ?? ""), String(args.prompt ?? ""), Math.max(1, Number(args.hop) || 1), replyTo);
       }
       if (op === "file.chunk") { this.uploadChunk(String(args.upload ?? ""), Number(args.index), String(args.data ?? "")); return { ok: true }; }
-      if (op === "file.send") {
+      if (op === "file.send" || op === "agent.file") {
         const u = this.uploads.get(String(args.upload ?? ""));
         if (!u) throw new Error("unknown upload (it expired, or the link dropped meanwhile; send the file again)");
         const name = String(args.name ?? "").replace(/[/\\\0]/g, "_").slice(0, 200) || "file";
         const kind = FILE_KINDS.has(String(args.kind)) ? String(args.kind) as "file" : undefined;
         try {
-          return await this.hub.manager.sendFileFromComputer(this.name, from, { path: u.path, target: String(args.target ?? ""), name, ...(args.agent === true ? { agent: true } : {}),
+          return await this.hub.manager.sendFileFromComputer(this.name, from, { path: u.path, target: String(args.target ?? ""), name, ...(op === "agent.file" ? { agent: true } : {}),
             ...(kind ? { kind } : {}), ...(typeof args.caption === "string" ? { caption: args.caption.slice(0, 4000) } : {}) });
         } finally { this.dropUpload(String(args.upload)); }
       }

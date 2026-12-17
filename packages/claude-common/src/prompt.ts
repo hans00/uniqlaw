@@ -20,7 +20,9 @@ export function composeAppendSystemPrompt(o: ComposeOptions): string {
   const out: string[] = [];
   for (const f of o.parts.fragments) if (f.text.trim()) out.push(f.text.trim());
   if (o.permissions && o.permissions.level !== "unrestricted") {
-    out.push(dirScopePrompt(o.permissions.dirScope?.length ? o.permissions.dirScope : [o.cwd]));
+    // The daemon's own dir-scope fragment may name an exception (the inbox of files other agents sent): kept here too.
+    const exception = o.parts.fragments.find((f) => f.id === "dir-scope")?.text.split("\n").find((l) => l.startsWith("One exception:"));
+    out.push([dirScopePrompt(o.permissions.dirScope?.length ? o.permissions.dirScope : [o.cwd]), ...(exception ? [exception] : [])].join("\n"));
   }
   if (o.mcpToolNames?.length) {
     out.push([

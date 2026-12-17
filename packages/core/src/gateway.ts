@@ -421,7 +421,7 @@ export class McpGateway {
     s.registerTool("send_file", {
       description: "Post a local file (image, audio, voice note, video or document) to a chat; a human sees it and can download it. Default target: your own chat. "
         + "Use this instead of calling a chat platform's API yourself, and to give a human a file instead of naming a path on your machine. "
-        + "target may also be an agent (worker:<name>, worker:<name>@<computer>, main:<name> on a computer, any session from agents_list): "
+        + "target may also be an agent (worker:<name>, worker:<name>@<computer>, main:<name> on a computer, or agent:<session> for a chat's session, e.g. agent:telegram:123): "
         + "the file is copied to where that agent runs (another computer too) and it is told the path at its next turn; the result names the path. "
         + "Files must be inside the project, your working directory, the temp dir or the configured roots.",
       inputSchema: {

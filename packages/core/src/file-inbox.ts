@@ -15,6 +15,11 @@ export function safeSegment(raw: string): string {
   return String(raw).replace(/[^\w.-]/g, "_").replace(/^\.+/, "_").slice(0, 120) || "_";
 }
 
+/** Where files sent to a session (send_file to an agent) are kept: `<attachments>/agent/<session>/`. */
+export function agentInbox(attachmentsDir: string, session: string): string {
+  return join(attachmentsDir, "agent", safeSegment(session));
+}
+
 /** Copies (or moves) `src` into `dir` as `<time>-<random>-<name>`, so files of the same name never meet. */
 export function keepFile(dir: string, src: string, name: string, move = false): string {
   mkdirSync(dir, { recursive: true });

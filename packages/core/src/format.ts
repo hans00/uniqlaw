@@ -233,12 +233,13 @@ export function formatPendingForPrompt(notes: PendingNote[], tz: string): string
 // ── system prompt fragments ────────────────────────────────────────────────
 export const BRAND_PROMPT = "You are running inside UniQlaw, a multi-channel agent daemon. Messages reach you from chat platforms (Telegram, Discord, …), scheduled jobs, and other agent sessions; each user message is prefixed with its timestamp and source.";
 
-export function dirScopePrompt(projectDir: string): string {
+export function dirScopePrompt(projectDir: string, inbox?: string): string {
   return [
     `CRITICAL SECURITY CONSTRAINT: You are scoped to the project directory: ${projectDir}`,
     "You MUST NOT read, write, edit, or delete any file outside this directory.",
     "You MUST NOT run bash commands that modify anything outside this directory (no cd /, no /etc, no ~/, no ../.. escapes).",
     "If a request requires accessing files outside the project, refuse and explain why.",
+    ...(inbox ? [`One exception: files other agents send you (send_file) are kept in ${inbox}; you may read them there (and copy them into the project).`] : []),
   ].join("\n");
 }
 
@@ -309,7 +310,7 @@ export function busToolsPrompt(toolNames: string[]): string {
     ...(toolNames.includes("agent_trigger") ? ["- `agent_trigger`: make another session answer ITS OWN human on its own chat."] : []),
     ...(toolNames.includes("a2a_discover") ? ["- `a2a_discover`: the A2A agents you can `agent_ask` as `a2a:<name>` (found on this machine and the LAN by themselves); `a2a_connect` remembers one at a URL."] : []),
     ...(toolNames.includes("notify") ? ["- `notify`: send text you wrote to a chat target (a human sees it verbatim)."] : []),
-    ...(toolNames.includes("send_file") ? ["- `send_file`: post a local file (image, audio, voice note, video, document) to your chat or another chat target, where a human can see and download it (rather than naming a path on your machine they can't open). Use it instead of calling a chat platform's API. With an agent as target (`worker:<name>`, `worker:<name>@<computer>`, `main:<name>`) the file is copied to that agent's machine and it is told where; on a computer that is the only way it can read your file."] : []),
+    ...(toolNames.includes("send_file") ? ["- `send_file`: post a local file (image, audio, voice note, video, document) to your chat or another chat target, where a human can see and download it (rather than naming a path on your machine they can't open). Use it instead of calling a chat platform's API. With an agent as target (`worker:<name>`, `worker:<name>@<computer>`, `main:<name>`, or `agent:<session>` for a chat's session) the file is copied to that agent's machine and it is told where; on a computer that is the only way it can read your file."] : []),
     ...(toolNames.includes("suggest_replies") ? ["- `suggest_replies`: offer the human a few next steps as buttons under your reply (where the chat supports it)."] : []),
     ...(toolNames.includes("ask_user") ? ["- `ask_user`: ask the human multiple-choice questions and wait for the answers (only if you have no built-in tool for that)."] : []),
     ...(toolNames.includes("chat_title") ? ["- `chat_title`: give this chat a short title once its topic is clear (where the chat shows one)."] : []),

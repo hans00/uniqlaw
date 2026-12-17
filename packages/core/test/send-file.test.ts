@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_PERMISSIONS, ChannelManager, StateStore, TranscriptStore, kindFromName, parseSettings, silentLogger, type Profile } from "../src/index.ts";
+import { DEFAULT_PERMISSIONS, ChannelManager, StateStore, TranscriptStore, dirScopePrompt, kindFromName, parseSettings, silentLogger, type Profile } from "../src/index.ts";
 import { CAPS, FakePlatform, FakeProvider } from "./fakes.ts";
 
 let dir: string;
@@ -82,6 +82,16 @@ test("to an agent: a copy in its inbox, told at its next turn; the result names 
   expect(mgr.isAgentTarget("tg:200")).toBe(false);
   expect(mgr.isAgentTarget("computer:desk")).toBe(false);
   await expect(mgr.sendFile("tg:100", { path: "chart.png", target: "worker:nobody" })).rejects.toThrow("cannot resolve target");
+  // A chat's session (not its chat): agent:<key>, e.g. a worker sending to the chat session that started it.
+  store.upsertSession({ channelKey: "tg:200", profile: "main", provider: "fake", providerSessionId: null, multiparty: false, createdAt: 1, lastActivityAt: 1, lastTarget: null, adapterState: null });
+  const s = await mgr.sendFile("worker:fix", { path: join(dir, "proj", "chart.png"), target: "agent:tg:200" });
+  expect([s.target, s.path!.startsWith(join(dir, "att", "agent", "tg_200") + "/"), platform.files.length]).toEqual(["tg:200", true, 0]);
+  await expect(mgr.sendFile("worker:fix", { path: join(dir, "proj", "chart.png"), target: "agent:tg:999" })).rejects.toThrow("unknown agent");
+});
+
+test("a scoped session may read its inbox: the dir-scope prompt names it as the one exception", () => {
+  expect(dirScopePrompt("/w/p")).not.toContain("exception");
+  expect(dirScopePrompt("/w/p", "/m/.uniqlaw/attachments/agent/worker_fix")).toContain("files other agents send you (send_file) are kept in /m/.uniqlaw/attachments/agent/worker_fix");
 });
 
 /** A paired computer as the manager sees it; `sent`: files handed to its workers. */

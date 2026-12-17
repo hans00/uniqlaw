@@ -344,10 +344,15 @@ export class NodeUplink {
         if (bytesRead < FILE_CHUNK) break;
       }
     } finally { await fh.close(); }
-    // To one of the main daemon's sessions (`agent`): kept in its inbox there; an older main daemon reads the target
-    // as a chat and refuses it.
-    return this.relayed<{ target: string; file: string; path?: string }>("file.send", { from, upload, target: o.target, name: o.name,
-      ...(o.agent ? { agent: true } : {}), ...(o.kind ? { kind: o.kind } : {}), ...(o.caption ? { caption: o.caption } : {}) }, FILE_TIMEOUT_MS);
+    const args = { from, upload, target: o.target, name: o.name, ...(o.kind ? { kind: o.kind } : {}), ...(o.caption ? { caption: o.caption } : {}) };
+    if (!o.agent) return this.relayed<{ target: string; file: string }>("file.send", args, FILE_TIMEOUT_MS);
+    // To one of the main daemon's sessions: an op of its own, so a main daemon too old for it refuses it (file.send
+    // would post it into that session's chat).
+    try { return await this.relayed<{ target: string; file: string; path?: string }>("agent.file", args, FILE_TIMEOUT_MS); }
+    catch (e) {
+      if (e instanceof Error && e.message.includes('unknown request "agent.file"')) throw new Error("the main agent's UniQlaw is too old to take files for its agents (update it)");
+      throw e;
+    }
   } };
 
   /** This main daemon's access to this computer: each link has its own switch (link "" keeps the key of before). */

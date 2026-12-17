@@ -421,7 +421,8 @@ export class Controller {
     const chat = this.chats.get(link);
     const r = chat && rows(chat).find((x) => x.key === key);
     if (!r || (r.kind !== "me" && r.kind !== "agent" && r.kind !== "other") || r.kind === "agent" && r.live) return;
-    const snippet = (quote ?? r.text).trim().slice(0, 1000);
+    // A file with no caption: its name is what the reply quotes.
+    const snippet = (quote ?? (r.text || (r.kind === "agent" && r.file ? `📎 ${r.file.name}` : ""))).trim().slice(0, 1000);
     if (!snippet) return;
     const l = linksOf(this.status).find((x) => x.id === link);
     const agent = l ? linkLabel(l) : "";

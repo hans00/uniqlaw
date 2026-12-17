@@ -43,6 +43,8 @@ export type NodeOp =
   | "approval.ask"
   // node → main: UniQlaw tools of the node's sessions that need the main daemon (docs §18.3); refused while disconnected
   | "agents.list" | "agent.ask" | "agent.trigger" | "notify" | "file.chunk" | "file.send"
+  // node → main: send_file to one of the main daemon's sessions (main:<name>): an uploaded file kept in its inbox
+  | "agent.file"
   // node → main: who the main agent is (name, emoji, avatar), for the computer's app (tray icon, window)
   | "identity"
   // node → main: the person at the computer chats with the main agent (allowed while disconnected)

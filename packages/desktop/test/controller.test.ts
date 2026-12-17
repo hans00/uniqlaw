@@ -188,6 +188,10 @@ test("a file the agent sent: a click downloads it to Downloads and opens it; aga
   expect(file().file.state).toBe("saved");
   await c.handle({ t: "file", id: "file-pdf-1" });
   expect([n.downloads.length, opened.length]).toEqual([2, 2]); // opened again, not downloaded again
+  // A reply to a file without a caption quotes its name.
+  await c.handle({ t: "reply", key: c.view().messages.find((m) => m.file.id === "file-png-1")!.key });
+  expect(c.view().replying.text).toBe("📎 p.png");
+  await c.handle({ t: "cancelReply" });
   // A failed download: told, and the card offers to try again.
   rmSync(opened[0]!);
   n.fail = true;

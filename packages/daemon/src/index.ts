@@ -5,7 +5,7 @@ import { z } from "zod";
 import { basename, join, resolve } from "node:path";
 import {
   BRAND_PROMPT, ChannelManager, settingsWarnings, A2A_SCOPE_PROMPT, a2aSessionKey, McpGateway, REACTION_PROMPT, SILENT_REPLY_PROMPT, StateStore, TranscriptStore, busToolsPrompt, internalSessionPrompt, expandHome, workerSessionPrompt, workersPrompt,
-  createLogger, dirScopePrompt, legacySettingsFields, memoryPrompt, rankCandidates, DEFAULT_DREAMING, parseSettings, settingsSchema, describeSchema, resolveEnvLayers, resolveSecret, MemoryStore, migrateMemoryProvenance, RecallHinter, RestartCoordinator, type MemoryOriginKind, type RestartKind,
+  createLogger, dirScopePrompt, agentInbox, legacySettingsFields, memoryPrompt, rankCandidates, DEFAULT_DREAMING, parseSettings, settingsSchema, describeSchema, resolveEnvLayers, resolveSecret, MemoryStore, migrateMemoryProvenance, RecallHinter, RestartCoordinator, type MemoryOriginKind, type RestartKind,
   ApprovalAudit, type ApprovalJudge, type ApprovalJudgeConfig, loadPermissionsFile, permissionsWarnings, resolvePermissions, type PermissionsFile, ChannelSupervisor, withDeadline, type SupervisorOptions,
   HealthMonitor, type HealthOptions,
   type AgentProvider, type Credential, type Logger, type PlatformAdapter, type PluginContext, type PluginDef,
@@ -589,7 +589,9 @@ export async function buildSystemPrompt(projectDir: string, settings: Settings, 
     const text = readFileSync(p, "utf8").trim();
     if (text) fragments.push({ id: `file:${f}`, text });
   }
-  if (profile.permissions.level !== "unrestricted") fragments.push({ id: "dir-scope", text: dirScopePrompt(session?.cwd ?? projectDir) });
+  // Files other agents send it (send_file) are kept outside its directory: it may read them there.
+  if (profile.permissions.level !== "unrestricted") fragments.push({ id: "dir-scope", text: dirScopePrompt(session?.cwd ?? projectDir,
+    session ? agentInbox(join(stateDirOf(projectDir), "attachments"), session.channelKey) : undefined) });
   if (multiparty) fragments.push({ id: "silent", text: SILENT_REPLY_PROMPT });
   fragments.push({ id: "reactions", text: REACTION_PROMPT });
   if (toolNames.length) fragments.push({ id: "bus-tools", text: busToolsPrompt(toolNames) });

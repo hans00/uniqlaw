@@ -22,7 +22,7 @@ import { formatTimestamp, isPassthroughSlashCommand, renderReplyLine, renderSour
 import { EventEmitter } from "node:events";
 import type { BusMode, RuntimeEvent, TranscriptStore } from "./transcript.ts";
 import { realpathSync, statSync } from "node:fs";
-import { keepFile, safeFileName, safeSegment } from "./file-inbox.ts";
+import { agentInbox, keepFile, safeFileName, safeSegment } from "./file-inbox.ts";
 import { expandHome } from "./credentials.ts";
 import { basename, extname, isAbsolute, join, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
@@ -44,6 +44,9 @@ export interface ManagerDeps extends Omit<RuntimeHost, "onTaskResult" | "onUsage
 
 /** A file sent into a console chat, kept to be downloaded (kv `chat-file:<id>`; docs §18.9). */
 export interface ChatFile { id: string; path: string; name: string; kind: OutboundFile["kind"]; size: number; chat: string; at: number }
+
+/** send_file's target for a chat's session rather than the chat (`agent:tg:5`). */
+export const AGENT_TARGET_PREFIX = "agent:";
 
 export interface AgentInfo {
   name: string;
@@ -1474,8 +1477,10 @@ export class ChannelManager {
     return this.postFile(from, target, real, name, o.kind ?? kindFromName(name), o.caption);
   }
 
-  /** Is `to` a session (send_file to an agent) rather than a chat? A chat target or a computer's chat is a chat. */
+  /** Is `to` a session (send_file to an agent) rather than a chat? A chat target or a computer's chat is a chat;
+   *  `agent:<key>` is that chat's session (a worker sending to the chat session that started it). */
   isAgentTarget(to: string): boolean {
+    if (to.startsWith(AGENT_TARGET_PREFIX)) return true;
     if (this.parseTargetString(to) || to.startsWith(COMPUTER_CHAT_PREFIX)) return false;
     if (to.startsWith(MAIN_AGENT_PREFIX) && this.relay) return true;
     const cw = splitComputerWorker(to);
@@ -1485,6 +1490,7 @@ export class ChannelManager {
 
   /** A session here a file may be sent to: one that exists (a typo gets no inbox). */
   private resolveFileAgent(to: string): string {
+    if (to.startsWith(AGENT_TARGET_PREFIX)) to = to.slice(AGENT_TARGET_PREFIX.length);
     if (this.runtimes.has(to) || this.deps.store.getSession(to) || this.workerMeta(to)) return to;
     if (this.workerMeta(WORKER_PREFIX + to)) return WORKER_PREFIX + to;
     throw new Error(`unknown agent "${to}" — call agents_list`);
@@ -1493,6 +1499,7 @@ export class ChannelManager {
   /** send_file to an agent: here, a copy in its inbox; a computer's worker or (on a node) a main daemon's session:
    *  over the link, kept on that side. The receiver is told at its next turn; the answer names where it is kept. */
   private async sendFileToAgent(from: string, to: string, o: { path: string; caption?: string; kind?: OutboundFile["kind"]; name?: string }) {
+    if (to.startsWith(AGENT_TARGET_PREFIX) && to.slice(AGENT_TARGET_PREFIX.length).startsWith(MAIN_AGENT_PREFIX)) to = to.slice(AGENT_TARGET_PREFIX.length);
     const real = this.resolveSendablePath(from, o.path);
     const name = safeFileName(o.name?.trim() || basename(real));
     const kind = o.kind ?? kindFromName(name);
@@ -1519,7 +1526,7 @@ export class ChannelManager {
   /** A file for a session here: copied into `<attachments>/agent/<session>/`, told at its next turn. */
   deliverFile(from: string, to: string, src: string, rawName: string, kind: OutboundFile["kind"], caption?: string): { target: string; file: string; path: string } {
     const name = safeFileName(rawName);
-    const path = keepFile(join(this.attachmentsDir(), "agent", safeSegment(to)), src, name);
+    const path = keepFile(agentInbox(this.attachmentsDir(), to), src, name);
     this.deps.store.pushPending(to, "external", { label: `file from ${from}`,
       text: `${kind} "${name}" (sent with send_file) is at ${path}${caption ? ` — ${caption}` : ""}` });
     this.bus(from, to, "notify");
