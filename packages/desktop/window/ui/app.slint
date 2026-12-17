@@ -107,6 +107,8 @@ export struct Msg {
     /// What it answers (quoted).
     reply-who: string,
     reply-text: string,
+    /// The message the quote answers ("": not here or not known); a click on the quote goes there.
+    reply-key: string,
     calls: [Call],
     expanded: bool,
     running: bool,
@@ -487,6 +489,8 @@ component Bubble inherits Rectangle {
     /// Quote the selected words: before (the clipboard is kept), then the words are on the clipboard.
     callback quote-start();
     callback quote(Msg);
+    /// A click on the quote of a reply: the message it answers.
+    callback jump(string);
     property <bool> mine: m.kind == "me";
     property <bool> right: mine;
     property <bool> side-note: m.kind == "note" || m.kind == "day";
@@ -529,11 +533,7 @@ component Bubble inherits Rectangle {
                 Text { text: m.plain; color: m.tone == "error" ? Theme.danger : m.tone == "warn" ? Theme.warn : Theme.muted; font-size: Theme.xs; overflow: elide; max-width: root.maxw; }
             }
         }
-        // The reply button beside the bubble while the pointer is on it (mine: on its left).
-        if !side-note && right && can-reply: VerticalLayout {
-            alignment: center;
-            IconButton { icon: @image-url("icons/reply.svg"); label: @tr("Reply"); size: 28px; icon-size: 15px; opacity: hover.has-hover || self.hovered ? 1 : 0; animate opacity { duration: Theme.fast; } clicked => { root.reply(m); } }
-        }
+        // The reply button beside the bubble while the pointer is on it (not on one's own: no reply to those).
         if !side-note: Rectangle {
             property <length> r: 18px;
             property <length> tight: 6px;
@@ -564,9 +564,9 @@ component Bubble inherits Rectangle {
                     if show-who: Text { text: m.who; color: Theme.accent; font-size: Theme.s; font-weight: 600; }
                     if m.reply-who != "": Rectangle {
                         border-radius: 8px;
-                        background: mine ? (Theme.dark ? #ffffff1a : #0f948314) : Theme.accent.transparentize(90%);
                         height: q.preferred-height;
                         clip: true;
+                        background: mine ? (Theme.dark ? #ffffff1a : #0f948314) : Theme.accent.transparentize(90%);
                         Rectangle { x: 0; width: 3px; background: mine && Theme.dark ? #9ff0e2 : Theme.accent; }
                         q := VerticalLayout {
                             padding-left: 10px;
@@ -575,6 +575,15 @@ component Bubble inherits Rectangle {
                             padding-bottom: 4px;
                             Text { text: m.reply-who; color: mine && Theme.dark ? #9ff0e2 : Theme.accent; font-size: Theme.s; font-weight: 600; overflow: elide; }
                             Text { text: m.reply-text; color: mine ? Theme.me-fg.transparentize(20%) : Theme.muted; font-size: Theme.m; overflow: elide; max-lines: 2; wrap: word-wrap; }
+                        }
+                        // When the message it answers is here: a click goes there (a little darker under the pointer).
+                        if m.reply-key != "": TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.jump(m.reply-key); }
+                            accessible-role: button;
+                            accessible-label: @tr("Show the quoted message");
+                            accessible-action-default => { root.jump(m.reply-key); }
+                            Rectangle { background: parent.has-hover ? (Theme.dark ? #ffffff10 : #0000000d) : transparent; }
                         }
                     }
                     if m.images.length > 0: HorizontalLayout {
@@ -708,7 +717,16 @@ component MsgRow inherits Rectangle {
     callback quote-start();
     callback quote(Msg);
     callback toggle(string);
+    callback jump(string);
+    /// Lit for a moment after a quote led here (fades back).
+    in property <bool> lit;
+    /// While the list goes to this row: where it is, each frame (rows above it may still change height).
+    in property <bool> seek;
+    callback found(length, length);
     height: lay.preferred-height;
+    background: Theme.accent.transparentize(lit ? 78% : 100%);
+    animate background { duration: 700ms; easing: ease-out; }
+    Timer { interval: 16ms; running: root.seek; triggered => { root.found(root.y, root.height); } }
     lay := VerticalLayout {
         padding-bottom: root.last ? 16px : 0px;
         if m.kind == "tools": ToolCard { m: m; maxw: root.maxw; gutter: root.gutter; toggle(k) => { root.toggle(k); } }
@@ -716,7 +734,8 @@ component MsgRow inherits Rectangle {
             m: m;
             maxw: root.maxw;
             gutter: root.gutter;
-            can-reply: root.can-reply && m.kind != "note" && m.kind != "day" && !m.live;
+            can-reply: root.can-reply && m.kind != "note" && m.kind != "day" && m.kind != "me" && !m.live;
+            jump(k) => { root.jump(k); }
             copy(t) => { root.copy(t); }
             reply(x) => { root.reply(x); }
             quote-start => { root.quote-start(); }
@@ -1457,6 +1476,11 @@ export component AppWindow inherits Window {
 
     /// Bumped (lib.rs) after new rows while the newest were in view: the list scrolls to the bottom.
     in property <int> scroll-tick;
+    /// A click on a quote: the row to show (jump-index; once per jump-tick) and the row lit a moment (lit-key).
+    in property <int> jump-tick;
+    in property <int> jump-index;
+    in property <string> lit-key;
+    callback jump(string);
     /// Whether the conversation shows its newest rows (lib.rs reads it before adding rows).
     in-out property <bool> at-bottom: true;
     public function copy-now(t: string) { clip.text = t; clip.select-all(); clip.copy(); }
@@ -1632,9 +1656,18 @@ export component AppWindow inherits Window {
                                 root.at-bottom = self.viewport-y <= self.visible-height - self.viewport-height + 40px;
                             }
                         }
+                        // To a row a quote led to (seek): a guess from its place in the list until the row is there to
+                        // say where it is, then centred on it.
                         for m[i] in root.messages: MsgRow {
                             m: m;
                             last: i == root.messages.length - 1;
+                            lit: m.key == root.lit-key;
+                            seek: seek.running && i == root.jump-index;
+                            found(y, h) => {
+                                list.viewport-y = max(min(0px, list.visible-height - list.viewport-height), min(0px, list.visible-height / 2 - y - h / 2));
+                                seek.seen = true;
+                            }
+                            jump(k) => { root.jump(k); }
                             maxw: (list.visible-width - 2 * Theme.gutter(list.visible-width)) * 0.75;
                             can-reply: root.worker-open == "" && root.blocked == "";
                             copy(t) => { root.copy-text(t); root.copied-shown = true; }
@@ -1646,6 +1679,22 @@ export component AppWindow inherits Window {
                     }
                     // Glides to the newest row: each frame closes part of the gap to the bottom as it is now, so the
                     // list ends at the real bottom once the rows on the way have been laid out.
+                    seek := Timer {
+                        property <int> steps;
+                        property <bool> seen;
+                        property <int> tick: root.jump-tick;
+                        changed tick => { follow.running = false; self.steps = 0; self.seen = false; self.running = true; }
+                        interval: 16ms;
+                        running: false;
+                        triggered => {
+                            steps += 1;
+                            if !seen && root.messages.length > 0 {
+                                list.viewport-y = max(min(0px, list.visible-height - list.viewport-height),
+                                    min(0px, list.visible-height / 2 - list.viewport-height * root.jump-index / root.messages.length));
+                            }
+                            if steps > 30 { self.running = false; }
+                        }
+                    }
                     follow := Timer {
                         property <int> steps;
                         interval: 16ms;

@@ -6,7 +6,7 @@ import { basename, join } from "node:path";
 import { CHAT_FILES_MAX } from "@uniqlaw/core";
 import type { NodeClient, NodeStatus } from "./client.ts";
 import { EN, isLang, resolveLang, tr, type Lang, type T } from "./i18n.ts";
-import { addEntries, applyEvent, emptyChat, updateEntries, linkLabel, rows, shownReplies, type ChatState } from "./model.ts";
+import { addEntries, applyEvent, emptyChat, updateEntries, linkLabel, rows, shownReplies, type ChatState, type RowReply } from "./model.ts";
 import { clampWidth, FONT_SIZES, INFO_WIDTH, SIDE_WIDTH, type Prefs } from "./prefs.ts";
 import { isImage } from "./sent-files.ts";
 import { buildView, currentOf, emptyView, linksOf, type ThemeSetting, type ViewState } from "./view.ts";
@@ -23,6 +23,8 @@ export type Intent =
   | { t: "attach"; paths?: string[] } | { t: "unattach"; index: number }
   /** The next message replies to a message of the open chat (key: its MsgV key); quote: only the part selected. */
   | { t: "reply"; key: string } | { t: "quote"; key: string; text: string } | { t: "cancelReply" }
+  /** A click on a reply's quote: to the message it answers. */
+  | { t: "jump"; key: string }
   /** A worker's session instead of the chat (read-only), and back. */
   | { t: "openWorker"; name: string } | { t: "closeWorker" }
   /** Column widths after a drag (kept). */
@@ -93,6 +95,8 @@ export class Controller {
   private unsent = new Map<string, string>();
   /** Whether each chat's link was up at the last status. */
   private wasLinked = new Map<string, boolean>();
+  /** Replies sent from here (this run): drawn on their message when the transcript lacks them. */
+  private sentReplies: { link: string; text: string; at: number; reply: RowReply }[] = [];
   private lastPairing = "";
   private timer?: ReturnType<typeof setInterval>;
   private events?: AbortController;
@@ -106,6 +110,8 @@ export class Controller {
   private system?: "light" | "dark";
   /** The message the next one replies to, per chat. */
   private replying = new Map<string, Replying>();
+  private jump = { key: "", index: -1, tick: 0 };
+  private jumpTimer: ReturnType<typeof setTimeout> | undefined;
   /** The worker whose session is open, and its transcript. */
   private worker?: { name: string; chat: ChatState };
   /** Counts openings, so a load for an earlier one is dropped. */
@@ -160,6 +166,7 @@ export class Controller {
   stop() {
     this.stopped = true;
     clearInterval(this.timer);
+    clearTimeout(this.jumpTimer);
     this.events?.abort();
   }
 
@@ -305,6 +312,7 @@ export class Controller {
         return;
       }
       case "reply": this.startReply(i.key); return;
+      case "jump": this.jumpTo(i.key); return;
       case "quote": this.startReply(i.key, i.text); return;
       case "cancelReply": this.replying.delete(this.currentId()); this.render(); return;
       case "openWorker": {
@@ -330,7 +338,14 @@ export class Controller {
           await c.chatSend(i.text, i.link, files, r ? { snippet: r.snippet, author: r.author, fromBot: r.fromBot, messageId: r.key } : undefined);
           sent = true;
         });
-        if (sent) this.d.sentFiles?.remember(files);
+        if (sent) {
+          this.d.sentFiles?.remember(files);
+          // What it replied to, in case the main daemon doesn't keep it (older ones drop it).
+          if (r) {
+            this.sentReplies.push({ link: i.link, text: i.text, at: Date.now(), reply: { author: r.author, fromBot: r.fromBot, snippet: r.snippet, messageId: r.key } });
+            if (this.sentReplies.length > 200) this.sentReplies.shift();
+          }
+        }
         else {
           if (files.length) this.attached.set(i.link, [...new Set([...files, ...(this.attached.get(i.link) ?? [])])].slice(0, CHAT_FILES_MAX));
           if (r && !this.replying.has(i.link)) this.replying.set(i.link, r);
@@ -411,7 +426,8 @@ export class Controller {
     const link = this.currentId();
     const chat = this.chats.get(link);
     const r = chat && rows(chat).find((x) => x.key === key);
-    if (!r || (r.kind !== "me" && r.kind !== "agent" && r.kind !== "other") || r.kind === "agent" && r.live) return;
+    // Not to one's own message; not to a reply still being written.
+    if (!r || (r.kind !== "agent" && r.kind !== "other") || r.kind === "agent" && r.live) return;
     const snippet = (quote ?? r.text).trim().slice(0, 1000);
     if (!snippet) return;
     const l = linksOf(this.status).find((x) => x.id === link);
@@ -419,9 +435,19 @@ export class Controller {
     // The agent reads "Replying to you" for its own message (fromBot); a person's message names them.
     this.replying.set(link, {
       key, snippet, fromBot: r.kind === "agent",
-      who: r.kind === "agent" ? agent : r.kind === "me" ? this.t("You") : r.who,
-      author: (r.kind === "agent" ? l?.identity?.name ?? agent : r.kind === "me" ? r.name : r.who).slice(0, 64),
+      who: r.kind === "agent" ? agent : r.who,
+      author: (r.kind === "agent" ? l?.identity?.name ?? agent : r.who).slice(0, 64),
     });
+    this.render();
+  }
+
+  /** Shows the message a quote answers and lights it a moment (like Telegram); nothing when it isn't loaded. */
+  private jumpTo(key: string) {
+    const index = this.page().messages.findIndex((m) => m.key === key);
+    if (!key || index < 0) return;
+    this.jump = { key, index, tick: this.jump.tick + 1 };
+    clearTimeout(this.jumpTimer);
+    this.jumpTimer = setTimeout(() => { this.jump = { ...this.jump, key: "" }; this.render(); }, 1500);
     this.render();
   }
 
@@ -435,7 +461,7 @@ export class Controller {
     const fonts = [...new Set([...this.fontList, ...[p.font, system].filter((f) => f && !this.fontList.includes(f))])];
     return { ...page, theme: p.theme === "system" ? this.system ?? "dark" : p.theme, themeSetting: p.theme, showInternal: p.showInternal,
       attachments: app ? (this.attached.get(page.current) ?? []).map((path) => ({ name: basename(path), path, image: isImage(path) })) : [],
-      replying: r ? { key: r.key, who: r.who, text: r.snippet } : { key: "", who: "", text: "" },
+      replying: r ? { key: r.key, who: r.who, text: r.snippet } : { key: "", who: "", text: "" }, jump: { ...this.jump },
       lang: this.lang(), langSetting: isLang(p.lang) ? p.lang : "system", fontFamily: p.font || system, fontSetting: p.font, fonts,
       fontSize: p.fontSize, sideWidth: p.sideWidth, infoWidth: p.infoWidth };
   }
@@ -451,8 +477,14 @@ export class Controller {
     }
     return buildView({ ...(this.status ? { status: this.status } : {}), ...(this.statusError ? { statusError: this.statusError } : {}), chats: this.chats,
       current: this.picked, unread: this.unread, avatars: this.avatars, ...(this.problem ? { problem: this.problem } : {}), busy: this.busy, showInternal: this.prefs.showInternal,
-      lang: this.lang(), ...(this.worker ? { worker: this.worker } : {}), ...(this.d.sentFiles ? { imageOf: (n: string) => this.d.sentFiles!.imageOf(n) } : {}),
+      lang: this.lang(), ...(this.worker ? { worker: this.worker } : {}), sentReply: (text: string, at: number) => this.sentReplyOf(text, at), ...(this.d.sentFiles ? { imageOf: (n: string) => this.d.sentFiles!.imageOf(n) } : {}),
       atLogin: this.atLoginOn, ...(this.atLoginError ? { atLoginError: this.atLoginError } : {}), pairReset: this.pairReset });
+  }
+
+  /** The reply a message of the open chat had when it was sent from here (the same text, sent around then). */
+  private sentReplyOf(text: string, at: number): RowReply | undefined {
+    const link = this.currentId();
+    return this.sentReplies.findLast((x) => x.link === link && x.text === text && Math.abs(x.at - at) < 120_000)?.reply;
   }
 
   /** Sends the state when it changed (at most once per tick). */

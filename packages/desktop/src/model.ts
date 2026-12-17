@@ -65,7 +65,8 @@ export function applyEvent(s: ChatState, ev: LiveEvent): { state: ChatState; rel
 }
 
 /** The message a message replies to: `fromBot` = the agent's; else `author`'s. */
-export interface RowReply { author: string; fromBot: boolean; snippet: string }
+/** messageId: the key of the message it answers (a click on the quote goes there). */
+export interface RowReply { author: string; fromBot: boolean; snippet: string; messageId?: string }
 
 /** A row of the chat as the app draws it. */
 export type Row =

@@ -177,15 +177,36 @@ fn window_protocol() {
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
     assert!(!exists(w, "Revoke access"));
 
-    // Replying: to a whole message, then the bar above the box; Escape or its button cancels.
+    // Replying: to a whole message (the agent's; not one's own), then the bar above the box; Escape or its button cancels.
     click(w, "Reply");
-    assert_eq!(take(), [json!({ "t": "reply", "key": "1" })]);
+    assert_eq!(take(), [json!({ "t": "reply", "key": "2" })]);
     ui.command(&state(json!({ "replying": { "key": "2", "who": "小默", "text": "hi there" } }))).unwrap();
     click(w, "Cancel reply");
     assert_eq!(take(), [json!({ "t": "cancelReply" })]);
     // A quoted message shows what it answers.
     ui.command(&state(json!({ "messages": [ { "key": "1", "kind": "me", "text": "hello", "reply": { "who": "小默", "text": "hi there" } } ] }))).unwrap();
     assert_eq!(w.get_messages().row_data(0).unwrap().reply_who, "小默");
+    // A click on the quote goes to the message it answers; that row is lit a moment.
+    ui.command(&state(json!({ "messages": [ { "key": "2", "kind": "agent", "text": "hi there" }, { "key": "1", "kind": "me", "text": "hello", "reply": { "who": "小默", "text": "hi there", "key": "2" } } ] }))).unwrap();
+    click(w, "Show the quoted message");
+    assert_eq!(take(), [json!({ "t": "jump", "key": "2" })]);
+    ui.command(&state(json!({ "jump": { "key": "2", "index": 0, "tick": 1 } }))).unwrap();
+    assert_eq!((w.get_lit_key().as_str(), w.get_jump_index(), w.get_jump_tick()), ("2", 0, 1));
+    // No reply to one's own message: its only Reply button is the agent's.
+    assert_eq!(controls(w, "Reply").len(), 1);
+    // In a long chat the list goes to it: here the last one, from the top (the test's list isn't followed to its end).
+    let many: Vec<Value> = (0..40).map(|i| json!({ "key": format!("m{i}"), "kind": "agent", "text": format!("message number {i}\nwith\nsome\nlines") })).collect();
+    ui.command(&state(json!({ "messages": many }))).unwrap();
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(2000));
+    let on_screen = |label: &str| ElementHandle::find_by_accessible_label(w, label).any(|e| { let y = e.absolute_position().y; y >= 0. && y < 700. });
+    assert!(on_screen("message number 0\nwith\nsome\nlines") && !on_screen("message number 39\nwith\nsome\nlines"));
+    ui.command(&state(json!({ "messages": many, "jump": { "key": "m39", "index": 39, "tick": 2 } }))).unwrap();
+    for _ in 0..40 { i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(16)); }
+    assert!(on_screen("message number 39\nwith\nsome\nlines") && !on_screen("message number 0\nwith\nsome\nlines"));
+    // And back up to one in the middle.
+    ui.command(&state(json!({ "messages": many, "jump": { "key": "m20", "index": 20, "tick": 3 } }))).unwrap();
+    for _ in 0..40 { i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(16)); }
+    assert!(on_screen("message number 20\nwith\nsome\nlines") && !on_screen("message number 39\nwith\nsome\nlines"));
 
     // Formatting keys mark the selection: Ctrl+A then Ctrl+B.
     mouse_click(w, "message");

@@ -197,3 +197,6 @@ msgstr "复制代码"
 
 msgid "Copied"
 msgstr "已复制"
+
+msgid "Show the quoted message"
+msgstr "显示被引用的消息"

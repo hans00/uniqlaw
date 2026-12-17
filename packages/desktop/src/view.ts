@@ -3,7 +3,7 @@
 import type { ToolCall } from "@uniqlaw/console/chat-model";
 import type { NodeLink, NodeStatus } from "./client.ts";
 import { EN, tr, type Lang, type LangSetting, type T } from "./i18n.ts";
-import { chatBlocked, internalRow, linkLabel, rows, type ChatState, type Row } from "./model.ts";
+import { chatBlocked, internalRow, linkLabel, rows, type ChatState, type Row, type RowReply } from "./model.ts";
 
 /** The app's own settings (the window's look, what the chat shows), kept by the app (prefs.ts). */
 export type ThemeSetting = "system" | "light" | "dark";
@@ -20,7 +20,7 @@ export interface MsgV {
   /** Local paths of pictures sent from this computer. */
   images: string[];
   /** The message it replies to (empty strings: none). */
-  reply: { who: string; text: string };
+  reply: { who: string; text: string; /** The row it answers ("": unknown): a click on the quote goes there. */ key: string };
   /** A tools row's calls. */
   calls: CallV[];
   /** First / last of consecutive messages of one sender within a few minutes. */
@@ -63,6 +63,8 @@ export interface ViewState {
   attachments: AttachmentV[];
   /** The message the next one replies to, in the open chat (empty key: none). */
   replying: { key: string; who: string; text: string };
+  /** The message a click on a quote went to: shown and lit for a moment (tick: one per jump; key "": none lit). */
+  jump: { key: string; index: number; tick: number };
   /** A worker's session shown instead of the chat (empty name: none); read-only. */
   workerView: { name: string; state: string; detail: string };
   /** The language to draw in ("system" resolved), and the setting. */
@@ -82,7 +84,7 @@ export const emptyView = (): ViewState => ({
   view: "app", computer: "", error: "", busy: false, chats: [], current: "", linked: false, access: "connected", headerStatus: "",
   messages: [], asks: [], workers: [], working: false, blocked: "", links: [], atLogin: false, atLoginError: "", pairingCode: "",
   pairingError: "", pairReset: 0, setupDir: "", setupAgents: "", unavailableMessage: "", theme: "dark", themeSetting: "system", showInternal: false, attachments: [],
-  replying: { key: "", who: "", text: "" }, workerView: { name: "", state: "", detail: "" }, lang: "en", langSetting: "system",
+  replying: { key: "", who: "", text: "" }, jump: { key: "", index: -1, tick: 0 }, workerView: { name: "", state: "", detail: "" }, lang: "en", langSetting: "system",
   fontFamily: "", fontSetting: "", fonts: [], fontSize: 14, sideWidth: 300, infoWidth: 300,
 });
 
@@ -107,6 +109,7 @@ export interface AppView {
   worker?: { name: string; chat: ChatState };
   /** The local picture a file name sent from here was (sent-files.ts). */
   imageOf?: (name: string) => string | undefined;
+  sentReply?: MsgCtx["sentReply"];
   lang?: Lang;
   now?: Date;
 }
@@ -171,7 +174,11 @@ const callState = (c: ToolCall): CallV["state"] => (c.ok === true ? "ok" : c.ok 
 /** Messages of one sender this close together are one group. */
 const GROUP_MS = 5 * 60_000;
 
-interface MsgCtx { now: Date; lang: Lang; t: T; /** The agent's name (a reply to its message names it). */ agent: string; imageOf?: (name: string) => string | undefined }
+interface MsgCtx {
+  now: Date; lang: Lang; t: T; /** The agent's name (a reply to its message names it). */ agent: string; imageOf?: (name: string) => string | undefined;
+  /** What a message sent from here replied to, as remembered here (an older main daemon doesn't keep it). */
+  sentReply?: (text: string, at: number) => RowReply | undefined;
+}
 
 /** The rows as the window draws them: date lines between days, consecutive messages of a sender grouped. */
 export function messagesOf(list: Row[], c: MsgCtx): MsgV[] {
@@ -197,7 +204,8 @@ export function messagesOf(list: Row[], c: MsgCtx): MsgV[] {
       if (r.kind === "agent") { m.who = c.agent; m.live = !!r.live; }
       else {
         if (r.kind === "other") m.who = r.who;
-        if (r.reply) m.reply = { who: r.reply.fromBot ? c.agent : !r.reply.author || mine.has(r.reply.author) ? c.t("You") : r.reply.author, text: r.reply.snippet };
+        const reply = r.reply ?? (r.kind === "me" ? c.sentReply?.(r.text, r.at) : undefined);
+        if (reply) m.reply = { who: reply.fromBot ? c.agent : !reply.author || mine.has(reply.author) ? c.t("You") : reply.author, text: reply.snippet, key: reply.messageId ?? "" };
         for (const name of r.files ?? []) {
           const img = r.kind === "me" ? c.imageOf?.(name) : undefined;
           if (img) m.images.push(img); else m.files.push(name);
@@ -212,7 +220,7 @@ export function messagesOf(list: Row[], c: MsgCtx): MsgV[] {
 }
 
 const blank = (o: Partial<MsgV> & Pick<MsgV, "key" | "kind">): MsgV => ({
-  who: "", text: "", time: "", live: false, tone: "", files: [], images: [], reply: { who: "", text: "" }, calls: [], groupStart: true, groupEnd: true, ...o,
+  who: "", text: "", time: "", live: false, tone: "", files: [], images: [], reply: { who: "", text: "", key: "" }, calls: [], groupStart: true, groupEnd: true, ...o,
 });
 
 const emptyState = (): ChatState => ({ entries: [], lastId: 0, drafts: {}, choices: [], working: false });
@@ -244,7 +252,7 @@ export function buildView(a: AppView): ViewState {
   const link = links.find((l) => l.id === current);
   const chat = a.chats.get(current);
   const worker = a.worker && st?.workers.find((w) => w.name === a.worker!.name);
-  const ctx = { now, lang, t, ...(a.imageOf ? { imageOf: a.imageOf } : {}) };
+  const ctx = { now, lang, t, ...(a.imageOf ? { imageOf: a.imageOf } : {}), ...(a.sentReply ? { sentReply: a.sentReply } : {}) };
   // A worker's session: everything in it (its answers all go to no chat for people, they are what it is for).
   const messages = worker ? messagesOf(rows(a.worker!.chat), { ...ctx, agent: worker.name })
     : messagesOf(chat ? shown(rows(chat)) : [], { ...ctx, agent: link ? linkLabel(link) : "" });

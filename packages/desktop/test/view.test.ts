@@ -164,7 +164,7 @@ test("a message's reply: the agent's message names the agent, the person's own s
   ]);
   const v = buildView(base({ status: one(), chats: new Map([["", chat]]) }));
   expect(v.messages.slice(1).map((m) => m.reply)).toEqual([
-    { who: "🐱 小默", text: "the plan" }, { who: "You", text: "my note" }, { who: "Bob", text: "hey" }, { who: "", text: "" },
+    { who: "🐱 小默", text: "the plan", key: "" }, { who: "You", text: "my note", key: "" }, { who: "Bob", text: "hey", key: "" }, { who: "", text: "", key: "" },
   ]);
 });
 

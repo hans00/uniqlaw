@@ -197,3 +197,6 @@ msgstr "コードをコピー"
 
 msgid "Copied"
 msgstr "コピーしました"
+
+msgid "Show the quoted message"
+msgstr "引用元のメッセージを表示"
