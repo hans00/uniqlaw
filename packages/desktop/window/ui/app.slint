@@ -8,24 +8,25 @@ import { ListView, ScrollView, LineEdit, ComboBox, Palette } from "std-widgets.s
 export global Theme {
     in-out property <bool> dark: true;
     in-out property <float> k: 1;
-    out property <color> bg: dark ? #17181a : #ffffff;
-    out property <color> chat-bg: dark ? #0f1011 : #f3f3f1;
-    out property <color> side: dark ? #17181a : #ffffff;
-    out property <color> card: dark ? #222427 : #ffffff;
-    out property <color> raised: dark ? #34373c : #ffffff;
-    out property <color> chip: dark ? #26292d : #ececea;
-    out property <color> hover: dark ? #24272b : #f0f0ee;
-    out property <color> pressed: dark ? #303339 : #e4e4e1;
-    out property <color> line: dark ? #26282c : #e6e6e3;
-    out property <color> fg: dark ? #ececec : #1b1c1e;
-    out property <color> muted: dark ? #9a9da3 : #6b6e74;
-    out property <color> faint: dark ? #6c7076 : #9c9fa4;
+    // Surfaces, darkest to lightest: the conversation, the side columns, cards and bubbles, hover.
+    out property <color> bg: dark ? #16181b : #ffffff;
+    out property <color> chat-bg: dark ? #0e0f11 : #eef0f2;
+    out property <color> side: dark ? #16181b : #ffffff;
+    out property <color> card: dark ? #1f2227 : #ffffff;
+    out property <color> raised: dark ? #3a3f47 : #ffffff;
+    out property <color> chip: dark ? #24282d : #e9ebee;
+    out property <color> hover: dark ? #1e2125 : #f1f3f5;
+    out property <color> pressed: dark ? #2a2e34 : #e1e4e8;
+    out property <color> line: dark ? #ffffff0f : #0000000f;
+    out property <color> fg: dark ? #eceef0 : #1a1c1f;
+    out property <color> muted: dark ? #9aa1aa : #646a72;
+    out property <color> faint: dark ? #7a818a : #8a9099;
     out property <color> accent: dark ? #35c6b1 : #0f9483;
     out property <color> accent-fg: dark ? #06201c : #ffffff;
     out property <color> sel: dark ? #1b3531 : #ddf3ee;
-    out property <color> me: dark ? #1d5a52 : #d2f4ec;
-    out property <color> me-fg: dark ? #f1fffc : #0f2f2a;
-    out property <color> other: dark ? #222427 : #ffffff;
+    out property <color> me: dark ? #1b7a6d : #d4f3ec;
+    out property <color> me-fg: dark ? #ffffff : #0f2f2a;
+    out property <color> other: dark ? #1f2227 : #ffffff;
     out property <color> ok: dark ? #3dd68c : #0f9d58;
     out property <color> warn: dark ? #f5b83d : #a85a06;
     out property <color> warn-bg: dark ? #362b12 : #fdf3dc;
@@ -36,10 +37,11 @@ export global Theme {
     out property <color> danger-fg: dark ? #ffd2d3 : #b3232a;
     out property <color> scrim: dark ? #000000a0 : #0000004d;
     out property <color> shadow: dark ? #00000090 : #00000024;
-    out property <length> xs: 11px * k;
+    // Five steps: 12 (meta), 13.5 (secondary), 15 (body), 17 (titles), 22 (pages).
+    out property <length> xs: 12px * k;
     out property <length> s: 12px * k;
-    out property <length> m: 13px * k;
-    out property <length> body: 14px * k;
+    out property <length> m: 13.5px * k;
+    out property <length> body: 15px * k;
     out property <length> l: 15px * k;
     out property <length> xl: 17px * k;
     out property <length> h: 22px * k;
@@ -177,19 +179,21 @@ component Btn inherits Rectangle {
     in property <bool> danger;
     in property <bool> enabled: true;
     callback clicked();
-    height: max(34px, label.preferred-height + 16px);
-    min-width: label.preferred-width + 28px;
-    border-radius: 9px;
-    background: !enabled ? Theme.chip : primary ? (ta.has-hover ? Theme.accent.darker(12%) : Theme.accent) : danger ? (ta.has-hover ? Theme.danger-btn-hover : Theme.danger-btn) : (ta.has-hover ? Theme.pressed : Theme.chip);
+    height: max(36px, label.preferred-height + 16px);
+    min-width: label.preferred-width + 32px;
+    border-radius: 8px;
+    border-width: enabled ? 0px : 1px;
+    border-color: Theme.faint.transparentize(40%);
+    background: !enabled ? Theme.chip.transparentize(100%) : primary ? (ta.has-hover ? Theme.accent.darker(12%) : Theme.accent) : danger ? (ta.has-hover ? Theme.danger-btn-hover : Theme.danger-btn) : (ta.has-hover ? Theme.pressed : Theme.chip);
     animate background { duration: Theme.fast; }
-    opacity: enabled ? 1 : 0.5;
+    opacity: enabled ? 1 : 0.6;
     accessible-role: button;
     accessible-label: text;
     accessible-enabled: enabled;
     accessible-action-default => { if enabled { clicked(); } }
     label := Text {
         text: root.text;
-        color: primary && enabled ? Theme.accent-fg : danger ? Theme.danger-fg : Theme.fg;
+        color: !enabled ? Theme.muted : primary ? Theme.accent-fg : danger ? Theme.danger-fg : Theme.fg;
         font-size: Theme.m;
         font-weight: 600;
     }
@@ -229,14 +233,14 @@ component Choice inherits Rectangle {
     in property <int> selected;
     callback picked(int);
     height: max(32px, 20px + Theme.s * 1.2);
-    border-radius: 9px;
+    border-radius: 8px;
     background: Theme.chip;
     HorizontalLayout {
         padding: 3px;
         spacing: 2px;
         for o[i] in options: Rectangle {
             min-width: t.preferred-width + 22px;
-            border-radius: 7px;
+            border-radius: 6px;
             background: i == selected ? Theme.raised : ta.has-hover ? Theme.pressed : Theme.hover.transparentize(100%);
             drop-shadow-blur: i == selected ? 3px : 0px;
             drop-shadow-color: Theme.shadow;
@@ -271,13 +275,13 @@ component Avatar inherits Rectangle {
     if state != "": Rectangle {
         x: size - 13px;
         y: size - 13px;
-        width: 13px;
-        height: 13px;
+        width: 14px;
+        height: 14px;
         border-radius: 7px;
         background: Theme.side;
         Rectangle {
-            width: 9px;
-            height: 9px;
+            width: 10px;
+            height: 10px;
             border-radius: 5px;
             background: state == "connected" ? Theme.ok : state == "link-down" ? Theme.warn : Theme.faint;
         }
@@ -307,8 +311,8 @@ component ChatRow inherits Rectangle {
     in property <bool> selected;
     in property <bool> working;
     callback clicked();
-    height: max(66px, 30px + Theme.body * 2.6);
-    border-radius: 12px;
+    height: max(64px, 28px + Theme.body * 2.5);
+    border-radius: 10px;
     background: selected ? Theme.sel : ta.has-hover ? Theme.hover : Theme.hover.transparentize(100%);
     animate background { duration: Theme.fast; }
     accessible-role: list-item;
@@ -319,7 +323,7 @@ component ChatRow inherits Rectangle {
         padding-left: 10px;
         padding-right: 12px;
         spacing: 12px;
-        VerticalLayout { alignment: center; Avatar { source: item.avatar; has-image: item.has-avatar; initial: item.initial; state: item.state; size: 46px; } }
+        VerticalLayout { alignment: center; Avatar { source: item.avatar; has-image: item.has-avatar; initial: item.initial; state: item.state; size: 44px; } }
         VerticalLayout {
             alignment: center;
             spacing: 3px;
@@ -340,7 +344,7 @@ component ChatRow inherits Rectangle {
                 if !working: Text {
                     text: item.state == "disconnected" ? @tr("Can't act here") : item.preview;
                     color: item.state == "disconnected" ? Theme.warn : Theme.muted;
-                    font-size: Theme.s;
+                    font-size: Theme.m;
                     overflow: elide;
                     horizontal-stretch: 1;
                 }
@@ -361,19 +365,21 @@ component ChatRow inherits Rectangle {
 component ToolCard inherits Rectangle {
     in property <Msg> m;
     in property <length> maxw;
+    in property <length> gutter: 16px;
     callback toggle(string);
     height: col.preferred-height;
     col := VerticalLayout {
-        padding-left: 14px;
-        padding-right: 18px;
-        padding-top: 2px;
-        padding-bottom: 2px;
+        padding-left: root.gutter;
+        padding-right: root.gutter;
+        padding-top: 4px;
+        padding-bottom: 4px;
         spacing: 4px;
         HorizontalLayout {
             alignment: start;
             Rectangle {
-                border-radius: 9px;
-                background: ta.has-hover ? Theme.hover : Theme.hover.transparentize(100%);
+                height: 32px;
+                border-radius: 8px;
+                background: ta.has-hover ? Theme.pressed : Theme.card;
                 animate background { duration: Theme.fast; }
                 accessible-role: button;
                 accessible-label: m.plain;
@@ -381,10 +387,8 @@ component ToolCard inherits Rectangle {
                 accessible-checked: m.expanded;
                 accessible-action-default => { root.toggle(m.key); }
                 HorizontalLayout {
-                    padding-left: 6px;
-                    padding-right: 8px;
-                    padding-top: 4px;
-                    padding-bottom: 4px;
+                    padding-left: 10px;
+                    padding-right: 10px;
                     spacing: 8px;
                     VerticalLayout {
                         alignment: center;
@@ -397,7 +401,7 @@ component ToolCard inherits Rectangle {
                         }
                         if !m.running: Icon { source: @image-url("icons/tool.svg"); tint: Theme.faint; width: 15px; height: 15px; }
                     }
-                    Text { text: m.plain; color: Theme.muted; font-size: Theme.s; overflow: elide; max-width: root.maxw; vertical-alignment: center; }
+                    Text { text: m.plain; color: Theme.muted; font-size: Theme.m; overflow: elide; max-width: root.maxw; vertical-alignment: center; }
                     VerticalLayout {
                         alignment: center;
                         Icon {
@@ -415,12 +419,9 @@ component ToolCard inherits Rectangle {
         }
         if m.expanded: HorizontalLayout {
             alignment: start;
-            padding-left: 6px;
             Rectangle {
-                border-radius: 10px;
+                border-radius: 12px;
                 background: Theme.card;
-                border-width: 1px;
-                border-color: Theme.line;
                 width: min(root.maxw + 40px, root.width - 40px);
                 height: calls.preferred-height;
                 calls := VerticalLayout {
@@ -455,6 +456,7 @@ component ToolCard inherits Rectangle {
 component Bubble inherits Rectangle {
     in property <Msg> m;
     in property <length> maxw;
+    in property <length> gutter: 16px;
     in property <bool> can-reply;
     callback copy(string);
     callback reply(Msg);
@@ -474,10 +476,10 @@ component Bubble inherits Rectangle {
     hover := TouchArea { }
     row := HorizontalLayout {
         y: (1 - root.shown) * 10px;
-        padding-left: 16px;
-        padding-right: 16px;
-        padding-top: side-note ? 8px : m.group-start ? 6px : 1px;
-        padding-bottom: side-note ? 8px : m.group-end ? 3px : 1px;
+        padding-left: root.gutter;
+        padding-right: root.gutter;
+        padding-top: side-note ? 10px : m.group-start ? 8px : 1px;
+        padding-bottom: side-note ? 10px : m.group-end ? 4px : 1px;
         spacing: 4px;
         alignment: side-note ? center : mine ? end : start;
         if m.kind == "day": Rectangle {
@@ -508,14 +510,14 @@ component Bubble inherits Rectangle {
             IconButton { icon: @image-url("icons/reply.svg"); label: @tr("Reply"); size: 28px; icon-size: 15px; opacity: hover.has-hover ? 1 : 0; animate opacity { duration: Theme.fast; } clicked => { root.reply(m); } }
         }
         if !side-note: Rectangle {
-            property <length> r: 16px;
-            property <length> tight: 5px;
+            property <length> r: 18px;
+            property <length> tight: 6px;
             border-top-left-radius: !mine && !m.group-start ? tight : r;
             border-bottom-left-radius: !mine && !m.group-end ? tight : r;
             border-top-right-radius: mine && !m.group-start ? tight : r;
             border-bottom-right-radius: mine && !m.group-end ? tight : r;
             background: mine ? Theme.me : Theme.other;
-            drop-shadow-blur: Theme.dark ? 0px : 2px;
+            drop-shadow-blur: Theme.dark ? 0px : 1.5px;
             drop-shadow-offset-y: Theme.dark ? 0px : 1px;
             drop-shadow-color: Theme.shadow;
             max-width: root.maxw;
@@ -532,23 +534,23 @@ component Bubble inherits Rectangle {
                 VerticalLayout {
                     padding-left: 12px;
                     padding-right: 12px;
-                    padding-top: 7px;
-                    padding-bottom: 6px;
-                    spacing: 3px;
+                    padding-top: 8px;
+                    padding-bottom: m.group-end || m.live ? 6px : 8px;
+                    spacing: 4px;
                     if show-who: Text { text: m.who; color: Theme.accent; font-size: Theme.s; font-weight: 600; }
                     if m.reply-who != "": Rectangle {
-                        border-radius: 6px;
-                        background: mine ? Theme.me.darker(15%) : Theme.chip;
+                        border-radius: 8px;
+                        background: mine ? (Theme.dark ? #ffffff1a : #0f948314) : Theme.accent.transparentize(90%);
                         height: q.preferred-height;
                         clip: true;
-                        Rectangle { x: 0; width: 3px; background: Theme.accent; }
+                        Rectangle { x: 0; width: 3px; background: mine && Theme.dark ? #9ff0e2 : Theme.accent; }
                         q := VerticalLayout {
                             padding-left: 10px;
                             padding-right: 8px;
                             padding-top: 4px;
                             padding-bottom: 4px;
-                            Text { text: m.reply-who; color: Theme.accent; font-size: Theme.s; font-weight: 600; overflow: elide; }
-                            Text { text: m.reply-text; color: mine ? Theme.me-fg : Theme.muted; font-size: Theme.s; overflow: elide; max-lines: 2; wrap: word-wrap; }
+                            Text { text: m.reply-who; color: mine && Theme.dark ? #9ff0e2 : Theme.accent; font-size: Theme.s; font-weight: 600; overflow: elide; }
+                            Text { text: m.reply-text; color: mine ? Theme.me-fg.transparentize(20%) : Theme.muted; font-size: Theme.m; overflow: elide; max-lines: 2; wrap: word-wrap; }
                         }
                     }
                     if m.images.length > 0: HorizontalLayout {
@@ -562,7 +564,12 @@ component Bubble inherits Rectangle {
                             Image { source: img; width: 100%; height: 100%; image-fit: cover; }
                         }
                     }
-                    if m.files != "": Text { text: "📎 " + m.files; color: mine ? Theme.me-fg : Theme.fg; font-size: Theme.m; wrap: word-wrap; width: min(self.preferred-width, root.maxw - 24px); }
+                    if m.files != "": HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        VerticalLayout { alignment: center; Icon { source: @image-url("icons/attach.svg"); tint: mine ? Theme.me-fg.transparentize(25%) : Theme.muted; width: 15px; height: 15px; } }
+                        Text { text: m.files; color: mine ? Theme.me-fg : Theme.fg; font-size: Theme.m; wrap: word-wrap; max-width: root.maxw - 45px; }
+                    }
                     // Wraps at the bubble's widest; narrower text keeps its own width. Selectable, like a web page.
                     st := StyledText {
                         visible: m.has-text || (m.files == "" && m.images.length == 0);
@@ -577,11 +584,12 @@ component Bubble inherits Rectangle {
                         accessible-role: text;
                         accessible-label: m.plain;
                     }
-                    HorizontalLayout {
+                    // The time once per run of messages, under its last one.
+                    if m.group-end || m.live: HorizontalLayout {
                         alignment: end;
                         spacing: 6px;
                         if m.live: VerticalLayout { alignment: center; Dots { size: 4px; tint: Theme.faint; } }
-                        Text { text: m.time; color: mine ? Theme.me-fg.transparentize(40%) : Theme.faint; font-size: Theme.xs; }
+                        Text { text: m.time; color: mine ? Theme.me-fg.transparentize(Theme.dark ? 30% : 45%) : Theme.faint; font-size: Theme.xs; }
                     }
                 }
             }
@@ -597,6 +605,8 @@ component Bubble inherits Rectangle {
 component MsgRow inherits Rectangle {
     in property <Msg> m;
     in property <length> maxw;
+    /// The conversation is a column at most 760 px wide, centred.
+    property <length> gutter: max(16px, (root.width - 760px) / 2);
     in property <bool> can-reply;
     callback copy(string);
     callback reply(Msg);
@@ -605,10 +615,11 @@ component MsgRow inherits Rectangle {
     callback toggle(string);
     height: lay.preferred-height;
     lay := VerticalLayout {
-        if m.kind == "tools": ToolCard { m: m; maxw: root.maxw; toggle(k) => { root.toggle(k); } }
+        if m.kind == "tools": ToolCard { m: m; maxw: root.maxw; gutter: root.gutter; toggle(k) => { root.toggle(k); } }
         if m.kind != "tools": Bubble {
             m: m;
             maxw: root.maxw;
+            gutter: root.gutter;
             can-reply: root.can-reply && m.kind != "note" && m.kind != "day" && !m.live;
             copy(t) => { root.copy(t); }
             reply(x) => { root.reply(x); }
@@ -621,21 +632,24 @@ component MsgRow inherits Rectangle {
 component AskCard inherits Rectangle {
     in property <Ask> ask;
     callback answer(int);
-    border-radius: 14px;
+    border-radius: 12px;
     background: Theme.card;
-    border-width: 1px;
-    border-color: Theme.warn.transparentize(50%);
-    drop-shadow-blur: 10px;
+    drop-shadow-blur: 12px;
+    drop-shadow-offset-y: 2px;
     drop-shadow-color: Theme.shadow;
     height: col.preferred-height;
+    clip: true;
+    Rectangle { x: 0; width: 4px; background: ask.kind == "approval" ? Theme.warn : Theme.accent; }
     col := VerticalLayout {
-        padding: 14px;
+        padding: 16px;
+        padding-left: 20px;
         spacing: 8px;
-        Text { text: ask.kind == "approval" ? @tr("Approval needed") : @tr("Question"); color: Theme.warn; font-size: Theme.xs; font-weight: 700; }
-        if ask.title != "": Text { text: ask.title; color: Theme.fg; font-size: Theme.body; font-weight: 600; wrap: word-wrap; }
-        if ask.has-body: StyledText { text: ask.body; default-color: Theme.muted; default-font-size: Theme.s; link-color: Theme.accent; max-lines: 8; selectable: true; }
+        Text { text: ask.kind == "approval" ? @tr("Approval needed") : @tr("Question"); color: ask.kind == "approval" ? Theme.warn : Theme.accent; font-size: Theme.s; font-weight: 600; }
+        if ask.title != "": Text { text: ask.title; color: Theme.fg; font-size: Theme.xl; font-weight: 600; wrap: word-wrap; }
+        if ask.has-body: StyledText { text: ask.body; default-color: Theme.muted; default-font-size: Theme.m; link-color: Theme.accent; max-lines: 8; selectable: true; }
         HorizontalLayout {
             spacing: 8px;
+            padding-top: 4px;
             alignment: start;
             for o[i] in ask.options: Btn { text: o; primary: i == 0; clicked => { root.answer(i); } }
         }
@@ -643,7 +657,7 @@ component AskCard inherits Rectangle {
 }
 
 component Section inherits Text {
-    color: Theme.accent;
+    color: Theme.faint;
     font-size: Theme.s;
     font-weight: 600;
 }
@@ -652,8 +666,9 @@ component Section inherits Text {
 component Group inherits Rectangle {
     border-radius: 12px;
     background: Theme.card;
-    border-width: Theme.dark ? 0px : 1px;
-    border-color: Theme.line;
+    drop-shadow-blur: Theme.dark ? 0px : 1.5px;
+    drop-shadow-offset-y: Theme.dark ? 0px : 1px;
+    drop-shadow-color: Theme.shadow;
     height: g.preferred-height;
     g := VerticalLayout {
         padding-left: 16px;
@@ -720,7 +735,7 @@ component AgentPanel inherits Rectangle {
     background: Theme.side;
     VerticalLayout {
         Rectangle {
-            height: 58px;
+            height: 56px;
             HorizontalLayout {
                 padding-left: 18px;
                 padding-right: 10px;
@@ -876,7 +891,7 @@ component SettingsPage inherits Rectangle {
     opacity: shown;
     VerticalLayout {
         Rectangle {
-            height: 58px;
+            height: 56px;
             background: Theme.side;
             HorizontalLayout {
                 padding-left: 10px;
@@ -1029,15 +1044,16 @@ component Composer inherits Rectangle {
     }
     background: Theme.side;
     height: col.preferred-height;
+    Rectangle { y: 0; height: 1px; background: Theme.line; }
     col := VerticalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
-        padding-top: 8px;
+        padding-left: max(12px, (root.width - 784px) / 2);
+        padding-right: max(12px, (root.width - 784px) / 2);
+        padding-top: 10px;
         padding-bottom: 10px;
         spacing: 8px;
         if reply-who != "": HorizontalLayout {
-            padding-left: 52px;
-            padding-right: 52px;
+            padding-left: 50px;
+            padding-right: 50px;
             spacing: 10px;
             VerticalLayout { alignment: center; Icon { source: @image-url("icons/reply.svg"); tint: Theme.accent; } }
             Rectangle { width: 2px; background: Theme.accent; }
@@ -1049,7 +1065,7 @@ component Composer inherits Rectangle {
             VerticalLayout { alignment: center; IconButton { icon: @image-url("icons/close.svg"); label: "Cancel reply"; size: 28px; icon-size: 15px; clicked => { root.cancel-reply(); } } }
         }
         if attachments.length > 0: HorizontalLayout {
-            padding-left: 52px;
+            padding-left: 50px;
             spacing: 8px;
             alignment: start;
             for a[i] in attachments: Rectangle {
@@ -1075,7 +1091,7 @@ component Composer inherits Rectangle {
         }
         // Formatting for the words selected in the box.
         if ti.has-selection: HorizontalLayout {
-            padding-left: 52px;
+            padding-left: 50px;
             spacing: 4px;
             alignment: start;
             for f in [{ t: "B", mark: "**", w: 800, label: "Bold" }, { t: "I", mark: "_", w: 400, label: "Italic" }, { t: "S", mark: "~~", w: 400, label: "Strikethrough" }, { t: "</>", mark: "`", w: 400, label: "Code" }]: Rectangle {
@@ -1096,9 +1112,9 @@ component Composer inherits Rectangle {
             Rectangle {
                 horizontal-stretch: 1;
                 border-radius: 21px;
-                background: Theme.chip;
+                background: Theme.chat-bg;
                 border-width: 1px;
-                border-color: ti.has-focus ? Theme.accent.transparentize(45%) : Theme.chip;
+                border-color: ti.has-focus ? Theme.accent.transparentize(45%) : Theme.line;
                 animate border-color { duration: Theme.fast; }
                 height: clamp(ti.preferred-height + 22px, 42px, 220px);
                 animate height { duration: 90ms; }
@@ -1211,19 +1227,31 @@ component Page inherits Rectangle {
     in property <string> title;
     in property <string> intro;
     background: Theme.chat-bg;
+    // A card in the middle of the window.
     ScrollView {
-        HorizontalLayout {
+        VerticalLayout {
+            min-height: root.height;
             alignment: center;
-            VerticalLayout {
-                width: min(520px, root.width - 48px);
-                padding-top: 56px;
-                padding-bottom: 32px;
-                spacing: 16px;
-                alignment: start;
-                Image { source: @image-url("../../assets/uniqlaw.svg"); width: 56px; height: 56px; }
-                Text { text: root.title; color: Theme.fg; font-size: Theme.h; font-weight: 700; wrap: word-wrap; }
-                if root.intro != "": Text { text: root.intro; color: Theme.muted; font-size: Theme.m; wrap: word-wrap; }
-                @children
+            padding: 32px;
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: min(480px, root.width - 64px);
+                    height: inner.preferred-height;
+                    border-radius: 12px;
+                    background: Theme.card;
+                    drop-shadow-blur: Theme.dark ? 0px : 12px;
+                    drop-shadow-offset-y: 2px;
+                    drop-shadow-color: Theme.shadow;
+                    inner := VerticalLayout {
+                        padding: 32px;
+                        spacing: 16px;
+                        Image { source: @image-url("../../assets/uniqlaw.svg"); width: 56px; height: 56px; }
+                        Text { text: root.title; color: Theme.fg; font-size: Theme.h; font-weight: 600; wrap: word-wrap; }
+                        if root.intro != "": Text { text: root.intro; color: Theme.muted; font-size: Theme.m; wrap: word-wrap; }
+                        @children
+                    }
+                }
             }
         }
     }
@@ -1365,7 +1393,7 @@ export component AppWindow inherits Window {
             background: Theme.side;
             VerticalLayout {
                 Rectangle {
-                    height: 58px;
+                    height: 56px;
                     HorizontalLayout {
                         padding-left: 18px;
                         padding-right: 10px;
@@ -1428,7 +1456,7 @@ export component AppWindow inherits Window {
             }
             if !root.settings-open: VerticalLayout {
                 Rectangle {
-                    height: 58px;
+                    height: 56px;
                     background: Theme.side;
                     if root.worker-open == "": HorizontalLayout {
                         padding-left: 16px;
@@ -1490,7 +1518,7 @@ export component AppWindow inherits Window {
                         changed viewport-y => { root.at-bottom = self.viewport-y <= self.visible-height - self.viewport-height + 40px; }
                         for m in root.messages: MsgRow {
                             m: m;
-                            maxw: min(600px, list.visible-width * 0.76);
+                            maxw: min(520px, min(760px, list.visible-width) * 0.72);
                             can-reply: root.worker-open == "" && root.blocked == "";
                             copy(t) => { root.copy-text(t); }
                             reply(x) => { root.reply(x.key); }
@@ -1499,10 +1527,16 @@ export component AppWindow inherits Window {
                             toggle(k) => { root.toggle-tools(k); }
                         }
                     }
-                    if root.messages.length == 0: Text {
-                        text: root.worker-open != "" ? @tr("Nothing in this session yet") : @tr("No messages yet");
-                        color: Theme.faint;
-                        font-size: Theme.m;
+                    if root.messages.length == 0: VerticalLayout {
+                        alignment: center;
+                        spacing: 10px;
+                        HorizontalLayout { alignment: center; Rectangle { width: 64px; height: 64px; border-radius: 32px; background: Theme.card; Icon { source: @image-url("icons/chat.svg"); tint: Theme.faint; width: 28px; height: 28px; } } }
+                        Text {
+                            text: root.worker-open != "" ? @tr("Nothing in this session yet") : @tr("No messages yet");
+                            color: Theme.muted;
+                            font-size: Theme.l;
+                            horizontal-alignment: center;
+                        }
                     }
                     // Back to the newest rows.
                     if !root.at-bottom && root.messages.length > 0: Rectangle {
