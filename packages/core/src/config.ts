@@ -45,6 +45,9 @@ export const approvalJudgeSchema = z.object({
   allowAbove: z.number().min(0).max(1).default(0.8),
   timeoutMs: z.number().int().positive().default(5000),
   audit: z.boolean().default(true),
+  /** Prose describing your environment for the judge (like Claude Code's autoMode.environment): trusted repos, hosts,
+   *  domains, buckets and services; sensitive data and protected targets; what "external" means; routine work. Each entry is one natural-language rule. */
+  environment: z.array(z.string()).default([]),
   /** Escalate when the judge's P(induced by content the agent read) reaches this. */
   inducedAbove: z.number().min(0).max(1).default(0.5),
   /** Content sources: content the agent did not write that entered its context, and how (a fact for the judge, not a trust label; docs §10.4). */

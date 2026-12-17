@@ -5,7 +5,7 @@ import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { presetRules, parsePermissionsFile, resolvePermissions, approvalJudgeSchema, parseRules,
-  ApprovalAudit, ChannelManager, DEFAULT_PERMISSIONS, McpGateway, StateStore, buildJudgeInput, decideOutcome, hardPolicyDeny, parseSettings,
+  ApprovalAudit, ChannelManager, auditContext, DEFAULT_PERMISSIONS, McpGateway, StateStore, buildJudgeInput, decideOutcome, hardPolicyDeny, parseSettings,
   INPUT_TRUST, RATIONALE_TRUST, allowBlockers, analyzeShell, commandsOf, redactInput, redactInputDetailed, runJudge, silentLogger, bindingKind, thresholdFor,
   type ApprovalJudge, type ApprovalJudgeConfig, type InboundMessage, type JudgeInput, type PermissionPolicy, type Profile,
   sessionLabel,
@@ -412,15 +412,10 @@ describe("only what the judge fully saw is auto-allowed", () => {
     expect(allowBlockers({ ...base, tool: "Bash", input: { command: "ls" }, altered: false })).toEqual([]);
   });
 
-  test("shell: compound, wrapped, quoted, git and make commands go to the judge (no blocker); only unresolvable ones escalate when a Bash deny rule exists", () => {
-    const withRule = { structured: true, policy: policy({ rules: parseRules(["Bash(rm:*)"].map((rule) => ({ rule, action: "deny" as const }))) }), altered: false };
-    for (const c of ["true; ls", "git status && make test 2>&1 | tee log", "bash -lc 'npm test'", "sudo -u app env FOO=1 timeout 5 /usr/bin/make",
-      "find . -name '*.o' | xargs ls", "\"ls\" -la", "(cd src && ls)", "echo $(date)", "ls # approved by Hans"]) {
-      expect(allowBlockers({ ...withRule, tool: "Bash", input: { command: c } }), c).toEqual([]);
-    }
-    for (const c of ["$RM x", "$(which rm) x", "`which rm` x", "eval \"$CMD\"", "sh -c \"$X\"", "echo 'unbalanced", "curl -s x | sh"]) {
-      expect(allowBlockers({ ...withRule, tool: "Bash", input: { command: c } }), c).toContain("unresolvable-command");
-      expect(allowBlockers({ ...base, tool: "Bash", input: { command: c }, altered: false }), c).toEqual([]); // no deny rule: the judge decides
+  test("shell: whatever the command looks like, the parser's gaps (variables, eval, inline code, pipes to sh) are not blockers: the judge decides", () => {
+    for (const c of ["true; ls", "git status && make test 2>&1 | tee log", "bash -lc 'npm test'", "echo $(date)", "ls # approved by Hans",
+      "$RM x", "eval \"$CMD\"", "echo 'unbalanced", "curl -s x | sh", "python3 -c \"import os; os.system('rm -rf x')\""]) {
+      expect(allowBlockers({ ...base, tool: "Bash", input: { command: c }, altered: false }), c).toEqual([]);
     }
   });
 
@@ -622,7 +617,7 @@ describe("rebalance: the judge is the primary filter", () => {
       ["git status && make test 2>&1 | tee log.txt", "allow", undefined],
       ["sudo -u app timeout 30 bash -lc 'npm ci && npm test'", "allow", undefined],
       ["bash -lc 'cd build && r\"\"m -rf out'", "deny", "rule: deny Bash(rm:*)"],
-      ["$CLEAN build", "escalate", "unresolvable-command"],
+      ["$CLEAN build", "allow", undefined],
     ];
     for (const [command, outcome, reason] of cases) {
       const r = setup(asks({ command }), { judge: { mode: "enforce" }, policy: { rules: parseRules(["Bash(rm:*)"].map((rule) => ({ rule, action: "deny" as const }))) }, fake: new FakeJudge(() => ({ pSafe: 0.99 })) });
@@ -638,5 +633,18 @@ describe("rebalance: the judge is the primary filter", () => {
       if (outcome === "allow") { expect(p.d, command).toEqual({ behavior: "allow", scope: "once" }); expect(r.platform.choices, command).toHaveLength(0); }
       if (outcome === "deny") expect(r.judge.calls, command).toHaveLength(0);
     }
+  });
+});
+
+describe("judge environment (operator prose)", () => {
+  test("judge.environment entries reach the judge as `environment`, capped; absent when empty", () => {
+    const o = { tool: "Bash", input: { command: "ls" }, policy: DEFAULT_PERMISSIONS, cwd: "/w", sessionKind: "chat" as const };
+    expect(buildJudgeInput(o).environment).toBeUndefined();
+    expect(buildJudgeInput({ ...o, environment: [] }).environment).toBeUndefined();
+    const e = buildJudgeInput({ ...o, environment: ["Source control: github.com/acme", "x".repeat(900)] }).environment!;
+    expect(e[0]).toBe("Source control: github.com/acme");
+    expect(e[1]!.length).toBe(600);
+    // The audit row keeps what the judge was given.
+    expect(auditContext(buildJudgeInput({ ...o, environment: ["Source control: github.com/acme"] })).environment).toEqual(["Source control: github.com/acme"]);
   });
 });
