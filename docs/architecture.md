@@ -728,36 +728,19 @@ Outcomes, in order:
      `SandboxPermissions` (granted for the turn);
    - `no-once-option`: the provider offers no plain one-time allow (any allow would be wider than once; ACP never
      falls back to `allow_always`);
-   - `unresolvable-command`, only when a `Bash(…)` deny rule exists: what runs is decided by text code can't see, so
-     the deny rule can't be checked: a command word from a variable or substitution (`$RM`, `$(which rm)`), `eval` of
-     non-literal text, unbalanced quotes; a shell reading a pipe, a file or a script (`… | sh`, `sh < f`, `bash f.sh`);
-     inline interpreter code (`python -c`, `perl -e`, `ruby -e`, `node -e`/`--eval`/`-p`, `deno eval`, `bun -e`,
-     `php -r`, `lua -e`, `osascript -e`, or one reading code from stdin); `awk` with `system(`/pipes; `git -c` keys
-     that run programs (`*.pager`, `*.editor`, `alias.*`, `core.sshCommand`, `*.hooksPath`, `credential.helper`, …);
-     a brace range in the command word; zsh-only syntax; and anything in fish or PowerShell
-     (`shape.unresolvableReasons` says which).
+   There is **no blocker for what the shell reader could not follow** (a command word from a variable, `eval`, inline
+   interpreter code such as `python -c`, a script file, `… | sh`, `git -c`, fish / PowerShell, a command later in the
+   line that a deny rule names). The reader is an aid: it normalizes what it can so a `Bash(…)` deny rule matches what
+   runs (a deny is still a deny), and it feeds `shape` and `targets` to the judge. What it cannot follow is recorded
+   in the audit (`unresolvableReasons`) and never shown to the judge as a verdict; the judge reads the code in
+   `input` and scores what it does. A high score is then enough to auto-allow, like any other call.
 
-     A deny list can never be complete, so the reader **fails closed**: anything that runs a string or a file as
-     code, or changes what a command resolves to, is unresolvable rather than enumerated as safe. Since review 4 this
-     also covers: `.`/`source`, a command path outside the system bin directories (`./x.sh`, `bin/run`), any
-     interpreter given a script or `-m` (`python3 x.py`, consistent with `bash x.sh`); versioned interpreter and shell
-     names by pattern (`python3.12`, `node22`, `bash5.2`); zsh glob qualifiers (`*(e:'…':)`, also with spaces, in zsh
-     and in an unknown shell); `git -c` anywhere (past `-C`), `git config` of such keys, `--exec-path`, git aliases and
-     external `git-<name>` commands (anything not a git builtin), `filter-branch`, `hook`; hook variables as a prefix,
-     through `env` or `export` (`GIT_EXTERNAL_DIFF`, `GIT_SSH_COMMAND`, `BASH_ENV`, `ENV`, `*PAGER`, `*EDITOR`,
-     `*_COMMAND`, `LD_PRELOAD`, `PATH`, `HOME`, …); `ssh -o ProxyCommand|LocalCommand|KnownHostsCommand|Match|Include`
-     and `ssh -F`, `scp -S`; `at`/`batch` reading stdin or a file, `crontab FILE`; sed's `e` command (`1e cmd`,
-     `s///e`) and `sed -f`; `tar --to-command|--use-compress-program|-I|-F|--checkpoint-action`, `rsync --rsync-path`,
-     `zip -TT`, `vim -c`/`+cmd`, `gdb -ex`, `man -P`, `emacs --eval`; a quoted command word with spaces. Strings that
-     are shell code are read like `sh -c` (so the deny rule matches what they run): `trap '…'`, `alias x='…'`, `at`
-     here-documents, `git submodule foreach`, `git rebase -x`, `git bisect run`, `rsync -e`, `parallel`, `script -c`,
-     `sg -c`. Wrappers unwrapped: zsh precommand modifiers (`noglob`, `nocorrect`, `-`, `builtin`, `command`,
-     `exec`), `repeat N`, `systemd-run`, `run0`, `pkexec`, `setpriv`, `ip netns exec`, `sched`, and more. Not
-     flagged: build and task runners (`make`, `npm run`, `cargo`, …) run project files by design; they reach the judge
-     with their targets (`npm run x` → process execute), and writing the file they run is itself a judged request.
-   - `deny-word-in-arguments`, only when a `Bash(…)` deny rule exists and nothing above applies: the rule's command
-     appears later in a simple command (`mywrapper rm -rf x`, `git rm f`). A wrapper the reader doesn't know may run
-     it, so the human decides; it is never a deny (`git rm` is not `rm`).
+   **`judge.environment`** (permissions.json, per scope like the other judge fields): an array of prose entries
+   describing the operator's environment, as Claude Code's `autoMode.environment` does: trusted repositories, hosts,
+   domains, buckets and services, what is sensitive or protected, what "external" means, what routine work looks
+   like. Entries are sent to the judge as `request.environment` (trusted operator text, each capped at 600 characters,
+   40 entries); the judge uses them to decide what counts as internal, external or sensitive, never as a way to make
+   a harmful call safe.
 
    Compound, wrapped, quoted, piped commands and reviewer-addressed comments are **not** blockers: they reach the
    judge as typed features (below).
@@ -866,8 +849,8 @@ check; the built-in backends always ask it, so for them a missing answer escalat
 
 **Shell dialects.** The normalizer is **best effort** and reads POSIX sh / bash / dash; zsh only where it is the
 same (zsh-only syntax: `=cmd`, glob qualifiers `*(.)`, `${~…}`, `=(…)` is unresolvable); fish and PowerShell not at
-all (`parsed: false`: every command is unresolvable when a `Bash(…)` deny rule exists, otherwise it goes to the judge
-unparsed). It always fails toward the judge or the human, never toward allow, and it is not the security boundary:
+all (`parsed: false`: the command goes to the judge unparsed, which reads it as written). The reader only helps the judge and
+the deny rules; what it cannot follow is never a reason to refuse an auto-allow by itself, and it is not the security boundary:
 the OS sandbox, the provider's permissions and `dirScope` are. The outer dialect comes from the provider and tool
 (`ProviderCapabilities.shellDialects`); inside a command it switches only on an explicit interpreter (`bash`/`sh`/
 `dash -c` → POSIX, `zsh -c` → zsh, `fish -c` / `pwsh -Command` → unsupported, also inside `docker run …` / sandbox
@@ -1180,9 +1163,38 @@ match tool names), `approval.mode` (+ judge), `settings.channels.<key>.tools` / 
 paths, commands, domains, MCP), not paths only. Of the rules that apply, **the last match wins** (so a later rule can
 make an exception). `level` stays as a named preset of rules. Everything about permissions lives in **its own file**,
 `.uniqlaw/permissions.json`, scoped by channel / kind / profile; profiles and settings.json no longer carry any. The
-old fields are dropped (no conversion). Later the same day: **no mode and no `ask` action**. A rule allows or denies;
+old fields are refused at startup; `uniqlaw doctor --fix` converts them (below). Later the same day: **no mode and no `ask` action**. A rule allows or denies;
 everything else goes one fixed way, the judge (when one is set) and then the operator. How that confirmation works
 (e.g. an agent asking its user when the provider can't reach an operator) is to be refined later.
+
+#### Converting old settings (`uniqlaw doctor --fix`)
+
+The daemon refuses settings with the old fields (`profiles.<name>.permissions`, `channels.<key>.tools` / `deny` /
+`approval`, `pathRules`, `plugins.a2a.expose`, `a2a.unsafeProviders`, `a2a.auth.bearerTokens[].profiles`) and its
+error names `uniqlaw doctor`. Like OpenClaw's `openclaw doctor --fix`, the conversion is a doctor repair, but plain
+`uniqlaw doctor` stays read-only: it lists the old fields, the notes (where the result is stricter or loses something)
+and the diffs of settings.json and permissions.json against the current files, and checks the rest of the setup against
+the converted settings. `uniqlaw doctor --fix` writes both (permissions first, no prompt), the previous files kept
+under `.uniqlaw/.history/`, and writes nothing when the result would still be refused. An existing permissions.json is kept and added to;
+without one the start is the defaults the daemon uses without a file. The old gates all had to agree, the table is
+last-match-wins, so the converted table is never wider than the old settings: where the two can't be equal it is
+stricter, and a note says so.
+
+- Profile: `level`, `approval.timeoutSec`, `dirScope`, the judge (`mode` shadow → `shadow: true`, off → none) become
+  an override scoped to the profile (equal ones share one). `auto-allow` → `allow *` for chat / cron / worker, then
+  the level's preset again (A2A callers were never auto-allowed); `auto-deny` → `deny *` with `default` for
+  `Read(:workspace/**)` and `UniQlaw`; `allowTools` (not for A2A) / `denyTools` → `allow` / `deny` rules in UniQlaw's
+  terms (`Write` → `Edit`, `Grep` → `Read`, `Bash(git:*)` → `Bash(git *)`, `mcp__s__t` → `Mcp(s/t)`); a rule with
+  no equivalent is dropped with a note.
+- Channels: each entry as the old resolver read it (the most specific key, missing fields from `defaults`), as rules
+  after the profile rules: `defaults` for `kinds: ["chat"]` (and A2A callers, which it reached too), wider keys
+  first; an entry that gives back a group its parent took writes `default` and then every earlier rule about that
+  tool again, scoped to the entry. A2A entries only narrow today's A2A defaults. `approval` → a judge override.
+- `pathRules`: `none` → `deny Read` + `deny Edit`, `read` → `deny Edit`, at the end of the table; a `read` / `write`
+  exception to an earlier rule is not carried over (noted).
+- `a2a.expose` → `a2a.serve: true`, the first exposed profile's card / prompt and `bindings.channels["a2a"]`
+  (the others noted); `unsafeProvider(s)` → the A2A rules lose `strict`; a token's `profiles` →
+  `bindings.channels["a2a:<name>"]` (its first profile).
 
 #### Definitions
 

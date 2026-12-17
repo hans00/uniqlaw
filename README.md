@@ -82,7 +82,7 @@ As a Claude Code plugin: `/plugin marketplace add hans00/uniqlaw`, then `/plugin
 | command | |
 |---|---|
 | `uniqlaw init [--yes …] [--force]` | create `.uniqlaw/settings.json` (interactive; `--yes` + flags for scripts) |
-| `uniqlaw doctor` | health check; exit code 1 on failures; never prints secrets |
+| `uniqlaw doctor [--fix]` | health check; exit code 1 on failures; never prints secrets; writes nothing. Lists settings from before `.uniqlaw/permissions.json` (profile permissions, channel tool groups, `pathRules`, `a2a.expose`, …) that the daemon refuses, with what the conversion would change; `--fix` converts them |
 | `uniqlaw start` / `stop` | run the daemon in the background / stop it (agent tmux sessions stay alive and are reattached) |
 | `uniqlaw service install` / `uninstall` / `status` [`--dry-run`] | run the daemon as your own user's service, started at login and after a crash (systemd user unit on Linux, LaunchAgent on macOS; no root). `start` / `stop` then go through it; restarts are handed to it (exit 75). Secrets read with `{"env": …}` go in `.uniqlaw/service.env` |
 | `uniqlaw run` | foreground daemon (SIGHUP = reload, SIGTERM/SIGINT = stop) |

@@ -23,6 +23,8 @@ export interface ApprovalJudgeConfig {
   timeoutMs: number;
   /** Write `<stateDir>/approvals/YYYY-MM.jsonl`. */
   audit: boolean;
+  /** The operator's description of their environment, as prose entries the judge reads (trusted repos, hosts, buckets, sensitive places). */
+  environment?: string[];
   /** Escalate when P(induced by content) reaches this (default 0.5). */
   inducedAbove?: number;
   /** Taint tracking (docs §10.4); defaults when absent. */

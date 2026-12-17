@@ -75,11 +75,11 @@ test("manager: replyTo becomes the context line and replyToMessageId on the orig
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }), () => store.close(), () => mgr.stop());
   const base: InboundMessage = { platform: "tg", channelKey: "tg:1", replyTarget: { platform: "tg", chatId: "1" }, ref: { platform: "tg", chatId: "1", messageId: "50" },
     sender: { id: "1", name: "Hans" }, trusted: true, multiparty: false, text: "yes", attachments: [], receivedAt: Date.now() };
-  await mgr.handleInbound({ ...base, replyTo: { messageId: "42", author: "Bot", fromBot: true, sentAt: Date.UTC(2026, 0, 1, 9, 30), snippet: "Shall I merge?" } });
+  await mgr.handleInbound({ ...base, replyTo: { messageId: "98765", author: "Bot", fromBot: true, sentAt: Date.UTC(2026, 0, 1, 9, 30), snippet: "Shall I merge?" } });
   for (let i = 0; i < 200 && !seen.length; i++) await Bun.sleep(5);
   expect(seen[0]!.text).toContain('[Tg from Hans (1)]\n[Replying to you 09:30: "Shall I merge?"]\nMessage: yes');
-  expect(seen[0]!.text).not.toContain("42");
-  expect((origins[0] as Extract<Origin, { kind: "human" }>).replyToMessageId).toBe("42");
+  expect(seen[0]!.text).not.toContain("98765");
+  expect((origins[0] as Extract<Origin, { kind: "human" }>).replyToMessageId).toBe("98765");
   await mgr.handleInbound({ ...base, text: "plain", ref: { ...base.ref, messageId: "51" } });
   for (let i = 0; i < 200 && seen.length < 2; i++) await Bun.sleep(5);
   expect(seen[1]!.text).not.toContain("Replying to");
