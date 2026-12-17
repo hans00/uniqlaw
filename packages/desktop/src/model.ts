@@ -74,9 +74,13 @@ export function rows(s: ChatState): Row[] {
     else if (it.type === "tools") out.push({ kind: "tools", key: it.key, at: it.at, calls: it.calls });
     else if (it.type === "note") out.push({ kind: "note", key: it.key, text: it.text, at: it.at, tone: it.tone });
   }
+  // A live message whose every line is a tool call already in the transcript is an older server's tool-status
+  // message (newer ones send none to the console): the tool rows show those calls.
+  const toolLines = new Set(out.flatMap((r) => (r.kind === "tools" ? r.calls.map((c) => c.line.trim()) : [])));
+  const isToolStatus = (t: string) => { const ls = t.split("\n").map((l) => l.trim()).filter(Boolean); return ls.length > 0 && ls.every((l) => toolLines.has(l)); };
   for (const [id, text] of Object.entries(s.drafts)) {
     const t = agentText(text);
-    if (t) out.push({ kind: "agent", key: `draft:${id}`, text: t, at: Date.now(), live: true });
+    if (t && !isToolStatus(t)) out.push({ kind: "agent", key: `draft:${id}`, text: t, at: Date.now(), live: true });
   }
   return out;
 }

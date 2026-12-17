@@ -28,6 +28,13 @@ test("live replies show until the transcript has them; prompts come and go", () 
   // A tool call: its row is in the transcript from its start; its end brings the result.
   expect(applyEvent(r.state, { type: "tool", op: "start", id: "t1", name: "Bash", channelKey: "computer:desk" }).reload).toBe(false);
   expect(applyEvent(r.state, { type: "tool", op: "end", id: "t1", name: "Bash", ok: true, channelKey: "computer:desk" }).reload).toBe(true);
+  // An older server's tool-status message (its lines are tool calls in the transcript): the tool row shows it.
+  {
+    const t = applyEvent(addEntries(r.state, [{ id: 2, kind: "tool", at: 2, text: "🧩 agents_list", meta: { id: "t1", name: "agents_list" } }]),
+      { type: "console", op: "send", id: "cs", text: "🧩 agents_list", channelKey: "computer:desk" }).state;
+    expect(rows(t).map((x) => x.kind)).toEqual(["me", "tools"]);
+    expect(rows(applyEvent(t, { type: "console", op: "edit", id: "cs", text: "🧩 agents_list\nNot a tool line", channelKey: "computer:desk" }).state).at(-1)).toMatchObject({ kind: "agent", live: true });
+  }
   r = applyEvent(r.state, { type: "console", op: "send", id: "cm1", text: "Hi th", channelKey: "computer:desk" });
   r = applyEvent(r.state, { type: "console", op: "edit", id: "cm1", text: "Hi there", channelKey: "computer:desk" });
   expect(rows(r.state).at(-1)).toMatchObject({ kind: "agent", text: "Hi there", live: true });

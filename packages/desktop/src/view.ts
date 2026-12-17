@@ -252,7 +252,9 @@ export function buildView(a: AppView): ViewState {
   const approvals = (st?.approvals ?? []).filter((x) => !several || (x.link ?? "") === current);
   const asks: AskV[] = [
     ...approvals.map((x) => ({ id: x.id, kind: "approval" as const, title: x.title, body: x.body ?? "", options: x.options })),
-    ...(chat?.choices ?? []).map((c) => ({ id: c.id, kind: "choice" as const, title: c.title, body: c.body ?? "", options: c.options })),
+    // An older server also asks a worker's approval in this computer's chat: that question is the approval card's.
+    ...(chat?.choices ?? []).filter((c) => !approvals.some((x) => x.title === c.title))
+      .map((c) => ({ id: c.id, kind: "choice" as const, title: c.title, body: c.body ?? "", options: c.options })),
   ];
   const access = link?.access === "disconnected" ? "disconnected" : "connected";
   const n = ownWorkers.length;

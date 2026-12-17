@@ -51,6 +51,9 @@ test("the second chat: access revoked, link down, its approval and workers", () 
   expect(v.blocked).toBe("Reconnecting…");
   expect(v.asks).toEqual([{ id: "a1", kind: "approval", title: "Run a command", body: "**rm**", options: ["Allow", "Deny"] }]);
   expect(v.workers.map((w) => w.name)).toEqual(["ops1"]);
+  // An older server asks the same approval in the chat too: one card. Other questions stay.
+  const chat = { ...emptyChat(), choices: [{ id: "c1", title: "Run a command", options: ["Allow", "Deny"] }, { id: "c2", title: "Pick one", options: ["a", "b"] }] };
+  expect(buildView(base({ status: status(), current: "k2", chats: new Map([["k2", chat]]) })).asks.map((x) => x.id)).toEqual(["a1", "c2"]);
   // A chat that is gone (unpaired): the first again.
   expect(buildView(base({ status: status(), current: "gone" })).current).toBe("");
 });
