@@ -1,7 +1,9 @@
 // Run from an AppImage, the app has no menu entry or icon installed (a .deb installs both), so a Wayland taskbar
 // can't match the window (app_id `uniqlaw-desktop`) to an icon. The app writes them for the current user:
 // `$XDG_DATA_HOME/applications/uniqlaw-desktop.desktop` and the icon in the hicolor theme, from the image's own copy
-// (package-appimage.sh puts it at the AppDir root). The entry is rewritten when the image moved (Exec differs).
+// (package-appimage.sh puts it at the AppDir root). The entry is rewritten when it differs (the image moved, an
+// older version wrote it). Its Icon is the file's path, not a theme name: a running GNOME Shell keeps the icon
+// theme it read at login, so an icon installed later wasn't found by name and the taskbar showed a generic one.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -15,13 +17,13 @@ export const iconFile = (env: Env = process.env) => join(dataHome(env), "icons",
 
 const execLine = (appImage: string) => `Exec=${execArg(appImage)} %U`;
 
-export function appImageEntry(appImage: string): string {
+export function appImageEntry(appImage: string, icon: string): string {
   return `[Desktop Entry]
 Type=Application
 Name=UniQlaw
 Comment=Lets your main UniQlaw agent work on this computer
 ${execLine(appImage)}
-Icon=uniqlaw
+Icon=${icon}
 Terminal=false
 Categories=Utility;
 StartupWMClass=uniqlaw-desktop
@@ -35,9 +37,10 @@ export function installAppImageEntry(env: Env = process.env, execPath = process.
   const written: string[] = [];
   const entry = desktopEntryFile(env);
   const old = existsSync(entry) ? readFileSync(entry, "utf8") : undefined;
-  if (old === undefined || !old.split("\n").includes(execLine(appImage))) {
+  const want = appImageEntry(appImage, iconFile(env));
+  if (old !== want) {
     mkdirSync(dirname(entry), { recursive: true });
-    writeFileSync(entry, appImageEntry(appImage));
+    writeFileSync(entry, want);
     written.push(entry);
   }
   // The AppDir (mounted image): $APPDIR, else two levels above usr/bin/uniqlaw-desktop.

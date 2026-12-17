@@ -12,6 +12,8 @@ export global Theme {
     in-out property <string> mono: "DejaVu Sans Mono";
     /// The side margin of the conversation in a pane this wide: the column is 70% of the pane (at least 760 px),
     /// so it grows with the window instead of stopping at a fixed width.
+    /// A conversation pane this wide puts every message on the left.
+    public pure function wide(w: length) -> bool { w >= 1000px }
     public pure function gutter(w: length) -> length { max(16px, (w - max(760px, w * 0.7)) / 2) }
     // Surfaces, darkest to lightest: the conversation, the side columns, cards and bubbles, hover.
     out property <color> bg: dark ? #16181b : #ffffff;
@@ -486,6 +488,9 @@ component Bubble inherits Rectangle {
     callback quote-start();
     callback quote(Msg);
     property <bool> mine: m.kind == "me";
+    /// A wide conversation has every message on the left (like Telegram's wide layout); mine keep their colour.
+    in property <bool> wide;
+    property <bool> right: mine && !wide;
     property <bool> side-note: m.kind == "note" || m.kind == "day";
     property <bool> show-who: m.kind == "other" && m.group-start;
     // Fades and slides in once, when it just arrived (a recycled row doesn't).
@@ -503,7 +508,7 @@ component Bubble inherits Rectangle {
         padding-top: side-note ? 10px : m.group-start ? 8px : 1px;
         padding-bottom: side-note ? 10px : m.group-end ? 4px : 1px;
         spacing: 4px;
-        alignment: side-note ? center : mine ? end : start;
+        alignment: side-note ? center : right ? end : start;
         if m.kind == "day": Rectangle {
             border-radius: 11px;
             background: Theme.chip;
@@ -527,17 +532,17 @@ component Bubble inherits Rectangle {
             }
         }
         // The reply button beside the bubble while the pointer is on it (mine: on its left).
-        if !side-note && mine && can-reply: VerticalLayout {
+        if !side-note && right && can-reply: VerticalLayout {
             alignment: center;
             IconButton { icon: @image-url("icons/reply.svg"); label: @tr("Reply"); size: 28px; icon-size: 15px; opacity: hover.has-hover || self.hovered ? 1 : 0; animate opacity { duration: Theme.fast; } clicked => { root.reply(m); } }
         }
         if !side-note: Rectangle {
             property <length> r: 18px;
             property <length> tight: 6px;
-            border-top-left-radius: !mine && !m.group-start ? tight : r;
-            border-bottom-left-radius: !mine && !m.group-end ? tight : r;
-            border-top-right-radius: mine && !m.group-start ? tight : r;
-            border-bottom-right-radius: mine && !m.group-end ? tight : r;
+            border-top-left-radius: !right && !m.group-start ? tight : r;
+            border-bottom-left-radius: !right && !m.group-end ? tight : r;
+            border-top-right-radius: right && !m.group-start ? tight : r;
+            border-bottom-right-radius: right && !m.group-end ? tight : r;
             background: mine ? Theme.me : Theme.other;
             drop-shadow-blur: Theme.dark ? 0px : 1.5px;
             drop-shadow-offset-y: Theme.dark ? 0px : 1px;
@@ -665,7 +670,7 @@ component Bubble inherits Rectangle {
                 }
             }
         }
-        if !side-note && !mine && can-reply: VerticalLayout {
+        if !side-note && !right && can-reply: VerticalLayout {
             alignment: center;
             IconButton { icon: @image-url("icons/reply.svg"); label: @tr("Reply"); size: 28px; icon-size: 15px; opacity: hover.has-hover || self.hovered ? 1 : 0; animate opacity { duration: Theme.fast; } clicked => { root.reply(m); } }
         }
@@ -691,6 +696,7 @@ component MsgRow inherits Rectangle {
             m: m;
             maxw: root.maxw;
             gutter: root.gutter;
+            wide: Theme.wide(root.width);
             can-reply: root.can-reply && m.kind != "note" && m.kind != "day" && !m.live;
             copy(t) => { root.copy(t); }
             reply(x) => { root.reply(x); }
@@ -1117,8 +1123,8 @@ component Composer inherits Rectangle {
     height: col.preferred-height;
     Rectangle { y: 0; height: 1px; background: Theme.line; }
     col := VerticalLayout {
-        padding-left: max(12px, Theme.gutter(root.width) - 12px);
-        padding-right: max(12px, Theme.gutter(root.width) - 12px);
+        padding-left: 12px;
+        padding-right: 12px;
         padding-top: 10px;
         padding-bottom: 10px;
         spacing: 8px;
@@ -1589,7 +1595,24 @@ export component AppWindow inherits Window {
                         property <int> tick: root.scroll-tick;
                         // New rows: jump there, then let the follower finish (rows not drawn yet only had an estimated height).
                         changed tick => { self.viewport-y = min(0px, self.visible-height - self.viewport-height); follow.steps = 0; follow.running = true; }
-                        changed viewport-y => { root.at-bottom = self.viewport-y <= self.visible-height - self.viewport-height + 40px; }
+                        // At the bottom, it stays there when the pane is resized (the glide also covers the rows that
+                        // re-wrap; new rows and pictures bump scroll-tick).
+                        // The pane's size the scroll position was last judged at: while it changes, the list moves the
+                        // position itself (re-laying rows), which isn't the user leaving the bottom.
+                        property <length> seen-h;
+                        property <length> seen-w;
+                        function stick() {
+                            if root.at-bottom && root.messages.length > 0 { self.viewport-y = min(0px, self.visible-height - self.viewport-height); follow.steps = 0; follow.running = true; }
+                            seen-h = self.visible-height;
+                            seen-w = self.visible-width;
+                        }
+                        changed visible-height => { self.stick(); }
+                        changed visible-width => { self.stick(); }
+                        changed viewport-y => {
+                            if self.visible-height == seen-h && self.visible-width == seen-w {
+                                root.at-bottom = self.viewport-y <= self.visible-height - self.viewport-height + 40px;
+                            }
+                        }
                         for m in root.messages: MsgRow {
                             m: m;
                             maxw: (list.visible-width - 2 * Theme.gutter(list.visible-width)) * 0.75;

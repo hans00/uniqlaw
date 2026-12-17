@@ -16,7 +16,8 @@ test("an AppImage gets its desktop entry and icon; nothing else does", () => {
     expect(installAppImageEntry(env)).toEqual([join(dir, "data", "applications", "uniqlaw-desktop.desktop"), join(dir, "data", "icons", "hicolor", "scalable", "apps", "uniqlaw.svg")]);
     const entry = readFileSync(desktopEntryFile(env), "utf8");
     expect(entry).toContain(`\nExec="${env.APPIMAGE}" %U\n`);
-    for (const l of ["Name=UniQlaw", "Icon=uniqlaw", "Terminal=false", "Type=Application", "Categories=Utility;", "StartupWMClass=uniqlaw-desktop"]) expect(entry).toContain(`\n${l}\n`);
+    for (const l of ["Name=UniQlaw", "Terminal=false", "Type=Application", "Categories=Utility;", "StartupWMClass=uniqlaw-desktop"]) expect(entry).toContain(`\n${l}\n`);
+    expect(entry).toContain(`\nIcon=${iconFile(env)}\n`);
     expect(readFileSync(iconFile(env), "utf8")).toBe("<svg/>");
     // Unchanged: nothing written.
     expect(installAppImageEntry(env)).toEqual([]);
@@ -24,6 +25,9 @@ test("an AppImage gets its desktop entry and icon; nothing else does", () => {
     writeFileSync(join(appDir, "uniqlaw.svg"), "<svg id='2'/>");
     expect(installAppImageEntry({ ...env, APPIMAGE: "/opt/u.AppImage" }).length).toBe(2);
     expect(readFileSync(desktopEntryFile(env), "utf8")).toContain("\nExec=/opt/u.AppImage %U\n");
+    // An entry an older version wrote (Icon by name) is rewritten.
+    writeFileSync(desktopEntryFile(env), readFileSync(desktopEntryFile(env), "utf8").replace(/\nIcon=.*\n/, "\nIcon=uniqlaw\n"));
+    expect(installAppImageEntry({ ...env, APPIMAGE: "/opt/u.AppImage" })).toEqual([desktopEntryFile(env)]);
     // No XDG_DATA_HOME: ~/.local/share.
     expect(desktopEntryFile({ HOME: "/h" })).toBe("/h/.local/share/applications/uniqlaw-desktop.desktop");
   } finally { rmSync(dir, { recursive: true, force: true }); }
