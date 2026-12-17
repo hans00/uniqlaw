@@ -37,3 +37,11 @@ async function runCli(args: string[], projectDir: string, cli: string[] | undefi
 export async function startNodeDaemon(projectDir: string, cli = cliCommand()): Promise<void> {
   await runCli(["start"], projectDir, cli);
 }
+
+/** The window's binary: $UNIQLAW_WINDOW_BIN, next to this app's binary (a package installs both in one place), or
+ *  built in this checkout (`cargo build --release` in packages/desktop/window). */
+export function windowBinary(env: Record<string, string | undefined> = process.env, execPath = process.execPath, here = import.meta.dir): string | undefined {
+  if (env.UNIQLAW_WINDOW_BIN) return env.UNIQLAW_WINDOW_BIN;
+  const candidates = [join(dirname(execPath), "uniqlaw-window"), join(here, "..", "window", "target", "release", "uniqlaw-window"), join(here, "..", "window", "target", "debug", "uniqlaw-window")];
+  return candidates.find((c) => existsSync(c));
+}

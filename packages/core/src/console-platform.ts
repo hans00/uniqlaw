@@ -44,6 +44,9 @@ export class ConsolePlatform implements PlatformAdapter {
   async edit(ref: MsgRef, markdown: string) { this.ev(ref, { op: "edit", id: ref.messageId, text: markdown }); return true; }
   async delete(ref: MsgRef) { this.ev(ref, { op: "delete", id: ref.messageId }); return true; }
   async typing(target: Target) { this.ev(target, { op: "typing", id: "" }); }
+  /** Tool calls are already in the console's chat: it draws them from the transcript (a `tool` entry is recorded at
+   *  the call's start), so no tool-status message is posted to it, which showed as a reply until the turn ended. */
+  async showActivity() { return true; }
   async sendFile(target: Target, file: OutboundFile): Promise<MsgRef> {
     return this.send(target, `📎 ${file.name}${file.caption ? ` — ${file.caption}` : ""} (files are not shown in the console)`);
   }

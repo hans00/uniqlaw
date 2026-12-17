@@ -358,6 +358,7 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     // Computers (docs §18): as the main daemon, paired computers dial in through the web API; as a node
     // (`.uniqlaw/node.json`, written by `uniqlaw node pair`), this instance dials out to its main daemon.
     const nodes = new NodeHub(manager, log.child("nodes"), store, { ...(opts.node?.linkDownNoticeMs !== undefined ? { linkDownNoticeMs: opts.node.linkDownNoticeMs } : {}),
+      attachmentsDir: join(stateDir, "attachments"),
       identity: async () => {
         const id = identityFrom(projectDir, stateDir);
         const img = id.avatar ? await avatarImage(projectDir, id.avatar) : undefined;

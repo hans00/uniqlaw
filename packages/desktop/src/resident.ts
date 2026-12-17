@@ -3,12 +3,15 @@
 // child. No service manager: the app is the supervisor. GPUIX ends its process when its window closes, so the
 // window is a separate process; closing it leaves this one (and the daemon) running. Signals from other processes
 // of the app: SIGUSR1 opens the window (a second launch), SIGUSR2 starts the daemon (the window's Start button).
-import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, linkSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { Subprocess } from "bun";
 import { isAlive, nodeSettingsPath, readRuntime, stateDirOf } from "@uniqlaw/daemon";
 import { locateNode } from "./client.ts";
+import { installAppImageEntry } from "./desktop-entry.ts";
+import { resolveLang, systemLang } from "./i18n.ts";
 import { connection, linkLabel } from "./model.ts";
+import { prefsFileOf, readPrefs } from "./prefs.ts";
 import { Tray } from "./tray.ts";
 
 /** Exit code of a daemon that wants to be started again (`UNIQLAW_RESTART_MODE=exit`). */
@@ -17,32 +20,54 @@ const MAX_BACKOFF_MS = 60_000;
 
 export const residentLockOf = (projectDir: string) => join(stateDirOf(projectDir), "desktop.pid");
 
-/** The resident app of this project, if one runs (pid from its lock, checked to be this app, not a reused pid). */
-export function runningResident(projectDir: string): number | undefined {
+/** Whether a live process is this app's resident part (not a reused pid, not its window or daemon). Its command
+ * is the app's binary or main.ts; it needn't name the project (an AppImage launch has no arguments), the lock is
+ * the project's own. Without /proc (not Linux), a live pid is taken as the app. */
+function isResident(pid: number): boolean {
+  if (!isAlive(pid)) return false;
+  if (!existsSync("/proc/self/cmdline")) return true;
   try {
-    const pid = Number(readFileSync(residentLockOf(projectDir), "utf8").trim());
-    if (!pid || pid === process.pid || !isAlive(pid)) return undefined;
-    const cmd = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
-    return cmd.includes(projectDir) && !cmd.includes("--window") && !cmd.includes("--daemon") ? pid : undefined;
-  } catch { return undefined; }
+    const cmd = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").filter(Boolean);
+    if (cmd.includes("--window") || cmd.includes("--daemon")) return false;
+    return cmd.some((a) => /(^|\/)uniqlaw-desktop$/.test(a) || /(^|\/)main\.ts$/.test(a));
+  } catch { return false; }
+}
+
+const lockPid = (projectDir: string) => { try { return Number(readFileSync(residentLockOf(projectDir), "utf8").trim()) || 0; } catch { return 0; } };
+
+/** The resident app of this project, if one runs (pid from its lock, checked to be this app). */
+export function runningResident(projectDir: string): number | undefined {
+  const pid = lockPid(projectDir);
+  return pid && pid !== process.pid && isResident(pid) ? pid : undefined;
+}
+
+/** Takes this project's resident lock; or, when a resident app holds it, returns that app's pid. The lock is made
+ * by a hard link of a file already holding this pid, so of two apps started at once (a double click, the
+ * taskbar's "New Window") only one gets it; a lock left by an app that is gone is taken over. */
+export function claimResident(projectDir: string): number | undefined {
+  const lock = residentLockOf(projectDir);
+  mkdirSync(dirname(lock), { recursive: true });
+  const mine = `${lock}.${process.pid}`;
+  writeFileSync(mine, String(process.pid));
+  try {
+    for (let i = 0; i < 5; i++) {
+      try { linkSync(mine, lock); return undefined; } catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e; }
+      const holder = lockPid(projectDir);
+      if (holder && holder !== process.pid && isResident(holder)) return holder;
+      // Stale: removed only while it still names the app that is gone (another app may have just taken it).
+      if (lockPid(projectDir) === holder) rmSync(lock, { force: true });
+    }
+    return runningResident(projectDir);
+  } finally { rmSync(mine, { force: true }); }
 }
 
 export interface ResidentOptions {
   projectDir: string;
-  /** How to run this app again (its binary, or bun + main.tsx). */
+  /** How to run this app again (its binary, or bun + main.ts). */
   self: string[];
   background: boolean;
   pollMs?: number;
   log?: (s: string) => void;
-}
-
-/** The window's environment. On Wayland GPUI draws no title bar of its own and GNOME draws none for it (no server-side
- *  decorations there), so the window could not be moved, minimized or closed: it runs on XWayland instead when there
- *  is one, where the window manager adds its usual title bar. UNIQLAW_DESKTOP_WAYLAND=1 keeps it on Wayland. */
-export function windowEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  if (env.UNIQLAW_DESKTOP_WAYLAND === "1" || !env.DISPLAY || !env.WAYLAND_DISPLAY) return { ...env };
-  const { WAYLAND_DISPLAY: _, ...rest } = env;
-  return rest;
 }
 
 export class Resident {
@@ -67,6 +92,8 @@ export class Resident {
     this.supervise();
     this.timer = setInterval(() => { this.supervise(); void this.syncTray(); }, this.o.pollMs ?? 1500);
     if (!this.o.background) this.openWindow();
+    // Run from an AppImage: a menu entry and icon of its own, so the taskbar shows the app's icon.
+    try { installAppImageEntry(); } catch (e) { this.log(`desktop entry not written: ${e instanceof Error ? e.message : e}`); }
     if (process.env.UNIQLAW_DESKTOP_TRAY !== "0") {
       this.tray = await Tray.start({
         toggle: () => void this.client().then((c) => c?.status().then((s) => c.setAccess(s.access === "disconnected" ? "connect" : "disconnect"))).catch(() => {}),
@@ -81,13 +108,15 @@ export class Resident {
 
   private async syncTray() {
     if (!this.tray) return;
+    // The window keeps the language setting; read on every poll, so a change there reaches the menu.
+    const lang = resolveLang(readPrefs(prefsFileOf(this.o.projectDir)).lang, systemLang());
     const c = await this.client();
     try {
       if (!c) throw new Error(existsSync(nodeSettingsPath(this.o.projectDir)) ? "not running" : "not set up");
       const s = await c.status();
       // Paired with several main agents: all their names (the icon stays the first one's).
       const agent = s.links && s.links.length > 1 ? s.links.map(linkLabel).join(" · ") : s.identity?.name;
-      this.tray.update({ connection: connection(s), ...(s.computer ? { computer: s.computer } : {}), ...(agent ? { agent } : {}),
+      this.tray.update({ lang, connection: connection(s), ...(s.computer ? { computer: s.computer } : {}), ...(agent ? { agent } : {}),
         approvals: s.approvals.length, workers: s.workers.length });
       // The main agent's avatar as the icon; fetched again only when it changed.
       const avatar = s.identity?.avatar ?? "";
@@ -95,7 +124,7 @@ export class Resident {
         this.avatarHash = avatar;
         this.tray.setAvatar(avatar ? await c.avatar().catch(() => undefined) : undefined);
       }
-    } catch (e) { this.tray.update({ connection: connection(undefined, String(e)), approvals: 0, workers: 0 }); }
+    } catch (e) { this.tray.update({ lang, connection: connection(undefined, String(e)), approvals: 0, workers: 0 }); }
   }
 
   /** Keep the daemon running: once the project is set up, unless one already runs for it (the CLI, a service) or
@@ -136,7 +165,7 @@ export class Resident {
     }
     const w = Bun.spawn([...this.o.self, "--window", "--project", this.o.projectDir, ...extra], {
       // stdin / stdout too: GPUIX automation (tests) talks to the window over them; this process never writes to stdout.
-      stdio: ["inherit", "inherit", "inherit"], env: { ...windowEnv(process.env), UNIQLAW_DESKTOP_RESIDENT: String(process.pid) },
+      stdio: ["inherit", "inherit", "inherit"], env: { ...process.env, UNIQLAW_DESKTOP_RESIDENT: String(process.pid) },
     });
     this.window = w;
     void w.exited.then(() => { if (this.window === w) this.window = undefined; });

@@ -1,6 +1,6 @@
 #!/bin/sh
-# An AppImage for Linux x64: the desktop app (uniqlaw-desktop) with the `uniqlaw` CLI next to it, both single
-# binaries. Needs appimagetool (APPIMAGETOOL=/path/to/appimagetool, or on PATH).
+# An AppImage for Linux x64: the desktop app (uniqlaw-desktop and its window, uniqlaw-window) with the `uniqlaw` CLI
+# next to it. Needs cargo besides bun. Needs appimagetool (APPIMAGETOOL=/path/to/appimagetool, or on PATH).
 # Usage: scripts/package-appimage.sh [out-dir]   (default: dist/)
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -16,6 +16,14 @@ bun build --compile --minify "$root/packages/cli/src/main.ts" --outfile "$app/us
   --external '@fugood/dns-sd-darwin-*' --external '@fugood/dns-sd-win32-*' --external '@fugood/dns-sd-linux-arm64-*' --external '@fugood/dns-sd-linux-x64-musl'
 sh "$root/packages/desktop/scripts/build.sh" "$app/usr/bin/uniqlaw-desktop"
 cp "$root/packages/desktop/assets/uniqlaw.svg" "$app/uniqlaw.svg"
+# A PNG too: appimaged (and other AppImage integrators) read .DirIcon and can't use an SVG; with no usable icon its
+# menu entry, which claims the same StartupWMClass, shows a generic gear in the GNOME dock.
+mkdir -p "$app/usr/share/icons/hicolor/256x256/apps"
+cp "$root/packages/desktop/assets/uniqlaw.png" "$app/.DirIcon"
+cp "$root/packages/desktop/assets/uniqlaw.png" "$app/usr/share/icons/hicolor/256x256/apps/uniqlaw.png"
+# No StartupWMClass: AppImage integrators (appimaged) copy this entry under their own name, and GNOME matches the
+# window (app_id uniqlaw-desktop) to whichever entry claims that class, keeping that entry's icon. Without it the
+# window can only match the entry the app installs (uniqlaw-desktop.desktop, src/desktop-entry.ts) by its name.
 cat > "$app/uniqlaw-desktop.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
@@ -25,7 +33,6 @@ Exec=uniqlaw-desktop
 Icon=uniqlaw
 Categories=Development;Utility;
 Terminal=false
-StartupWMClass=UniQlaw
 DESKTOP
 # The app; `AppRun uniqlaw …` runs the CLI instead.
 cat > "$app/AppRun" <<'APPRUN'
@@ -36,7 +43,7 @@ exec "$here/usr/bin/uniqlaw-desktop" "$@"
 APPRUN
 find "$app" -type d -exec chmod 0755 {} +
 find "$app" -type f -exec chmod 0644 {} +
-chmod 0755 "$app/AppRun" "$app/usr/bin/uniqlaw" "$app/usr/bin/uniqlaw-desktop"
+chmod 0755 "$app/AppRun" "$app/usr/bin/uniqlaw" "$app/usr/bin/uniqlaw-desktop" "$app/usr/bin/uniqlaw-window"
 mkdir -p "$out"
 # No FUSE needed to build; the runtime is fetched by appimagetool.
 ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$tool" --no-appstream "$app" "$out/UniQlaw-${version}-x86_64.AppImage"

@@ -1257,7 +1257,9 @@ export class ChannelRuntime {
     if (!raw.trim()) return;
     this.turn.texts.push(raw);
     this.noteProgress({ line: `text: ${raw}`, text: raw });
-    this.record("assistant", raw);
+    // shown: this text goes to a chat people read (postVisible's rule), not only into a task result or nowhere; the
+    // app hides replies to internal traffic by it.
+    this.record("assistant", raw, { shown: this.visibleTargets().length > 0 });
     if (isSilentReplyText(raw)) { await this.finishLive(segmentId, undefined); return; }
     const { cleanText, reactions } = extractReactions(stripSilentToken(raw));
     const human = this.lastHumanOrigin();
@@ -1307,13 +1309,17 @@ export class ChannelRuntime {
     return undefined; // "all" handled in postVisible
   }
 
-  private async postVisible(markdown: string) {
-    if (this.turn?.external) markdown = `⚠️ **${this.channelKey}** received a message from outside UniQlaw (native Claude peer messaging). Its reply:\n\n${markdown}`;
+  /** Every chat the current turn's visible output goes to (visibleTarget, or the operators for backgroundNotify "all"). */
+  private visibleTargets(): Target[] {
     const target = this.visibleTarget();
-    const targets = target ? [target]
+    return target ? [target]
       : this.host.settings.backgroundNotify.mode === "all" && this.isBackgroundTurn() && this.host.backgroundTarget?.(this.channelKey) === undefined
         ? this.host.operatorTargets() : [];
-    for (const t of targets) {
+  }
+
+  private async postVisible(markdown: string) {
+    if (this.turn?.external) markdown = `⚠️ **${this.channelKey}** received a message from outside UniQlaw (native Claude peer messaging). Its reply:\n\n${markdown}`;
+    for (const t of this.visibleTargets()) {
       const p = this.host.platform(t.platform);
       if (!p) continue;
       const ref = await p.send(t, markdown).catch((e) => { this.log.error("send failed", { e: String(e) }); return undefined; });

@@ -44,10 +44,17 @@ export type NodeOp =
   // node → main: who the main agent is (name, emoji, avatar), for the computer's app (tray icon, window)
   | "identity"
   // node → main: the person at the computer chats with the main agent (allowed while disconnected)
-  | "chat.send" | "chat.history" | "chat.choice";
+  | "chat.send" | "chat.history" | "chat.choice"
+  // node → main: a file for the next chat.send, in pieces (allowed while disconnected, like the chat)
+  | "chat.file"
+  // node → main: forget a chat message's uploads (its send failed)
+  | "chat.drop";
+
+/** Files the person at a computer sends with one chat message, at most (uploads open at once on the main daemon). */
+export const CHAT_FILES_MAX = 4;
 
 /** Ops a disconnected computer still uses: chatting is the user's own doing. */
-export const CHAT_OPS: ReadonlySet<NodeOp> = new Set(["chat.send", "chat.history", "chat.choice", "identity"]);
+export const CHAT_OPS: ReadonlySet<NodeOp> = new Set(["chat.send", "chat.history", "chat.choice", "chat.file", "chat.drop", "identity"]);
 
 /** The main agent as the computer's app shows it. avatar: the image, base64 (512 KB at most). */
 export interface MainIdentity { name: string; emoji?: string; avatar?: { type: string; data: string } }

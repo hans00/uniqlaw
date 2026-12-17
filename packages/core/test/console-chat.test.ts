@@ -12,10 +12,10 @@ const cleanups: (() => unknown)[] = [];
 afterEach(async () => { for (const c of cleanups.splice(0).reverse()) await c(); });
 const until = async (cond: () => boolean, ms = 3000) => { const end = Date.now() + ms; while (!cond()) { if (Date.now() > end) throw new Error("timeout"); await Bun.sleep(5); } };
 
-function setup(script: Script) {
+function setup(script: Script, toolStatus: boolean | "on" = false) {
   const dir = mkdtempSync(join(tmpdir(), "uq-cchat-"));
   const store = new StateStore(join(dir, "state.db"));
-  const settings = parseSettings({ profiles: { main: { provider: "fake" } }, output: { toolStatus: false }, queue: { debounceMs: 0 } });
+  const settings = parseSettings({ profiles: { main: { provider: "fake" } }, output: { toolStatus }, queue: { debounceMs: 0 } });
   const provider = new FakeProvider(script, CAPS);
   const platform = new FakePlatform();
   const profile: Profile = { name: "main", provider: "fake", options: {}, permissions: { ...DEFAULT_PERMISSIONS, timeoutSec: 5 } };
@@ -73,4 +73,19 @@ test("permission prompts of a console turn are asked in the console; any console
   expect(r.mgr.console.openChoices()).toHaveLength(0);
   expect(r.events.filter((e) => e.type === "permission").map((e) => (e as { op: string }).op)).toEqual(["ask", "done"]);   // … and close
   expect(r.mgr.console.answer(ask.id, 0)).toBe(false);
+});
+
+test("a console turn's tool calls are not posted as a status message: the console draws them from the transcript", async () => {
+  const r = setup((input, s) => s.emit(
+    { type: "tool_start", id: "c1", name: "Bash", input: { command: "ls" } },
+    { type: "tool_end", id: "c1", ok: true, summary: "a b" },
+    { type: "text", segmentId: "a", final: "done" },
+    { type: "turn_end", turnId: s.turnId(), reason: "done" }), "on");
+  await r.mgr.handleInbound(fromChat("hello"));
+  await until(() => r.mgr.runtimes.get("tg:100")?.state === "idle");
+  await r.mgr.consoleSend({ channelKey: "tg:100", text: "list it", deviceId: "d1", deviceName: "Laptop" });
+  await until(() => consoleOut(r.events).some((e) => e.text === "done"));
+  await until(() => r.mgr.runtimes.get("tg:100")?.state === "idle");
+  expect(consoleOut(r.events).filter((e) => e.op === "send" || e.op === "edit").map((e) => e.text)).toEqual(["done"]);
+  expect(r.events.some((e) => e.type === "transcript" && e.entry.kind === "tool")).toBe(true);
 });

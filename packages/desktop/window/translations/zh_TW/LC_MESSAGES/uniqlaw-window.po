@@ -1,0 +1,202 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: zh_TW\n"
+
+msgid "Access revoked"
+msgstr "已撤銷權限"
+
+msgid "Access revoked: it can't act on this computer"
+msgstr "已撤銷權限：它無法在這台電腦上操作"
+
+msgid "Address of the main agent"
+msgstr "主代理的網址"
+
+msgid "Appearance"
+msgstr "外觀"
+
+msgid "Approval needed"
+msgstr "需要核准"
+
+msgid "Approve this computer on the main agent's Computers page. It shows this code:"
+msgstr "請在主代理的「電腦」頁面核准這台電腦，頁面上會顯示這組代碼："
+
+msgid "Allowed to control"
+msgstr "已允許操控"
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "No access to this computer"
+msgstr "無權操控這台電腦"
+
+msgid "Copy"
+msgstr "複製"
+
+msgid "Copy selection"
+msgstr "複製選取的文字"
+
+msgid "Dark"
+msgstr "深色"
+
+msgid "Default"
+msgstr "預設"
+
+msgid "Every main agent loses access here and all workers here stop."
+msgstr "所有主代理都會失去這台電腦的權限，這裡的所有 worker 也會停止。"
+
+msgid "Folders workers may use (comma-separated)"
+msgstr "worker 可使用的資料夾（以逗號分隔）"
+
+msgid "Font"
+msgstr "字型"
+
+msgid "General"
+msgstr "一般"
+
+msgid "Info"
+msgstr "資訊"
+
+msgid "It can't reach this computer any more and its workers here stop."
+msgstr "它將無法再連到這台電腦，它在這裡的 worker 也會停止。"
+
+msgid "Language"
+msgstr "語言"
+
+msgid "Large"
+msgstr "大"
+
+msgid "Larger"
+msgstr "特大"
+
+msgid "Light"
+msgstr "淺色"
+
+msgid "Main agents"
+msgstr "主代理"
+
+msgid "Message"
+msgstr "訊息"
+
+msgid "Messages between agents, and the replies to them"
+msgstr "代理之間的訊息，以及對它們的回覆"
+
+msgid "Name of this computer there (optional)"
+msgstr "這台電腦在那邊的名稱（選填）"
+
+msgid "No messages yet"
+msgstr "還沒有訊息"
+
+msgid "Nothing in this session yet"
+msgstr "這個工作階段還沒有內容"
+
+msgid "online"
+msgstr "在線"
+
+msgid "Pair"
+msgstr "配對"
+
+msgid "Pair this computer with your main agent"
+msgstr "將這台電腦與你的主代理配對"
+
+msgid "Pair with another main agent"
+msgstr "與另一個主代理配對"
+
+msgid "Question"
+msgstr "提問"
+
+msgid "Quote selection"
+msgstr "引用選取的文字"
+
+msgid "Read only"
+msgstr "唯讀"
+
+msgid "reconnecting…"
+msgstr "重新連線中…"
+
+msgid "Reply"
+msgstr "回覆"
+
+msgid "Reply to {}"
+msgstr "回覆 {}"
+
+msgid "Revoke every main agent's access and stop all workers here."
+msgstr "撤銷所有主代理的權限，並停止這裡的所有 worker。"
+
+msgid "Settings"
+msgstr "設定"
+
+msgid "Set up and start"
+msgstr "設定並啟動"
+
+msgid "Set up this computer"
+msgstr "設定這台電腦"
+
+msgid "Show internal messages"
+msgstr "顯示內部訊息"
+
+msgid "Small"
+msgstr "小"
+
+msgid "Start"
+msgstr "啟動"
+
+msgid "Starting…"
+msgstr "啟動中…"
+
+msgid "Start UniQlaw when I log in"
+msgstr "登入時啟動 UniQlaw"
+
+msgid "Stop all"
+msgstr "全部停止"
+
+msgid "Stop everything on this computer?"
+msgstr "要停止這台電腦上的一切嗎？"
+
+msgid "System"
+msgstr "跟隨系統"
+
+msgid "System font"
+msgstr "系統字型"
+
+msgid "Text size"
+msgstr "文字大小"
+
+msgid "The address is on the Computers page of its web console."
+msgstr "網址在它網頁主控台的「電腦」頁面上。"
+
+msgid "Theme"
+msgstr "主題"
+
+msgid "This computer"
+msgstr "這台電腦"
+
+msgid "UniQlaw isn't running"
+msgstr "UniQlaw 沒有在執行"
+
+msgid "Unpair"
+msgstr "解除配對"
+
+msgid "Unpair from {}?"
+msgstr "要與 {} 解除配對嗎？"
+
+msgid "Worker {}"
+msgstr "Worker {}"
+
+msgid "Workers ({})"
+msgstr "Worker（{}）"
+
+msgid "working"
+msgstr "工作中"
+
+msgid "Your main agent can start coding agents (workers) here, in the folders you allow."
+msgstr "你的主代理可以在你允許的資料夾中，於這台電腦啟動程式代理（worker）。"
+
+msgid "Copy code"
+msgstr "複製程式碼"
+
+msgid "Copied"
+msgstr "已複製"
+
+msgid "Show the quoted message"
+msgstr "顯示被引用的訊息"

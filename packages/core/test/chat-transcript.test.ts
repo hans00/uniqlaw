@@ -71,3 +71,42 @@ test("chat messages crossing the boundary are counted: in on arrival, out per se
   expect(msgs.filter((m) => m.dir === "out").length).toBe(platform.sent.length);
   expect(msgs.at(-1)).toMatchObject({ dir: "out", platform: "tg", chat: "tg:100" });
 });
+
+test("an agent reply records whether it was shown in a chat: a human's turn yes, a peer's ask no, background output by backgroundNotify", async () => {
+  const run = async (mode: "last" | "off" | "all") => {
+    const dir = mkdtempSync(join(tmpdir(), "uq-shown-"));
+    const store = new StateStore(join(dir, "state.db"));
+    const transcript = new TranscriptStore(store);
+    const settings = parseSettings({ profiles: { main: { provider: "fake" } }, queue: { debounceMs: 0 }, output: { toolStatus: false }, backgroundNotify: { mode } });
+    const provider = new FakeProvider((input, s) => s.emit({ type: "text", segmentId: "a", final: `re: ${input.text.split("\n").at(-1)}` },
+      { type: "turn_end", turnId: s.turnId(), reason: "done" }), CAPS);
+    const platform = new FakePlatform();
+    const profile: Profile = { name: "main", provider: "fake", options: {}, permissions: DEFAULT_PERMISSIONS };
+    const mgr = new ChannelManager({ log: silentLogger, settings, store, transcript, projectDir: dir, instanceId: "t",
+      providers: new Map([["fake", provider]]), platforms: new Map([["tg", platform]]), profiles: new Map([["main", profile]]),
+      gatewayFor: () => undefined, systemPrompt: async () => ({ fragments: [] }), providerEnv: async () => ({}) });
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }), () => store.close(), () => mgr.stop());
+    const say = (chat: string, text: string) => mgr.handleInbound({ platform: "tg", channelKey: `tg:${chat}`, replyTarget: { platform: "tg", chatId: chat },
+      ref: { platform: "tg", chatId: chat, messageId: `m${chat}` }, sender: { id: "7", name: "Hans" }, trusted: true, multiparty: false, text, attachments: [], receivedAt: Date.now() });
+    const replies = (key: string) => transcript.list(key).filter((e) => e.kind === "assistant").map((e) => ({ text: e.text, shown: e.meta?.shown }));
+    await say("100", "hello");
+    await say("200", "hi");
+    await until(() => replies("tg:100").length === 1 && replies("tg:200").length === 1);
+    // tg:100 asks tg:200 (async): tg:200's answer is a task result only; it comes back to tg:100 as a background turn.
+    await mgr.ask("tg:100", "tg:200", "status?", false);
+    await until(() => replies("tg:200").length === 2 && replies("tg:100").length === 2);
+    // Output of a turn nobody started (e.g. typed in its terminal): background too.
+    provider.sessions.get("tg:100")!.emit({ type: "text", segmentId: "x", final: "on my own" });
+    await until(() => replies("tg:100").length === 3);
+    return { a: replies("tg:100"), b: replies("tg:200") };
+  };
+  const last = await run("last");
+  expect(last.b).toEqual([{ text: "re: Message: hi", shown: true }, { text: "re: status?", shown: false }]);
+  expect(last.a.map((r) => r.shown)).toEqual([true, true, true]);
+  const off = await run("off");
+  expect(off.b.map((r) => r.shown)).toEqual([true, false]);
+  expect(off.a.map((r) => r.shown)).toEqual([true, false, false]);
+  const all = await run("all");
+  expect(all.b.map((r) => r.shown)).toEqual([true, false]);
+  expect(all.a.map((r) => r.shown)).toEqual([true, true, true]); // to the operators' chats
+});

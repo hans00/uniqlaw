@@ -1,5 +1,5 @@
 #!/bin/sh
-# The desktop app's window test, on a private X server (Xvfb) with software Vulkan (lavapipe) and a private D-Bus
+# The desktop app's window test, on a private X server (Xvfb) with software GL (Mesa) and a private D-Bus
 # session bus: it never touches the user's own desktop, display or session bus.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)

@@ -24,12 +24,12 @@ Exec=uniqlaw-desktop
 Icon=uniqlaw
 Categories=Development;Utility;
 Terminal=false
-StartupWMClass=UniQlaw
+StartupWMClass=uniqlaw-desktop
 DESKTOP
 # Package modes, whatever the umask.
 find "$pkg" -type d -exec chmod 0755 {} +
 find "$pkg" -type f -exec chmod 0644 {} +
-chmod 0755 "$pkg/usr/bin/uniqlaw" "$pkg/usr/bin/uniqlaw-desktop"
+chmod 0755 "$pkg/usr/bin/uniqlaw" "$pkg/usr/bin/uniqlaw-desktop" "$pkg/usr/bin/uniqlaw-window"
 size=$(du -sk "$pkg/usr" | cut -f1)
 cat > "$pkg/DEBIAN/control" <<CONTROL
 Package: uniqlaw
@@ -37,7 +37,7 @@ Version: $version
 Architecture: amd64
 Maintainer: UniQlaw <me@hans00.me>
 Installed-Size: $size
-Depends: libc6, libvulkan1, libxkbcommon0
+Depends: libc6, libfontconfig1, libfreetype6, libxkbcommon0, libegl1
 Recommends: tmux, mesa-vulkan-drivers
 Section: devel
 Priority: optional

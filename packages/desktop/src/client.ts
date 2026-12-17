@@ -61,7 +61,12 @@ export class NodeClient {
   }
   /** The chat with a main agent: `link` picks which (default: the first link's). */
   chatHistory(after = 0, link?: string) { return this.call<{ key: string; entries: ChatEntry[]; choices: ChatChoice[] }>(`/api/node/chat?after=${after}${link !== undefined ? `&link=${encodeURIComponent(link)}` : ""}`); }
-  chatSend(text: string, link?: string) { return this.call<{ key: string }>("/api/node/chat", { text, ...(link !== undefined ? { link } : {}) }); }
+  /** files: paths on this computer (sent with the message, at most 4); reply: the message it quotes. */
+  chatSend(text: string, link?: string, files: string[] = [], reply?: { snippet: string; author: string; fromBot: boolean; messageId?: string }) {
+    return this.call<{ key: string }>("/api/node/chat", { text, ...(link !== undefined ? { link } : {}), ...(files.length ? { files: files.map((path) => ({ path })) } : {}), ...(reply ? { reply } : {}) });
+  }
+  /** A session's transcript on this computer (a worker's: `worker:<name>`), entries after id `after`. */
+  sessionTranscript(key: string, after = 0) { return this.call<{ key: string; entries: ChatEntry[] }>(`/api/sessions/${encodeURIComponent(key)}/transcript?after=${after}`); }
   chatChoice(id: string, index: number, link?: string) { return this.call<{ ok: boolean }>("/api/node/chat/choice", { id, index, ...(link !== undefined ? { link } : {}) }); }
 
   /** Follow /api/events until the signal aborts; reconnects after a drop. */

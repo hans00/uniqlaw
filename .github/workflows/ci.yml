@@ -18,3 +18,10 @@ jobs:
       # Unit and contract tests use fake providers and platforms. Tests that drive real
       # agent CLIs or model APIs are skipped unless UNIQLAW_E2E=1 (never set in CI).
       - run: bun run test
+      # The desktop app's window (Slint): its half of the protocol, without a screen.
+      - run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev
+      # In its folder: its rust-toolchain.toml picks the Rust it needs.
+      - run: cargo test --locked
+        working-directory: packages/desktop/window
+        env:
+          SLINT_EMIT_DEBUG_INFO: "1"
