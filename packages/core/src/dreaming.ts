@@ -341,7 +341,7 @@ export function settleConflicts(content: string): string {
 
 /** Apply operations to MEMORY.md content.
  *  merged / superseded: the replaced entries are removed and the candidate takes the place of the first one; its prev:
- *    lists their src keys (and their own prev:, a chain), and it inherits the conflicts they had.
+ *    lists their src keys (and their own prev:, a chain), and it inherits the conflicts they had (pointing at the replacing line when the other side is replaced too).
  *  conflict: nothing is removed; the candidate goes right after the first entry it contradicts, both sides point at
  *    each other (conflict:) and get the generated prefix (settleConflicts).
  *  added: appended. remove: entries the model wants gone on their own. */
@@ -357,7 +357,12 @@ export function applyOperations(content: string, entries: DreamEntry[], ops: Dre
   const appends: string[] = [];
   // An entry replaced tonight is succeeded by the replacing candidate: a conflict with it is a conflict with that line.
   const successor = new Map<string, string>();
-  for (const op of ops) if (op.action === "merged" || op.action === "superseded") for (const id of op.replaces) successor.set(id, byId.get(op.candidate)!.key);
+  // The same by ref, for the conflict: pointers a replacing line inherits (they name entries by ref).
+  const successorOfRef = new Map<string, string>();
+  for (const op of ops) if (op.action === "merged" || op.action === "superseded") for (const id of op.replaces) {
+    successor.set(id, byId.get(op.candidate)!.key);
+    successorOfRef.set(entry(id).ref, byId.get(op.candidate)!.key);
+  }
   for (const op of ops) {
     if (op.action === "skip") continue;
     const c = byId.get(op.candidate)!;
@@ -370,7 +375,10 @@ export function applyOperations(content: string, entries: DreamEntry[], ops: Dre
     // merged / superseded
     const replaced = new Set(targets.map((e) => e.ref));
     const prev = targets.flatMap((e) => [e.annot?.src?.key ?? e.ref, ...(e.annot?.prev ?? [])]);
-    const conflict = targets.flatMap((e) => e.annot?.conflict ?? []).filter((r) => !replaced.has(r));
+    // A conflict between the entries this line replaces is settled by it; one with an entry another line replaces
+    // tonight goes on with that line (both sides rewritten in one sweep stay in conflict).
+    const conflict = [...new Set(targets.flatMap((e) => e.annot?.conflict ?? []).filter((r) => !replaced.has(r))
+      .map((r) => successorOfRef.get(r) ?? r).filter((r) => r !== c.key))];
     targets.forEach(dropEntry);
     put(before, targets[0]!.startLine, memoryLine(c, maxChars, { prev, conflict }));
   }

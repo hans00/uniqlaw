@@ -380,6 +380,25 @@ describe("follow-ups", () => {
     expect(m2).toMatch(/^- ⚠️未定（與 2026-11-07 telegram:1 的紀錄矛盾，先查來源）Car is green /m);
   });
 
+  test("both sides of a conflict replaced in one sweep: the replacements point at each other, still marked", async () => {
+    const t = setup();
+    t.setMemory("- ⚠️未定（與 2026-11-02 telegram:1 的紀錄矛盾，先查來源）A is 1 <!-- src:m:j000000001 memory/2026-11-01.md; by:telegram:1; conflict:m:j000000002 -->\n"
+      + "- ⚠️未定（與 2026-11-01 telegram:1 的紀錄矛盾，先查來源）A is 2 <!-- src:m:j000000002 memory/2026-11-02.md; by:telegram:1; conflict:m:j000000001 -->\n- B\n");
+    t.mem.write("A is 1, said again with detail", { origin: "chat", source: "telegram:1", importance: 9 });
+    t.mem.write("A is 2, said again with detail", { origin: "chat", source: "telegram:1", importance: 9 });
+    t.script((p) => {
+      const { c, e } = ids(p);
+      return { ok: true, text: JSON.stringify({ operations: [op(c["A is 1, said again with detail"]!, "superseded", [e["A is 1"]!]), op(c["A is 2, said again with detail"]!, "superseded", [e["A is 2"]!])] }) };
+    });
+    expect((await runDreamSweep(t.deps(), LOOSE)).deep).toMatchObject({ superseded: 2, conflict: 0 });
+    const m = t.readMemory();
+    const key = (text: string) => m.match(new RegExp(`${text} <!-- src:(m:[a-z0-9]+) `))![1]!;
+    const k1 = key("A is 1, said again with detail"), k2 = key("A is 2, said again with detail");
+    expect(m).toMatch(new RegExp(`^- ⚠️未定（[^）]*）A is 1, said again with detail <!-- [^>]*conflict:${k2} -->$`, "m"));
+    expect(m).toMatch(new RegExp(`^- ⚠️未定（[^）]*）A is 2, said again with detail <!-- [^>]*conflict:${k1} -->$`, "m"));
+    expect(m).not.toMatch(/conflict:[^>]*j00000000/); // no conflict pointer left at a removed entry (prev: keeps its key)
+  });
+
   test("settling a conflict pair counts as one entry against the loss limit (default thresholds)", async () => {
     const t = setup();
     t.setMemory("- ⚠️未定（與 2026-11-02 telegram:1 的紀錄矛盾，先查來源）A is 1 <!-- src:m:h000000001 memory/2026-11-01.md; by:telegram:1; conflict:m:h000000002 -->\n"
