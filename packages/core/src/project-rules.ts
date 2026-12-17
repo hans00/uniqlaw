@@ -35,9 +35,6 @@ export interface NativeProjectRules {
   skills?: string[];
   /** Skills directories loaded from the cwd only (pi: .pi/skills). */
   cwdSkills?: string[];
-  /** Files loaded only when none of `unless` is in the cwd or any of its ancestors (Claude Code reads AGENTS.md only
-   *  where no CLAUDE.md is). */
-  fallback?: { files: string[]; unless: string[] };
   /** Which directories: the cwd and all its ancestors ("ancestors", the default), or the cwd up to its git
    *  repository's top level ("repo"; outside a repository the cwd only). */
   scope?: "ancestors" | "repo";
@@ -279,19 +276,10 @@ export function isNativeRoot(root: string, cwd: string, n: NativeProjectRules | 
   return n.scope !== "repo" || within(root, gitTop(c) ?? c);
 }
 
-/** The instruction files of a native root the provider loads by itself (started in `cwd`). */
-function nativeNames(root: string, n: NativeProjectRules | undefined, cwd: string): string[] {
+/** The instruction files of a native root the provider loads by itself. */
+function nativeNames(root: string, n: NativeProjectRules | undefined): string[] {
   const first = n?.firstOf?.find((f) => isFile(join(root, f)));
-  const out = [...(n?.files ?? []), ...(first ? [first] : [])];
-  if (n?.fallback) {
-    let any = false;
-    for (let d = real(cwd) ?? resolve(cwd); !any; d = dirname(d)) {
-      any = n.fallback.unless.some((f) => isFile(join(d, f)));
-      if (dirname(d) === d) break;
-    }
-    if (!any) out.push(...n.fallback.files);
-  }
-  return out;
+  return [...(n?.files ?? []), ...(first ? [first] : [])];
 }
 
 function frontmatter(text: string): Record<string, string> {
@@ -346,7 +334,7 @@ export function renderProjectRules(root: string, o: ProjectRulesOptions): string
   // A root the provider loaded at its start: its native files (and their imports) and skills are in its context.
   const nativeRoot = isNativeRoot(root, o.cwd, o.native);
   const atCwd = nativeRoot && root === (real(o.cwd) ?? resolve(o.cwd));
-  const nativeFiles = nativeRoot ? nativeNames(root, o.native, o.cwd) : [];
+  const nativeFiles = nativeRoot ? nativeNames(root, o.native) : [];
   const g: Given = { seen: new Set(), texts: new Map(), gave: 0, ...nativeLoaded(root, nativeFiles) };
   const nativeSkillDirs = new Set(nativeRoot ? [...(o.native?.skills ?? []), ...(atCwd ? o.native?.cwdSkills ?? [] : [])] : []);
   // Skills the provider has (by real path and text) are left out even when another directory links to them.

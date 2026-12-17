@@ -226,16 +226,6 @@ test("the same text under two names is given once; a copy of a file the provider
   expect(renderProjectRules(r, opts({ cwd: r, native: { files: ["AGENTS.md"] } }))).toBeUndefined();
 });
 
-test("Claude Code reads AGENTS.md only where no CLAUDE.md is, from its cwd up", () => {
-  const native = { files: ["CLAUDE.md"], fallback: { files: ["AGENTS.md"], unless: ["CLAUDE.md"] } };
-  const r = join(base, "fb");
-  put(join(r, "AGENTS.md"), "agents rules");
-  expect(renderProjectRules(r, opts({ cwd: r, native }))).toBeUndefined();
-  // a CLAUDE.md above the cwd turns AGENTS.md off
-  put(join(base, "CLAUDE.md"), "outer");
-  expect(renderProjectRules(r, opts({ cwd: r, native }))).toContain("agents rules");
-});
-
 test("scope repo: a provider that reads from its repository's top level down does not have the files above it", () => {
   const outer = join(base, "outer");
   put(join(outer, "AGENTS.md"), "outer rules");

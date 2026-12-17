@@ -1,13 +1,11 @@
 // Project rules (docs §8.6.1) for claude-tmux: the PostToolUse command hook of its --settings file, run as Claude Code
-// runs it (a process per call, payload on stdin). Claude Code loads CLAUDE.md itself, and AGENTS.md only where no
-// CLAUDE.md is; never GEMINI.md.
+// runs it (a process per call, payload on stdin). Claude Code loads CLAUDE.md itself; AGENTS.md and GEMINI.md are given.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { projectRulesHookCommand, projectRulesHookConfig } from "@uniqlaw/claude-common";
 import { projectRulesMatrix, type RuleFile } from "@uniqlaw/testkit";
 
-export const claudeNative = (present: RuleFile[]): RuleFile[] =>
-  present.includes("CLAUDE.md") ? ["CLAUDE.md"] : present.filter((f) => f === "AGENTS.md");
+const claudeNative = (present: RuleFile[]): RuleFile[] => present.filter((f) => f === "CLAUDE.md");
 
 projectRulesMatrix({
   name: "claude-tmux",

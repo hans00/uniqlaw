@@ -1,11 +1,11 @@
 // Project rules (docs §8.6.1) for claude-sdk: the in-process PostToolUse callback (claims in memory), with what
-// Claude Code loads by itself left out (CLAUDE.md; AGENTS.md only where no CLAUDE.md is; never GEMINI.md).
+// Claude Code loads by itself left out (CLAUDE.md; AGENTS.md and GEMINI.md are given).
 import { memoryClaims, projectRulesHookConfig, projectRulesHookOutput } from "@uniqlaw/claude-common";
 import { projectRulesMatrix, type RuleFile } from "@uniqlaw/testkit";
 
 projectRulesMatrix({
   name: "claude-sdk",
-  native: (present: RuleFile[]): RuleFile[] => present.includes("CLAUDE.md") ? ["CLAUDE.md"] : present.filter((f) => f === "AGENTS.md"),
+  native: (present: RuleFile[]): RuleFile[] => present.filter((f) => f === "CLAUDE.md"),
   deliver: async ({ bounds, cwd, file, again }) => {
     const config = projectRulesHookConfig({ bounds: [bounds], maxBytes: 8000 }, cwd, undefined);
     const claims = memoryClaims();

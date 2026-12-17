@@ -14,11 +14,11 @@ import { fileClaims, projectRulesForToolCall, type RulesClaims, shellQuote, type
 import { preToolDecision, type RulesHookPolicy } from "./rules-hook.ts";
 
 /** What Claude Code loads by itself (code.claude.com/docs memory, skills): CLAUDE.md, .claude/CLAUDE.md and
- *  CLAUDE.local.md of its cwd and the cwd's ancestors; AGENTS.md / .claude/AGENTS.md there too, but only when none of
- *  those CLAUDE files is (since 2.1.277, the default `claude-md-or-agents-md` mode); `.claude/skills`. Never GEMINI.md. */
+ *  CLAUDE.local.md of its cwd and the cwd's ancestors, and `.claude/skills`. Never GEMINI.md. The docs say 2.1.277+
+ *  also reads AGENTS.md where no CLAUDE.md is, through a built-in plugin a user can turn off; a `claude -p` run on
+ *  2.1.348 in an AGENTS.md-only directory did not have it, so AGENTS.md is always given (at worst twice). */
 export const CLAUDE_NATIVE_PROJECT_RULES: NativeProjectRules = {
   files: ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"],
-  fallback: { files: ["AGENTS.md", ".claude/AGENTS.md"], unless: ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"] },
   skills: [".claude/skills"],
 };
 /** Claude Code keeps 10,000 characters of a hook's additionalContext; leave room. */

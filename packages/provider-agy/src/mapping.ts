@@ -10,9 +10,9 @@ import { join, resolve } from "node:path";
 export const AGY_NATIVE_PROJECT_RULES: NativeProjectRules = { files: ["AGENTS.md", "GEMINI.md"], skills: [".agents/skills"], scope: "repo" };
 
 export const AGY_CAPABILITIES: ProviderCapabilities = {
-  // agy reads, in each directory from where it starts up to the repository root, AGENTS.md and GEMINI.md (rules are
-  // cumulative), and the skills of .agents/skills (antigravity.google docs: rules, skills). Never CLAUDE.md. The
-  // PreToolUse hook gives the rest of a project's rules (projectRulesHookDecision; docs §8.6.1).
+  // agy reads, in each directory from where it starts up to the repository root, AGENTS.md and GEMINI.md, both (an agy
+  // 1.5.30 run quoted both and not CLAUDE.md), and the skills of .agents/skills (antigravity.google docs: rules,
+  // skills). The PreToolUse hook gives the rest of a project's rules (projectRulesHookDecision; docs §8.6.1).
   nativeProjectRules: AGY_NATIVE_PROJECT_RULES,
   projectRulesHook: true,
   streaming: "token",
@@ -173,7 +173,8 @@ export function hookDecision(h: AgyHookPolicy, call: { name?: string; args?: Rec
 // agy's hooks can't add text next to a tool result (PostToolUse only replaces the output; SessionStart /
 // PreInvocation / PostInvocation inject steps, not tied to a tool call), and it can't be steered (a second stdin line
 // is its own turn). So the first call that enters a project is answered `deny` with the project's rules as the
-// reason, and the agent runs it again: a denied call is a tool error and the turn goes on (agy 1.5.30, above). Only
+// reason, and the agent runs it again: a denied call is a tool error and the turn goes on (agy 1.5.30, above; a `-p`
+// run started above a project read a file in it this way and quoted the project's rule). Only
 // a call the permission rules let through, never agy's turn plumbing.
 
 /** agy keeps the whole reason; leave it at a size the model reads whole. */
