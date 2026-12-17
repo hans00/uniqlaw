@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type {
   AgentQuestion, Attachment, ChoiceRequest, InboundMessage, QuestionsRequest, InboundSink, LiveStream, Logger, TaskStream, TaskUpdate, MsgRef, OutboundFile, PlatformAdapter, PlatformCapabilities, Target,
 } from "@uniqlaw/core";
-import { BotMessageSettler, STREAM_CURSOR, endsWithStreamCursor, fetchImage, tableToCsv, type PlatformImage } from "@uniqlaw/core";
+import { BotMessageSettler, InboundOrder, STREAM_CURSOR, timeoutOr, endsWithStreamCursor, fetchImage, tableToCsv, type PlatformImage } from "@uniqlaw/core";
 import { markdownToSlackMessages, SLACK_LIMITS, splitSlackMessage, type SlackMessage } from "./blocks.ts";
 import { chunkText, downloadTo, extFromName, kindFromMime, sleep } from "./download.ts";
 import { fixEmphasis, markdownToMrkdwn, slackReactionName } from "./format.ts";
@@ -258,16 +258,35 @@ export class SlackAdapter implements PlatformAdapter {
     return this.acceptMessage(e);
   }
 
-  /** Messages are delivered in the order they came in. Each one waits for its own lookups (user and channel names,
-   *  attachments), which take different times, so a later message (another channel, or one whose sender's name was
-   *  cached) could otherwise overtake an earlier one. The lookups still run at once; only the delivery waits. */
-  private inboundOrder: Promise<void> = Promise.resolve();
+  /** Messages of one conversation are delivered in the order they came in (core InboundOrder): each one's lookups
+   *  (names, attachments) take their own time, so a later one could otherwise overtake an earlier one. Other
+   *  conversations don't wait for them. */
+  private inboundOrder = new InboundOrder();
+  /** Exposed for tests (LOOKUP_TIMEOUT_MS, ATTACHMENTS_TIMEOUT_MS). */
+  lookupTimeoutMs = LOOKUP_TIMEOUT_MS;
+  attachmentsTimeoutMs = ATTACHMENTS_TIMEOUT_MS;
+
+  /** Where a message goes, from the event alone (before any lookup): its channel key and thread. */
+  private routeOf(e: any): { channelKey: string; threadId?: string } {
+    const isBot = !!e.bot_id && !e.user;
+    const senderId = String(e.user ?? e.bot_id ?? "");
+    const channel = String(e.channel);
+    if (e.channel_type === "im") {
+      // Agent mode: each DM thread is its own session; a top-level message starts one (its reply goes in its thread).
+      if (this.agentMode && !isBot) { const anchor = String(e.thread_ts ?? e.ts); return { channelKey: `slack:dm:${senderId}:${anchor}`, threadId: anchor }; }
+      return { channelKey: `slack:dm:${senderId}`, ...(e.thread_ts ? { threadId: String(e.thread_ts) } : {}) };
+    }
+    if (this.modeFor(channel) === "thread-per-message") {
+      const anchor = String(e.thread_ts ?? e.ts);
+      return { channelKey: `slack:${channel}:${anchor}`, threadId: anchor }; // keep the whole conversation inside the thread
+    }
+    return { channelKey: `slack:${channel}`, ...(e.thread_ts ? { threadId: String(e.thread_ts) } : {}) };
+  }
 
   private acceptMessage(e: any): Promise<void> {
-    const built = this.buildInbound(e);
-    const delivered = this.inboundOrder.then(() => built).then((m) => { if (m) this.sink?.message(m); });
-    this.inboundOrder = delivered.catch(() => {});
-    return delivered;
+    let key: string;
+    try { const r = this.routeOf(e); key = `${r.channelKey}|${r.threadId ?? ""}`; } catch { key = `${e.channel}|${e.thread_ts ?? ""}`; }
+    return this.inboundOrder.run(key, this.buildInbound(e), (m) => this.sink?.message(m));
   }
 
   private async buildInbound(e: any): Promise<InboundMessage | undefined> {
@@ -281,31 +300,25 @@ export class SlackAdapter implements PlatformAdapter {
     const mentionsOthers = !mentioned && [...text.matchAll(/<@([A-Z0-9]+)(?:\|[^>]*)?>/g)].some((m) => m[1] !== this.botUserId);
     const inBotThread = !!e.thread_ts && this.botThreads.has(`${channel}:${e.thread_ts}`);
     if (this.botUserId) text = text.replace(new RegExp(`<@${this.botUserId}>`, "g"), "").replace(/\s{2,}/g, " ").trim();
-    const attachments = await this.collectAttachments(e, channel);
+    // Each download has its own timeout (downloadTo); this one bounds them all.
+    const attachments = await timeoutOr(this.collectAttachments(e, channel), this.attachmentsTimeoutMs, [] as Attachment[], () => this.log.warn("slack: attachments timed out; sending the message without them"));
     if (!text && !attachments.length) return undefined;
 
-    let channelKey = `slack:dm:${senderId}`;
-    let threadId: string | undefined = e.thread_ts;
+    const { channelKey, threadId } = this.routeOf(e);
     let contextLines: string[] | undefined;
     if (isDM && this.agentMode && !isBot) {
-      // Agent mode: each DM thread is its own session; a top-level message starts one (its reply goes in its thread).
-      const anchor = String(e.thread_ts ?? e.ts);
-      channelKey = `slack:dm:${senderId}:${anchor}`;
-      threadId = anchor;
-      if (!e.thread_ts) void this.autoTitle(channel, anchor, text);
-      contextLines = await this.contextLines(senderId, e);
+      if (!e.thread_ts) void this.autoTitle(channel, threadId!, text);
+      contextLines = await timeoutOr(this.contextLines(senderId, e), this.lookupTimeoutMs, undefined, () => this.log.warn("slack: context lookup timed out; sending the message without it"));
     }
     if (!isDM) {
       if (this.modeFor(channel) === "thread-per-message") {
-        const anchor = String(e.thread_ts ?? e.ts);
-        channelKey = `slack:${channel}:${anchor}`;
-        threadId = anchor; // keep the whole conversation inside the thread
-        if (!isBot) this.threadUser.set(`${channel}:${anchor}`, senderId);
+        if (!isBot) this.threadUser.set(`${channel}:${threadId}`, senderId);
         if (this.threadUser.size > 2000) this.threadUser.delete(this.threadUser.keys().next().value!);
-      } else channelKey = `slack:${channel}`;
+      }
     } else this.dmByUser.set(senderId, channel);
 
-    const who: { name: string; username?: string } = isBot ? { name: String(e.username ?? senderId) } : await this.userName(senderId);
+    const who: { name: string; username?: string } = isBot ? { name: String(e.username ?? senderId) }
+      : await timeoutOr(this.userName(senderId), this.lookupTimeoutMs, { name: senderId }, () => this.log.warn("slack: users.info timed out; sending the message with the user id as the name"));
     const inbound: InboundMessage = {
       platform: "slack",
       channelKey,
@@ -319,7 +332,8 @@ export class SlackAdapter implements PlatformAdapter {
       addressed: isDM || mentioned || inBotThread,
       ...(mentionsOthers ? { mentionsOthers } : {}),
       ...(contextLines?.length ? { contextLines } : {}),
-      ...(isDM ? {} : await this.channelName(channel).then((n) => (n ? { chatTitle: n } : {}))),
+      ...(isDM ? {} : await timeoutOr(this.channelName(channel), this.lookupTimeoutMs, undefined, () => this.log.warn("slack: conversations.info timed out; sending the message without the channel name"))
+        .then((n) => (n ? { chatTitle: n } : {}))),
       receivedAt: Date.now(),
     };
     return inbound;
@@ -1022,6 +1036,11 @@ export class SlackAdapter implements PlatformAdapter {
     }
   }
 }
+
+/** An inbound lookup (users.info, conversations.info, agent context) that takes longer: the message goes on without it. */
+export const LOOKUP_TIMEOUT_MS = 10_000;
+/** A message's attachment downloads together; past it the message goes on without them. */
+export const ATTACHMENTS_TIMEOUT_MS = 120_000;
 
 /** Plain-text chunk size when Slack refuses our blocks (the size used before Block Kit). */
 const PLAIN_CHUNK = 3500;

@@ -16,12 +16,15 @@ export function startFakeDiscord(opts: { botId?: string; appId?: string } = {}) 
   const files = new Map<string, Uint8Array>();
   /** The next N REST calls answer 429 with this retry_after (seconds). */
   let limited = 0, retryAfter = 0.05;
+  /** Answers that take this long (ms), by path: `/files/<name>`, `/api/channels/<id>`. */
+  const slow: Record<string, number> = {};
 
   const server = Bun.serve({
     port: 0, hostname: "127.0.0.1",
     async fetch(req, srv) {
       const url = new URL(req.url);
       if (url.pathname === "/gateway") return srv.upgrade(req) ? undefined : new Response("no", { status: 400 });
+      if (slow[url.pathname]) await Bun.sleep(slow[url.pathname]!);
       if (url.pathname.startsWith("/files/")) {
         const f = files.get(url.pathname.slice(7));
         return f ? new Response(Buffer.from(f)) : new Response("nope", { status: 404 });
@@ -67,7 +70,7 @@ export function startFakeDiscord(opts: { botId?: string; appId?: string } = {}) 
   });
   const base = `http://127.0.0.1:${server.port}`;
   return {
-    botId, calls, identifies, frames,
+    botId, calls, identifies, frames, slow,
     /** Send a raw gateway op (e.g. 1 = heartbeat request, 7 = reconnect). */
     sendOp(op: number, d: unknown = null) { socket?.send(JSON.stringify({ op, d })); },
     apiBase: `${base}/api`, gatewayUrl: `ws://127.0.0.1:${server.port}/gateway`, cdnBase: `${base}/cdn`, fileBase: `${base}/files`,

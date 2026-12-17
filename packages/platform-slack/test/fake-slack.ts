@@ -21,6 +21,8 @@ export function startFakeSlack(opts: { botUserId?: string; botId?: string } = {}
       const url = new URL(req.url);
       if (url.pathname === "/socket") return srv.upgrade(req) ? undefined : new Response("no", { status: 400 });
       if (url.pathname.startsWith("/files/")) {
+        const slowMs = flags.slow[`file:${url.pathname.slice(7)}`];
+        if (slowMs) await Bun.sleep(slowMs);
         if (req.headers.get("authorization") !== "Bearer xoxb-test") return new Response("auth", { status: 403 });
         const f = files.get(url.pathname.slice(7));
         return f ? new Response(Buffer.from(f)) : new Response("nf", { status: 404 });
@@ -38,7 +40,7 @@ export function startFakeSlack(opts: { botUserId?: string; botId?: string } = {}
       const ctype = req.headers.get("content-type") ?? "";
       const body = !text ? {} : ctype.includes("json") ? JSON.parse(text) : ctype.includes("urlencoded") ? Object.fromEntries(new URLSearchParams(text)) : {};
       calls.push({ method, token, body });
-      // A slow lookup (`slow["conversations.info:CT"] = ms`): a reply that takes longer than another one's.
+      // A slow lookup (`slow["conversations.info:CT"] = ms`, `slow["users.info:U222"]`; a file: `slow["file:a.png"]`).
       const slowMs = flags.slow[`${method}:${body.channel ?? body.user ?? ""}`];
       if (slowMs) await Bun.sleep(slowMs);
       const ok = (o: Record<string, unknown> = {}) => Response.json({ ok: true, ...o });

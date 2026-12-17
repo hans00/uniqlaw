@@ -38,6 +38,30 @@ beforeEach(async () => {
 afterEach(async () => { await adapter.stop(); fake.stop(); rmSync(dir, { recursive: true, force: true }); });
 
 describe("gateway + routing", () => {
+  test("one channel's messages keep their order when an earlier one is slower; other channels don't wait", async () => {
+    fake.addFile("slow.png", new Uint8Array([1]));
+    fake.slow["/files/slow.png"] = 300;
+    fake.dispatch("MESSAGE_CREATE", msg(OWNER, "first", { attachments: [{ url: `${fake.fileBase}/slow.png`, filename: "slow.png", content_type: "image/png" }] }));
+    fake.dispatch("MESSAGE_CREATE", msg(FRIEND, "second"));
+    fake.dispatch("MESSAGE_CREATE", msg(OWNER, "elsewhere", { channel_id: MENTION_CH, mentions: [{ id: fake.botId }] }));
+    await waitFor(() => inbox.length === 1);
+    expect(inbox[0]!.text).toBe("elsewhere"); // not held up by the slow download in CH
+    await waitFor(() => inbox.length === 3);
+    expect(inbox.filter((m) => m.channelKey === `discord:${CH}`).map((m) => m.text)).toEqual(["first", "second"]);
+  });
+
+  test("a channel lookup or a download that does not answer: the message goes on without the title or the file", async () => {
+    adapter.lookupTimeoutMs = 100;
+    adapter.attachmentsTimeoutMs = 150;
+    fake.slow[`/api/channels/${CH}`] = 5000;
+    fake.addFile("big.png", new Uint8Array([1]));
+    fake.slow["/files/big.png"] = 5000;
+    fake.dispatch("MESSAGE_CREATE", msg(OWNER, "with a file", { attachments: [{ url: `${fake.fileBase}/big.png`, filename: "big.png", content_type: "image/png" }] }));
+    const m = await waitFor(() => inbox[0], 2000);
+    expect(m).toMatchObject({ text: "with a file", attachments: [] });
+    expect(m.chatTitle).toBeUndefined();
+  });
+
   test("a streamed bot message is handled once, with its final text; a deleted one never", async () => {
     const bot = { author: { id: BOT_FRIEND, bot: true, username: "b" } };
     const first = msg(BOT_FRIEND, "Let me check the deploy ▍", bot);
