@@ -13,8 +13,14 @@ import { join, resolve } from "node:path";
 import { fileClaims, projectRulesForToolCall, type RulesClaims, shellQuote, type NativeProjectRules, type ProjectRulesOptions, type ProjectRulesSpec } from "@uniqlaw/core";
 import { preToolDecision, type RulesHookPolicy } from "./rules-hook.ts";
 
-/** What Claude Code loads by itself from its cwd and the cwd's ancestors. */
-export const CLAUDE_NATIVE_PROJECT_RULES: NativeProjectRules = { files: ["CLAUDE.md", "CLAUDE.local.md"], skills: true };
+/** What Claude Code loads by itself (code.claude.com/docs memory, skills): CLAUDE.md, .claude/CLAUDE.md and
+ *  CLAUDE.local.md of its cwd and the cwd's ancestors; AGENTS.md / .claude/AGENTS.md there too, but only when none of
+ *  those CLAUDE files is (since 2.1.277, the default `claude-md-or-agents-md` mode); `.claude/skills`. Never GEMINI.md. */
+export const CLAUDE_NATIVE_PROJECT_RULES: NativeProjectRules = {
+  files: ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"],
+  fallback: { files: ["AGENTS.md", ".claude/AGENTS.md"], unless: ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"] },
+  skills: [".claude/skills"],
+};
 /** Claude Code keeps 10,000 characters of a hook's additionalContext; leave room. */
 export const CLAUDE_HOOK_MAX_CHARS = 9_500;
 

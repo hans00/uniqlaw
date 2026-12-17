@@ -88,7 +88,8 @@ export function pathArgs(input: unknown): string[] {
   return out;
 }
 
-function commandArgs(input: unknown): string[] {
+/** Shell command lines of a tool call (command, codex argv, CommandLine, cmd, …). */
+export function commandArgs(input: unknown): string[] {
   const o = obj(input);
   if (!o) return typeof input === "string" ? [input] : [];
   const out: string[] = [];

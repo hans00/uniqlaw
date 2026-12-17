@@ -57,7 +57,7 @@
   "web.trustedProxies": "Reverse proxies whose Forwarded / X-Forwarded-For / X-Real-IP headers name the caller: \"loopback\", an address or a CIDR. From anyone else those headers are ignored. A trusted proxy that sends none of them is taken as the caller: one on loopback must send them, or everyone it forwards counts as this machine.",
   "workers": "Worker sessions: other coding agents a session can start in a chosen directory (worker_start).",
   "workers.profiles": "Profiles a worker may use. Empty = any profile.",
-  "workers.projectRules": "Project rules (docs §8.6.1): when a worker first reads, writes or `cd`s into a project, it is given that project's AGENTS.md / CLAUDE.md, its skill list and its PR / issue template paths, once per project.",
+  "workers.projectRules": "Project rules (docs §8.6.1): when a worker first reads, writes or `cd`s into a project, it is given that project's instruction files (AGENTS.md, CLAUDE.md, GEMINI.md; what its own agent loads by itself left out), its skill list and its PR / issue template paths, once per project.",
   "workers.projectRules.maxBytes": "Bytes of instruction-file text per project; past it a file is cut and its path given.",
   "workers.projectRules.taskNote": "Put in front of every task a worker gets from another session. Empty = none.",
   "workers.roots": "Directories a worker may run in (it may also use any subdirectory). `~` is expanded. Empty = the project directory only."

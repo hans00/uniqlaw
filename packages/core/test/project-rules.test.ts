@@ -120,7 +120,7 @@ test("what the provider loads by itself from its cwd is left out", () => {
   put(join(r, "CLAUDE.md"), "claude rules");
   put(join(r, ".claude", "skills", "s", "SKILL.md"), "---\nname: s\ndescription: d\n---");
   put(join(r, ".github", "PULL_REQUEST_TEMPLATE.md"), "t");
-  const claude = renderProjectRules(r, opts({ cwd: r, native: { files: ["CLAUDE.md", "CLAUDE.local.md"], skills: true } }))!;
+  const claude = renderProjectRules(r, opts({ cwd: r, native: { files: ["CLAUDE.md", "CLAUDE.local.md"], skills: [".claude/skills"] } }))!;
   expect(claude).toContain("agents rules");
   expect(claude).not.toContain("claude rules");
   expect(claude).not.toContain("### Skills");
@@ -130,10 +130,10 @@ test("what the provider loads by itself from its cwd is left out", () => {
   expect(codex).toContain("claude rules");
   expect(codex).toContain("### Skills");
   // Started above the project: nothing of it was loaded.
-  expect(renderProjectRules(r, opts({ cwd: base, native: { files: ["CLAUDE.md"], skills: true } }))).toContain("claude rules");
+  expect(renderProjectRules(r, opts({ cwd: base, native: { files: ["CLAUDE.md"], skills: [".claude/skills"] } }))).toContain("claude rules");
   // Claude in a project whose CLAUDE.md imports AGENTS.md: it has both.
   put(join(r, "CLAUDE.md"), "@AGENTS.md");
-  expect(renderProjectRules(r, opts({ cwd: r, native: { files: ["CLAUDE.md"], skills: true } }))).not.toContain("agents rules");
+  expect(renderProjectRules(r, opts({ cwd: r, native: { files: ["CLAUDE.md"], skills: [".claude/skills"] } }))).not.toContain("agents rules");
 });
 
 test("a file the Read rules deny is not put in the context", () => {
@@ -193,4 +193,59 @@ test("a provider that loads the first of several files (pi: AGENTS.md, else CLAU
   const both = renderProjectRules(r, opts({ cwd: r, native: pi }))!;
   expect(both).not.toContain("agents rules");
   expect(both).toContain("claude rules");
+});
+
+test("every agent's files and skills directories; a skill linked or copied into another directory is listed once", () => {
+  const r = join(base, "multi");
+  put(join(r, "GEMINI.md"), "gemini rules");
+  put(join(r, ".agents", "skills", "a", "SKILL.md"), "---\nname: a\ndescription: from agents\n---");
+  put(join(r, ".gemini", "skills", "a", "SKILL.md"), "---\nname: a\ndescription: from agents\n---"); // a copy
+  put(join(r, ".opencode", "skills", "b", "SKILL.md"), "---\nname: b\ndescription: from opencode\n---");
+  const { symlinkSync } = require("node:fs") as typeof import("node:fs");
+  mkdirSync(join(r, ".claude", "skills"), { recursive: true });
+  symlinkSync(join(r, ".opencode", "skills", "b"), join(r, ".claude", "skills", "b"));
+  expect(hasProjectRules(join(base, "multi"))).toBe(true);
+  const text = renderProjectRules(r, opts())!;
+  expect(text).toContain("### GEMINI.md\ngemini rules");
+  expect(text.match(/- a: from agents/g)!.length).toBe(1);
+  expect(text.match(/- b: from opencode/g)!.length).toBe(1);
+  // codex has .agents/skills: the copy in .gemini/skills is the same skill
+  const codex = renderProjectRules(r, opts({ cwd: r, native: { skills: [".agents/skills"] } }))!;
+  expect(codex).not.toContain("- a:");
+  expect(codex).toContain("- b: from opencode");
+});
+
+test("the same text under two names is given once; a copy of a file the provider has is not given", () => {
+  const r = join(base, "same");
+  put(join(r, "AGENTS.md"), "one rule\n");
+  put(join(r, "GEMINI.md"), "one rule");
+  const text = renderProjectRules(r, opts())!;
+  expect(text.match(/one rule/g)!.length).toBe(1);
+  expect(text).toContain("### GEMINI.md (the same text as AGENTS.md above)");
+  // the provider loads AGENTS.md: GEMINI.md, a copy of it, gives nothing
+  expect(renderProjectRules(r, opts({ cwd: r, native: { files: ["AGENTS.md"] } }))).toBeUndefined();
+});
+
+test("Claude Code reads AGENTS.md only where no CLAUDE.md is, from its cwd up", () => {
+  const native = { files: ["CLAUDE.md"], fallback: { files: ["AGENTS.md"], unless: ["CLAUDE.md"] } };
+  const r = join(base, "fb");
+  put(join(r, "AGENTS.md"), "agents rules");
+  expect(renderProjectRules(r, opts({ cwd: r, native }))).toBeUndefined();
+  // a CLAUDE.md above the cwd turns AGENTS.md off
+  put(join(base, "CLAUDE.md"), "outer");
+  expect(renderProjectRules(r, opts({ cwd: r, native }))).toContain("agents rules");
+});
+
+test("scope repo: a provider that reads from its repository's top level down does not have the files above it", () => {
+  const outer = join(base, "outer");
+  put(join(outer, "AGENTS.md"), "outer rules");
+  mkdirSync(join(outer, "repo", ".git"), { recursive: true });
+  const cwd = join(outer, "repo");
+  expect(renderProjectRules(outer, opts({ cwd, native: { files: ["AGENTS.md"], scope: "repo" } }))).toContain("outer rules");
+  expect(renderProjectRules(outer, opts({ cwd, native: { files: ["AGENTS.md"] } }))).toBeUndefined();
+});
+
+test("agy's argument names: AbsolutePath, Cwd and CommandLine", () => {
+  expect(pathsOfToolCall("view_file", { AbsolutePath: "/w/a.ts" }, "/x")).toEqual(["/w/a.ts"]);
+  expect(pathsOfToolCall("run_command", { CommandLine: "cd sub && ls", Cwd: "/w" }, "/x")).toEqual(["/w", "/w/sub"]);
 });

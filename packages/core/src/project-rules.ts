@@ -1,14 +1,17 @@
 // Project rules for workers (docs §8.6.1): a worker started in a directory above several projects (~/Projects) does not
 // load the rules of the project it then works in. When a worker first reads, writes or `cd`s into a path, the nearest
-// directory up from it that holds project rules (AGENTS.md, CLAUDE.md, .claude/skills, a PR / issue template under
-// .github) is its rules root, and the worker is given those rules once: the instruction files in full (with their
-// @imports, up to a size cap), the skills as a list (name, description, SKILL.md path) and the template paths. What
-// the provider already loads by itself from its own cwd (Claude Code: CLAUDE.md and skills; Codex: AGENTS.md) is left
-// out. Claude Code gets the rules from a hook (claude-common project-rules-hook.ts); other providers from core
-// (runtime.ts), steered into the running turn or put in front of the next one.
+// directory up from it that holds project rules (an instruction file of any agent: AGENTS.md, CLAUDE.md, GEMINI.md; a
+// skills directory of any agent; a PR / issue template under .github) is its rules root, and the worker is given
+// those rules once: the instruction files in full (with their @imports, up to a size cap), the skills as a list (name,
+// description, SKILL.md path) and the template paths. A project often writes its rules for one agent only, so every
+// agent gets every kind; what the provider already loads by itself (ProviderCapabilities.nativeProjectRules) is left
+// out, and a file that is a symlink to, or has the same text as, one already given is named, not repeated. Claude
+// Code gets the rules from a hook (claude-common project-rules-hook.ts), agy from its PreToolUse hook, other
+// providers from core (runtime.ts), steered into the running turn or put in front of the next one.
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { commandArgs, pathArgs } from "./rules.ts";
 import { analyzeShell } from "./shell.ts";
 
 /** What a session needs to find and render project rules (SessionSpec.projectRules). */
@@ -21,14 +24,23 @@ export interface ProjectRulesSpec {
   maxBytes: number;
 }
 
-/** What a provider loads by itself from its cwd and the cwd's ancestors (ProviderCapabilities.nativeProjectRules). */
+/** What a provider loads by itself, at its start, from the directories `scope` names
+ *  (ProviderCapabilities.nativeProjectRules): left out of what it is given. */
 export interface NativeProjectRules {
-  /** Instruction file names, e.g. ["CLAUDE.md", "CLAUDE.local.md"] (Claude Code) or ["AGENTS.md"] (Codex). */
+  /** Instruction file names loaded wherever present, e.g. ["CLAUDE.md", "CLAUDE.local.md"] (Claude Code). */
   files?: string[];
-  /** Of these, the first that exists in a directory (pi: AGENTS.md, else CLAUDE.md). */
+  /** Of these, the first that exists in a directory (Codex: AGENTS.override.md, else AGENTS.md). */
   firstOf?: string[];
-  /** The `.claude/skills` of its cwd and the cwd's ancestors. */
-  skills?: boolean;
+  /** Skills directories, relative to a directory (".claude/skills"). */
+  skills?: string[];
+  /** Skills directories loaded from the cwd only (pi: .pi/skills). */
+  cwdSkills?: string[];
+  /** Files loaded only when none of `unless` is in the cwd or any of its ancestors (Claude Code reads AGENTS.md only
+   *  where no CLAUDE.md is). */
+  fallback?: { files: string[]; unless: string[] };
+  /** Which directories: the cwd and all its ancestors ("ancestors", the default), or the cwd up to its git
+   *  repository's top level ("repo"; outside a repository the cwd only). */
+  scope?: "ancestors" | "repo";
 }
 
 export interface ProjectRulesOptions extends ProjectRulesSpec {
@@ -45,8 +57,11 @@ export interface ProjectRulesOptions extends ProjectRulesSpec {
   home?: string;
 }
 
-export const INSTRUCTION_FILES = ["AGENTS.md", "CLAUDE.md", "CLAUDE.local.md"] as const;
-const MARKER_FILES = ["AGENTS.md", "CLAUDE.md"];
+/** Instruction files of every supported agent, in the order they are given. */
+export const INSTRUCTION_FILES = ["AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md", "GEMINI.md"] as const;
+/** Project skills directories of every supported agent (Agent Skills: `<dir>/<name>/SKILL.md`). */
+export const SKILL_DIRS = [".claude/skills", ".agents/skills", ".codex/skills", ".gemini/skills", ".opencode/skills", ".pi/skills"] as const;
+const MARKER_FILES = ["AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md", "GEMINI.md"];
 const MAX_IMPORT_DEPTH = 4;
 const MAX_SKILLS = 100;
 const MAX_DESCRIPTION = 300;
@@ -89,11 +104,11 @@ function githubTemplates(dir: string): { pr: string[]; issue: string[] } {
   return out;
 }
 
-/** `dir` holds project rules: an AGENTS.md / CLAUDE.md, a `.claude/skills` directory, or a PR / issue template under
- *  `.github` (a `.github` with only workflows is not one). */
+/** `dir` holds project rules: an AGENTS.md / CLAUDE.md / GEMINI.md, a skills directory (SKILL_DIRS), or a PR /
+ *  issue template under `.github` (a `.github` with only workflows is not one). */
 export function hasProjectRules(dir: string): boolean {
   if (MARKER_FILES.some((f) => isFile(join(dir, f)))) return true;
-  if (isDir(join(dir, ".claude", "skills"))) return true;
+  if (SKILL_DIRS.some((d) => isDir(join(dir, d)))) return true;
   const t = githubTemplates(dir);
   return t.pr.length > 0 || t.issue.length > 0;
 }
@@ -133,8 +148,9 @@ export function rulesRootsFor(path: string, o: Pick<ProjectRulesOptions, "bounds
   return out;
 }
 
-/** Files and directories a tool call touches, resolved against `cwd`: `file_path` / `path` / `notebook_path` /
- *  `cwd`-like input fields, and for a shell command the directories it `cd`s / `pushd`s into and `git -C` names. */
+/** Files and directories a tool call touches, resolved against `cwd`: its path-like arguments (`file_path`, `path`,
+ *  `cwd`, agy's `AbsolutePath` / `Cwd`, …; rules.ts pathArgs), and for a shell command the directories it `cd`s /
+ *  `pushd`s into and `git -C` names. */
 export function pathsOfToolCall(tool: string, input: unknown, cwd: string, home = homedir()): string[] {
   const o = input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : {};
   const expand = (s: string, base: string) => {
@@ -142,25 +158,25 @@ export function pathsOfToolCall(tool: string, input: unknown, cwd: string, home 
     return isAbsolute(t) ? resolve(t) : resolve(base, t);
   };
   const out: string[] = [];
-  const base = typeof o.cwd === "string" && o.cwd ? expand(o.cwd, cwd) : cwd;
-  for (const k of ["file_path", "filePath", "notebook_path", "path", "cwd", "workdir", "directory"]) {
-    const v = o[k];
-    if (typeof v === "string" && v && !/^[a-z][a-z0-9+.-]*:\/\//i.test(v)) out.push(expand(v, cwd));
-  }
-  const cmd = typeof o.command === "string" ? o.command : Array.isArray(o.command) ? o.command.filter((x) => typeof x === "string").join(" ") : undefined;
-  if (cmd && (/bash|shell|exec|command|powershell/i.test(tool) || "command" in o)) {
-    let a: ReturnType<typeof analyzeShell> | undefined;
-    try { a = analyzeShell(cmd, "bash"); } catch { a = undefined; }
-    let at = base;
-    for (const w of a?.commands ?? []) {
-      const arg = (i: number) => { const v = w[i]; return v && !v.startsWith("-") && !v.includes("$") ? v : undefined; };
-      let dir: string | undefined;
-      if (w[0] === "cd" || w[0] === "pushd") dir = arg(1) ?? (w[1] === "--" ? arg(2) : undefined);
-      else if (w[0] === "git") { const i = w.indexOf("-C"); if (i > 0 && w[i + 1]) dir = w[i + 1]; }
-      if (!dir) continue;
-      const abs = expand(dir, at);
-      out.push(abs);
-      if (a!.sequential && w[0] !== "git") at = abs;
+  const at0 = [o.cwd, o.Cwd, o.workdir].find((v): v is string => typeof v === "string" && !!v);
+  const base = at0 ? expand(at0, cwd) : cwd;
+  for (const v of pathArgs(o)) if (v && !/^[a-z][a-z0-9+.-]*:\/\//i.test(v)) out.push(expand(v, cwd));
+  const cmds = commandArgs(o);
+  if (cmds.length && (/bash|shell|exec|command|powershell/i.test(tool) || "command" in o || "CommandLine" in o)) {
+    for (const cmd of cmds) {
+      let a: ReturnType<typeof analyzeShell> | undefined;
+      try { a = analyzeShell(cmd, "bash"); } catch { a = undefined; }
+      let at = base;
+      for (const w of a?.commands ?? []) {
+        const arg = (i: number) => { const v = w[i]; return v && !v.startsWith("-") && !v.includes("$") ? v : undefined; };
+        let dir: string | undefined;
+        if (w[0] === "cd" || w[0] === "pushd") dir = arg(1) ?? (w[1] === "--" ? arg(2) : undefined);
+        else if (w[0] === "git") { const i = w.indexOf("-C"); if (i > 0 && w[i + 1]) dir = w[i + 1]; }
+        if (!dir) continue;
+        const abs = expand(dir, at);
+        out.push(abs);
+        if (a!.sequential && w[0] !== "git") at = abs;
+      }
     }
   }
   return [...new Set(out)];
@@ -197,14 +213,24 @@ function cut(text: string, b: Budget, path: string): string {
   return `${s}\n… (cut at the size cap; read the rest of ${path})`;
 }
 
+/** What one block has given so far: files by real path, texts by content (a copy under another name is named, not
+ *  repeated), and what the provider already holds (`loaded`). */
+interface Given { seen: Set<string>; texts: Map<string, string>; loaded: Set<string>; loadedTexts: Set<string>; gave: number }
+const textKey = (t: string) => Bun.hash(t.replace(/\r\n/g, "\n").trim()).toString(16);
+
 /** One instruction file and the files it imports (inside the root only, depth-limited, each once). */
-function renderFile(path: string, root: string, title: string, seen: Set<string>, loaded: Set<string>, b: Budget,
-  canRead: (p: string) => boolean, depth = 0): string[] {
+function renderFile(path: string, root: string, title: string, g: Given, b: Budget, canRead: (p: string) => boolean, depth = 0): string[] {
   const r = real(path);
-  if (!r || seen.has(r)) return [];
-  seen.add(r);
+  if (!r || g.seen.has(r)) return [];
+  g.seen.add(r);
   let text: string;
   try { text = readFileSync(r, "utf8"); } catch { return []; }
+  const k = textKey(text);
+  if (g.loadedTexts.has(k)) return [`### ${title} (the same text is already in your instructions)`];
+  const same = g.texts.get(k);
+  if (same) return [`### ${title} (the same text as ${same} above)`];
+  g.texts.set(k, title.replace(/ \(.*$/, ""));
+  g.gave++;
   const out = [`### ${title}`, cut(text.trim(), b, path)];
   if (depth >= MAX_IMPORT_DEPTH) return out;
   for (const imp of importsOf(text)) {
@@ -212,33 +238,60 @@ function renderFile(path: string, root: string, title: string, seen: Set<string>
     const target = real(isAbsolute(imp) ? imp : resolve(dirname(r), imp));
     if (!target || !within(target, root) || !isFile(target) || !canRead(target)) continue;
     const rel = relative(root, target);
-    if (loaded.has(target)) { if (!seen.has(target)) { seen.add(target); out.push(`### ${rel} (imported by ${title}; already in your instructions)`); } continue; }
-    out.push(...renderFile(target, root, `${rel} (imported by ${title})`, seen, loaded, b, canRead, depth + 1));
+    if (g.loaded.has(target)) { if (!g.seen.has(target)) { g.seen.add(target); out.push(`### ${rel} (imported by ${title}; already in your instructions)`); } continue; }
+    out.push(...renderFile(target, root, `${rel} (imported by ${title})`, g, b, canRead, depth + 1));
   }
   return out;
 }
 
-/** Files already in the provider's context: the native instruction files of a root at or above its cwd, with what
- *  they import. */
-function nativeLoaded(root: string, o: ProjectRulesOptions): Set<string> {
+/** Files already in the provider's context: the native instruction files of `root`, with what they import, by real
+ *  path and by text. */
+function nativeLoaded(root: string, names: string[]): { loaded: Set<string>; loadedTexts: Set<string> } {
   const loaded = new Set<string>();
+  const loadedTexts = new Set<string>();
   const add = (p: string, depth: number) => {
     const r = real(p);
     if (!r || loaded.has(r) || !isFile(r)) return;
     loaded.add(r);
-    if (depth >= MAX_IMPORT_DEPTH) return;
     let text = "";
     try { text = readFileSync(r, "utf8"); } catch { return; }
+    loadedTexts.add(textKey(text));
+    if (depth >= MAX_IMPORT_DEPTH) return;
     for (const imp of importsOf(text)) if (!imp.startsWith("~")) add(isAbsolute(imp) ? imp : resolve(dirname(r), imp), depth + 1);
   };
-  for (const f of nativeNames(root, o.native)) add(join(root, f), 0);
-  return loaded;
+  for (const f of names) add(join(root, f), 0);
+  return { loaded, loadedTexts };
 }
 
-/** The instruction files of `root` the provider loads by itself (when the root is at or above its cwd). */
-function nativeNames(root: string, n: NativeProjectRules | undefined): string[] {
+/** The git repository top level of `dir` (the nearest `.git` up from it), if any. */
+function gitTop(dir: string): string | undefined {
+  for (let d = dir; ; d = dirname(d)) {
+    if (existsSync(join(d, ".git"))) return d;
+    if (dirname(d) === d) return undefined;
+  }
+}
+
+/** `root` is one the provider loaded by itself at its start (in its native scope from `cwd`). */
+export function isNativeRoot(root: string, cwd: string, n: NativeProjectRules | undefined): boolean {
+  if (!n) return false;
+  const c = real(cwd) ?? resolve(cwd);
+  if (!within(c, root)) return false;
+  return n.scope !== "repo" || within(root, gitTop(c) ?? c);
+}
+
+/** The instruction files of a native root the provider loads by itself (started in `cwd`). */
+function nativeNames(root: string, n: NativeProjectRules | undefined, cwd: string): string[] {
   const first = n?.firstOf?.find((f) => isFile(join(root, f)));
-  return [...(n?.files ?? []), ...(first ? [first] : [])];
+  const out = [...(n?.files ?? []), ...(first ? [first] : [])];
+  if (n?.fallback) {
+    let any = false;
+    for (let d = real(cwd) ?? resolve(cwd); !any; d = dirname(d)) {
+      any = n.fallback.unless.some((f) => isFile(join(d, f)));
+      if (dirname(d) === d) break;
+    }
+    if (!any) out.push(...n.fallback.files);
+  }
+  return out;
 }
 
 function frontmatter(text: string): Record<string, string> {
@@ -254,20 +307,31 @@ function frontmatter(text: string): Record<string, string> {
   return out;
 }
 
-/** The skills of `<root>/.claude/skills`: name, description and SKILL.md path. */
-export function listSkills(root: string, inside: (p: string) => boolean = () => true): { name: string; description: string; path: string }[] {
-  const dir = join(root, ".claude", "skills");
-  let names: string[];
-  try { names = readdirSync(dir).sort(); } catch { return []; }
-  const out: { name: string; description: string; path: string }[] = [];
-  for (const n of names) {
-    const p = join(dir, n, "SKILL.md");
-    const r = real(p);
-    if (!r || !isFile(r) || !inside(r)) continue;
-    let fm: Record<string, string> = {};
-    try { fm = frontmatter(readFileSync(r, "utf8").slice(0, 8192)); } catch {}
-    const d = (fm.description ?? "").replace(/\s+/g, " ").trim();
-    out.push({ name: fm.name || n, description: d.length > MAX_DESCRIPTION ? d.slice(0, MAX_DESCRIPTION - 1) + "…" : d, path: p });
+export interface SkillInfo { name: string; description: string; path: string; dir: string }
+
+/** The skills of `root`'s skills directories (SKILL_DIRS, or `dirs`): name, description and SKILL.md path. A skill
+ *  that is a symlink to, or has the same SKILL.md text as, one listed before it is listed once. */
+export function listSkills(root: string, inside: (p: string) => boolean = () => true, dirs: readonly string[] = SKILL_DIRS): SkillInfo[] {
+  const out: SkillInfo[] = [];
+  const seen = new Set<string>();
+  for (const d of dirs) {
+    const dir = join(root, d);
+    let names: string[];
+    try { names = readdirSync(dir).sort(); } catch { continue; }
+    for (const n of names) {
+      const p = join(dir, n, "SKILL.md");
+      const r = real(p);
+      if (!r || !isFile(r) || !inside(r)) continue;
+      let text = "";
+      try { text = readFileSync(r, "utf8"); } catch { continue; }
+      const k = textKey(text);
+      if (seen.has(r) || seen.has(k)) continue;
+      seen.add(r);
+      seen.add(k);
+      const fm = frontmatter(text.slice(0, 8192));
+      const desc = (fm.description ?? "").replace(/\s+/g, " ").trim();
+      out.push({ name: fm.name || n, description: desc.length > MAX_DESCRIPTION ? desc.slice(0, MAX_DESCRIPTION - 1) + "…" : desc, path: p, dir });
+    }
   }
   return out;
 }
@@ -279,20 +343,28 @@ export function renderProjectRules(root: string, o: ProjectRulesOptions): string
   // A file that links out of the worker roots is not read (nor an import: renderFile keeps them inside the root).
   const inside = (p: string) => !!boundOf(p, o.bounds);
   const canRead = (p: string) => inside(p) && (o.canRead ?? (() => true))(p);
-  const startCwd = real(o.cwd) ?? resolve(o.cwd);
-  // A root at or above the provider's cwd: it loaded that root's native files (and their imports) and skills itself.
-  const nativeRoot = within(startCwd, root);
-  const loaded = nativeRoot ? nativeLoaded(root, o) : new Set<string>();
-  const nativeFiles = new Set(nativeRoot ? nativeNames(root, o.native) : []);
+  // A root the provider loaded at its start: its native files (and their imports) and skills are in its context.
+  const nativeRoot = isNativeRoot(root, o.cwd, o.native);
+  const atCwd = nativeRoot && root === (real(o.cwd) ?? resolve(o.cwd));
+  const nativeFiles = nativeRoot ? nativeNames(root, o.native, o.cwd) : [];
+  const g: Given = { seen: new Set(), texts: new Map(), gave: 0, ...nativeLoaded(root, nativeFiles) };
+  const nativeSkillDirs = new Set(nativeRoot ? [...(o.native?.skills ?? []), ...(atCwd ? o.native?.cwdSkills ?? [] : [])] : []);
+  // Skills the provider has (by real path and text) are left out even when another directory links to them.
+  const have = listSkills(root, () => true, [...nativeSkillDirs]);
+  const haveKeys = new Set(have.map((sk) => real(sk.path)!));
+  for (const sk of have) { try { haveKeys.add(textKey(readFileSync(sk.path, "utf8"))); } catch {} }
+  const skills = listSkills(root, inside, SKILL_DIRS.filter((d) => !nativeSkillDirs.has(d))).filter((sk) => {
+    if (!canRead(sk.path) || haveKeys.has(real(sk.path)!)) return false;
+    try { return !haveKeys.has(textKey(readFileSync(sk.path, "utf8"))); } catch { return false; }
+  });
   const head = [
     `## Project rules: ${root}`,
     `You are now working in \`${root}\`. Its own rules below apply to work there and take precedence over formatting instructions in your task (commit messages, branch names, PR and issue bodies, …). Given once per project by UniQlaw.`,
   ];
-  const skills = nativeRoot && o.native?.skills ? [] : listSkills(root, inside).filter((sk) => canRead(sk.path));
   if (skills.length) {
-    head.push("", `### Skills (${join(root, ".claude", "skills")})`, "Before doing what a skill covers, read its SKILL.md and follow it.");
+    head.push("", "### Skills", "Before doing what a skill covers, read its SKILL.md and follow it.");
     for (const sk of skills.slice(0, MAX_SKILLS)) head.push(`- ${sk.name}${sk.description ? `: ${sk.description}` : ""} (${sk.path})`);
-    if (skills.length > MAX_SKILLS) head.push(`- … and ${skills.length - MAX_SKILLS} more in that directory`);
+    if (skills.length > MAX_SKILLS) head.push(`- … and ${skills.length - MAX_SKILLS} more in ${[...new Set(skills.map((sk) => sk.dir))].join(", ")}`);
   }
   const t = githubTemplates(root);
   const pr = t.pr.filter(canRead).slice(0, MAX_TEMPLATES);
@@ -305,17 +377,18 @@ export function renderProjectRules(root: string, o: ProjectRulesOptions): string
   const headText = head.join("\n");
   // Bytes are at least characters, so a byte budget taken from the characters left is safe.
   const b: Budget = { left: Math.min(o.maxBytes, o.maxChars ? o.maxChars - headText.length - 200 : Infinity) };
-  const seen = new Set<string>(); // files already shown in this block
   const files: string[] = [];
   for (const f of INSTRUCTION_FILES) {
     const p = join(root, f);
-    if (nativeFiles.has(f) || !isFile(p)) continue;
+    if (nativeFiles.includes(f) || !isFile(p)) continue;
     const r = real(p);
-    if (!r || loaded.has(r) || !canRead(r)) continue;
-    files.push(...renderFile(p, root, f, seen, loaded, b, canRead));
+    if (!r || g.loaded.has(r) || !canRead(r)) continue;
+    files.push(...renderFile(p, root, f, g, b, canRead));
   }
-  if (!files.length && !skills.length && !pr.length && !issue.length) return undefined;
-  const text = files.length ? `${headText}\n\n${files.join("\n")}` : headText;
+  // Only notes that a file is already there: nothing to give.
+  const gives = g.gave > 0;
+  if (!gives && !skills.length && !pr.length && !issue.length) return undefined;
+  const text = gives ? `${headText}\n\n${files.join("\n")}` : headText;
   if (!o.maxChars || text.length <= o.maxChars) return text;
   const note = "\n… (cut: too long for one message; read the files named above)";
   return text.slice(0, Math.max(0, o.maxChars - note.length)) + note;

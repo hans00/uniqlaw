@@ -55,7 +55,7 @@ test("steered into the running turn once per project; nothing for a directory wi
   expect(s.steered[0]!.text).toContain(`## Project rules: ${join(dir, "repo")}`);
   expect(s.steered[0]!.text).toContain("Commit messages: type(scope): summary.");
   // the task carries the note, under its source line
-  expect(s.sent[0]!.text).toContain("that project's own rules (AGENTS.md / CLAUDE.md, its skills, PR and issue templates) take precedence");
+  expect(s.sent[0]!.text).toContain("that project's own rules (AGENTS.md / CLAUDE.md / GEMINI.md, its skills, PR and issue templates) take precedence");
   // same project again: nothing more
   await mgr.ask("cli", "worker:w", "and again", true);
   expect(s.steered.length).toBe(1);
