@@ -31,6 +31,9 @@ export interface NativeProjectRules {
   files?: string[];
   /** Of these, the first that exists in a directory (Codex: AGENTS.override.md, else AGENTS.md). */
   firstOf?: string[];
+  /** It expands `@path` imports in those files (Claude Code): the files they import are in its context too. Without
+   *  it an `@CLAUDE.md` in a loaded AGENTS.md is literal text, and CLAUDE.md is still given. */
+  imports?: boolean;
   /** Skills directories, relative to a directory (".claude/skills"). */
   skills?: string[];
   /** Skills directories loaded from the cwd only (pi: .pi/skills). */
@@ -145,9 +148,23 @@ export function rulesRootsFor(path: string, o: Pick<ProjectRulesOptions, "bounds
   return out;
 }
 
+/** A shell word that names a path: one that exists, or (with a "/") whose directory exists (a file about to be
+ *  written); a glob is taken up to its first wildcard segment. Other words (`status`, a pattern) are not paths. */
+function shellPath(word: string, base: string, expand: (s: string, base: string) => string): string | undefined {
+  if (!word || word.startsWith("-") || word.includes("$") || /^[a-z][a-z0-9+.-]*:\/\//i.test(word) || word.includes("=")) return undefined;
+  const segs = word.split("/");
+  const g = segs.findIndex((x) => /[*?[]/.test(x));
+  const w = g < 0 ? word : segs.slice(0, g).join("/") || (word.startsWith("/") ? "/" : "");
+  if (!w) return undefined;
+  const abs = expand(w, base);
+  if (existsSync(abs)) return abs;
+  return w.includes("/") && isDir(dirname(abs)) ? abs : undefined;
+}
+
 /** Files and directories a tool call touches, resolved against `cwd`: its path-like arguments (`file_path`, `path`,
  *  `cwd`, agy's `AbsolutePath` / `Cwd`, …; rules.ts pathArgs), and for a shell command the directories it `cd`s /
- *  `pushd`s into and `git -C` names. */
+ *  `pushd`s into, `git -C` names, and the paths its commands and redirections name (`cat repo/x.ts`,
+ *  `sed -i … repo/x.ts`, `> repo/out.txt`). */
 export function pathsOfToolCall(tool: string, input: unknown, cwd: string, home = homedir()): string[] {
   const o = input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : {};
   const expand = (s: string, base: string) => {
@@ -169,11 +186,14 @@ export function pathsOfToolCall(tool: string, input: unknown, cwd: string, home 
         let dir: string | undefined;
         if (w[0] === "cd" || w[0] === "pushd") dir = arg(1) ?? (w[1] === "--" ? arg(2) : undefined);
         else if (w[0] === "git") { const i = w.indexOf("-C"); if (i > 0 && w[i + 1]) dir = w[i + 1]; }
+        // A path given to any command (a worker can read and edit a project without ever `cd`ing into it).
+        for (const x of w.slice(1)) { const pth = shellPath(x, at, expand); if (pth) out.push(pth); }
         if (!dir) continue;
         const abs = expand(dir, at);
         out.push(abs);
         if (a!.sequential && w[0] !== "git") at = abs;
       }
+      for (const x of [...(a?.redirects ?? []).map((r) => r.target), ...(a?.scriptFiles ?? [])]) { const pth = shellPath(x, at, expand); if (pth) out.push(pth); }
     }
   }
   return [...new Set(out)];
@@ -241,9 +261,9 @@ function renderFile(path: string, root: string, title: string, g: Given, b: Budg
   return out;
 }
 
-/** Files already in the provider's context: the native instruction files of `root`, with what they import, by real
- *  path and by text. */
-function nativeLoaded(root: string, names: string[]): { loaded: Set<string>; loadedTexts: Set<string> } {
+/** Files already in the provider's context: the native instruction files of `root`, with what they import when the
+ *  provider expands imports, by real path and by text. */
+function nativeLoaded(root: string, names: string[], imports: boolean): { loaded: Set<string>; loadedTexts: Set<string> } {
   const loaded = new Set<string>();
   const loadedTexts = new Set<string>();
   const add = (p: string, depth: number) => {
@@ -253,7 +273,7 @@ function nativeLoaded(root: string, names: string[]): { loaded: Set<string>; loa
     let text = "";
     try { text = readFileSync(r, "utf8"); } catch { return; }
     loadedTexts.add(textKey(text));
-    if (depth >= MAX_IMPORT_DEPTH) return;
+    if (!imports || depth >= MAX_IMPORT_DEPTH) return;
     for (const imp of importsOf(text)) if (!imp.startsWith("~")) add(isAbsolute(imp) ? imp : resolve(dirname(r), imp), depth + 1);
   };
   for (const f of names) add(join(root, f), 0);
@@ -335,7 +355,7 @@ export function renderProjectRules(root: string, o: ProjectRulesOptions): string
   const nativeRoot = isNativeRoot(root, o.cwd, o.native);
   const atCwd = nativeRoot && root === (real(o.cwd) ?? resolve(o.cwd));
   const nativeFiles = nativeRoot ? nativeNames(root, o.native) : [];
-  const g: Given = { seen: new Set(), texts: new Map(), gave: 0, ...nativeLoaded(root, nativeFiles) };
+  const g: Given = { seen: new Set(), texts: new Map(), gave: 0, ...nativeLoaded(root, nativeFiles, !!o.native?.imports) };
   const nativeSkillDirs = new Set(nativeRoot ? [...(o.native?.skills ?? []), ...(atCwd ? o.native?.cwdSkills ?? [] : [])] : []);
   // Skills the provider has (by real path and text) are left out even when another directory links to them.
   const have = listSkills(root, () => true, [...nativeSkillDirs]);

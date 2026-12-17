@@ -19,6 +19,7 @@ import { preToolDecision, type RulesHookPolicy } from "./rules-hook.ts";
  *  2.1.348 in an AGENTS.md-only directory did not have it, so AGENTS.md is always given (at worst twice). */
 export const CLAUDE_NATIVE_PROJECT_RULES: NativeProjectRules = {
   files: ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"],
+  imports: true,
   skills: [".claude/skills"],
 };
 /** Claude Code keeps 10,000 characters of a hook's additionalContext; leave room. */

@@ -133,7 +133,7 @@ test("what the provider loads by itself from its cwd is left out", () => {
   expect(renderProjectRules(r, opts({ cwd: base, native: { files: ["CLAUDE.md"], skills: [".claude/skills"] } }))).toContain("claude rules");
   // Claude in a project whose CLAUDE.md imports AGENTS.md: it has both.
   put(join(r, "CLAUDE.md"), "@AGENTS.md");
-  expect(renderProjectRules(r, opts({ cwd: r, native: { files: ["CLAUDE.md"], skills: [".claude/skills"] } }))).not.toContain("agents rules");
+  expect(renderProjectRules(r, opts({ cwd: r, native: { files: ["CLAUDE.md"], imports: true, skills: [".claude/skills"] } }))).not.toContain("agents rules");
 });
 
 test("a file the Read rules deny is not put in the context", () => {
@@ -238,4 +238,30 @@ test("scope repo: a provider that reads from its repository's top level down doe
 test("agy's argument names: AbsolutePath, Cwd and CommandLine", () => {
   expect(pathsOfToolCall("view_file", { AbsolutePath: "/w/a.ts" }, "/x")).toEqual(["/w/a.ts"]);
   expect(pathsOfToolCall("run_command", { CommandLine: "cd sub && ls", Cwd: "/w" }, "/x")).toEqual(["/w", "/w/sub"]);
+});
+
+test("a provider that does not expand @imports still gets the file its loaded file imports", () => {
+  const r = join(base, "imp2");
+  mkdirSync(join(r, ".git"), { recursive: true });
+  put(join(r, "AGENTS.md"), "See @CLAUDE.md");
+  put(join(r, "CLAUDE.md"), "claude-only rules");
+  // codex loads AGENTS.md as text: "@CLAUDE.md" is not CLAUDE.md
+  expect(renderProjectRules(r, opts({ cwd: r, native: { firstOf: ["AGENTS.md"], scope: "repo" } }))).toContain("claude-only rules");
+  // Claude Code expands it
+  put(join(r, "CLAUDE.md"), "See @AGENTS.md");
+  put(join(r, "AGENTS.md"), "agents-only rules");
+  expect(renderProjectRules(r, opts({ cwd: r, native: { files: ["CLAUDE.md"], imports: true } }))).toBeUndefined();
+});
+
+test("a project used through shell commands without a cd: file operands and redirections", () => {
+  const repo = join(base, "shellrepo");
+  put(join(repo, "AGENTS.md"), "shell rules");
+  put(join(repo, "src", "index.ts"), "x");
+  const c = claims();
+  expect(projectRulesForToolCall("Bash", { command: "cat shellrepo/src/index.ts" }, base, opts(), c)).toContain("shell rules");
+  for (const command of ["sed -i 's/a/b/' shellrepo/src/index.ts", "echo hi > shellrepo/new.txt", "ls shellrepo/src/*.ts", "grep -rn TODO shellrepo"]) {
+    expect(pathsOfToolCall("Bash", { command }, base)).toContainEqual(expect.stringContaining(join(base, "shellrepo")));
+  }
+  // words that are not paths are not taken for one
+  expect(pathsOfToolCall("Bash", { command: "git status && echo nothing/here" }, base)).toEqual([]);
 });
