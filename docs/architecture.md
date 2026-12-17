@@ -1176,7 +1176,11 @@ The daemon refuses settings with the old fields (`profiles.<name>.permissions`, 
 error names `uniqlaw doctor`. Like OpenClaw's `openclaw doctor --fix`, the conversion is a doctor repair, but plain
 `uniqlaw doctor` stays read-only: it lists the old fields, the notes (where the result is stricter or loses something)
 and the diffs of settings.json and permissions.json against the current files, and checks the rest of the setup against
-the converted settings. `uniqlaw doctor --fix` writes both (permissions first, no prompt), the previous files kept
+the converted settings. The diffs never show a secret: values under secret-looking keys (token, key, password, …) and in
+`env` / `credentials` / `headers` read `<hidden>` ({"env"} / {"file"} references stay); in an address only the
+user:password and the query are hidden, the host stays (under a key naming a webhook, DSN or URL the whole query, and
+for a webhook its path too, since Slack / Discord put the secret there; elsewhere the query parameters named like
+`token`, `key`, `sig`). `uniqlaw doctor --fix` writes both (permissions first, no prompt), the previous files kept
 under `.uniqlaw/.history/`, and writes nothing when the result would still be refused. An existing permissions.json is kept and added to;
 without one the start is the defaults the daemon uses without a file. The old gates all had to agree, the table is
 last-match-wins, so the converted table is never wider than the old settings: where the two can't be equal it is

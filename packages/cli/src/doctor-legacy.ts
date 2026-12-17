@@ -47,19 +47,55 @@ export interface LegacyPlan {
 const SECRET_KEY = /token|secret|passw|passphrase|api.?key|private.?key|^key$|_key$|credential|^auth(orization)?$|cookie|bearer/i;
 /** Under these keys every value can be a secret (env maps, credentials, HTTP headers). */
 const SECRET_MAP = /^(env|credentials|headers)$/;
+/** Keys whose value is an address that may carry a secret: its user:password and query are masked, the host kept. */
+const URL_KEY = /webhook|dsn|url/i;
+/** Webhook addresses often carry their secret in the path (Slack, Discord): only scheme and host stay. */
+const WEBHOOK_KEY = /webhook/i;
+/** Query parameters that carry a secret, in an address under any key. */
+const SECRET_PARAM = /token|key|sig|secret|passw|auth|credential|session|^code$/i;
 export const MASK = "<hidden>";
 
-/** A copy with every value that may be a secret replaced by MASK, for printing (doctor never prints secrets). Only
- *  {"env": …} / {"file": …} references stay readable: they name where a secret is, not the secret. */
-export function maskSecrets(v: unknown, secret = false): unknown {
-  if (Array.isArray(v)) return v.map((x) => maskSecrets(x, secret));
+const URL_IN_TEXT = /\b([a-z][a-z0-9+.-]*:\/\/)([^\s"'<>]+)/gi;
+
+/** An address with its secrets masked: user:password always; under a URL_KEY the whole query (and for a webhook
+ *  the path), elsewhere the query parameters named like secrets. The scheme and host stay readable. */
+function maskUrl(scheme: string, rest: string, key: string): string {
+  const m = /^(?:([^@/?#]*)@)?([^/?#]*)([^?#]*)(?:\?([^#]*))?(#.*)?$/.exec(rest);
+  if (!m) return `${scheme}${MASK}`;
+  const [, user, host, path, query, frag] = m;
+  const urlKey = URL_KEY.test(key);
+  let out = `${scheme}${user !== undefined ? `${MASK}@` : ""}${host}`;
+  out += urlKey && WEBHOOK_KEY.test(key) && path && path !== "/" ? `/${MASK}` : path;
+  if (query !== undefined) {
+    out += urlKey ? `?${MASK}` : `?${query.split("&").map((kv) => {
+      const i = kv.indexOf("=");
+      return i > 0 && SECRET_PARAM.test(decodeURIComponentSafe(kv.slice(0, i))) ? `${kv.slice(0, i)}=${MASK}` : kv;
+    }).join("&")}`;
+  }
+  return out + (frag && urlKey ? `#${MASK}` : frag ?? "");
+}
+function decodeURIComponentSafe(s: string): string { try { return decodeURIComponent(s); } catch { return s; } }
+
+/** A string with the secrets in the addresses it contains masked. Under a URL_KEY a value that is no address at all is
+ *  masked whole. */
+function maskString(v: string, key: string): string {
+  if (URL_KEY.test(key) && v !== "" && !/\b[a-z][a-z0-9+.-]*:\/\//i.test(v)) return MASK;
+  return v.replace(URL_IN_TEXT, (_, scheme: string, rest: string) => maskUrl(scheme, rest, key));
+}
+
+/** A copy with every value that may be a secret masked, for printing (doctor never prints secrets): values under
+ *  secret-looking keys whole, addresses partly (maskString). Only {"env": …} / {"file": …} references stay readable:
+ *  they name where a secret is, not the secret. */
+export function maskSecrets(v: unknown, secret = false, key = ""): unknown {
+  if (Array.isArray(v)) return v.map((x) => maskSecrets(x, secret, key));
   if (v && typeof v === "object") {
     const o = v as Record<string, unknown>;
     const keys = Object.keys(o);
     if (keys.length === 1 && (keys[0] === "env" || keys[0] === "file") && typeof o[keys[0]!] === "string") return o;
-    return Object.fromEntries(keys.map((k) => [k, maskSecrets(o[k], secret || SECRET_KEY.test(k) || SECRET_MAP.test(k))]));
+    return Object.fromEntries(keys.map((k) => [k, maskSecrets(o[k], secret || SECRET_KEY.test(k) || SECRET_MAP.test(k), k)]));
   }
-  return secret && (typeof v === "string" || typeof v === "number") ? MASK : v;
+  if (secret && (typeof v === "string" || typeof v === "number")) return MASK;
+  return typeof v === "string" ? maskString(v, key) : v;
 }
 
 /** Read-only: the conversion `doctor --fix` would do, or null when settings.json has no old fields (or is missing /
