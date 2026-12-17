@@ -1,11 +1,13 @@
-// `uniqlaw doctor`: environment + configuration health check. Never prints secret values.
+// `uniqlaw doctor`: environment + configuration health check. Never prints secret values. Read-only; `--fix`
+// converts settings from before docs §10.5 / §20 (doctor-legacy.ts), the only repair so far.
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { loadPermissionsFile, permissionsPath, permissionsWarnings, resolveSecret, type Credential, type SecretRef } from "@uniqlaw/core";
+import { loadPermissionsFile, parsePermissionsFile, parseSettings, permissionsPath, permissionsWarnings, resolveSecret, type Credential, type SecretRef } from "@uniqlaw/core";
 import { validateCredential } from "@uniqlaw/credentials";
 import { claimsDir, isAlive, loadSettings, readRuntime } from "@uniqlaw/daemon";
 import { missingSlackScopes } from "@uniqlaw/platform-slack";
+import { applyLegacySettings, planLegacySettings } from "./doctor-legacy.ts";
 
 /** ClaudeClaw v2 daemon liveness (its pid file), so doctor can flag two pollers on one bot. */
 export function detectRunningV2(dir: string): { running: boolean; pid?: number } {
@@ -17,7 +19,7 @@ export function detectRunningV2(dir: string): { running: boolean; pid?: number }
 }
 
 export type Level = "ok" | "warn" | "fail";
-export interface Check { level: Level; area: string; message: string }
+export interface Check { level: Level; area: string; message: string; /** More lines, printed indented under it. */ detail?: string }
 
 const PROVIDER_BINARY: Record<string, string> = { "claude-tmux": "claude", "claude-sdk": "claude", codex: "codex", opencode: "opencode", agy: "agy" };
 const SECRET_FIELDS = ["token", "botToken", "appToken", "channelAccessToken", "channelSecret"];
@@ -38,20 +40,45 @@ const defaultDeps: DoctorDeps = {
   },
 };
 
-export async function runDoctor(projectDirIn: string, deps: DoctorDeps = defaultDeps): Promise<Check[]> {
+export interface DoctorOptions {
+  /** Apply the repairs (`uniqlaw doctor --fix`); without it doctor writes nothing. */
+  fix?: boolean;
+}
+
+export async function runDoctor(projectDirIn: string, deps: DoctorDeps = defaultDeps, opts: DoctorOptions = {}): Promise<Check[]> {
   const projectDir = resolve(projectDirIn);
   const out: Check[] = [];
-  const add = (level: Level, area: string, message: string) => out.push({ level, area, message });
+  const add = (level: Level, area: string, message: string, detail?: string) => out.push({ level, area, message, ...(detail ? { detail } : {}) });
 
   add("ok", "runtime", `bun ${Bun.version}`);
 
+  // ── settings from before docs §10.5 / §20: the daemon refuses them ──
+  let legacy = planLegacySettings(projectDir);
+  if (legacy) {
+    const notes = legacy.notes.map((n) => `stricter or lost in the conversion: ${n}`);
+    if (opts.fix && !legacy.problems.length) {
+      add("ok", "legacy", applyLegacySettings(projectDir, legacy));
+      for (const n of notes) add("warn", "legacy", n);
+      legacy = null;
+    } else {
+      add("fail", "legacy", `settings.json has fields the daemon refuses (from before .uniqlaw/permissions.json, docs §10.5): ${legacy.fields.join(", ")}`
+        + (legacy.problems.length ? "" : opts.fix ? "" : " — `uniqlaw doctor --fix` converts them (old files kept in .uniqlaw/.history/)"),
+        legacy.problems.length ? undefined : `what --fix would change:\n${legacy.preview}`);
+      for (const n of notes) add("warn", "legacy", n);
+      for (const p of legacy.problems) add("fail", "legacy", `still refused after the conversion, fix by hand: ${p}`);
+    }
+  }
+
   let settings: ReturnType<typeof loadSettings>;
-  try { settings = loadSettings(projectDir); add("ok", "settings", `${join(projectDir, ".uniqlaw", "settings.json")} is valid`); }
-  catch (e) { add("fail", "settings", e instanceof Error ? e.message : String(e)); return out; }
+  try {
+    // Not converted yet: check the rest against what the conversion would give.
+    settings = legacy ? parseSettings(legacy.settings) : loadSettings(projectDir);
+    add("ok", "settings", legacy ? "the checks below use the converted settings" : `${join(projectDir, ".uniqlaw", "settings.json")} is valid`);
+  } catch (e) { add("fail", "settings", e instanceof Error ? e.message : String(e)); return out; }
 
   // ── permissions (docs §10.5) ──
   try {
-    const f = loadPermissionsFile(projectDir);
+    const f = legacy ? parsePermissionsFile(legacy.permissions) : loadPermissionsFile(projectDir);
     const p = permissionsPath(projectDir);
     add("ok", "permissions", existsSync(p) ? `${p} is valid` : `no ${p}: the defaults apply (\`uniqlaw init\` writes them out)`);
     for (const w of permissionsWarnings(f, Object.keys(settings.profiles))) add("warn", "permissions", w);
@@ -215,5 +242,5 @@ async function checkSlack(cfg: Record<string, unknown>, secrets: Record<string, 
 
 export function formatChecks(checks: Check[]): string {
   const icon = { ok: "✓", warn: "!", fail: "✗" } as const;
-  return checks.map((c) => `${icon[c.level]} [${c.area}] ${c.message}`).join("\n");
+  return checks.map((c) => `${icon[c.level]} [${c.area}] ${c.message}${c.detail ? `\n${c.detail.replace(/^/gm, "    ")}` : ""}`).join("\n");
 }

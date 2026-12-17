@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parsePermissionsFile, parseSettings } from "@uniqlaw/core";
 import { loadSettings } from "@uniqlaw/daemon";
-import { configMigrate, lineDiff } from "../src/config-migrate.ts";
+import { runDoctor, formatChecks } from "../src/doctor.ts";
+import { lineDiff } from "../src/doctor-legacy.ts";
+
+const deps = { which: (b: string) => `/usr/bin/${b}`, portFree: () => true };
+const doctor = async (fix = false) => formatChecks(await runDoctor(dir, deps, { fix }));
 
 let dir: string;
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
@@ -16,7 +20,7 @@ const OLD = {
 };
 
 function project(settings: unknown, permissions?: unknown): string {
-  dir = mkdtempSync(join(tmpdir(), "uq-cfgmig-"));
+  dir = mkdtempSync(join(tmpdir(), "uq-doclegacy-"));
   mkdirSync(join(dir, ".uniqlaw"));
   writeFileSync(join(dir, ".uniqlaw", "settings.json"), `${JSON.stringify(settings, null, 2)}\n`);
   if (permissions) writeFileSync(join(dir, ".uniqlaw", "permissions.json"), JSON.stringify(permissions));
@@ -35,34 +39,36 @@ function snapshot(d: string): Record<string, string> {
   return out;
 }
 
-test("daemon start on old settings names the command", () => {
+test("daemon start on old settings names uniqlaw doctor", () => {
   project(OLD);
-  expect(() => loadSettings(dir)).toThrow(/uniqlaw config migrate --dry-run/);
+  expect(() => loadSettings(dir)).toThrow(/`uniqlaw doctor`.*`uniqlaw doctor --fix`/);
   // An unrelated mistake gets no hint.
   writeFileSync(join(dir, ".uniqlaw", "settings.json"), JSON.stringify({ timezone: 5 }));
-  expect(() => loadSettings(dir)).not.toThrow(/config migrate/);
+  expect(() => loadSettings(dir)).not.toThrow(/doctor/);
 });
 
-test("--dry-run prints both files and their diffs, and writes nothing", () => {
+test("doctor lists the old fields, the notes and what --fix would change, and writes nothing", async () => {
   project(OLD);
   const before = snapshot(dir);
-  const out: string[] = [];
-  configMigrate(dir, true, (s) => out.push(s));
-  const text = out.join("\n");
+  const text = await doctor();
   expect(snapshot(dir)).toEqual(before);
   expect(existsSync(join(dir, ".uniqlaw", "permissions.json"))).toBe(false);
   expect(existsSync(join(dir, ".uniqlaw", ".history"))).toBe(false);
-  expect(text).toContain("settings.json (converted)");
-  expect(text).toContain("permissions.json (converted, new file)");
-  expect(text).toMatch(/^-\s+"permissions": \{/m);
+  expect(text).toMatch(/✗ \[legacy\] settings\.json has fields the daemon refuses .*profiles\.main\.permissions.*`uniqlaw doctor --fix` converts them/);
+  expect(text).toMatch(/! \[legacy\] stricter or lost in the conversion: /);
+  expect(text).toContain("permissions.json (new file)");
+  expect(text).toMatch(/^\s+-\s+"permissions": \{/m);
   expect(text).toContain('"serve": true');
-  expect(text).toContain("dry run: nothing written");
+  // The rest is checked against the converted settings instead of stopping at the refusal.
+  expect(text).toContain("✓ [settings] the checks below use the converted settings");
+  expect(text).toMatch(/\[permissions\]/);
 });
 
-test("a real run writes both files (old ones kept in .history); a second run has nothing to do", () => {
+test("doctor --fix writes both files (old ones kept in .history); doctor then finds nothing old", async () => {
   project(OLD, { level: "moderate", rules: [{ rule: "Bash(rm *)", action: "deny" }] });
   const oldSettings = readFileSync(join(dir, ".uniqlaw", "settings.json"), "utf8");
-  configMigrate(dir, false, () => {});
+  const text = await doctor(true);
+  expect(text).toMatch(/✓ \[legacy\] converted .*previous versions in/);
   const s = JSON.parse(readFileSync(join(dir, ".uniqlaw", "settings.json"), "utf8"));
   const p = JSON.parse(readFileSync(join(dir, ".uniqlaw", "permissions.json"), "utf8"));
   expect(() => parseSettings(s)).not.toThrow();
@@ -71,9 +77,17 @@ test("a real run writes both files (old ones kept in .history); a second run has
   const hist = readdirSync(join(dir, ".uniqlaw", ".history"));
   expect(hist.filter((f) => f.startsWith("settings-")).map((f) => readFileSync(join(dir, ".uniqlaw", ".history", f), "utf8"))).toEqual([oldSettings]);
   expect(hist.some((f) => f.startsWith("permissions-"))).toBe(true);
-  const out: string[] = [];
-  configMigrate(dir, false, (x) => out.push(x));
-  expect(out.join("\n")).toContain("nothing to convert");
+  const again = await doctor(true);
+  expect(again).not.toContain("[legacy]");
+  expect(again).toContain("settings.json is valid");
+});
+
+test("doctor --fix refuses to write when the result would still be invalid", async () => {
+  project({ ...OLD, timezone: 5 });
+  const before = snapshot(dir);
+  const text = await doctor(true);
+  expect(snapshot(dir)).toEqual(before);
+  expect(text).toMatch(/✗ \[legacy\] still refused after the conversion, fix by hand: settings\.json: /);
 });
 
 test("lineDiff marks removed and added lines with context", () => {

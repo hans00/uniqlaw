@@ -1,4 +1,4 @@
-// Converting settings from before docs §10.5 / §20 (`uniqlaw config migrate`). These fields are refused at startup:
+// Converting settings from before docs §10.5 / §20 (`uniqlaw doctor --fix`). These fields are refused at startup:
 //   profiles.<name>.permissions            level, allowTools / denyTools, approval {mode, timeoutSec, judge}, dirScope
 //   channels.<key>.tools / deny / approval tool groups per chat, the judge's bar per channel
 //   pathRules                               file rules (none / read / write)

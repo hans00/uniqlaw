@@ -102,7 +102,7 @@ export function loadSettings(projectDir: string): Settings {
 }
 
 /** Settings from before docs §10.5 / §20 are refused; say which command converts them. */
-export const MIGRATE_HINT = "Settings from before .uniqlaw/permissions.json (docs §10.5) / one A2A agent per instance (§20): see them converted with `uniqlaw config migrate --dry-run` (writes nothing), then convert with `uniqlaw config migrate`.";
+export const MIGRATE_HINT = "Settings from before .uniqlaw/permissions.json (docs §10.5) / one A2A agent per instance (§20): `uniqlaw doctor` lists them and what the conversion would change (writes nothing); `uniqlaw doctor --fix` converts them.";
 function withMigrateHint(e: unknown, raw: unknown): Error {
   const msg = e instanceof Error ? e.message : String(e);
   return new Error(legacySettingsFields(raw).length ? `${msg}\n${MIGRATE_HINT}` : msg);

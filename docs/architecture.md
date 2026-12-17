@@ -1155,17 +1155,19 @@ match tool names), `approval.mode` (+ judge), `settings.channels.<key>.tools` / 
 paths, commands, domains, MCP), not paths only. Of the rules that apply, **the last match wins** (so a later rule can
 make an exception). `level` stays as a named preset of rules. Everything about permissions lives in **its own file**,
 `.uniqlaw/permissions.json`, scoped by channel / kind / profile; profiles and settings.json no longer carry any. The
-old fields are refused at startup; `uniqlaw config migrate` converts them (below). Later the same day: **no mode and no `ask` action**. A rule allows or denies;
+old fields are refused at startup; `uniqlaw doctor --fix` converts them (below). Later the same day: **no mode and no `ask` action**. A rule allows or denies;
 everything else goes one fixed way, the judge (when one is set) and then the operator. How that confirmation works
 (e.g. an agent asking its user when the provider can't reach an operator) is to be refined later.
 
-#### Converting old settings (`uniqlaw config migrate`)
+#### Converting old settings (`uniqlaw doctor --fix`)
 
 The daemon refuses settings with the old fields (`profiles.<name>.permissions`, `channels.<key>.tools` / `deny` /
 `approval`, `pathRules`, `plugins.a2a.expose`, `a2a.unsafeProviders`, `a2a.auth.bearerTokens[].profiles`) and its
-error names this command. `uniqlaw config migrate --dry-run` prints the converted settings.json and permissions.json
-and their diffs against the current files and writes nothing; without `--dry-run` both are written (permissions
-first), the previous files kept under `.uniqlaw/.history/`. An existing permissions.json is kept and added to;
+error names `uniqlaw doctor`. Like OpenClaw's `openclaw doctor --fix`, the conversion is a doctor repair, but plain
+`uniqlaw doctor` stays read-only: it lists the old fields, the notes (where the result is stricter or loses something)
+and the diffs of settings.json and permissions.json against the current files, and checks the rest of the setup against
+the converted settings. `uniqlaw doctor --fix` writes both (permissions first, no prompt), the previous files kept
+under `.uniqlaw/.history/`, and writes nothing when the result would still be refused. An existing permissions.json is kept and added to;
 without one the start is the defaults the daemon uses without a file. The old gates all had to agree, the table is
 last-match-wins, so the converted table is never wider than the old settings: where the two can't be equal it is
 stricter, and a note says so.
