@@ -38,6 +38,30 @@ beforeEach(async () => {
 afterEach(async () => { await adapter.stop(); fake.stop(); rmSync(dir, { recursive: true, force: true }); });
 
 describe("gateway + routing", () => {
+  test("one channel's messages keep their order when an earlier one is slower; other channels don't wait", async () => {
+    fake.addFile("slow.png", new Uint8Array([1]));
+    fake.slow["/files/slow.png"] = 300;
+    fake.dispatch("MESSAGE_CREATE", msg(OWNER, "first", { attachments: [{ url: `${fake.fileBase}/slow.png`, filename: "slow.png", content_type: "image/png" }] }));
+    fake.dispatch("MESSAGE_CREATE", msg(FRIEND, "second"));
+    fake.dispatch("MESSAGE_CREATE", msg(OWNER, "elsewhere", { channel_id: MENTION_CH, mentions: [{ id: fake.botId }] }));
+    await waitFor(() => inbox.length === 1);
+    expect(inbox[0]!.text).toBe("elsewhere"); // not held up by the slow download in CH
+    await waitFor(() => inbox.length === 3);
+    expect(inbox.filter((m) => m.channelKey === `discord:${CH}`).map((m) => m.text)).toEqual(["first", "second"]);
+  });
+
+  test("a channel lookup or a download that does not answer: the message goes on without the title or the file", async () => {
+    adapter.lookupTimeoutMs = 100;
+    adapter.attachmentsTimeoutMs = 150;
+    fake.slow[`/api/channels/${CH}`] = 5000;
+    fake.addFile("big.png", new Uint8Array([1]));
+    fake.slow["/files/big.png"] = 5000;
+    fake.dispatch("MESSAGE_CREATE", msg(OWNER, "with a file", { attachments: [{ url: `${fake.fileBase}/big.png`, filename: "big.png", content_type: "image/png" }] }));
+    const m = await waitFor(() => inbox[0], 2000);
+    expect(m).toMatchObject({ text: "with a file", attachments: [] });
+    expect(m.chatTitle).toBeUndefined();
+  });
+
   test("a streamed bot message is handled once, with its final text; a deleted one never", async () => {
     const bot = { author: { id: BOT_FRIEND, bot: true, username: "b" } };
     const first = msg(BOT_FRIEND, "Let me check the deploy ▍", bot);
@@ -68,6 +92,8 @@ describe("gateway + routing", () => {
     fake.dispatch("MESSAGE_CREATE", { ...msg(OWNER, "hello dm"), guild_id: undefined, channel_id: "555" });
     fake.dispatch("MESSAGE_CREATE", msg(FRIEND, "hi channel"));
     await waitFor(() => inbox.length === 2);
+    // Two conversations: no order between them.
+    inbox.sort((a, b) => (a.channelKey.startsWith("discord:dm:") ? 0 : 1) - (b.channelKey.startsWith("discord:dm:") ? 0 : 1));
     expect(inbox[0]).toMatchObject({ channelKey: `discord:dm:${OWNER}`, multiparty: false, trusted: true, addressed: true, text: "hello dm",
       replyTarget: { platform: "discord", chatId: "555" }, sender: { id: OWNER, name: "User 111", username: "u111" } });
     expect(inbox[1]).toMatchObject({ channelKey: `discord:${CH}`, multiparty: true, trusted: false, addressed: false });
@@ -88,11 +114,14 @@ describe("gateway + routing", () => {
     fake.dispatch("MESSAGE_CREATE", msg(BOT_FRIEND, "allowed bot", { author: { id: BOT_FRIEND, bot: true, username: "b" } }));
     await waitFor(() => inbox.length === 4);
     await Bun.sleep(50);
-    expect(inbox.map((m) => m.text)).toEqual(["no mention", "hey <@222>", "do it", "allowed bot"]);
-    expect(inbox[0]).toMatchObject({ addressed: false, groupPolicy: { mode: "mention", ignoreOtherMentions: false } });
-    expect(inbox[1]).toMatchObject({ addressed: false, mentionsOthers: true, groupPolicy: { mode: "always", ignoreOtherMentions: true } });
-    expect(inbox[2]).toMatchObject({ addressed: true, mentionsOthers: false });
-    expect(inbox[3]!.sender.isBot).toBe(true);
+    // Order holds within a channel; between channels it has no meaning (InboundOrder).
+    expect(inbox.filter((m) => m.channelKey === `discord:${MENTION_CH}`).map((m) => m.text)).toEqual(["no mention", "do it"]);
+    expect(inbox.filter((m) => m.channelKey === `discord:${CH}`).map((m) => m.text)).toEqual(["hey <@222>", "allowed bot"]);
+    const by = (t: string) => inbox.find((m) => m.text === t)!;
+    expect(by("no mention")).toMatchObject({ addressed: false, groupPolicy: { mode: "mention", ignoreOtherMentions: false } });
+    expect(by("hey <@222>")).toMatchObject({ addressed: false, mentionsOthers: true, groupPolicy: { mode: "always", ignoreOtherMentions: true } });
+    expect(by("do it")).toMatchObject({ addressed: true, mentionsOthers: false });
+    expect(by("allowed bot").sender.isBot).toBe(true);
   });
 
   test("attachments (voice flag) and stickers are downloaded", async () => {
