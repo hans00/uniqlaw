@@ -55,6 +55,8 @@ describe("routing", () => {
     fake.event(ev(FRIEND, `<@UBOT> look`));
     await waitFor(() => inbox.length === 2);
     expect(fake.acks).toContain(id);
+    // Two conversations: no order between them.
+    inbox.sort((a, b) => (a.channelKey.startsWith("slack:dm:") ? 0 : 1) - (b.channelKey.startsWith("slack:dm:") ? 0 : 1));
     expect(inbox[0]).toMatchObject({ channelKey: `slack:dm:${OWNER}`, multiparty: false, trusted: true, addressed: true, sender: { id: OWNER, name: `Real ${OWNER}`, username: `n${OWNER}` } });
     expect(inbox[1]).toMatchObject({ channelKey: "slack:C1", multiparty: true, addressed: true, text: "look" });
     expect(adapter.channelKeyForTarget({ platform: "slack", chatId: "D9" })).toBe(`slack:dm:${OWNER}`);
@@ -66,13 +68,41 @@ describe("routing", () => {
     fake.event(ev(OWNER, "more A", { channel: "CT", ts: "1700000101.000001", thread_ts: "1700000100.000001" }));
     fake.event(ev(OWNER, "in thread", { thread_ts: "1700000050.000001" }));
     await waitFor(() => inbox.length === 3);
-    expect(inbox[0]!.channelKey).toBe("slack:CT:1700000100.000001");
-    expect(inbox[0]!.replyTarget.threadId).toBe("1700000100.000001");
-    expect(inbox[1]!.channelKey).toBe("slack:CT:1700000100.000001");
-    expect(inbox[2]).toMatchObject({ channelKey: "slack:C1", replyTarget: { threadId: "1700000050.000001" } });
+    // Order holds within a conversation; between conversations it has no meaning.
+    const task = inbox.filter((m) => m.channelKey === "slack:CT:1700000100.000001");
+    expect(task.map((m) => m.text)).toEqual(["task A", "more A"]);
+    expect(task.every((m) => m.replyTarget.threadId === "1700000100.000001")).toBe(true);
+    expect(inbox.find((m) => m.channelKey === "slack:C1")).toMatchObject({ text: "in thread", replyTarget: { threadId: "1700000050.000001" } });
     expect(adapter.channelKeyForTarget({ platform: "slack", chatId: "CT", threadId: "1700000100.000001" })).toBe("slack:CT:1700000100.000001");
     expect(adapter.channelKeyForTarget({ platform: "slack", chatId: "C1", threadId: "1.2" })).toBe("slack:C1");
     expect(adapter.channelKeyForTarget({ platform: "slack", chatId: "D7" })).toBe("slack:D7"); // unknown DM channel: plain channel key
+  });
+
+  test("one conversation's messages keep their order when an earlier one is slower; other conversations don't wait", async () => {
+    fake.flags.slow[`users.info:${FRIEND}`] = 300;
+    fake.event(ev(FRIEND, "first")); // C1, its sender's name takes long
+    fake.event(ev(OWNER, "second")); // C1
+    fake.event(ev(OWNER, "elsewhere", { channel: "CT", ts: "1700000300.000001" })); // another conversation
+    await waitFor(() => inbox.length === 1);
+    expect(inbox[0]!.text).toBe("elsewhere"); // not held up by C1's slow lookup
+    await waitFor(() => inbox.length === 3);
+    expect(inbox.filter((m) => m.channelKey === "slack:C1").map((m) => m.text)).toEqual(["first", "second"]);
+  });
+
+  test("a lookup or a download that does not answer: the message goes on without the name or the file", async () => {
+    adapter.lookupTimeoutMs = 100;
+    adapter.attachmentsTimeoutMs = 150;
+    fake.flags.slow[`users.info:${FRIEND}`] = 5000;
+    fake.flags.slow["conversations.info:C1"] = 5000;
+    fake.event(ev(FRIEND, "named?"));
+    const m = await waitFor(() => inbox[0], 2000);
+    expect(m.sender.name).toBe(FRIEND);
+    expect(m.chatTitle).toBeUndefined();
+    fake.flags.slow["file:big.png"] = 5000;
+    fake.addFile("big.png", new Uint8Array([1]));
+    fake.event(ev(OWNER, "with a file", { subtype: "file_share", files: [{ url_private_download: `${fake.fileBase}/big.png`, mimetype: "image/png", name: "big.png" }] }));
+    const f = await waitFor(() => inbox[1], 2000);
+    expect(f).toMatchObject({ text: "with a file", attachments: [] });
   });
 
   test("allowlists, own/edited messages, bots, file_share attachments", async () => {

@@ -6,9 +6,14 @@ import type {
   OutboundFile, PlatformCapabilities, PlatformCommand, ReplyContext, Target,
 } from "@uniqlaw/core";
 import {
-  BotMessageSettler, STREAM_CURSOR, alignedWidth, endsWithStreamCursor, fetchImage, replaceTables, replySnippet, tableToAligned, tableToList, type PlatformImage,
+  BotMessageSettler, InboundOrder, STREAM_CURSOR, timeoutOr, alignedWidth, endsWithStreamCursor, fetchImage, replaceTables, replySnippet, tableToAligned, tableToList, type PlatformImage,
 } from "@uniqlaw/core";
 import { chunkText, downloadTo, extFromName, kindFromMime, sleep } from "./download.ts";
+
+/** An inbound lookup (the channel's title) that takes longer: the message goes on without it. */
+export const LOOKUP_TIMEOUT_MS = 10_000;
+/** A message's attachment downloads together; past it the message goes on without them. */
+export const ATTACHMENTS_TIMEOUT_MS = 120_000;
 
 export const DISCORD_MSG_LIMIT = 1900;
 
@@ -246,7 +251,25 @@ export class DiscordAdapter implements PlatformAdapter {
     return this.acceptMessage(m);
   }
 
-  private async acceptMessage(m: any): Promise<void> {
+  /** Messages of one conversation are delivered in the order they came in (core InboundOrder): each one's lookups
+   *  (attachments, the channel's title) take their own time, so a later one could otherwise overtake an earlier one.
+   *  Other channels don't wait for them. A Discord thread is a channel of its own. */
+  private inboundOrder = new InboundOrder();
+  /** Exposed for tests (LOOKUP_TIMEOUT_MS, ATTACHMENTS_TIMEOUT_MS). */
+  lookupTimeoutMs = LOOKUP_TIMEOUT_MS;
+  attachmentsTimeoutMs = ATTACHMENTS_TIMEOUT_MS;
+
+  /** A message's channel key, from the event alone (before any lookup). */
+  private channelKeyOf(guildId: unknown, channelId: string, userId: string): string {
+    return guildId == null ? `discord:dm:${userId}` : `discord:${channelId}`;
+  }
+
+  private acceptMessage(m: any): Promise<void> {
+    const key = this.channelKeyOf(m.guild_id, String(m.channel_id), String(m.author?.id));
+    return this.inboundOrder.run(key, this.buildInbound(m), (x) => this.sink?.message(x));
+  }
+
+  private async buildInbound(m: any): Promise<InboundMessage | undefined> {
     const author = m.author as { id: string; bot?: boolean; username?: string; global_name?: string };
     const guildId: string | null = m.guild_id ?? null;
     const channelId = String(m.channel_id);
@@ -256,7 +279,7 @@ export class DiscordAdapter implements PlatformAdapter {
     const repliesToBot = !!this.botUserId && m.referenced_message?.author?.id === this.botUserId;
     if (!isDM) {
       const ch = this.opts.channels[channelId];
-      if (!ch?.enabled) return;
+      if (!ch?.enabled) return undefined;
     } else {
       this.dmByUser.set(author.id, channelId);
     }
@@ -264,12 +287,14 @@ export class DiscordAdapter implements PlatformAdapter {
     let text = String(m.content ?? "");
     if (author.bot && endsWithStreamCursor(text)) text = text.trimEnd().slice(0, -STREAM_CURSOR.length);
     if (this.botUserId) text = text.replace(new RegExp(`<@!?${this.botUserId}>`, "g"), "").replace(/\s{2,}/g, " ").trim();
-    const attachments = await this.collectAttachments(m, channelId);
-    if (!text && !attachments.length) return;
+    // Each download has its own timeout (downloadTo); this one bounds them all.
+    const attachments = await timeoutOr(this.collectAttachments(m, channelId), this.attachmentsTimeoutMs, [] as Attachment[],
+      () => this.log.warn("discord: attachments timed out; sending the message without them"));
+    if (!text && !attachments.length) return undefined;
 
     const inbound: InboundMessage = {
       platform: "discord",
-      channelKey: isDM ? `discord:dm:${author.id}` : `discord:${channelId}`,
+      channelKey: this.channelKeyOf(guildId, channelId, author.id),
       replyTarget: { platform: "discord", chatId: channelId, replyToMessageId: String(m.id) },
       ref: { platform: "discord", chatId: channelId, messageId: String(m.id) },
       sender: { id: author.id, name: String(author.global_name ?? author.username ?? author.id),
@@ -282,10 +307,11 @@ export class DiscordAdapter implements PlatformAdapter {
       addressed: isDM || mentionsBot || repliesToBot,
       mentionsOthers: !mentionsBot && mentions.some((u) => u?.id !== this.botUserId),
       ...(isDM ? {} : groupPolicyOf(this.opts.channels[channelId])),
-      ...(isDM ? {} : await this.channelTitle(channelId).then((t) => (t ? { chatTitle: t } : {}))),
+      ...(isDM ? {} : await timeoutOr(this.channelTitle(channelId), this.lookupTimeoutMs, undefined,
+        () => this.log.warn("discord: channel lookup timed out; sending the message without the channel title")).then((t) => (t ? { chatTitle: t } : {}))),
       receivedAt: Date.now(),
     };
-    this.sink?.message(inbound);
+    return inbound;
   }
 
   /** The referenced message of a reply: author ("you" when it is the bot's), time, snippet (its start; a media label
@@ -319,9 +345,11 @@ export class DiscordAdapter implements PlatformAdapter {
     const args = (i.data?.options ?? []).map((o: { value: unknown }) => String(o.value)).join(" ").trim();
     const text = `/${i.data?.name ?? ""}${args ? ` ${args}` : ""}`;
     await this.respondInteraction(i, { type: 4, data: { content: `\`${text}\`` } });
-    this.sink?.message({
+    // In its conversation's order too: after a message of the channel still being built.
+    const key = this.channelKeyOf(i.guild_id, channelId, String(user.id));
+    await this.inboundOrder.run<InboundMessage>(key, Promise.resolve({
       platform: "discord",
-      channelKey: isDM ? `discord:dm:${user.id}` : `discord:${channelId}`,
+      channelKey: key,
       replyTarget: { platform: "discord", chatId: channelId },
       ref: { platform: "discord", chatId: channelId, messageId: String(i.id) },
       sender: { id: user.id, name: String(user.global_name ?? user.username ?? user.id), ...(user.username ? { username: user.username } : {}) },
@@ -331,7 +359,7 @@ export class DiscordAdapter implements PlatformAdapter {
       attachments: [],
       addressed: true,
       receivedAt: Date.now(),
-    });
+    }), (x) => this.sink?.message(x));
   }
 
   private async handleComponent(i: any, user: { id: string; username?: string; global_name?: string }): Promise<void> {

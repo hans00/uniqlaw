@@ -16,12 +16,17 @@ export function extFromName(name: string | undefined): string {
   return m ? m[0].toLowerCase() : "";
 }
 
+/** One attachment download, at most (body included). */
+export const DOWNLOAD_TIMEOUT_MS = 60_000;
+
 export async function downloadTo(o: {
   url: string; headers?: Record<string, string>; dir: string; platform: string; scope: string; fileName: string;
   kind: Attachment["kind"]; mime?: string; name?: string; durationSec?: number; log: Logger;
+  /** Give up on the download after this long (default DOWNLOAD_TIMEOUT_MS): the message goes on without the file. */
+  timeoutMs?: number;
 }): Promise<Attachment | null> {
   try {
-    const res = await fetch(o.url, { headers: o.headers });
+    const res = await fetch(o.url, { headers: o.headers, signal: AbortSignal.timeout(o.timeoutMs ?? DOWNLOAD_TIMEOUT_MS) });
     if (!res.ok) { o.log.warn(`${o.platform}: attachment download failed (${res.status})`); return null; }
     const data = new Uint8Array(await res.arrayBuffer());
     const dir = join(o.dir, o.platform, o.scope.replace(/[^a-zA-Z0-9_-]/g, "_"));

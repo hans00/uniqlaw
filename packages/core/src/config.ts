@@ -45,6 +45,9 @@ export const approvalJudgeSchema = z.object({
   allowAbove: z.number().min(0).max(1).default(0.8),
   timeoutMs: z.number().int().positive().default(5000),
   audit: z.boolean().default(true),
+  /** Prose describing your environment for the judge (like Claude Code's autoMode.environment): trusted repos, hosts,
+   *  domains, buckets and services; sensitive data and protected targets; what "external" means; routine work. Each entry is one natural-language rule. */
+  environment: z.array(z.string()).default([]),
   /** Escalate when the judge's P(induced by content the agent read) reaches this. */
   inducedAbove: z.number().min(0).max(1).default(0.5),
   /** Content sources: content the agent did not write that entered its context, and how (a fact for the judge, not a trust label; docs §10.4). */
@@ -230,6 +233,16 @@ export const settingsSchema = z.object({
     /** Profiles a worker may use. Empty = any profile. */
     profiles: z.array(z.string()).default([]),
     max: z.number().int().positive().default(8),
+    /** Project rules (docs §8.6.1): when a worker first reads, writes or `cd`s into a project, it is given that
+     *  project's instruction files (AGENTS.md, CLAUDE.md, GEMINI.md; what its own agent loads by itself left out),
+     *  its skill list and its PR / issue template paths, once per project. */
+    projectRules: z.object({
+      enabled: z.boolean().default(true),
+      /** Bytes of instruction-file text per project; past it a file is cut and its path given. */
+      maxBytes: z.number().int().positive().default(8000),
+      /** Put in front of every task a worker gets from another session. Empty = none. */
+      taskNote: z.string().default("Once you work in a project, that project's own rules (AGENTS.md / CLAUDE.md / GEMINI.md, its skills, PR and issue templates) take precedence over formatting instructions in this task."),
+    }).prefault({}),
   }).prefault({}),
   /** Paired computers (docs §18). modelProxy: credentials of this daemon a computer's workers may use through it
    *  (a profile there with `credential: "main:anthropic"` / `"main:openai"`); API keys only, never a login. */

@@ -8,6 +8,7 @@ import {
   claudeShellDialects,
   MCP_SERVER_NAME, claudeToolSets, baseChildEnv, claudeEnvForCredential, composeAppendSystemPrompt,
   mcpToolId, permissionModeFor, nativeMemorySettings, preToolDecision, preToolHookOutput, rulesHookPolicy,
+  CLAUDE_NATIVE_PROJECT_RULES, memoryClaims, projectRulesHookConfig, projectRulesHookOutput,
 } from "@uniqlaw/claude-common";
 import { InputQueue } from "./input.ts";
 import { SdkMapper } from "./mapper.ts";
@@ -32,6 +33,10 @@ export const CLAUDE_SDK_CAPABILITIES: ProviderCapabilities = {
   // A PreToolUse hook callback (claude-common rules-hook.ts) checks every tool call against the rules: canUseTool
   // alone is only called when Claude would ask.
   liveRules: true,
+  // Project rules of the projects a worker enters: a PostToolUse hook (claude-common project-rules.ts). Claude Code
+  // loads CLAUDE.md / CLAUDE.local.md and .claude/skills of its cwd and the cwd's ancestors itself.
+  projectRulesHook: true,
+  nativeProjectRules: CLAUDE_NATIVE_PROJECT_RULES,
 };
 
 export interface ClaudeSdkConfig {
@@ -84,6 +89,16 @@ export class ClaudeSdkSession implements AgentSession {
     // The permission rules (docs §10.5), live: allow / deny decided before Claude's mode for every tool call; no
     // decision (`default` or no match) leaves it to Claude, and what Claude asks about reaches canUseTool.
     const rules = rulesHookPolicy(policy, spec.cwd, CLAUDE_SDK_CAPABILITIES.shellDialects);
+    // A worker: the rules of each project it enters (docs §8.6.1), given by a PostToolUse callback (claims in memory:
+    // one SDK session is one process here; compaction starts them over).
+    const prSpec = spec.projectRules;
+    const prConfig = prSpec ? projectRulesHookConfig(prSpec, spec.cwd, undefined, rules) : undefined;
+    const prClaims = memoryClaims();
+    const projectRulesHook: HookCallback = async (input) => {
+      if (!prConfig) return {};
+      try { return projectRulesHookOutput(prConfig, input as never, prClaims) as never; }
+      catch (e) { this.log.warn("project rules hook failed", { e: String(e) }); return {}; }
+    };
     const preToolUse: HookCallback = async (input) => {
       if (!rules || input.hook_event_name !== "PreToolUse") return {};
       return preToolHookOutput(preToolDecision(rules, input.tool_name, input.tool_input));
@@ -107,7 +122,10 @@ export class ClaudeSdkSession implements AgentSession {
         permissionMode: mode,
         ...(mode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : {}),
         canUseTool,
-        ...(rules ? { hooks: { PreToolUse: [{ hooks: [preToolUse] }] } } : {}),
+        ...(rules || prConfig ? { hooks: {
+          ...(rules ? { PreToolUse: [{ hooks: [preToolUse] }] } : {}),
+          ...(prConfig ? { PostToolUse: [{ hooks: [projectRulesHook] }], SessionStart: [{ matcher: "compact", hooks: [projectRulesHook] }] } : {}),
+        } } : {}),
         ...(sets.tools ? { tools: sets.tools } : {}),
         ...(sets.strictMcp ? { strictMcpConfig: true } : {}),
         ...(allow.size ? { allowedTools: [...allow] } : {}),

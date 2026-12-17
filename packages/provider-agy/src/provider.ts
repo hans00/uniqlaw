@@ -1,3 +1,4 @@
+import { rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { AgentProvider, AgentSession, Logger, Profile, ProviderCapabilities, SessionSpec } from "@uniqlaw/core";
 import { resolveCredential } from "@uniqlaw/credentials";
@@ -39,8 +40,11 @@ export class AgyProvider implements AgentProvider {
     // Permission rules (docs §10.5): whole tools turned off and compiled paths → --settings deny rules; the hook
     // applies the whole table to every tool call.
     const perm = permissionArgs(spec.profile.permissions, spec.toolPolicy, spec.pathRules);
-    const hook = hookPolicy(spec.profile.permissions, spec.cwd, spec.pathRules);
     const slug = spec.sessionId.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 80);
+    // Project rules: which projects this conversation was given, kept across processes; a new conversation starts over.
+    const claimsDir = join(this.deps.stateDir, "agy-project-rules", spec.instanceId, slug);
+    if (!spec.providerSessionId) rmSync(claimsDir, { recursive: true, force: true });
+    const hook = { ...hookPolicy(spec.profile.permissions, spec.cwd, spec.pathRules), ...(spec.projectRules ? { projectRules: { ...spec.projectRules, claimsDir } } : {}) };
     const fragments = spec.systemPrompt.fragments.map((f) => f.text).join("\n\n");
     if (fragments) this.deps.log.debug("agy: system prompt fragments are sent with the first turn of each process");
     const session = new AgySession({

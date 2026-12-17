@@ -20,7 +20,9 @@ beforeAll(async () => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), "uq-e2ed-")));
   mkdirSync(join(dir, ".uniqlaw"), { recursive: true });
   mkdirSync(join(dir, "memory"), { recursive: true });
-  writeFileSync(join(dir, "memory", "MEMORY.md"), "# Memory\n\n- Hans prefers TypeScript for tooling.\n- Hans's cat is called Tama.\n- Deploys happen on Fridays.\n- The NAS is at nas.local.\n");
+  // The stale entry has a known day (a month ago) and the same trust as the hand-written candidate (unknown): the program
+  // accepts "superseded" only then; an undated entry would be kept and marked as a conflict instead.
+  writeFileSync(join(dir, "memory", "MEMORY.md"), `# Memory\n\n- Hans prefers TypeScript for tooling.\n- Hans's cat is called Tama. <!-- src:m:0000000001 memory/${day(-30)}.md; by:unknown -->\n- Deploys happen on Fridays.\n- The NAS is at nas.local.\n`);
   const line = "- Hans's cat is now Mochi (Tama was rehomed in October).\n";
   writeFileSync(join(dir, "memory", `${day(-1)}.md`), `# ${day(-1)}\n\n${line}- Had ramen for lunch.\n`);
   writeFileSync(join(dir, "memory", `${day(0)}.md`), `# ${day(0)}\n\n${line}`);

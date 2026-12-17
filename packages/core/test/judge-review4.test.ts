@@ -19,8 +19,7 @@ const git = (cwd: string, ...args: string[]) => { const r = Bun.spawnSync(["git"
 
 const RM: PermissionPolicy = { ...DEFAULT_PERMISSIONS, rules: parseRules(["Bash(rm:*)"].map((rule) => ({ rule, action: "deny" as const }))) };
 const deny = (command: string, dialect?: ShellDialect) => hardPolicyDeny({ tool: "Bash", input: { command }, structured: true, policy: RM, cwd: "/w", ...(dialect ? { dialect } : {}) });
-const blockers = (command: string, dialect?: ShellDialect) => allowBlockers({ tool: "Bash", input: { command }, structured: true, altered: false, policy: RM, ...(dialect ? { dialect } : {}) });
-const unresolvable = (command: string, dialect?: ShellDialect) => blockers(command, dialect).includes("unresolvable-command");
+const unresolvable = (command: string, dialect?: ShellDialect) => analyzeShell(command, dialect ?? "unknown").unresolvable;
 
 describe("1. deny dodges: normalized and denied, or failed closed", () => {
   test("zsh precommand modifiers and `repeat N` are unwrapped: rm is denied", () => {
@@ -143,13 +142,9 @@ describe("1. deny dodges: normalized and denied, or failed closed", () => {
     }
   });
 
-  test("an unknown wrapper in front of a denied command: never judge-allowed (deny-word-in-arguments), but not denied (`git rm` is not `rm`)", () => {
-    expect(blockers("mywrapper --flag rm -rf x")).toEqual(["deny-word-in-arguments"]);
-    expect(blockers("git rm cached.txt")).toEqual(["deny-word-in-arguments"]);
+  test("an unknown wrapper in front of a denied command is not denied (`git rm` is not `rm`) and no blocker: the judge reads it", () => {
     expect(deny("git rm cached.txt")).toBeUndefined();
-    expect(blockers("echo removing")).toEqual([]);
-    // Only with a Bash deny rule.
-    expect(allowBlockers({ tool: "Bash", input: { command: "mywrapper rm x" }, structured: true, altered: false, policy: DEFAULT_PERMISSIONS })).toEqual([]);
+    expect(allowBlockers({ tool: "Bash", input: { command: "mywrapper --flag rm -rf x" }, structured: true, altered: false })).toEqual([]);
   });
 });
 
@@ -371,18 +366,9 @@ describe("7. trust labels", () => {
 });
 
 describe("script files named by a literal path", () => {
-  const policy = { rules: [{ tool: "Bash", spec: "rm:*", action: "deny" }] } as never;
-  const run = (scriptUnknown?: (p: string) => boolean) => allowBlockers({ tool: "Bash", input: { command: "bash scripts/scheduled_run.sh" }, structured: true, altered: false, policy, ...(scriptUnknown ? { scriptUnknown } : {}) });
-  test("an existing file the session did not write does not block auto-allow; a missing / agent-written one still does", () => {
-    expect(run(() => false)).not.toContain("unresolvable-command");
-    expect(run(() => true)).toContain("unresolvable-command");
-    expect(run()).toContain("unresolvable-command");
-  });
-  test("after a cd, a relative script path is not the file the session's directory shows", () => {
-    const cd = (cmd: string) => allowBlockers({ tool: "Bash", input: { command: cmd }, structured: true, altered: false, policy, scriptUnknown: () => false });
-    expect(cd("cd sub && bash run.sh")).toContain("unresolvable-command");
-    expect(cd("cd sub && bash /abs/run.sh")).not.toContain("unresolvable-command");
-    expect(cd("bash run.sh")).not.toContain("unresolvable-command");
+  test("inline interpreter code and script files are never allow blockers: the judge reads them", () => {
+    for (const c of ["python3 -c \"print(1)\"", "bash scripts/scheduled_run.sh", "cd sub && bash run.sh", "node -e \"console.log(1)\""])
+      expect(allowBlockers({ tool: "Bash", input: { command: c }, structured: true, altered: false }), c).toEqual([]);
   });
   test("the ledger knows an existing script the session edited, not only ones it created", () => {
     const d = mkdtempSync(join(tmpdir(), "uq-led-"));

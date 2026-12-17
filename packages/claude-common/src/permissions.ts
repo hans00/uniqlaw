@@ -4,6 +4,7 @@
 import { chmodSync, writeFileSync } from "node:fs";
 import { claudeToolLists, dialectOfShell, type PermissionPolicy, type SessionPathRules, type ShellDialect, type ToolPolicy } from "@uniqlaw/core";
 import { rulesHookSettings } from "./rules-hook.ts";
+import { projectRulesHookSettings } from "./project-rules.ts";
 
 export const NATIVE_CROSS_SESSION_TOOLS = ["ListAgents", "SendMessage"];
 
@@ -100,12 +101,15 @@ export function permissionHookSettings(url: string, timeoutSec: number) {
  *  the file: the judge's hook URL carries a token and must not sit in argv (`ps`, /proc/<pid>/cmdline). Hooks from
  *  `--settings` also apply under `--setting-sources ""` (remote / A2A sessions). */
 export function claudeSettingsArgs(o: { nativeMemory: boolean | undefined; file: string;
-  permissionHook?: { url: string; timeoutSec: number }; rulesHook?: { command: string } }): string[] {
-  if (!o.permissionHook && !o.rulesHook) return nativeMemoryArgs(o.nativeMemory);
-  const hooks = {
-    ...(o.rulesHook ? rulesHookSettings(o.rulesHook.command).hooks : {}),
-    ...(o.permissionHook ? permissionHookSettings(o.permissionHook.url, o.permissionHook.timeoutSec).hooks : {}),
-  };
+  permissionHook?: { url: string; timeoutSec: number }; rulesHook?: { command: string }; projectRulesHook?: { command: string } }): string[] {
+  if (!o.permissionHook && !o.rulesHook && !o.projectRulesHook) return nativeMemoryArgs(o.nativeMemory);
+  // Merged per event: two hooks on one event (e.g. a PreToolUse rules hook and another) both stay.
+  const hooks: Record<string, unknown[]> = {};
+  for (const h of [
+    o.rulesHook ? rulesHookSettings(o.rulesHook.command).hooks : {},
+    o.permissionHook ? permissionHookSettings(o.permissionHook.url, o.permissionHook.timeoutSec).hooks : {},
+    o.projectRulesHook ? projectRulesHookSettings(o.projectRulesHook.command).hooks : {},
+  ] as Record<string, unknown[]>[]) for (const [ev, list] of Object.entries(h)) (hooks[ev] ??= []).push(...list);
   const settings = { ...(o.nativeMemory === false ? NO_NATIVE_MEMORY_SETTINGS : {}), hooks };
   writeFileSync(o.file, JSON.stringify(settings), { mode: 0o600 });
   chmodSync(o.file, 0o600);

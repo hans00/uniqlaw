@@ -7,6 +7,10 @@ import type { OpencodeServer, RawEvent } from "./server.ts";
 import { errorCode, parseModel } from "./mapping.ts";
 
 export const OPENCODE_CAPABILITIES: ProviderCapabilities = {
+  // opencode reads, in each directory from its cwd up to the project root, AGENTS.md, else CLAUDE.md, and the skills
+  // of .opencode/skills, .claude/skills and .agents/skills (opencode docs: rules, skills; not run here). Core gives
+  // the rest of a project's rules, GEMINI.md among them (docs §8.6.1).
+  nativeProjectRules: { firstOf: ["AGENTS.md", "CLAUDE.md"], skills: [".opencode/skills", ".claude/skills", ".agents/skills"], scope: "repo" },
   // The bash tool runs in $SHELL (opencode's `shell` config can override it), falling back to /bin/bash.
   shellDialects: { bash: dialectOfShell(process.env.SHELL) === "unknown" ? "bash" : dialectOfShell(process.env.SHELL) },
   streaming: "token",
