@@ -1,11 +1,11 @@
 // The resident app without a window or tray (--background, UNIQLAW_DESKTOP_TRAY=0): it supervises the node daemon.
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { isAlive, readRuntime, writeNodeProject } from "@uniqlaw/daemon";
 import { autostartEnabled, autostartEntry, autostartFile, execArg, setAutostart } from "../src/autostart.ts";
-import { residentLockOf, runningResident } from "../src/resident.ts";
+import { claimResident, residentLockOf, runningResident } from "../src/resident.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "uq-desktop-resident-"));
 const kills: number[] = [];
@@ -68,3 +68,31 @@ test("resident: runs the node daemon, starts it again after a crash, leaves it s
   expect(isAlive(last)).toBe(false);
   expect(existsSync(residentLockOf(dir))).toBe(false);
 }, 90_000);
+
+test("one app per project: of apps started at once one stays; a lock left by another program is taken over", async () => {
+  const dir = join(tmp, "once");
+  writeNodeProject(dir, { roots: ["~"], agents: ["claude"] }, tmp);
+  const lock = residentLockOf(dir);
+  mkdirSync(dirname(lock), { recursive: true });
+  // The lock names a live program that isn't the app: not a running app; claiming takes the lock over.
+  const other = Bun.spawn(["sleep", "30"]);
+  writeFileSync(lock, String(other.pid));
+  expect(runningResident(dir)).toBeUndefined();
+  expect(claimResident(dir)).toBeUndefined();
+  expect(readFileSync(lock, "utf8")).toBe(String(process.pid));
+  other.kill();
+  rmSync(lock);
+  // Three launches at the same moment (a double click, the taskbar's New Window): one app.
+  const env = { ...process.env, UNIQLAW_DESKTOP_TRAY: "0", UNIQLAW_DESKTOP_POLL_MS: "200", XDG_STATE_HOME: join(tmp, "state-once") };
+  const apps = [0, 1, 2].map(() => Bun.spawn([process.execPath, MAIN, "--project", dir, "--background"], { env, stdio: ["ignore", "ignore", "ignore"] }));
+  for (const a of apps) kills.push(a.pid);
+  await waitFor(() => apps.filter((a) => a.exitCode === null).length === 1, 15_000, "one app left");
+  const left = apps.find((a) => a.exitCode === null)!;
+  expect(apps.filter((a) => a !== left).map((a) => a.exitCode)).toEqual([0, 0]);
+  expect(runningResident(dir)).toBe(left.pid);
+  const rt = () => readRuntime(dir);
+  await waitFor(() => !!rt() && isAlive(rt()!.pid), 15_000, "daemon up");
+  kills.push(rt()!.pid);
+  process.kill(left.pid, "SIGTERM");
+  expect(await left.exited).toBe(0);
+}, 60_000);

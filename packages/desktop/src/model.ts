@@ -29,6 +29,8 @@ export function applyEvent(s: ChatState, ev: LiveEvent): { state: ChatState; rel
     case "turn_start": return { state: { ...s, working: true }, reload: false };
     case "turn_end": return { state: { ...s, working: false, drafts: {} }, reload: true };
     case "transcript": return { state: s, reload: true };
+    // A tool call ended: its row (in the transcript since it started) gets its result.
+    case "tool": return { state: s, reload: ev.op === "end" };
     case "console": {
       const id = String(ev.id ?? "");
       if (ev.op === "send" || ev.op === "edit") return { state: { ...s, drafts: { ...s.drafts, [id]: String(ev.text ?? "") } }, reload: false };

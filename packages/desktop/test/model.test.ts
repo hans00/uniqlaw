@@ -25,6 +25,9 @@ test("live replies show until the transcript has them; prompts come and go", () 
   expect(rows(s).map((r) => [r.kind, r.kind === "tools" ? "" : r.text])).toEqual([["me", "hello"]]);
   let r = applyEvent(s, { type: "turn_start", channelKey: "computer:desk" });
   expect(r.state.working).toBe(true);
+  // A tool call: its row is in the transcript from its start; its end brings the result.
+  expect(applyEvent(r.state, { type: "tool", op: "start", id: "t1", name: "Bash", channelKey: "computer:desk" }).reload).toBe(false);
+  expect(applyEvent(r.state, { type: "tool", op: "end", id: "t1", name: "Bash", ok: true, channelKey: "computer:desk" }).reload).toBe(true);
   r = applyEvent(r.state, { type: "console", op: "send", id: "cm1", text: "Hi th", channelKey: "computer:desk" });
   r = applyEvent(r.state, { type: "console", op: "edit", id: "cm1", text: "Hi there", channelKey: "computer:desk" });
   expect(rows(r.state).at(-1)).toMatchObject({ kind: "agent", text: "Hi there", live: true });
