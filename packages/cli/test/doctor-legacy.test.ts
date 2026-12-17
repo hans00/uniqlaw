@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { parsePermissionsFile, parseSettings } from "@uniqlaw/core";
 import { loadSettings } from "@uniqlaw/daemon";
 import { runDoctor, formatChecks } from "../src/doctor.ts";
-import { lineDiff } from "../src/doctor-legacy.ts";
+import { lineDiff, maskSecrets } from "../src/doctor-legacy.ts";
 
 const deps = { which: (b: string) => `/usr/bin/${b}`, portFree: () => true };
 const doctor = async (fix = false) => formatChecks(await runDoctor(dir, deps, { fix }));
@@ -113,6 +113,31 @@ test("doctor --fix writes nothing when a plugin's own config would still be refu
   const text = await doctor(true);
   expect(snapshot(dir)).toEqual(before);
   expect(text).toMatch(/✗ \[legacy\] still refused after the conversion, fix by hand: settings\.json: plugins\.a2a: port: /);
+});
+
+test("maskSecrets: addresses keep scheme and host; user:password, query and webhook paths are masked", () => {
+  const m = maskSecrets({
+    alertWebhook: "https://hooks.slack.com/services/T0/B0/webhook-secret-1",
+    sentryDsn: "https://dsn-secret-2@o1.ingest.sentry.io/42",
+    baseUrl: "https://api.example.com/v1?x=url-secret-3",
+    mirror: "https://user:pass-secret-4@git.example.com/repo.git",
+    feed: "https://feeds.example.com/a.rss?token=tok-secret-5&lang=en&sig=sig-secret-6&key=key-secret-7",
+    note: "see https://docs.example.com/page?lang=en",
+    cmd: "curl -s 'https://u:p-secret-8@x.example.com/hook?ok=1'",
+    callbackUrl: "not-a-url-secret-9",
+    model: "claude-opus",
+  }) as Record<string, string>;
+  expect(m).toEqual({
+    alertWebhook: "https://hooks.slack.com/<hidden>",
+    sentryDsn: "https://<hidden>@o1.ingest.sentry.io/42",
+    baseUrl: "https://api.example.com/v1?<hidden>",
+    mirror: "https://<hidden>@git.example.com/repo.git",
+    feed: "https://feeds.example.com/a.rss?token=<hidden>&lang=en&sig=<hidden>&key=<hidden>",
+    note: "see https://docs.example.com/page?lang=en",
+    cmd: "curl -s 'https://<hidden>@x.example.com/hook?ok=1'",
+    callbackUrl: "<hidden>",
+    model: "claude-opus",
+  });
 });
 
 test("lineDiff marks removed and added lines with context", () => {
