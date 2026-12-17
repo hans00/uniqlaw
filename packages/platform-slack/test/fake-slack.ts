@@ -14,7 +14,7 @@ export function startFakeSlack(opts: { botUserId?: string; botId?: string } = {}
   const uploads: { id: string; name: string; size: number }[] = [];
   let port = 0;
   /** Refuse any request that carries blocks with invalid_blocks (as Slack does for a block it doesn't accept). */
-  const flags = { refuseBlocks: false, appendError: "", maxBlockChars: Infinity };
+  const flags = { refuseBlocks: false, appendError: "", maxBlockChars: Infinity, slow: {} as Record<string, number> };
   const server = Bun.serve({
     port: 0, hostname: "127.0.0.1",
     async fetch(req, srv) {
@@ -38,6 +38,9 @@ export function startFakeSlack(opts: { botUserId?: string; botId?: string } = {}
       const ctype = req.headers.get("content-type") ?? "";
       const body = !text ? {} : ctype.includes("json") ? JSON.parse(text) : ctype.includes("urlencoded") ? Object.fromEntries(new URLSearchParams(text)) : {};
       calls.push({ method, token, body });
+      // A slow lookup (`slow["conversations.info:CT"] = ms`): a reply that takes longer than another one's.
+      const slowMs = flags.slow[`${method}:${body.channel ?? body.user ?? ""}`];
+      if (slowMs) await Bun.sleep(slowMs);
       const ok = (o: Record<string, unknown> = {}) => Response.json({ ok: true, ...o });
       if (flags.refuseBlocks && Array.isArray(body.blocks) && body.blocks.length) return Response.json({ ok: false, error: "invalid_blocks" });
       // Stand-in for Slack's size limit after expansion (not predictable from outside): JSON length of the blocks.

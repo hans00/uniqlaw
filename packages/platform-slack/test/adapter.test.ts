@@ -75,6 +75,15 @@ describe("routing", () => {
     expect(adapter.channelKeyForTarget({ platform: "slack", chatId: "D7" })).toBe("slack:D7"); // unknown DM channel: plain channel key
   });
 
+  test("messages are delivered in the order they came in, also when an earlier one's lookups take longer", async () => {
+    fake.flags.slow["conversations.info:CT"] = 150;
+    fake.event(ev(OWNER, "first", { channel: "CT", ts: "1700000200.000001" }));
+    fake.event(ev(OWNER, "second", { channel: "C1" }));
+    fake.event(ev(OWNER, "third", { channel: "CT", ts: "1700000200.000001", thread_ts: "1700000200.000001" }));
+    await waitFor(() => inbox.length === 3);
+    expect(inbox.map((m) => m.text)).toEqual(["first", "second", "third"]);
+  });
+
   test("allowlists, own/edited messages, bots, file_share attachments", async () => {
     fake.event(ev(STRANGER, "no"));
     fake.event(ev(OWNER, "edit", { subtype: "message_changed" }));

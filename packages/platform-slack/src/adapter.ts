@@ -258,7 +258,19 @@ export class SlackAdapter implements PlatformAdapter {
     return this.acceptMessage(e);
   }
 
-  private async acceptMessage(e: any): Promise<void> {
+  /** Messages are delivered in the order they came in. Each one waits for its own lookups (user and channel names,
+   *  attachments), which take different times, so a later message (another channel, or one whose sender's name was
+   *  cached) could otherwise overtake an earlier one. The lookups still run at once; only the delivery waits. */
+  private inboundOrder: Promise<void> = Promise.resolve();
+
+  private acceptMessage(e: any): Promise<void> {
+    const built = this.buildInbound(e);
+    const delivered = this.inboundOrder.then(() => built).then((m) => { if (m) this.sink?.message(m); });
+    this.inboundOrder = delivered.catch(() => {});
+    return delivered;
+  }
+
+  private async buildInbound(e: any): Promise<InboundMessage | undefined> {
     const isBot = !!e.bot_id && !e.user;
     const senderId: string = e.user ?? e.bot_id;
     const channel = String(e.channel);
@@ -270,7 +282,7 @@ export class SlackAdapter implements PlatformAdapter {
     const inBotThread = !!e.thread_ts && this.botThreads.has(`${channel}:${e.thread_ts}`);
     if (this.botUserId) text = text.replace(new RegExp(`<@${this.botUserId}>`, "g"), "").replace(/\s{2,}/g, " ").trim();
     const attachments = await this.collectAttachments(e, channel);
-    if (!text && !attachments.length) return;
+    if (!text && !attachments.length) return undefined;
 
     let channelKey = `slack:dm:${senderId}`;
     let threadId: string | undefined = e.thread_ts;
@@ -310,7 +322,7 @@ export class SlackAdapter implements PlatformAdapter {
       ...(isDM ? {} : await this.channelName(channel).then((n) => (n ? { chatTitle: n } : {}))),
       receivedAt: Date.now(),
     };
-    this.sink?.message(inbound);
+    return inbound;
   }
 
   /** "#general", looked up once an hour per channel (needs channels:read / groups:read; without it, no name). */
