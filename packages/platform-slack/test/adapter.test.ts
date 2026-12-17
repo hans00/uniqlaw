@@ -55,6 +55,8 @@ describe("routing", () => {
     fake.event(ev(FRIEND, `<@UBOT> look`));
     await waitFor(() => inbox.length === 2);
     expect(fake.acks).toContain(id);
+    // Two conversations: no order between them.
+    inbox.sort((a, b) => (a.channelKey.startsWith("slack:dm:") ? 0 : 1) - (b.channelKey.startsWith("slack:dm:") ? 0 : 1));
     expect(inbox[0]).toMatchObject({ channelKey: `slack:dm:${OWNER}`, multiparty: false, trusted: true, addressed: true, sender: { id: OWNER, name: `Real ${OWNER}`, username: `n${OWNER}` } });
     expect(inbox[1]).toMatchObject({ channelKey: "slack:C1", multiparty: true, addressed: true, text: "look" });
     expect(adapter.channelKeyForTarget({ platform: "slack", chatId: "D9" })).toBe(`slack:dm:${OWNER}`);

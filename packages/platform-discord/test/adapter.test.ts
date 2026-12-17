@@ -92,6 +92,8 @@ describe("gateway + routing", () => {
     fake.dispatch("MESSAGE_CREATE", { ...msg(OWNER, "hello dm"), guild_id: undefined, channel_id: "555" });
     fake.dispatch("MESSAGE_CREATE", msg(FRIEND, "hi channel"));
     await waitFor(() => inbox.length === 2);
+    // Two conversations: no order between them.
+    inbox.sort((a, b) => (a.channelKey.startsWith("discord:dm:") ? 0 : 1) - (b.channelKey.startsWith("discord:dm:") ? 0 : 1));
     expect(inbox[0]).toMatchObject({ channelKey: `discord:dm:${OWNER}`, multiparty: false, trusted: true, addressed: true, text: "hello dm",
       replyTarget: { platform: "discord", chatId: "555" }, sender: { id: OWNER, name: "User 111", username: "u111" } });
     expect(inbox[1]).toMatchObject({ channelKey: `discord:${CH}`, multiparty: true, trusted: false, addressed: false });
@@ -112,11 +114,14 @@ describe("gateway + routing", () => {
     fake.dispatch("MESSAGE_CREATE", msg(BOT_FRIEND, "allowed bot", { author: { id: BOT_FRIEND, bot: true, username: "b" } }));
     await waitFor(() => inbox.length === 4);
     await Bun.sleep(50);
-    expect(inbox.map((m) => m.text)).toEqual(["no mention", "hey <@222>", "do it", "allowed bot"]);
-    expect(inbox[0]).toMatchObject({ addressed: false, groupPolicy: { mode: "mention", ignoreOtherMentions: false } });
-    expect(inbox[1]).toMatchObject({ addressed: false, mentionsOthers: true, groupPolicy: { mode: "always", ignoreOtherMentions: true } });
-    expect(inbox[2]).toMatchObject({ addressed: true, mentionsOthers: false });
-    expect(inbox[3]!.sender.isBot).toBe(true);
+    // Order holds within a channel; between channels it has no meaning (InboundOrder).
+    expect(inbox.filter((m) => m.channelKey === `discord:${MENTION_CH}`).map((m) => m.text)).toEqual(["no mention", "do it"]);
+    expect(inbox.filter((m) => m.channelKey === `discord:${CH}`).map((m) => m.text)).toEqual(["hey <@222>", "allowed bot"]);
+    const by = (t: string) => inbox.find((m) => m.text === t)!;
+    expect(by("no mention")).toMatchObject({ addressed: false, groupPolicy: { mode: "mention", ignoreOtherMentions: false } });
+    expect(by("hey <@222>")).toMatchObject({ addressed: false, mentionsOthers: true, groupPolicy: { mode: "always", ignoreOtherMentions: true } });
+    expect(by("do it")).toMatchObject({ addressed: true, mentionsOthers: false });
+    expect(by("allowed bot").sender.isBot).toBe(true);
   });
 
   test("attachments (voice flag) and stickers are downloaded", async () => {
