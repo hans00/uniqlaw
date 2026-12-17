@@ -206,6 +206,14 @@ fn inline(l: &str, mut codes: Option<&mut Vec<String>>) -> String {
     out
 }
 
+/// Room for the time at the end of a message's words: a space (where the line may break) and figure spaces, which
+/// don't break and are as wide as a digit of the text (the time is digits at 12/15 of the text's size, plus a gap, plus
+/// the writing dots of a live reply).
+pub fn time_room(time: &str, live: bool) -> String {
+    let w = time.chars().count() as f32 * 0.6 * 12. + 10. + if live { 24. } else { 0. };
+    format!(" {}", "\u{2007}".repeat((w / (0.55 * 15.)).ceil() as usize))
+}
+
 /// A message's text split where fenced code blocks start and end: (code, its text, the fence's language). A block
 /// still open (the message is streaming) runs to the end.
 pub fn split_code(s: &str) -> Vec<(bool, String, String)> {
@@ -411,10 +419,16 @@ impl Ui {
         let running = m.calls.last().is_some_and(|c| c.state == "run");
         // Words and code blocks; the inline code spans for the menu's "Copy code".
         let mut codes = Vec::new();
-        let mut parts: Vec<Part> = split_code(&m.text).into_iter().map(|(code, t, lang)| if code {
+        let pieces = split_code(&m.text);
+        let last = pieces.len();
+        // The time goes in the last line of words when it fits there (like Telegram): room for it is kept at the end
+        // of the words, which wraps to a line of its own when the line is full; the time is drawn over that room.
+        let time_inline = (m.group_end || m.live) && pieces.last().is_some_and(|p| !p.0);
+        let mut parts: Vec<Part> = pieces.into_iter().enumerate().map(|(i, (code, t, lang))| if code {
             Part { code: true, text: StyledText::from_plain_text(&t), raw: t.into(), lang: lang.into() }
         } else {
-            let mdx = slint_markdown_codes(&t, &mut codes);
+            let mut mdx = slint_markdown_codes(&t, &mut codes);
+            if time_inline && i + 1 == last { mdx.push_str(&time_room(&m.time, m.live)); }
             let text = StyledText::from_markdown(&mdx).or_else(|_| StyledText::from_markdown(&t)).unwrap_or_else(|_| StyledText::from_plain_text(&t));
             Part { code: false, text, raw: t.into(), lang: SharedString::new() }
         }).collect();
@@ -426,7 +440,7 @@ impl Ui {
             reply_who: m.reply.who.as_str().into(), reply_text: m.reply.text.replace('\n', " ").into(),
             calls: model(m.calls.iter().map(|c| Call { name: c.name.as_str().into(), line: c.line.as_str().into(), state: c.state.as_str().into(), detail: c.detail.as_str().into() }).collect()),
             expanded: self.expanded.borrow().contains(&m.key), running,
-            group_start: m.group_start, group_end: m.group_end, fresh, parts: model(parts), codes: model(codes) }
+            group_start: m.group_start, group_end: m.group_end, fresh, parts: model(parts), codes: model(codes), time_inline }
     }
 
     fn chat_item(&self, c: &ChatJ) -> ChatItem {

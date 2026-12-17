@@ -12,8 +12,6 @@ export global Theme {
     in-out property <string> mono: "DejaVu Sans Mono";
     /// The side margin of the conversation in a pane this wide: the column is 70% of the pane (at least 760 px),
     /// so it grows with the window instead of stopping at a fixed width.
-    /// A conversation pane this wide puts every message on the left.
-    public pure function wide(w: length) -> bool { w >= 1000px }
     public pure function gutter(w: length) -> length { max(16px, (w - max(760px, w * 0.7)) / 2) }
     // Surfaces, darkest to lightest: the conversation, the side columns, cards and bubbles, hover.
     out property <color> bg: dark ? #16181b : #ffffff;
@@ -120,6 +118,8 @@ export struct Msg {
     parts: [Part],
     /// Its inline code spans ("Copy code" in its menu).
     codes: [string],
+    /// The time is drawn in its last line (lib.rs keeps room for it there).
+    time-inline: bool,
 }
 
 /// A file picked for the next message.
@@ -488,9 +488,7 @@ component Bubble inherits Rectangle {
     callback quote-start();
     callback quote(Msg);
     property <bool> mine: m.kind == "me";
-    /// A wide conversation has every message on the left (like Telegram's wide layout); mine keep their colour.
-    in property <bool> wide;
-    property <bool> right: mine && !wide;
+    property <bool> right: mine;
     property <bool> side-note: m.kind == "note" || m.kind == "day";
     property <bool> show-who: m.kind == "other" && m.group-start;
     // Fades and slides in once, when it just arrived (a recycled row doesn't).
@@ -561,7 +559,7 @@ component Bubble inherits Rectangle {
                     padding-left: 12px;
                     padding-right: 12px;
                     padding-top: 8px;
-                    padding-bottom: m.group-end || m.live ? 6px : 8px;
+                    padding-bottom: (m.group-end || m.live) && !m.time-inline ? 6px : 8px;
                     spacing: 4px;
                     if show-who: Text { text: m.who; color: Theme.accent; font-size: Theme.s; font-weight: 600; }
                     if m.reply-who != "": Rectangle {
@@ -596,7 +594,7 @@ component Bubble inherits Rectangle {
                         VerticalLayout { alignment: center; Icon { source: @image-url("icons/attach.svg"); tint: mine ? Theme.me-fg.transparentize(25%) : Theme.muted; width: 15px; height: 15px; } }
                         Text { text: m.files; color: mine ? Theme.me-fg : Theme.fg; font-size: Theme.m; wrap: word-wrap; max-width: root.maxw - 45px; }
                     }
-                    for p in m.parts: VerticalLayout {
+                    for p[i] in m.parts: VerticalLayout {
                         // Words: wrap at the bubble's widest, narrower text keeps its own width. Selectable, like a
                         // web page; a click on inline code copies it.
                         if !p.code: ContextMenuArea {
@@ -614,16 +612,35 @@ component Bubble inherits Rectangle {
                                 }
                             }
                             VerticalLayout {
-                                st := StyledText {
-                                    text: p.text;
-                                    selectable: true;
-                                    default-color: mine ? Theme.me-fg : Theme.fg;
-                                    default-font-size: Theme.body;
-                                    link-color: mine && Theme.dark ? #9ff0e2 : Theme.accent;
-                                    width: min(self.preferred-width, root.maxw - 24px);
-                                    selection-background-color: Theme.accent.transparentize(50%);
-                                    accessible-role: text;
-                                    accessible-label: p.raw;
+                                // As wide as the bubble (a wider quote, picture or code block too): the time sits at
+                                // its right edge, clear of the words (their last line ends before the room kept).
+                                Rectangle {
+                                    preferred-width: min(st.preferred-width, root.maxw - 24px);
+                                    max-width: root.maxw - 24px;
+                                    horizontal-stretch: 1;
+                                    height: st.height;
+                                    st := StyledText {
+                                        x: 0;
+                                        y: 0;
+                                        width: parent.width;
+                                        height: self.preferred-height;
+                                        text: p.text;
+                                        selectable: true;
+                                        default-color: mine ? Theme.me-fg : Theme.fg;
+                                        default-font-size: Theme.body;
+                                        link-color: mine && Theme.dark ? #9ff0e2 : Theme.accent;
+                                        selection-background-color: Theme.accent.transparentize(50%);
+                                        accessible-role: text;
+                                        accessible-label: p.raw;
+                                    }
+                                    // The time in the last line, over the room kept for it at the end of the words.
+                                    if i == m.parts.length - 1 && m.time-inline && (m.group-end || m.live): HorizontalLayout {
+                                        x: parent.width - self.preferred-width;
+                                        y: parent.height - self.preferred-height - 1px;
+                                        spacing: 6px;
+                                        if m.live: VerticalLayout { alignment: center; Dots { size: 4px; tint: Theme.faint; } }
+                                        Text { text: m.time; color: mine ? Theme.me-fg.transparentize(Theme.dark ? 30% : 45%) : Theme.faint; font-size: Theme.xs; }
+                                    }
                                 }
                             }
                         }
@@ -660,8 +677,8 @@ component Bubble inherits Rectangle {
                             }
                         }
                     }
-                    // The time once per run of messages, under its last one.
-                    if m.group-end || m.live: HorizontalLayout {
+                    // The time once per run of messages, under its last one (in its last line when it has room).
+                    if (m.group-end || m.live) && !m.time-inline: HorizontalLayout {
                         alignment: end;
                         spacing: 6px;
                         if m.live: VerticalLayout { alignment: center; Dots { size: 4px; tint: Theme.faint; } }
@@ -684,6 +701,8 @@ component MsgRow inherits Rectangle {
     /// The conversation is a centred column that grows with the window.
     property <length> gutter: Theme.gutter(root.width);
     in property <bool> can-reply;
+    /// The newest row: room under it, above the message box.
+    in property <bool> last;
     callback copy(string);
     callback reply(Msg);
     callback quote-start();
@@ -691,12 +710,12 @@ component MsgRow inherits Rectangle {
     callback toggle(string);
     height: lay.preferred-height;
     lay := VerticalLayout {
+        padding-bottom: root.last ? 16px : 0px;
         if m.kind == "tools": ToolCard { m: m; maxw: root.maxw; gutter: root.gutter; toggle(k) => { root.toggle(k); } }
         if m.kind != "tools": Bubble {
             m: m;
             maxw: root.maxw;
             gutter: root.gutter;
-            wide: Theme.wide(root.width);
             can-reply: root.can-reply && m.kind != "note" && m.kind != "day" && !m.live;
             copy(t) => { root.copy(t); }
             reply(x) => { root.reply(x); }
@@ -1613,8 +1632,9 @@ export component AppWindow inherits Window {
                                 root.at-bottom = self.viewport-y <= self.visible-height - self.viewport-height + 40px;
                             }
                         }
-                        for m in root.messages: MsgRow {
+                        for m[i] in root.messages: MsgRow {
                             m: m;
+                            last: i == root.messages.length - 1;
                             maxw: (list.visible-width - 2 * Theme.gutter(list.visible-width)) * 0.75;
                             can-reply: root.worker-open == "" && root.blocked == "";
                             copy(t) => { root.copy-text(t); root.copied-shown = true; }
@@ -1688,8 +1708,8 @@ export component AppWindow inherits Window {
                 }
                 // The agent is writing.
                 if root.working && !root.streaming && root.worker-open == "": HorizontalLayout {
-                    padding-left: 16px;
-                    padding-bottom: 6px;
+                    padding-left: Theme.gutter(self.width);
+                    padding-bottom: 16px;
                     alignment: start;
                     Rectangle {
                         border-radius: 14px;
