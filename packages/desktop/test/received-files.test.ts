@@ -14,6 +14,8 @@ test("names: plain, and a free one next to files already there", () => {
   expect(plainName("../../.bashrc")).toBe("_bashrc");
   expect(plainName("a\\b/c\u0007.txt")).toBe("c_.txt");
   expect(plainName("")).toBe("file");
+  const long = plainName(`${"報".repeat(84)}.txt`);
+  expect([Buffer.byteLength(long) <= 230, long.endsWith("報.txt")]).toEqual([true, true]);
   const d = scratch();
   writeFileSync(join(d, "r.pdf"), "");
   writeFileSync(join(d, "r (2).pdf"), "");

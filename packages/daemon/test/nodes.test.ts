@@ -755,6 +755,10 @@ test("send_file between agents across the link (both ways), and into a computer'
   expect(r.path!.startsWith(join(stateDirOf(p.nodeDir), "attachments", "agent", "worker_w1") + "/")).toBe(true);
   expect(readFileSync(r.path!).equals(readFileSync(big))).toBe(true);
   const note = pendingNotes(p.node, "worker:w1")[0];
+  // A worker that isn't there gets no inbox (and the sender hears it).
+  writeFileSync(join(p.mainDir, "small.txt"), "s");
+  const typo = await p.main.manager.sendFile("tg:5", { path: join(p.mainDir, "small.txt"), target: `worker:typo@${p.computer}` }).then(() => "sent", (e: unknown) => String(e));
+  expect(typo).toContain('unknown worker "typo"');
   expect(note).toEqual({ label: "file from main:tg:5", text: `file "report.bin" (sent with send_file) is at ${r.path} — read this` });
   // A computer's worker → a main daemon session (main:<name>): kept in its inbox on the main daemon.
   const back = join(p.nodeDir, "answer.txt");

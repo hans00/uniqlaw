@@ -89,6 +89,14 @@ test("to an agent: a copy in its inbox, told at its next turn; the result names 
   await expect(mgr.sendFile("worker:fix", { path: join(dir, "proj", "chart.png"), target: "agent:tg:999" })).rejects.toThrow("unknown agent");
 });
 
+test("a long name in a multibyte script is kept under the file system's 255 bytes, with its extension", async () => {
+  const long = `${"報".repeat(80)}.txt`; // 244 bytes: a valid name, too long once prefixed
+  writeFileSync(join(dir, "proj", long), "x");
+  store.upsertSession({ channelKey: "worker:fix", profile: "main", provider: "fake", providerSessionId: null, multiparty: false, createdAt: 1, lastActivityAt: 1, lastTarget: null, adapterState: null });
+  const r = await mgr.sendFile("tg:100", { path: long, target: "worker:fix" });
+  expect([Buffer.byteLength(r.file) <= 220, r.file.endsWith(".txt"), readFileSync(r.path!, "utf8")]).toEqual([true, true, "x"]);
+});
+
 test("a scoped session may read its inbox: the dir-scope prompt names it as the one exception", () => {
   expect(dirScopePrompt("/w/p")).not.toContain("exception");
   expect(dirScopePrompt("/w/p", "/m/.uniqlaw/attachments/agent/worker_fix")).toContain("files other agents send you (send_file) are kept in /m/.uniqlaw/attachments/agent/worker_fix");

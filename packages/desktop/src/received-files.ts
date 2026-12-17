@@ -16,10 +16,15 @@ const RUNNABLE = new Set([".desktop", ".sh", ".bash", ".zsh", ".run", ".bin", ".
 
 export const isPicture = (name: string, size: number) => PICTURE.has(extname(name).toLowerCase()) && size <= PICTURE_MAX_BYTES;
 
-/** A plain file name: no path, no leading dot, no control characters. */
+/** A plain file name: no path, no leading dot, no control characters, at most 230 UTF-8 bytes (room for " (n)"
+ *  under the file system's 255; a long name keeps its extension). */
 export function plainName(raw: string): string {
-  const n = basename(String(raw).replace(/\\/g, "/")).replace(/[\0-\x1f\x7f/\\]/g, "_").replace(/^\.+/, "_").trim().slice(0, 200);
-  return n || "file";
+  const n = basename(String(raw).replace(/\\/g, "/")).replace(/[\0-\x1f\x7f/\\]/g, "_").replace(/^\.+/, "_").trim();
+  if (Buffer.byteLength(n) <= 230) return n || "file";
+  const ext = /\.[^.\s]{1,16}$/.exec(n)?.[0] ?? "";
+  let stem = "";
+  for (const ch of n.slice(0, n.length - ext.length)) { if (Buffer.byteLength(stem + ch) > 230 - Buffer.byteLength(ext)) break; stem += ch; }
+  return stem.trim() + ext || "file";
 }
 
 /** `name`, or `name (2)`, `name (3)`, … the first not taken in `dir`. */

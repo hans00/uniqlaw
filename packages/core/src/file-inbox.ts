@@ -3,11 +3,30 @@
 import { copyFileSync, mkdirSync, renameSync } from "node:fs";
 import { basename, join } from "node:path";
 
-/** A file name safe to use in a directory of ours: no path, no leading dots, no control characters, ≤ 200. */
+/** Bytes a kept file's name may take: a file system allows 255, keepFile's prefix takes up to 22. */
+const NAME_BYTES = 220;
+
+/** Cut to at most `max` UTF-8 bytes, never inside a character. */
+function cutBytes(s: string, max: number): string {
+  let out = "";
+  let n = 0;
+  for (const ch of s) {
+    const b = Buffer.byteLength(ch);
+    if (n + b > max) break;
+    out += ch;
+    n += b;
+  }
+  return out;
+}
+
+/** A file name safe to use in a directory of ours: no path, no leading dots, no control characters, at most
+ *  NAME_BYTES bytes (a long name keeps its extension). */
 export function safeFileName(raw: string): string {
   const b = basename(String(raw).replace(/\\/g, "/"));
-  const n = b.replace(/[\0-\x1f\x7f/\\]/g, "_").replace(/^\.+/, "_").trim().slice(0, 200);
-  return n || "file";
+  const n = b.replace(/[\0-\x1f\x7f/\\]/g, "_").replace(/^\.+/, "_").trim();
+  if (Buffer.byteLength(n) <= NAME_BYTES) return n || "file";
+  const ext = /\.[^.\s]{1,16}$/.exec(n)?.[0] ?? "";
+  return cutBytes(n.slice(0, n.length - ext.length), NAME_BYTES - Buffer.byteLength(ext)).trim() + ext || "file";
 }
 
 /** A path segment for a session key or computer name (`worker:fix` → `worker_fix`). */

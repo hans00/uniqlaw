@@ -706,7 +706,10 @@ export class NodeUplink {
           const kind = ["image", "audio", "voice", "video", "file"].includes(String(a.kind)) ? String(a.kind) as "file" : "file";
           const from = String(a.from ?? "");
           if (!/^[\w:.-]{1,120}$/.test(from)) throw new Error("bad caller");
-          const r = m.deliverFile(`${MAIN_AGENT_PREFIX}${from}`, this.ownWorker(String(a.worker)), u.path, String(a.name ?? "file"), kind,
+          // Only a worker that exists here (and is this main daemon's): a typo gets no inbox.
+          const key = this.ownWorker(String(a.worker));
+          if (!m.workerMeta(key)) throw new Error(`unknown worker "${String(a.worker)}" on this computer`);
+          const r = m.deliverFile(`${MAIN_AGENT_PREFIX}${from}`, key, u.path, String(a.name ?? "file"), kind,
             typeof a.caption === "string" ? a.caption.slice(0, 4000) : undefined);
           return { path: r.path };
         } finally { this.dropPut(id); }
