@@ -503,12 +503,12 @@ test("the person at a computer chats with the main agent over the link, also whi
   const post = (body: unknown) => fetch(`${p.nodeBase}/api/node/chat`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
     .then(async (r) => ({ status: r.status, ...(await r.json() as { ok: boolean; error?: string }) }));
   const quote = `${"x".repeat(80)}. ${"y".repeat(200)}`;
-  expect(await post({ text: "about that", reply: { snippet: `  ${quote}  `, author: "UniQlaw", fromBot: true } })).toMatchObject({ ok: true });
+  expect(await post({ text: "about that", reply: { snippet: `  ${quote}  `, author: "UniQlaw", fromBot: true, messageId: "2" } })).toMatchObject({ ok: true });
   type Row = { kind: string; text: string; meta?: { msgs?: { text: string; reply?: unknown }[] } };
   const rows = async () => ((await (await fetch(`${p.nodeBase}/api/node/chat`)).json()) as { entries: Row[] }).entries;
   await waitFor(async () => (await rows()).some((e) => e.kind === "prompt" && e.meta?.msgs?.some((m) => m.text === "about that" && !!m.reply)), 10_000, "reply in the transcript");
   const row = (await rows()).find((e) => e.meta?.msgs?.some((m) => m.text === "about that"))!;
-  expect(row.meta!.msgs!.find((m) => m.text === "about that")!.reply).toEqual({ author: "UniQlaw", fromBot: true, snippet: `${"x".repeat(80)}.…` });
+  expect(row.meta!.msgs!.find((m) => m.text === "about that")!.reply).toEqual({ author: "UniQlaw", fromBot: true, snippet: `${"x".repeat(80)}.…`, messageId: "2" });
   expect(row.text).toContain(`[Replying to you`);
   // Refused by the computer's API: a bad quote is an error, not a message without it.
   for (const reply of [{ snippet: "", author: "a", fromBot: false }, { snippet: "s".repeat(1001), author: "a", fromBot: false }, { snippet: "s", author: "a".repeat(65), fromBot: false },

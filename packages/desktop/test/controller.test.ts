@@ -82,19 +82,41 @@ test("reply to a message, or quote part of it: sent with the message, cleared on
   await c.handle({ t: "send", link: "", text: "why?" });
   expect(n.sends).toEqual([["why?", "", ["/tmp/shot.png", "/tmp/notes.txt"], { snippet: "the long answer", author: "Mo", fromBot: true, messageId: answer.key }]]);
   expect([c.view().replying.key, c.view().attachments, sent]).toEqual(["", [], [["/tmp/shot.png", "/tmp/notes.txt"]]]);
-  // The person's own message: named by its sender, shown as You.
+  // Not to one's own message.
   const mine = c.view().messages.find((m) => m.kind === "me")!;
   await c.handle({ t: "reply", key: mine.key });
-  expect(c.view().replying).toMatchObject({ who: "You", text: "my question" });
-  await c.handle({ t: "send", link: "", text: "again" });
-  expect(n.sends.at(-1)![3]).toEqual({ snippet: "my question", author: "Desk", fromBot: false, messageId: mine.key });
+  expect(c.view().replying.key).toBe("");
   // Cancelled; a key that is no message (a date line, unknown) does nothing.
-  await c.handle({ t: "reply", key: mine.key });
+  await c.handle({ t: "reply", key: answer.key });
   await c.handle({ t: "cancelReply" });
   await c.handle({ t: "reply", key: "day:2026-12-16" });
   expect(c.view().replying.key).toBe("");
   await c.handle({ t: "send", link: "", text: "plain" });
   expect(n.sends.at(-1)![3]).toBeUndefined();
+  c.stop();
+});
+
+test("a sent reply shows what it answers (kept here when the main daemon doesn't); a click on it goes there and lights it a moment", async () => {
+  const { c, n } = await started();
+  const answer = c.view().messages.find((m) => m.kind === "agent")!;
+  await c.handle({ t: "reply", key: answer.key });
+  await c.handle({ t: "send", link: "", text: "why?" });
+  // The main daemon's copy of it: an older one without the reply.
+  n.chat.get("")!.push({ id: 3, kind: "prompt", text: "x", at: Date.now(), meta: { msgs: [{ at: Date.now(), text: "why?", from: desk }] } });
+  n.on!({ type: "transcript", channelKey: "computer:studio" });
+  await Bun.sleep(20);
+  const sent = c.view().messages.find((m) => m.key === "3.0")!;
+  expect(sent.reply).toEqual({ who: "Mo", text: "the long answer, in full", key: answer.key });
+  // A click on the quote: the row to show, lit, then not.
+  const tick = c.view().jump.tick;
+  await c.handle({ t: "jump", key: sent.reply.key });
+  const index = c.view().messages.findIndex((m) => m.key === answer.key);
+  expect(c.view().jump).toEqual({ key: answer.key, index, tick: tick + 1 });
+  await Bun.sleep(1600);
+  expect(c.view().jump).toEqual({ key: "", index, tick: tick + 1 });
+  // A message not here: nothing.
+  await c.handle({ t: "jump", key: "nope" });
+  expect(c.view().jump.tick).toBe(tick + 1);
   c.stop();
 });
 

@@ -24,7 +24,10 @@ pub struct CallJ { pub name: String, pub line: String, pub state: String, pub de
 
 #[derive(Deserialize, Default, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
-pub struct ReplyJ { pub who: String, pub text: String }
+pub struct ReplyJ { pub who: String, pub text: String, #[serde(default)] pub key: String }
+
+#[derive(Deserialize, Default, Debug, Clone, PartialEq)]
+pub struct JumpJ { pub key: String, pub index: i32, pub tick: i32 }
 
 #[derive(Deserialize, Default, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
@@ -96,6 +99,8 @@ pub struct State {
     pub show_internal: bool,
     pub attachments: Vec<AttachmentJ>,
     pub replying: ReplyingJ,
+    #[serde(default)]
+    pub jump: JumpJ,
     pub worker_view: WorkerViewJ,
     /// "en" | "zh-TW" | "zh-CN" | "ja" (resolved), and the setting ("system" | one of them).
     pub lang: String,
@@ -443,7 +448,7 @@ impl Ui {
         Msg { key: m.key.as_str().into(), kind: m.kind.as_str().into(), who: m.who.as_str().into(), text: md(&m.text), plain: m.text.as_str().into(),
             time: m.time.as_str().into(), live: m.live, tone: m.tone.as_str().into(), files: m.files.join(" · ").into(),
             has_text: !m.text.trim().is_empty(), images: model(images),
-            reply_who: m.reply.who.as_str().into(), reply_text: m.reply.text.replace('\n', " ").into(),
+            reply_who: m.reply.who.as_str().into(), reply_text: m.reply.text.replace('\n', " ").into(), reply_key: m.reply.key.as_str().into(),
             calls: model(m.calls.iter().map(|c| Call { name: c.name.as_str().into(), line: c.line.as_str().into(), state: c.state.as_str().into(), detail: c.detail.as_str().into() }).collect()),
             expanded: self.expanded.borrow().contains(&m.key), running,
             group_start: m.group_start, group_end: m.group_end, fresh, parts: model(parts), codes: model(codes), time_inline,
@@ -514,6 +519,8 @@ impl Ui {
         }).collect()));
         w.set_reply_who(s.replying.who.as_str().into());
         w.set_reply_text(s.replying.text.replace('\n', " ").into());
+        w.set_lit_key(s.jump.key.as_str().into());
+        if s.jump.tick != w.get_jump_tick() { w.set_jump_index(s.jump.index); w.set_jump_tick(s.jump.tick); }
         w.set_worker_open(s.worker_view.name.as_str().into());
         w.set_worker_state(s.worker_view.state.as_str().into());
         w.set_worker_detail(s.worker_view.detail.as_str().into());
@@ -672,6 +679,8 @@ pub fn wire(ui: &Rc<Ui>, out: Rc<dyn Fn(Value)>) {
     w.on_quote(move |k, t| o(json!({ "t": "quote", "key": k.as_str(), "text": t.trim() })));
     let o = out.clone();
     w.on_cancel_reply(move || o(json!({ "t": "cancelReply" })));
+    let o = out.clone();
+    w.on_jump(move |k| o(json!({ "t": "jump", "key": k.as_str() })));
     let o = out.clone();
     w.on_open_worker(move |n| o(json!({ "t": "openWorker", "name": n.as_str() })));
     let o = out.clone();

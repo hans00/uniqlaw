@@ -14,7 +14,8 @@ export type From =
   | { kind: "a2a"; remote: string }
   | { kind: "system"; reason: string; label?: string };
 
-export interface Reply { author: string; fromBot: boolean; snippet: string }
+/** messageId: in a console chat, the key of the message it answers. */
+export interface Reply { author: string; fromBot: boolean; snippet: string; messageId?: string }
 /** `ended`: its turn is over but no result ever came (the provider sends none for this tool): not running. */
 export interface ToolCall { id: string; key: string; name: string; line: string; reason?: string; input?: string; ok?: boolean; result?: string; ended?: boolean; at: number }
 

@@ -209,3 +209,6 @@ msgstr "{} · 重试"
 
 msgid "{} · Download"
 msgstr "{} · 下载"
+
+msgid "Show the quoted message"
+msgstr "显示被引用的消息"

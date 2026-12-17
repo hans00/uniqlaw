@@ -188,7 +188,8 @@ export interface PromptItem {
   /** Lines between the source line and "Message:" (e.g. the reply context). */
   context?: string[];
   /** The message this one replies to (shown by the console; the agent gets it through `context`). */
-  reply?: { author: string; fromBot: boolean; snippet: string };
+  /** messageId: in a console chat, the key of the message it answers (an app jumps there). */
+  reply?: { author: string; fromBot: boolean; snippet: string; messageId?: string };
 }
 
 const header = (it: PromptItem) => [it.sourceLine, ...(it.raw ? [] : it.context ?? [])].join("\n");

@@ -209,3 +209,6 @@ msgstr "{} · 再試行"
 
 msgid "{} · Download"
 msgstr "{} · ダウンロード"
+
+msgid "Show the quoted message"
+msgstr "引用元のメッセージを表示"
