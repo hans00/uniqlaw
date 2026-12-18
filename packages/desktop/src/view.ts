@@ -23,9 +23,12 @@ export interface MsgV {
   reply: { who: string; text: string; /** The row it answers ("": unknown): a click on the quote goes there. */ key: string };
   /** A tools row's calls. */
   calls: CallV[];
+  /** A file the agent sent (id "": none). state: "" to download, "loading", "saved" (a click opens it), "error". */
+  file: FileV;
   /** First / last of consecutive messages of one sender within a few minutes. */
   groupStart: boolean; groupEnd: boolean;
 }
+export interface FileV { id: string; name: string; size: string; state: "" | "loading" | "saved" | "error" }
 export interface AskV { id: string; kind: "approval" | "choice"; title: string; body: string; options: string[] }
 export interface WorkerV { name: string; detail: string; state: string }
 export interface LinkV { id: string; name: string; address: string; computer: string; state: string }
@@ -109,6 +112,8 @@ export interface AppView {
   worker?: { name: string; chat: ChatState };
   /** The local picture a file name sent from here was (sent-files.ts). */
   imageOf?: (name: string) => string | undefined;
+  /** A file the agent sent: on this computer yet? (received-files.ts) */
+  fileOf?: MsgCtx["fileOf"];
   sentReply?: MsgCtx["sentReply"];
   lang?: Lang;
   now?: Date;
@@ -176,9 +181,14 @@ const GROUP_MS = 5 * 60_000;
 
 interface MsgCtx {
   now: Date; lang: Lang; t: T; /** The agent's name (a reply to its message names it). */ agent: string; imageOf?: (name: string) => string | undefined;
+  /** A sent file on this computer: its state, and its picture once fetched. */
+  fileOf?: (id: string) => { state: FileV["state"]; picture?: string };
   /** What a message sent from here replied to, as remembered here (an older main daemon doesn't keep it). */
   sentReply?: (text: string, at: number) => RowReply | undefined;
 }
+
+/** 2048 → "2 KB". */
+export const fileSize = (n: number) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
 
 /** The rows as the window draws them: date lines between days, consecutive messages of a sender grouped. */
 export function messagesOf(list: Row[], c: MsgCtx): MsgV[] {
@@ -201,7 +211,14 @@ export function messagesOf(list: Row[], c: MsgCtx): MsgV[] {
     } else if (r.kind === "note") { m.text = noteText(r.text, c.t); m.tone = r.tone; }
     else {
       m.text = r.text;
-      if (r.kind === "agent") { m.who = c.agent; m.live = !!r.live; }
+      if (r.kind === "agent") {
+        m.who = c.agent; m.live = !!r.live;
+        if (r.file) {
+          const f = c.fileOf?.(r.file.id);
+          m.file = { id: r.file.id, name: r.file.name, size: fileSize(r.file.size), state: f?.state ?? "" };
+          if (f?.picture) m.images.push(f.picture);
+        }
+      }
       else {
         if (r.kind === "other") m.who = r.who;
         const reply = r.reply ?? (r.kind === "me" ? c.sentReply?.(r.text, r.at) : undefined);
@@ -220,7 +237,8 @@ export function messagesOf(list: Row[], c: MsgCtx): MsgV[] {
 }
 
 const blank = (o: Partial<MsgV> & Pick<MsgV, "key" | "kind">): MsgV => ({
-  who: "", text: "", time: "", live: false, tone: "", files: [], images: [], reply: { who: "", text: "", key: "" }, calls: [], groupStart: true, groupEnd: true, ...o,
+  who: "", text: "", time: "", live: false, tone: "", files: [], images: [], reply: { who: "", text: "", key: "" }, calls: [], file: { id: "", name: "", size: "", state: "" },
+  groupStart: true, groupEnd: true, ...o,
 });
 
 const emptyState = (): ChatState => ({ entries: [], lastId: 0, drafts: {}, choices: [], working: false });
@@ -242,7 +260,8 @@ export function buildView(a: AppView): ViewState {
   const chats: ChatItemV[] = links.map((l) => {
     // The newest message (a tool card is no message to preview).
     const last = shown(rows(a.chats.get(l.id) ?? emptyState())).findLast((x) => x.kind !== "tools");
-    const files = last && (last.kind === "me" || last.kind === "other") && last.files?.length ? `📎 ${last.files.join(", ")}` : "";
+    const files = last && (last.kind === "me" || last.kind === "other") && last.files?.length ? `📎 ${last.files.join(", ")}`
+      : last?.kind === "agent" && last.file ? `📎 ${last.file.name}` : "";
     const line = !last ? "" : previewText(last.kind === "note" ? noteText(last.text, t) : last.text) || files;
     return {
       id: l.id, name: linkLabel(l), avatar: a.avatars.get(l.id) ?? "", unread: l.id === current ? 0 : a.unread.get(l.id) ?? 0, state: linkState(l),
@@ -252,7 +271,7 @@ export function buildView(a: AppView): ViewState {
   const link = links.find((l) => l.id === current);
   const chat = a.chats.get(current);
   const worker = a.worker && st?.workers.find((w) => w.name === a.worker!.name);
-  const ctx = { now, lang, t, ...(a.imageOf ? { imageOf: a.imageOf } : {}), ...(a.sentReply ? { sentReply: a.sentReply } : {}) };
+  const ctx = { now, lang, t, ...(a.imageOf ? { imageOf: a.imageOf } : {}), ...(a.fileOf ? { fileOf: a.fileOf } : {}), ...(a.sentReply ? { sentReply: a.sentReply } : {}) };
   // A worker's session: everything in it (its answers all go to no chat for people, they are what it is for).
   const messages = worker ? messagesOf(rows(a.worker!.chat), { ...ctx, agent: worker.name })
     : messagesOf(chat ? shown(rows(chat)) : [], { ...ctx, agent: link ? linkLabel(link) : "" });

@@ -419,18 +419,26 @@ export class McpGateway {
       wrap(async ({ target, text }) => mgr.notify(caller, target, text)));
 
     s.registerTool("send_file", {
-      description: "Post a local file (image, audio, voice note, video or document) to a chat; a human sees it. Default target: your own chat. "
-        + "Use this instead of calling a chat platform's API yourself. Files must be inside the project, your working directory, the temp dir or the configured roots.",
+      description: "Post a local file (image, audio, voice note, video or document) to a chat; a human sees it and can download it. Default target: your own chat. "
+        + "Use this instead of calling a chat platform's API yourself, and to give a human a file instead of naming a path on your machine. "
+        + "target may also be an agent (worker:<name>, worker:<name>@<computer>, main:<name> on a computer, or agent:<session> for a chat's session, e.g. agent:telegram:123): "
+        + "the file is copied to where that agent runs (another computer too) and it is told the path at its next turn; the result names the path. "
+        + "Files must be inside the project, your working directory, the temp dir or the configured roots.",
       inputSchema: {
         path: z.string().describe("absolute, ~ or relative to your working directory"),
-        target: z.string().optional().describe("chat target like \"telegram:<chatId>\"; omit for your own chat"),
+        target: z.string().optional().describe("chat target like \"telegram:<chatId>\", or an agent like \"worker:fix\"; omit for your own chat"),
         caption: z.string().optional(),
         kind: z.enum(["image", "audio", "voice", "video", "file"]).optional().describe("how to show it; default from the extension (.ogg/.opus = voice note)"),
         name: z.string().optional().describe("file name shown in the chat"),
       } },
       wrap(async (a) => {
+        // A file for another agent: what talking to other sessions (agent_ask) needs.
+        if (a.target && mgr.isAgentTarget(a.target)) {
+          if (!groupAllowed(policy, "xsession")) throw new Error("this chat may not send files to other agents (its channel lacks the xsession tool group)");
+          return mgr.sendFile(caller, a);
+        }
         // Posting into another chat is what the notify group grants.
-        if (a.target && !groupAllowed(policy, "notify") && mgr.parseTargetString(a.target) && mgr.channelKeyForTarget(a.target) !== caller) {
+        if (a.target && !groupAllowed(policy, "notify") && (mgr.parseTargetString(a.target) || a.target.startsWith("computer:")) && mgr.channelKeyForTarget(a.target) !== caller) {
           throw new Error("this chat may only send files to itself (its channel lacks the notify tool group)");
         }
         return mgr.sendFile(caller, a);

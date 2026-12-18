@@ -22,8 +22,9 @@ import { formatTimestamp, isPassthroughSlashCommand, renderReplyLine, renderSour
 import { EventEmitter } from "node:events";
 import type { BusMode, RuntimeEvent, TranscriptStore } from "./transcript.ts";
 import { realpathSync, statSync } from "node:fs";
+import { agentInbox, keepFile, safeFileName, safeSegment } from "./file-inbox.ts";
 import { expandHome } from "./credentials.ts";
-import { basename, extname, isAbsolute, resolve, sep } from "node:path";
+import { basename, extname, isAbsolute, join, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 
 export interface ManagerDeps extends Omit<RuntimeHost, "onTaskResult" | "onUsageLimit" | "platform" | "operatorTargets" | "emit" | "isInternal" | "cwdFor" | "workerOf" | "projectRulesFor" | "onBackgroundOutput" | "backgroundTarget" | "permissionsFor" | "a2a" | "deferInput"> {
@@ -36,7 +37,16 @@ export interface ManagerDeps extends Omit<RuntimeHost, "onTaskResult" | "onUsage
   chatCommands?: ChatCommand[];
   /** .uniqlaw/permissions.json, parsed (docs §10.5). Absent = each profile's own `permissions` (embeddings, tests). */
   permissions?: PermissionsFile;
+  /** Where kept files go (`<state>/attachments`): sent to a session (`agent/<session>/`) or into a console chat
+   *  (`console/<chat>/`). Default `<project>/.uniqlaw/attachments`. */
+  attachmentsDir?: string;
 }
+
+/** A file sent into a console chat, kept to be downloaded (kv `chat-file:<id>`; docs §18.9). */
+export interface ChatFile { id: string; path: string; name: string; kind: OutboundFile["kind"]; size: number; chat: string; at: number }
+
+/** send_file's target for a chat's session rather than the chat (`agent:tg:5`). */
+export const AGENT_TARGET_PREFIX = "agent:";
 
 export interface AgentInfo {
   name: string;
@@ -132,7 +142,8 @@ export const RESTART_TASK_FAILURE = "interrupted: the UniQlaw daemon restarted b
 export interface ToolRelay {
   notify(from: string, target: string, text: string): Promise<{ queued?: boolean }>;
   trigger(from: string, to: string, prompt: string, hop: number, replyTo?: Target): Promise<{ taskId: string }>;
-  sendFile(from: string, o: { path: string; target: string; name: string; kind?: OutboundFile["kind"]; caption?: string }): Promise<{ target: string; file: string }>;
+  /** `agent`: target is a session of the main daemon (send_file to `main:<name>`), not a chat. */
+  sendFile(from: string, o: { path: string; target: string; name: string; kind?: OutboundFile["kind"]; caption?: string; agent?: boolean }): Promise<{ target: string; file: string; path?: string }>;
 }
 
 export class ChannelManager {
@@ -427,7 +438,12 @@ export class ChannelManager {
   }
 
   /** send_file from a session on a paired computer: the file was checked there and uploaded to `path` here. */
-  async sendFileFromComputer(computer: string, from: string, o: { path: string; target: string; caption?: string; kind?: OutboundFile["kind"]; name: string }) {
+  async sendFileFromComputer(computer: string, from: string, o: { path: string; target: string; caption?: string; kind?: OutboundFile["kind"]; name: string; agent?: boolean }) {
+    // To a session here (the node's send_file to `main:<name>`): kept in its inbox; the upload is the node's to drop.
+    if (o.agent) {
+      const to = this.resolveFileAgent(o.target);
+      return this.deliverFile(`${from}@${computer}`, to, o.path, o.name, o.kind ?? kindFromName(o.name), o.caption);
+    }
     const target = this.parseTargetString(o.target);
     if (!target) throw new Error(`cannot resolve target "${o.target}" (expected e.g. telegram:<chatId>)`);
     return this.postFile(`${from}@${computer}`, target, o.path, o.name, o.kind ?? kindFromName(o.name), o.caption);
@@ -1442,9 +1458,10 @@ export class ChannelManager {
   }
 
   /** send_file: post a local file to a chat (default: the caller's own chat) and echo it into the owning session. */
-  async sendFile(from: string, o: { path: string; target?: string; caption?: string; kind?: OutboundFile["kind"]; name?: string }): Promise<{ target: string; file: string }> {
+  async sendFile(from: string, o: { path: string; target?: string; caption?: string; kind?: OutboundFile["kind"]; name?: string }): Promise<{ target: string; file: string; path?: string }> {
+    if (o.target && this.isAgentTarget(o.target)) return this.sendFileToAgent(from, o.target, o);
     let target: Target | undefined;
-    if (o.target) target = this.parseTargetString(o.target);
+    if (o.target) target = this.parseTargetString(o.target) ?? (o.target.startsWith(COMPUTER_CHAT_PREFIX) ? this.targetForChannel(o.target) : undefined);
     else target = this.runtimes.get(from)?.lastTarget() ?? this.targetForChannel(from);
     // A node has no chat platforms of its own: the file goes to the main daemon, which posts it.
     if (this.relay && (!target || !this.deps.platforms.has(target.platform))) {
@@ -1461,7 +1478,90 @@ export class ChannelManager {
     return this.postFile(from, target, real, name, o.kind ?? kindFromName(name), o.caption);
   }
 
+  /** Is `to` a session (send_file to an agent) rather than a chat? A chat target or a computer's chat is a chat;
+   *  `agent:<key>` is that chat's session (a worker sending to the chat session that started it). */
+  isAgentTarget(to: string): boolean {
+    if (to.startsWith(AGENT_TARGET_PREFIX)) return true;
+    if (this.parseTargetString(to) || to.startsWith(COMPUTER_CHAT_PREFIX)) return false;
+    if (to.startsWith(MAIN_AGENT_PREFIX) && this.relay) return true;
+    const cw = splitComputerWorker(to);
+    if (cw && this.computers.has(cw.computer)) return true;
+    try { this.resolveFileAgent(to); return true; } catch { return false; }
+  }
+
+  /** A session here a file may be sent to: one that exists (a typo gets no inbox). */
+  private resolveFileAgent(to: string): string {
+    if (to.startsWith(AGENT_TARGET_PREFIX)) to = to.slice(AGENT_TARGET_PREFIX.length);
+    if (this.runtimes.has(to) || this.deps.store.getSession(to) || this.workerMeta(to)) return to;
+    if (this.workerMeta(WORKER_PREFIX + to)) return WORKER_PREFIX + to;
+    throw new Error(`unknown agent "${to}" — call agents_list`);
+  }
+
+  /** send_file to an agent: here, a copy in its inbox; a computer's worker or (on a node) a main daemon's session:
+   *  over the link, kept on that side. The receiver is told at its next turn; the answer names where it is kept. */
+  private async sendFileToAgent(from: string, to: string, o: { path: string; caption?: string; kind?: OutboundFile["kind"]; name?: string }) {
+    if (to.startsWith(AGENT_TARGET_PREFIX) && to.slice(AGENT_TARGET_PREFIX.length).startsWith(MAIN_AGENT_PREFIX)) to = to.slice(AGENT_TARGET_PREFIX.length);
+    const real = this.resolveSendablePath(from, o.path);
+    const name = safeFileName(o.name?.trim() || basename(real));
+    const kind = o.kind ?? kindFromName(name);
+    const caption = o.caption ? o.caption.slice(0, 4000) : undefined;
+    if (to.startsWith(MAIN_AGENT_PREFIX) && this.relay) {
+      const r = await this.relay.sendFile(from, { path: real, target: to.slice(MAIN_AGENT_PREFIX.length), name, kind, agent: true, ...(caption ? { caption } : {}) });
+      this.bus(from, to, "notify");
+      return r;
+    }
+    const cw = splitComputerWorker(to);
+    if (cw && this.computers.has(cw.computer)) {
+      const c = this.usableComputer(cw.computer, "take files");
+      if (!c.sendFile) throw new Error(`computer "${cw.computer}" can't take files (its UniQlaw is too old)`);
+      const key = `${WORKER_PREFIX}${cw.name}@${cw.computer}`;
+      const r = await c.sendFile({ worker: cw.name, from, path: real, name, kind, ...(caption ? { caption } : {}) });
+      this.bus(from, key, "notify");
+      return { target: key, file: name, path: r.path };
+    }
+    const target = this.resolveFileAgent(to);
+    this.checkNotHeld(target);
+    return this.deliverFile(from, target, real, name, kind, caption);
+  }
+
+  /** A file for a session here: copied into `<attachments>/agent/<session>/`, told at its next turn. */
+  deliverFile(from: string, to: string, src: string, rawName: string, kind: OutboundFile["kind"], caption?: string): { target: string; file: string; path: string } {
+    const name = safeFileName(rawName);
+    const path = keepFile(agentInbox(this.attachmentsDir(), to), src, name);
+    this.deps.store.pushPending(to, "external", { label: `file from ${from}`,
+      text: `${kind} "${name}" (sent with send_file) is at ${path}${caption ? ` — ${caption}` : ""}` });
+    this.bus(from, to, "notify");
+    return { target: to, file: name, path };
+  }
+
+  private attachmentsDir() { return this.deps.attachmentsDir ?? join(this.deps.projectDir, ".uniqlaw", "attachments"); }
+
+  /** A file sent into a console chat (the web console, a computer's chat), as the kv keeps it. */
+  chatFile(id: string): ChatFile | undefined {
+    if (!/^[\w-]{8,64}$/.test(id)) return undefined;
+    const raw = this.deps.store.get(`chat-file:${id}`);
+    return raw ? JSON.parse(raw) as ChatFile : undefined;
+  }
+
+  /** send_file into a console chat: the file is kept (to be downloaded by id) and the chat gets a row for it. */
+  private postConsoleFile(from: string, target: Target, real: string, rawName: string, kind: OutboundFile["kind"], caption?: string): { target: string; file: string } {
+    const chat = this.console.channelKeyForTarget(target);
+    const name = safeFileName(rawName);
+    const path = keepFile(join(this.attachmentsDir(), "console", safeSegment(chat)), real, name);
+    const id = crypto.randomUUID();
+    const file: ChatFile = { id, path, name, kind, size: statSync(path).size, chat, at: Date.now() };
+    this.deps.store.set(`chat-file:${id}`, JSON.stringify(file));
+    const meta = { file: { id, name, kind, size: file.size }, ...(caption ? { caption } : {}) };
+    const text = `📎 ${name}${caption ? ` — ${caption}` : ""}`;
+    try { this.deps.transcript?.append(chat, "system", text, meta); } catch { /* transcript is best effort */ }
+    this.events.emit("event", { type: "transcript", channelKey: chat, entry: { channelKey: chat, at: file.at, kind: "system", text, meta } } satisfies RuntimeEvent);
+    if (chat !== from) this.deps.store.pushPending(chat, "notify-echo", { label: `sent on your behalf by ${from}`, text: `[${kind}: ${name}]${caption ? ` ${caption}` : ""}` });
+    this.bus(from, chat, "notify");
+    return { target: chat, file: name };
+  }
+
   private async postFile(from: string, target: Target, real: string, name: string, kind: OutboundFile["kind"], caption?: string): Promise<{ target: string; file: string }> {
+    if (target.platform === CONSOLE_PLATFORM) return this.postConsoleFile(from, target, real, name, kind, caption);
     const platform = this.deps.platforms.get(target.platform);
     if (!platform?.sendFile) throw new Error(`${target.platform} can't upload files`);
     const ref = await platform.sendFile(target, { path: real, name, kind, ...(caption ? { caption } : {}) });
@@ -2164,6 +2264,7 @@ export class ChannelManager {
 
   /** Session (channel key) that owns a target string like "telegram:<chatId>"; undefined if unresolvable. */
   channelKeyForTarget(s: string): string | undefined {
+    if (s.startsWith(COMPUTER_CHAT_PREFIX)) return s; // a computer's chat is its own channel key
     const t = this.parseTargetString(s);
     return t ? this.deps.platforms.get(t.platform)?.channelKeyForTarget(t) : undefined;
   }

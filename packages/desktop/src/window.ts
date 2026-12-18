@@ -13,6 +13,7 @@ import { emojiFontFile, fontFamilies, uiFamily } from "./fonts.ts";
 import { resolveLang, systemLang } from "./i18n.ts";
 import { pickFiles } from "./pick-files.ts";
 import { prefsFileOf, readPrefs, writePrefs } from "./prefs.ts";
+import { ReceivedFiles, downloadsDir, openDownloaded } from "./received-files.ts";
 import { SentFiles } from "./sent-files.ts";
 import { watchColorScheme } from "./tray-icon.ts";
 import { projectDirOf, startNodeDaemon, windowBinary } from "./launch.ts";
@@ -86,6 +87,8 @@ const controller = new Controller({
   prefs: { get: () => readPrefs(prefsFile), set: (p) => writePrefs(prefsFile, p) },
   pickFiles: async (title) => pickFiles(await sessionBus, title),
   sentFiles: new SentFiles(join(stateDirOf(projectDir), "desktop-files.json")),
+  received: new ReceivedFiles({ file: join(stateDirOf(projectDir), "desktop-received.json"), downloads: downloadsDir,
+    cache: join(stateDirOf(projectDir), "received-pictures"), open: openDownloaded }),
   systemLang: lang,
   fonts: { system: (l) => uiFamily(l), list: () => fontFamilies() },
   ...(uiFont ? { systemFont: { lang: startLang, family: uiFont } } : {}),

@@ -65,6 +65,17 @@ export class NodeClient {
   chatSend(text: string, link?: string, files: string[] = [], reply?: { snippet: string; author: string; fromBot: boolean; messageId?: string }) {
     return this.call<{ key: string }>("/api/node/chat", { text, ...(link !== undefined ? { link } : {}), ...(files.length ? { files: files.map((path) => ({ path })) } : {}), ...(reply ? { reply } : {}) });
   }
+  /** A file the main agent sent into the chat (send_file), fetched through this computer's link. */
+  async chatFile(id: string, link?: string): Promise<Uint8Array> {
+    const res = await this.fetchImpl(`${this.base}/api/node/chat/file?id=${encodeURIComponent(id)}${link !== undefined ? `&link=${encodeURIComponent(link)}` : ""}`,
+      this.token ? { headers: { authorization: `Bearer ${this.token}` } } : {});
+    if (!res.ok) {
+      let error = `HTTP ${res.status}`;
+      try { error = ((await res.json()) as { error?: string }).error ?? error; } catch { /* not JSON */ }
+      throw new Error(error);
+    }
+    return new Uint8Array(await res.arrayBuffer());
+  }
   /** A session's transcript on this computer (a worker's: `worker:<name>`), entries after id `after`. */
   sessionTranscript(key: string, after = 0) { return this.call<{ key: string; entries: ChatEntry[] }>(`/api/sessions/${encodeURIComponent(key)}/transcript?after=${after}`); }
   chatChoice(id: string, index: number, link?: string) { return this.call<{ ok: boolean }>("/api/node/chat/choice", { id, index, ...(link !== undefined ? { link } : {}) }); }

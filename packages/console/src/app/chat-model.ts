@@ -19,11 +19,14 @@ export interface Reply { author: string; fromBot: boolean; snippet: string; mess
 /** `ended`: its turn is over but no result ever came (the provider sends none for this tool): not running. */
 export interface ToolCall { id: string; key: string; name: string; line: string; reason?: string; input?: string; ok?: boolean; result?: string; ended?: boolean; at: number }
 
+/** A file the agent sent into the chat (send_file), kept on the main daemon to be downloaded by id. */
+export interface SentFile { id: string; name: string; kind: string; size: number }
+
 export type Item =
   | { type: "msg"; key: string; at: number; from: From; text: string; reply?: Reply; files?: { kind: string; name?: string }[] }
   /** shown: false = it went to no chat people read (an answer to another agent, background output kept here);
    *  absent (older entries) = shown. */
-  | { type: "agent"; key: string; at: number; text: string; silent: boolean; shown?: boolean }
+  | { type: "agent"; key: string; at: number; text: string; silent: boolean; shown?: boolean; file?: SentFile }
   | { type: "tools"; key: string; at: number; calls: ToolCall[] }
   | { type: "thinking"; key: string; at: number; text: string }
   | { type: "note"; key: string; at: number; text: string; tone: "info" | "warn" | "error" };
@@ -128,6 +131,17 @@ export function toChat(entries: Entry[]): Item[] {
         const reason = (e.meta?.reason as string | undefined) ?? e.text.split(":")[0]!;
         const n = TURN_END[reason];
         if (n) out.push({ type: "note", key: String(e.id), at: e.at, text: e.meta?.error ? `${n.text} ${String(e.meta.error)}` : n.text, tone: n.tone });
+        break;
+      }
+      case "system": {
+        // A file the agent sent (send_file): its message, with the caption as its text.
+        const f = e.meta?.file as Partial<SentFile> | undefined;
+        if (f && typeof f.id === "string" && typeof f.name === "string") {
+          const file: SentFile = { id: f.id, name: f.name, kind: typeof f.kind === "string" ? f.kind : "file", size: typeof f.size === "number" ? f.size : 0 };
+          out.push({ type: "agent", key: String(e.id), at: e.at, text: typeof e.meta?.caption === "string" ? agentText(e.meta.caption) : "", silent: false, file });
+          break;
+        }
+        out.push({ type: "note", key: String(e.id), at: e.at, text: e.text, tone: "info" });
         break;
       }
       default: out.push({ type: "note", key: String(e.id), at: e.at, text: e.text, tone: "info" });

@@ -1,6 +1,6 @@
 // The desktop app's state without any UI: the node's status, the chat with the main agent (transcript rows plus live
 // replies still being written), and what to show for each. Pure functions, so they are tested without a window.
-import { agentText, toChat, type Item, type ToolCall } from "@uniqlaw/console/chat-model";
+import { agentText, toChat, type Item, type SentFile, type ToolCall } from "@uniqlaw/console/chat-model";
 import type { ChatChoice, ChatEntry, LiveEvent, NodeStatus } from "./client.ts";
 import { EN, type T } from "./i18n.ts";
 
@@ -75,7 +75,8 @@ export type Row =
   /** internal: not a person's (another agent, A2A, a scheduled job, a system notice). */
   | { kind: "other"; key: string; who: string; text: string; at: number; internal: boolean; files?: string[]; reply?: RowReply }
   /** hidden: the reply went to no chat for people (an answer to internal traffic). */
-  | { kind: "agent"; key: string; text: string; at: number; live?: boolean; hidden?: boolean }
+  /** file: one the agent sent into the chat (send_file), downloaded by id. */
+  | { kind: "agent"; key: string; text: string; at: number; live?: boolean; hidden?: boolean; file?: SentFile }
   | { kind: "tools"; key: string; at: number; calls: ToolCall[] }
   | { kind: "note"; key: string; text: string; at: number; tone: "info" | "warn" | "error" };
 
@@ -88,7 +89,9 @@ export function rows(s: ChatState): Row[] {
       // Typed into this chat (here, or from a console in the browser): the user's own messages.
       if (it.from.kind === "human" && it.from.platform === "console") out.push({ kind: "me", key: it.key, text: it.text, at: it.at, name: it.from.name, ...extra });
       else out.push({ kind: "other", key: it.key, who: it.from.kind === "human" ? it.from.name : it.from.kind === "peer" ? it.from.session : it.from.kind, text: it.text, at: it.at, internal: it.from.kind !== "human", ...extra });
-    } else if (it.type === "agent") { if (!it.silent && it.text) out.push({ kind: "agent", key: it.key, text: it.text, at: it.at, ...(it.shown === false ? { hidden: true } : {}) }); }
+    } else if (it.type === "agent") {
+      if (!it.silent && (it.text || it.file)) out.push({ kind: "agent", key: it.key, text: it.text, at: it.at, ...(it.shown === false ? { hidden: true } : {}), ...(it.file ? { file: it.file } : {}) });
+    }
     else if (it.type === "tools") out.push({ kind: "tools", key: it.key, at: it.at, calls: it.calls });
     else if (it.type === "note") out.push({ kind: "note", key: it.key, text: it.text, at: it.at, tone: it.tone });
   }

@@ -2,8 +2,8 @@
 // reads like a chat: senders with avatars, the agent's replies as markdown, its tool calls folded under them (each
 // with the agent's reason, its input and what came back), open permission choices, and a box to send a message.
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { api } from "./api.ts";
-import { toChat, type Entry, type From, type Item, type ToolCall } from "./chat-model.ts";
+import { api, routed } from "./api.ts";
+import { toChat, type Entry, type From, type Item, type SentFile, type ToolCall } from "./chat-model.ts";
 import { t } from "./i18n.ts";
 import { AgentFace, Pic, identity } from "./identity.tsx";
 import { keyLabel, pictureUrl, platformName } from "./labels.ts";
@@ -183,7 +183,7 @@ export function SessionChat({ channelKey, disabled, compact, profile, busy: busy
     const first = header("agent", it.at);
     const head = first && <div class="msg-head"><strong>{agent}</strong>{profile && <span class="muted small">{profile}</span>}<time class="muted small" title={fullTime(it.at)}>{timeOf(it.at)}</time></div>;
     const body = it.type === "agent"
-      ? (it.silent ? <p class="muted small silent">{t("(chose not to reply)")}</p> : <Md text={it.text} />)
+      ? (it.silent ? <p class="muted small silent">{t("(chose not to reply)")}</p> : <>{it.file ? <SentFileCard file={it.file} /> : null}{it.text ? <Md text={it.text} /> : null}</>)
       : it.type === "tools" ? <Tools calls={it.calls} live={toolEnds} working={working} />
       : <details class="thinking"><summary>💭 {t("Thinking")}</summary><Md text={it.text} /></details>;
     return [
@@ -230,3 +230,17 @@ export function SessionChat({ channelKey, disabled, compact, profile, busy: busy
     </div>
   );
 }
+
+/** A file the agent sent (send_file): a download link; a picture is shown too. */
+function SentFileCard({ file }: { file: SentFile }) {
+  const url = routed(`/api/files/${encodeURIComponent(file.id)}`);
+  const picture = file.kind === "image" && /\.(png|jpe?g|gif|webp)$/i.test(file.name);
+  return (
+    <div class="sent-file">
+      {picture && <a href={url} download={file.name}><img src={`${url}?inline=1`} alt={file.name} loading="lazy" /></a>}
+      <a class="chip-static" href={url} download={file.name}>📎 {file.name} <span class="muted small">{fileSize(file.size)}</span></a>
+    </div>
+  );
+}
+
+const fileSize = (n: number) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);

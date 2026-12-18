@@ -4,10 +4,11 @@
 // it about each task still open here, so a dropped link or a restart of either side loses no result.
 import type { ServerWebSocket } from "bun";
 import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  CHAT_EVENTS, CHAT_FILES_MAX, CHAT_OPS, COMPUTER_CHAT_PREFIX, COMPUTER_NAME, DISCONNECTED, NODE_PROTOCOL, parseFrame, type RuntimeEvent, type ChannelManager, type ComputerLink, type ConsoleDevice, type Logger, type NodeFrame, type NodeOp, type RemoteWorkerInfo, type StateStore, type ComputerProfile, type NodeAccess, type MainIdentity,
+  CHAT_EVENTS, CHAT_FILES_MAX, CHAT_OPS, LINK_FILE_CHUNK, LINK_FILE_TIMEOUT_MS, COMPUTER_CHAT_PREFIX, COMPUTER_NAME, DISCONNECTED, NODE_PROTOCOL, parseFrame, type RuntimeEvent, type ChannelManager, type ComputerLink, type ConsoleDevice, type Logger, type NodeFrame, type NodeOp, type RemoteWorkerInfo, type StateStore, type ComputerProfile, type NodeAccess, type MainIdentity,
 } from "@uniqlaw/core";
 
 export interface NodeSocketData { kind: "node"; deviceId: string }
@@ -270,6 +271,19 @@ class NodeLink implements ComputerLink {
   private async serve(op: NodeOp, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
     const chatKey = `${COMPUTER_CHAT_PREFIX}${this.name}`;
     if (op === "chat.file") { this.uploadChunk(String(args.upload ?? ""), Number(args.index), String(args.data ?? "")); return { ok: true }; }
+    if (op === "chat.download") {
+      // A file sent into this computer's chat, a piece at a time: only this chat's files.
+      const f = this.hub.manager.chatFile(String(args.id ?? ""));
+      if (!f || f.chat !== chatKey) throw new Error("no such file in this chat");
+      const index = Number(args.index) || 0;
+      const fh = await open(f.path, "r");
+      try {
+        const buf = Buffer.alloc(LINK_FILE_CHUNK);
+        const { bytesRead } = await fh.read(buf, 0, LINK_FILE_CHUNK, index * LINK_FILE_CHUNK);
+        const size = (await fh.stat()).size;
+        return { name: f.name, kind: f.kind, size, data: buf.subarray(0, bytesRead).toString("base64"), last: (index + 1) * LINK_FILE_CHUNK >= size };
+      } finally { await fh.close(); }
+    }
     if (op === "chat.drop") { for (const id of Array.isArray(args.uploads) ? args.uploads.slice(0, 16) : []) this.dropUpload(String(id)); return { ok: true }; }
     if (op === "chat.send") {
       const files = Array.isArray(args.files) ? (args.files as { upload?: unknown; name?: unknown }[]).slice(0, CHAT_FILES_MAX) : [];
@@ -293,7 +307,7 @@ class NodeLink implements ComputerLink {
       if (!this.hub.manager.console.openChoices(chatKey).some((c) => c.id === id)) throw new Error("that question is no longer open");
       return { ok: this.hub.manager.console.answer(id, Number(args.index)) };
     }
-    if (op === "agents.list" || op === "agent.ask" || op === "agent.trigger" || op === "notify" || op === "file.chunk" || op === "file.send") {
+    if (op === "agents.list" || op === "agent.ask" || op === "agent.trigger" || op === "notify" || op === "file.chunk" || op === "file.send" || op === "agent.file") {
       // Tools of the computer's sessions: refused here too while it is disconnected (the node refuses first).
       if (this.accessState === "disconnected") throw new Error(DISCONNECTED);
       const from = String(args.from ?? "");
@@ -315,13 +329,13 @@ class NodeLink implements ComputerLink {
         return this.hub.manager.triggerFromComputer(this.name, from, String(args.to ?? ""), String(args.prompt ?? ""), Math.max(1, Number(args.hop) || 1), replyTo);
       }
       if (op === "file.chunk") { this.uploadChunk(String(args.upload ?? ""), Number(args.index), String(args.data ?? "")); return { ok: true }; }
-      if (op === "file.send") {
+      if (op === "file.send" || op === "agent.file") {
         const u = this.uploads.get(String(args.upload ?? ""));
         if (!u) throw new Error("unknown upload (it expired, or the link dropped meanwhile; send the file again)");
         const name = String(args.name ?? "").replace(/[/\\\0]/g, "_").slice(0, 200) || "file";
         const kind = FILE_KINDS.has(String(args.kind)) ? String(args.kind) as "file" : undefined;
         try {
-          return await this.hub.manager.sendFileFromComputer(this.name, from, { path: u.path, target: String(args.target ?? ""), name,
+          return await this.hub.manager.sendFileFromComputer(this.name, from, { path: u.path, target: String(args.target ?? ""), name, ...(op === "agent.file" ? { agent: true } : {}),
             ...(kind ? { kind } : {}), ...(typeof args.caption === "string" ? { caption: args.caption.slice(0, 4000) } : {}) });
         } finally { this.dropUpload(String(args.upload)); }
       }
@@ -343,11 +357,11 @@ class NodeLink implements ComputerLink {
 
   private send(f: NodeFrame) { try { this.ws?.send(JSON.stringify(f)); } catch { /* closed */ } }
 
-  request<T>(op: NodeOp, args: Record<string, unknown>): Promise<T> {
+  request<T>(op: NodeOp, args: Record<string, unknown>, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
     if (!this.ws) return Promise.reject(new Error(`computer "${this.name}" is offline`));
     const id = `m${++this.seq}`;
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`computer "${this.name}" did not answer ${op} in ${REQUEST_TIMEOUT_MS / 1000}s`)); }, REQUEST_TIMEOUT_MS);
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`computer "${this.name}" did not answer ${op} in ${timeoutMs / 1000}s`)); }, timeoutMs);
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
       this.send({ t: "req", id, op, args });
     });
@@ -387,6 +401,29 @@ class NodeLink implements ComputerLink {
   }
   async detach(chat: string) { await this.request("worker.detach", { chat }); void this.refreshWorkers(); }
   async say(o: { chat: string; text: string; sender: string }) { await this.request("worker.say", o); }
+  /** send_file to a worker there: the file in pieces, then kept in the worker's inbox on the computer. */
+  async sendFile(o: { worker: string; from: string; path: string; name: string; kind: string; caption?: string }) {
+    const upload = crypto.randomUUID();
+    const fh = await open(o.path, "r");
+    try {
+      const buf = Buffer.alloc(LINK_FILE_CHUNK);
+      for (let index = 0, pos = 0; ; index++) {
+        const { bytesRead } = await fh.read(buf, 0, LINK_FILE_CHUNK, pos);
+        pos += bytesRead;
+        await this.request("file.put", { upload, index, data: buf.subarray(0, bytesRead).toString("base64") }, LINK_FILE_TIMEOUT_MS).catch((e: unknown) => {
+          throw e instanceof Error && e.message.includes('unknown request "file.put"') ? new Error(`computer "${this.name}" can't take files yet (its UniQlaw is too old; update it)`) : e;
+        });
+        if (bytesRead < LINK_FILE_CHUNK) break;
+      }
+    } finally { await fh.close(); }
+    try {
+      return await this.request<{ path: string }>("worker.file", { upload, worker: o.worker, from: o.from, name: o.name, kind: o.kind,
+        ...(o.caption ? { caption: o.caption } : {}) }, LINK_FILE_TIMEOUT_MS);
+    } catch (e) {
+      if (e instanceof Error && e.message.includes('unknown request "worker.file"')) throw new Error(`computer "${this.name}" can't take files yet (its UniQlaw is too old; update it)`);
+      throw e;
+    }
+  }
   taskState(mainTaskId: string) { return this.request<{ state: "unknown" | "working" | "completed" | "failed"; text?: string }>("task.get", { mainTaskId }); }
   private async refreshWorkers() {
     try { this.list = (await this.request<{ workers: RemoteWorkerInfo[] }>("workers.list", {})).workers; this.hub.emitState(); } catch { /* offline */ }

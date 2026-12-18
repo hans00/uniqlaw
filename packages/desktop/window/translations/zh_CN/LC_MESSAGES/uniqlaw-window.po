@@ -198,5 +198,17 @@ msgstr "复制代码"
 msgid "Copied"
 msgstr "已复制"
 
+msgid "Downloading…"
+msgstr "下载中…"
+
+msgid "{} · Open"
+msgstr "{} · 打开"
+
+msgid "{} · Try again"
+msgstr "{} · 重试"
+
+msgid "{} · Download"
+msgstr "{} · 下载"
+
 msgid "Show the quoted message"
 msgstr "显示被引用的消息"

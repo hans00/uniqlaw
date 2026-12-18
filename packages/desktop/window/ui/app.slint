@@ -122,6 +122,11 @@ export struct Msg {
     codes: [string],
     /// The time is drawn in its last line (lib.rs keeps room for it there).
     time-inline: bool,
+    /// A file the agent sent (file-id "": none); file-state: "" | "loading" | "saved" | "error".
+    file-id: string,
+    file-name: string,
+    file-size: string,
+    file-state: string,
 }
 
 /// A file picked for the next message.
@@ -489,6 +494,7 @@ component Bubble inherits Rectangle {
     /// Quote the selected words: before (the clipboard is kept), then the words are on the clipboard.
     callback quote-start();
     callback quote(Msg);
+    callback open-file(string);
     /// A click on the quote of a reply: the message it answers.
     callback jump(string);
     property <bool> mine: m.kind == "me";
@@ -596,6 +602,48 @@ component Bubble inherits Rectangle {
                             height: self.width * min(1.4, max(0.5, img.height / max(1, img.width)));
                             Image { source: img; width: 100%; height: 100%; image-fit: cover; }
                         }
+                    }
+                    // A file the agent sent: a click downloads it (then opens it); saved: a click opens it.
+                    if m.file-id != "": Rectangle {
+                        border-radius: 10px;
+                        background: fa.has-hover ? Theme.hover : (Theme.dark ? #00000030 : #0000000a);
+                        height: fl.preferred-height;
+                        width: min(root.maxw - 24px, max(220px, fl.preferred-width));
+                        fa := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-file(m.file-id); }
+                        }
+                        fl := HorizontalLayout {
+                            padding: 8px;
+                            padding-right: 12px;
+                            spacing: 10px;
+                            Rectangle {
+                                width: 36px;
+                                height: 36px;
+                                border-radius: 18px;
+                                background: Theme.accent;
+                                Icon {
+                                    source: m.file-state == "saved" ? @image-url("icons/file.svg") : m.file-state == "loading" ? @image-url("icons/spinner.svg") : @image-url("icons/download.svg");
+                                    tint: #ffffff;
+                                    width: 18px;
+                                    height: 18px;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 1px;
+                                Text { text: m.file-name; color: Theme.fg; font-size: Theme.m; font-weight: 600; overflow: elide; max-width: root.maxw - 100px; }
+                                Text {
+                                    text: m.file-state == "loading" ? @tr("Downloading…") : m.file-state == "saved" ? @tr("{} · Open", m.file-size)
+                                        : m.file-state == "error" ? @tr("{} · Try again", m.file-size) : @tr("{} · Download", m.file-size);
+                                    color: m.file-state == "error" ? Theme.danger : Theme.muted;
+                                    font-size: Theme.s;
+                                }
+                            }
+                        }
+                        accessible-role: button;
+                        accessible-label: m.file-name;
+                        accessible-action-default => { root.open-file(m.file-id); }
                     }
                     if m.files != "": HorizontalLayout {
                         spacing: 6px;
@@ -717,6 +765,7 @@ component MsgRow inherits Rectangle {
     callback quote-start();
     callback quote(Msg);
     callback toggle(string);
+    callback open-file(string);
     callback jump(string);
     /// Lit for a moment after a quote led here (fades back).
     in property <bool> lit;
@@ -740,6 +789,7 @@ component MsgRow inherits Rectangle {
             reply(x) => { root.reply(x); }
             quote-start => { root.quote-start(); }
             quote(x) => { root.quote(x); }
+            open-file(id) => { root.open-file(id); }
         }
     }
 }
@@ -1465,6 +1515,7 @@ export component AppWindow inherits Window {
     callback quote(string, string);
     callback cancel-reply();
     callback toggle-tools(string);
+    callback open-file(string);
     callback open-worker(string);
     callback close-worker();
     callback layout(length, length);
@@ -1675,6 +1726,7 @@ export component AppWindow inherits Window {
                             quote-start => { root.quote-start(); }
                             quote(x) => { root.quote-end(x.key); }
                             toggle(k) => { root.toggle-tools(k); }
+                            open-file(id) => { root.open-file(id); }
                         }
                     }
                     // Glides to the newest row: each frame closes part of the gap to the bottom as it is now, so the

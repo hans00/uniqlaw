@@ -6,6 +6,7 @@ import { basename, join } from "node:path";
 import { CHAT_FILES_MAX } from "@uniqlaw/core";
 import type { NodeClient, NodeStatus } from "./client.ts";
 import { EN, isLang, resolveLang, tr, type Lang, type T } from "./i18n.ts";
+import { isPicture, type ReceivedFiles } from "./received-files.ts";
 import { addEntries, applyEvent, emptyChat, updateEntries, linkLabel, rows, shownReplies, type ChatState, type RowReply } from "./model.ts";
 import { clampWidth, FONT_SIZES, INFO_WIDTH, SIDE_WIDTH, type Prefs } from "./prefs.ts";
 import { isImage } from "./sent-files.ts";
@@ -27,6 +28,8 @@ export type Intent =
   | { t: "jump"; key: string }
   /** A worker's session instead of the chat (read-only), and back. */
   | { t: "openWorker"; name: string } | { t: "closeWorker" }
+  /** A file the agent sent: download it (then open it), or open it again. */
+  | { t: "file"; id: string }
   /** Column widths after a drag (kept). */
   | { t: "layout"; side: number; info: number }
   /** value: "system" or a language; family: "" = the system's UI font. */
@@ -55,6 +58,8 @@ export interface ControllerDeps {
   send(c: Command): void;
   /** The desktop's file chooser (pick-files.ts): the paths chosen, none if cancelled. */
   pickFiles?(title: string): Promise<string[]>;
+  /** Files the agent sent into a chat: saved to Downloads, pictures cached (received-files.ts). */
+  received?: ReceivedFiles;
   /** Files sent from here, remembered to draw sent pictures (sent-files.ts). */
   sentFiles?: { remember(paths: string[]): void; imageOf(name: string): string | undefined };
   /** The desktop's language (i18n.ts systemLang); default English. */
@@ -95,6 +100,9 @@ export class Controller {
   private unsent = new Map<string, string>();
   /** Whether each chat's link was up at the last status. */
   private wasLinked = new Map<string, boolean>();
+  /** Files the agent sent being downloaded, or that failed; pictures already asked for. */
+  private fileStates = new Map<string, "loading" | "error">();
+  private picturesAsked = new Set<string>();
   /** Replies sent from here (this run): drawn on their message when the transcript lacks them. */
   private sentReplies: { link: string; text: string; at: number; reply: RowReply }[] = [];
   private lastPairing = "";
@@ -324,6 +332,7 @@ export class Controller {
         return;
       }
       case "closeWorker": this.closeWorker(); this.render(); return;
+      case "file": await this.openFile(i.id); return;
       case "send": {
         if (!c) return;
         const files = this.attached.get(i.link) ?? [];
@@ -428,7 +437,8 @@ export class Controller {
     const r = chat && rows(chat).find((x) => x.key === key);
     // Not to one's own message; not to a reply still being written.
     if (!r || (r.kind !== "agent" && r.kind !== "other") || r.kind === "agent" && r.live) return;
-    const snippet = (quote ?? r.text).trim().slice(0, 1000);
+    // A file with no caption: its name is what the reply quotes.
+    const snippet = (quote ?? (r.text || (r.kind === "agent" && r.file ? `📎 ${r.file.name}` : ""))).trim().slice(0, 1000);
     if (!snippet) return;
     const l = linksOf(this.status).find((x) => x.id === link);
     const agent = l ? linkLabel(l) : "";
@@ -478,6 +488,7 @@ export class Controller {
     return buildView({ ...(this.status ? { status: this.status } : {}), ...(this.statusError ? { statusError: this.statusError } : {}), chats: this.chats,
       current: this.picked, unread: this.unread, avatars: this.avatars, ...(this.problem ? { problem: this.problem } : {}), busy: this.busy, showInternal: this.prefs.showInternal,
       lang: this.lang(), ...(this.worker ? { worker: this.worker } : {}), sentReply: (text: string, at: number) => this.sentReplyOf(text, at), ...(this.d.sentFiles ? { imageOf: (n: string) => this.d.sentFiles!.imageOf(n) } : {}),
+      fileOf: (id: string) => this.fileOf(id),
       atLogin: this.atLoginOn, ...(this.atLoginError ? { atLoginError: this.atLoginError } : {}), pairReset: this.pairReset });
   }
 
@@ -487,9 +498,64 @@ export class Controller {
     return this.sentReplies.findLast((x) => x.link === link && x.text === text && Math.abs(x.at - at) < 120_000)?.reply;
   }
 
+  /** A file the agent sent, as the chat shows it: downloading, failed, saved (with its picture once fetched). */
+  private fileOf(id: string): { state: "" | "loading" | "saved" | "error"; picture?: string } {
+    const r = this.d.received;
+    const picture = r?.picture(id);
+    const state = this.fileStates.get(id) ?? (r?.savedPath(id) ? "saved" : "");
+    return { state, ...(picture ? { picture } : {}) };
+  }
+
+  /** The open chat's file with this id (only files of the chat on screen are fetched). */
+  private chatFileRow(id: string) {
+    const link = this.currentId();
+    const row = rows(this.chats.get(link) ?? emptyChat()).find((r) => r.kind === "agent" && r.file?.id === id);
+    return row?.kind === "agent" && row.file ? { link, file: row.file } : undefined;
+  }
+
+  /** A click on a file: open it if it was saved, else download it into Downloads, then open it. */
+  private async openFile(id: string) {
+    const r = this.d.received;
+    const c = this.client;
+    if (!r || !c) return;
+    const done = r.savedPath(id);
+    if (done) { r.open(done); return; }
+    const f = this.chatFileRow(id);
+    if (!f || this.fileStates.get(id) === "loading") return;
+    this.fileStates.set(id, "loading");
+    this.render();
+    try {
+      const body = await c.chatFile(id, f.link);
+      const path = r.save(id, f.file.name, body);
+      this.fileStates.delete(id);
+      if (isPicture(f.file.name, body.length) && !r.picture(id)) r.keepPicture(id, body);
+      r.open(path);
+    } catch (e) {
+      this.fileStates.set(id, "error");
+      this.problem = this.t("Couldn't download {name}: {error}", { name: f.file.name, error: msg(e) });
+    }
+    this.render();
+  }
+
+  /** Pictures the agent sent into the open chat: fetched once each, to be drawn there. */
+  private fetchPictures() {
+    const r = this.d.received;
+    const c = this.client;
+    if (!r || !c || this.worker) return;
+    const link = this.currentId();
+    for (const row of rows(this.chats.get(link) ?? emptyChat())) {
+      if (row.kind !== "agent" || !row.file || !isPicture(row.file.name, row.file.size)) continue;
+      const id = row.file.id;
+      if (this.picturesAsked.has(id) || r.picture(id)) continue;
+      this.picturesAsked.add(id);
+      void c.chatFile(id, link).then((body) => { r.keepPicture(id, body); this.render(); }, () => { /* drawn as a file card only */ });
+    }
+  }
+
   /** Sends the state when it changed (at most once per tick). */
   render() {
     if (this.scheduled || this.stopped || this.mode === "boot") return;
+    this.fetchPictures();
     this.scheduled = true;
     queueMicrotask(() => {
       this.scheduled = false;

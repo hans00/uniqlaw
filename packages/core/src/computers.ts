@@ -37,10 +37,14 @@ export type NodeOp =
   | "worker.attach" | "worker.detach" | "worker.say" | "attach.sync"
   // main → node: the answer to an agent_ask a session there made (sent again after a reconnect until acknowledged)
   | "ask.result"
+  // main → node: send_file to a worker there: the file in pieces (file.put), then kept in its inbox (worker.file)
+  | "file.put" | "worker.file"
   // node → main
   | "approval.ask"
   // node → main: UniQlaw tools of the node's sessions that need the main daemon (docs §18.3); refused while disconnected
   | "agents.list" | "agent.ask" | "agent.trigger" | "notify" | "file.chunk" | "file.send"
+  // node → main: send_file to one of the main daemon's sessions (main:<name>): an uploaded file kept in its inbox
+  | "agent.file"
   // node → main: who the main agent is (name, emoji, avatar), for the computer's app (tray icon, window)
   | "identity"
   // node → main: the person at the computer chats with the main agent (allowed while disconnected)
@@ -48,13 +52,20 @@ export type NodeOp =
   // node → main: a file for the next chat.send, in pieces (allowed while disconnected, like the chat)
   | "chat.file"
   // node → main: forget a chat message's uploads (its send failed)
-  | "chat.drop";
+  | "chat.drop"
+  // node → main: a file the main agent sent into this computer's chat (send_file), a piece at a time
+  | "chat.download";
+
+/** Files cross the link in pieces of this size (base64 in a frame of at most 8 MB). */
+export const LINK_FILE_CHUNK = 4 * 1024 * 1024;
+/** How long one piece (or the step that keeps a whole file) may take. */
+export const LINK_FILE_TIMEOUT_MS = 120_000;
 
 /** Files the person at a computer sends with one chat message, at most (uploads open at once on the main daemon). */
 export const CHAT_FILES_MAX = 4;
 
 /** Ops a disconnected computer still uses: chatting is the user's own doing. */
-export const CHAT_OPS: ReadonlySet<NodeOp> = new Set(["chat.send", "chat.history", "chat.choice", "chat.file", "chat.drop", "identity"]);
+export const CHAT_OPS: ReadonlySet<NodeOp> = new Set(["chat.send", "chat.history", "chat.choice", "chat.file", "chat.drop", "chat.download", "identity"]);
 
 /** The main agent as the computer's app shows it. avatar: the image, base64 (512 KB at most). */
 export interface MainIdentity { name: string; emoji?: string; avatar?: { type: string; data: string } }
@@ -125,6 +136,9 @@ export interface ComputerLink {
   detach(chat: string): Promise<void>;
   /** A message of the human in an attached chat, for the worker. */
   say(o: { chat: string; text: string; sender: string }): Promise<void>;
+  /** send_file to a worker there: the file goes over the link and is kept in the worker's inbox; `path` is where.
+   *  Absent: the hub can't (tests, older hubs). */
+  sendFile?(o: { worker: string; from: string; path: string; name: string; kind: string; caption?: string }): Promise<{ path: string }>;
 }
 
 /** On a node, the channel of a main-daemon chat attached to a worker here: `uplink:attach:<chat key there>`. */

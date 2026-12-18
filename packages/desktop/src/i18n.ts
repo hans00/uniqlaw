@@ -73,6 +73,7 @@ const zhTW: Record<string, string> = {
   "Open window": "開啟視窗",
   "Quit": "結束",
   "Send files": "傳送檔案",
+  "Couldn't download {name}: {error}": "無法下載 {name}：{error}",
 };
 
 const zhCN: Record<string, string> = {
@@ -111,6 +112,7 @@ const zhCN: Record<string, string> = {
   "Open window": "打开窗口",
   "Quit": "退出",
   "Send files": "发送文件",
+  "Couldn't download {name}: {error}": "无法下载 {name}：{error}",
 };
 
 const ja: Record<string, string> = {
@@ -149,6 +151,7 @@ const ja: Record<string, string> = {
   "Open window": "ウィンドウを開く",
   "Quit": "終了",
   "Send files": "ファイルを送信",
+  "Couldn't download {name}: {error}": "{name} をダウンロードできませんでした：{error}",
 };
 
 const DICTS: Record<Lang, Record<string, string>> = { en: {}, "zh-TW": zhTW, "zh-CN": zhCN, ja };
