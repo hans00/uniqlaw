@@ -1821,29 +1821,33 @@ The judge (§10.4) runs on the main daemon; while detached or disconnected a nod
 
 ⚠️ Image content in MCP tool results (screenshots) differs per adapter. New capability `toolResultImages`; polyfill: save the image, return its path plus the accessibility text.
 
-#### 18.5a Speed: fewer model round trips per action (proposed 2026-12-19, not decided)
+#### 18.5a Speed: fewer model round trips per action (proposed 2026-12-19, revised 2026-12-20, not decided)
 
-Problem with the plan above: the provider (Claude Code, Codex) calls the Guard once per action, so every click, keystroke and fresh snapshot costs a full model turn (seconds each). Lessons from **Freefall** (walidboulanouar/freefall, MIT; an open-source alternative to OpenAI Skydive; macOS, with Windows and Linux previews; read 2026-12-19, v0.3.0), whose speed comes from cutting those round trips:
+**Constraint** (from the decisions above): computer use is not built here. Everything below either sits on top of an existing driver MCP or swaps the driver for another existing one as a whole, and runs on macOS, Windows and Linux wherever the driver does (agent-desktop and Cua Driver both cover all three). The Guard stays the only piece we write: it proxies the driver's tools and never clicks, captures or plans by itself.
+
+Problem with the plan above: the provider (Claude Code, Codex, …) calls the Guard once per action, so every click, keystroke and fresh snapshot costs a full model turn (seconds each). Lessons from **Freefall** (walidboulanouar/freefall, MIT; an open-source alternative to OpenAI Skydive; macOS, with Windows and Linux previews; read 2026-12-19, v0.3.0), whose speed comes from cutting those round trips:
 
 - The model writes one command per line, and each line runs as soon as it is complete (the first click runs while the second line is still being written).
 - Changed frames stream in continuously, so there is no capture step per turn.
 - Bounded questions (is the step done, is this risky) go to a fast typed decision model, overlapping the stream.
 - Common requests skip the model entirely ("scroll down", "next tab", "open X").
-- Accessibility-tree elements come first (`press #N`, `type #N`; on Linux through AT-SPI, bound to one app by pid and process start time; password text never read); bare coordinates only in its Drive mode.
+- Accessibility-tree elements come first (`press #N`, `type #N`; AX on macOS, UI Automation on Windows, AT-SPI on Linux, bound to one app; password text never read); bare coordinates only in its Drive mode.
 - Each action logs its timings (observation, transport, inference, dispatch, app response, feedback).
 
 Proposal, in order:
 
-- **A. Batched actions (C3).** One Guard tool, `desktop_act({ lines })`, takes several command lines (`click #12`, `type #12 "…"`, `press Return`, `wait 300`, `snapshot`) and runs them in one call. The Guard checks each line as it does single actions (sensitive screen, judge, stale ref) and stops at the first refusal or mismatch, returning what ran, why it stopped, and a fresh snapshot. The driver's single-action tools stay available for the careful case.
-- **B. A fast lane for GUI subtasks (C3, after A).** `desktop_task({ goal, app?, mode })`: the node runs a bounded loop:
-  - a fast model reads the bound app's accessibility tree and recent frames and streams command lines;
-  - each line goes through the same Guard checks as above;
-  - a decision model (the judges of §10.4, `judge-typesafe` / `judge-openai`) answers "done?" and "risky?".
-  
-  The loop returns a summary and the final snapshot. The provider plans; the node does the clicking. Limits: a step budget and a time limit, the kill switch, and user input pausing it.
-- **C. Freefall as a third driver (spike first).** Its MCP tools (`observe`, `run_task`, `act`, `decide`, `stop`, `set_mode`) already cover A and B, and its Linux client follows the Guard's rules: bound target, no password text, no coordinate input in background mode. A Guard descriptor would mark `observe` / `decide` as read and `act` / `run_task` as input. Spike on GNOME Wayland before choosing it: portal consent per session, AT-SPI coverage, latency against agent-desktop with A. Freefall's own README says its Linux build is a preview that still needs testing on real machines.
-- **Timings**: the Guard logs per action the time from the model's request to dispatch, to the app's response, and to the next snapshot (next to the audit of item 4 above), so A / B / C can be compared on the same tasks.
-- **Stop and takeover** (the kill switch of item 1): a global shortcut through the GlobalShortcuts portal on Wayland, and XInput2 raw events on X11. On X11 any input of the user's pauses input tools, with injected (XTest) events told apart. A Wayland client can't see global input, so there the shortcut is the only signal.
+- **A. Batched driver calls through the Guard (C3).** `desktop_act({ steps: [{ tool, args }, …] })`: a list of the driver's own tool calls (the names and arguments of the filtered tool list, agent-desktop's or Cua Driver's), run one after another within one model turn. No command language of our own, so it works with either driver on every OS it supports. The Guard checks each step as it checks a single call (sensitive screen, judge, stale ref, hold), stops at the first refusal or error, and returns what ran, why it stopped, and the driver's fresh snapshot. The single tools stay for the careful case.
+- **B. A fast lane for GUI subtasks: only from a driver that has one.** We do not write an action loop or a step model of our own. Freefall's `run_task` is such a lane (its brain streams command lines and asks a fast decision model "done?" / "risky?"); agent-desktop and Cua Driver have none today, so with them the provider keeps planning, step by step or in batches (A). The 2026-12-19 version of this section proposed our own loop (`desktop_task`) on the node; withdrawn, since it would be computer use built here.
+- **C. Freefall as an alternative driver (spike first).** It replaces the driver of a desktop as a whole (one driver per desktop, as above), never mixed with another.
+  - MCP tools `observe`, `run_task`, `act`, `decide`, `stop`, `set_mode`. A Guard descriptor would mark `observe` / `decide` as read and `act` / `run_task` as input; `run_task` is judged on its goal, and its steps are audited from Freefall's own log.
+  - Its rules match the Guard's: bound target app, no password text, no coordinate input in background mode.
+  - Open points: macOS is its main platform (14 or later, Apple silicon only); Windows (unsigned MSI) and Linux (AppImage, X11 and Wayland) are previews that its README says still need testing on real machines. Its MCP drives the screen through the Freefall app or client connected to `freefall serve`; with none connected it runs dry-run only. It brings its own planner and decision model with their own keys, so which credential it uses on a node (§18.5 model proxy) has to be settled.
+  - Spike on all three OSes against agent-desktop with A, on the same tasks: OS permission and consent flow, accessibility coverage, latency.
+- **Timings**: the Guard logs per action the time from the model's request to dispatch, to the app's response, and to the next snapshot (next to the audit of item 4 above), so A / B / C can be compared on the same tasks and OSes.
+- **Stop and takeover** (the kill switch of item 1, in the desktop app, on every OS):
+  - A global shortcut: `RegisterEventHotKey` on macOS, `RegisterHotKey` on Windows, the GlobalShortcuts portal on Wayland and a key grab on X11.
+  - Any input of the user's pauses input tools where the OS lets the app see global input, with the driver's injected events told apart by their source: a listen-only event tap on macOS (Input Monitoring permission), low-level hooks on Windows (the injected flag), XInput2 raw events on X11 (XTest events marked). A Wayland client can't see global input, so there the shortcut is the only signal.
+- **Native computer use** (a provider's own, e.g. Claude Code on macOS / Windows): its loop does not go through the Guard, so A to C do not apply to it; the kill switch and timings around the session still do.
 
 ### 18.6 Live view and takeover
 
@@ -1928,7 +1932,7 @@ A satellite must be easy to install and run on a user's computer, so `uniqlaw no
 - **C0 (spike)**: (1) podman `keep-id` desktop-only container with D-Bus, AT-SPI, Xvnc, openbox, agent-desktop MCP: work-dir ownership, `sudo apt`, snapshot size (tokens), `STALE_REF`; (2) agent-desktop and cua-driver on the user's GNOME Wayland desktop; (3) a node whose link is cut mid-task still finishes, asks locally, and is replayed from where it left off; with a real Claude Code worker and a cut longer than 60 s, node-local tools keep working and relayed tools return `link_down`; (4) image tool results per adapter.
 - **C1** (2026-12-10, §18.6c; done except the tray app, which moved to C2): `uniqlaw node` as a headless satellite (pairing both ways, WSS link carrying the control API), proxy workers, codex on a node, `worker_start({ computer })`.
 - **C2** (Disconnect, kill switch and approvals at the computer done, §18.6d): the desktop app (§18.6d: own UI, tray), the persisted outbox (sequenced replay across a node restart), Disconnect, approvals while detached or disconnected, the model proxy, reattach after a restart on either side, kill switch.
-- **C3**: desktop container (desktop only, shared work dirs, `desktop_exec`), driver MCP + Guard, VNC proxy with input gate, `uniqlaw desktop view`, console Computers page. Speed (§18.5a, proposed): batched `desktop_act` with C3; the `desktop_task` fast lane after it; a spike comparing Freefall's MCP with agent-desktop (plus batching) on GNOME Wayland before the driver list is final.
+- **C3**: desktop container (desktop only, shared work dirs, `desktop_exec`), driver MCP + Guard, VNC proxy with input gate, `uniqlaw desktop view`, console Computers page. Speed (§18.5a, proposed; on existing driver MCPs only, all three OSes): batched `desktop_act` over the driver's own tools with C3; a fast lane only through a driver that has one (Freefall's `run_task`); a spike comparing Freefall with agent-desktop (plus batching) on macOS, Windows and Linux before the driver list is final.
 - **C3.5**: office screens.
 - **C4**: judge descriptions and rules, screenshot approvals on chat platforms.
 - **C5**: the node app (first window and tray done in C2, §18.6d; still: pairing and settings in the app, start at login), `.deb` / AppImage, the user's desktop (live view via ScreenCast), hub WebSocket proxy, container image.
