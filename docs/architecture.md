@@ -1697,7 +1697,7 @@ Goal: give agents a computer they can drive, like ChatGPT dots (a computer of it
 - A node is a **general remote host** (shell, files, GUI), not a GUI-only remote.
 - **Linux first.**
 - Computer use itself is **not built here**: reuse a provider's native computer use where it exists, else an established computer-use MCP. As of 2026-12, Claude Code's native computer use is macOS / Windows only and the Codex desktop app has none on Linux (the Codex CLI's is unconfirmed), so Linux uses MCP.
-- GUI drivers: **vercel-labs/agent-desktop** (Apache-2.0; accessibility-tree first, refs per element, `STALE_REF` and `error.disposition.retry`; `agent-desktop mcp`) and **trycua Cua Driver** (MIT; background input; `cua-driver mcp`). Configurable per desktop, one driver per desktop so the model does not see two overlapping tool sets. Deprecated cua packages (`cua-computer-server`, `cuabot`, …) are not used.
+- GUI drivers: **vercel-labs/agent-desktop** (Apache-2.0; accessibility-tree first, refs per element, `STALE_REF` and `error.disposition.retry`; `agent-desktop mcp`) and **trycua Cua Driver** (MIT; background input; `cua-driver mcp`). Configurable per desktop; more than one may be on at once (revised 2026-12-20: the earlier one-driver-per-desktop rule is dropped; providers may already carry several ways to use a computer, and the agent picks), each behind its own Guard. Deprecated cua packages (`cua-computer-server`, `cuabot`, …) are not used.
 - The agent's own desktop is **off by default**; when on, it is a container holding **only the desktop** (2026-12-10): the provider runs on the host as usual, and the container shares the work directories with it. A user's computer is driven **directly**, with no sandbox.
 - (2026-12-10) **Disconnect works like dots**: the user can disconnect their computer from the main agent at any time. Workers already running on it keep working; they just cannot reach the main agent, which is told. The user keeps chatting with the agent from the desktop app (§18.4, §18.6b).
 - (2026-12-10) **Provider logins on a node**: the computer's own `codex` / `claude` login first; otherwise the node borrows the main daemon's login through a model proxy (§18.5).
@@ -1737,14 +1737,14 @@ Goal: give agents a computer they can drive, like ChatGPT dots (a computer of it
 | where | a container next to the provider (daemon host or any node) | the user's logged-in graphical session |
 | desktop | Xvnc + openbox in the container | the user's real desktop |
 | sandbox | rootless podman for the desktop and its apps; the provider's shell is on the host, under its usual approvals | none: the provider's shell runs as the user |
-| driver | configurable, default agent-desktop | configurable: agent-desktop or cua-driver |
+| drivers | configurable, default agent-desktop | configurable: agent-desktop and/or cua-driver |
 
 ```jsonc
 "computers": {
   "agent-desktop": {
     "mode": "off",                    // off | container (vm later)
     "engine": "podman",               // podman (recommended) | docker (rootless only)
-    "driver": "agent-desktop",        // agent-desktop | cua-driver
+    "drivers": ["agent-desktop"],     // agent-desktop | cua-driver; more than one allowed
     "image": "uniqlaw/desktop:ubuntu-24.04",
     "mounts": [{ "path": "~/Projects/foo", "readOnly": false }],   // must be inside workers.roots
     "network": "egress"               // none | egress | host
@@ -1801,15 +1801,15 @@ attached ──link lost──► detached (keeps running) ──reconnect──
 
 ### 18.5 GUI drivers and the Guard
 
-The node starts the configured driver's MCP server and puts a thin **Guard** proxy in front of it; the provider on the node gets the Guard. Each supported driver ships a descriptor: which tools only read (snapshot, screenshot, find) and which inject input. The Guard does only what neither driver does:
+The node starts each configured driver's MCP server and puts a thin **Guard** proxy in front of it; the provider on the node gets the Guards. Each supported driver ships a descriptor: which tools only read (snapshot, screenshot, find) and which inject input. The Guard is driver plumbing, not a permission checker (revised 2026-12-20): **whether an action may run is decided only by the permission layer** (§10.5: rules, then the judge, then the operator), as for any other tool; the Guard has no built-in blocks. It does only what neither driver does:
 
 1. **Kill switch**: tray icon, global hotkey, `uniqlaw node off`, or the console. Local: stops input-injecting tools at once, then SIGSTOPs or kills the provider (configurable), without waiting for the daemon. Cua Driver is always started with `CUA_DRIVER_PERMISSION_MODE` set (its default `standard` allows input to every app).
-2. **Sensitive screens**: lock screen, focused password field, password manager or system settings in front → input tools return `blocked:sensitive`.
+2. **Screen state in the request**: lock screen, focused password field, password manager or system settings in front are reported as facts of the permission request, so rules and the judge can act on them; the Guard itself refuses nothing.
 3. **Indicator**: a border around the screen while the agent drives it.
 4. **Audit**: each action with screenshots before and after, kept on the node.
-5. **Descriptions for the judge**: an action on a ref is described from the last snapshot (role, name, app, window title, domain). Read-only tools are allowed; input with a description goes to the judge; input without one (bare coordinates) escalates. Send / pay / delete / message / install always ask. Screen content is untrusted read input (`inducedAbove`).
+5. **Descriptions for the permission request**: an action on a ref is described from the last snapshot (role, name, app, window title, domain); input without one (bare coordinates) says so. What is allowed, denied or asked (read-only tools, send / pay / delete / message / install, bare coordinates) is up to the permission rules; suggested rules ship as a preset, not as Guard behaviour. Screen content is untrusted read input (`inducedAbove`).
 
-agent-desktop's refs give most of the "observe again before acting" rule: a ref whose element was rebuilt or whose app exited returns `STALE_REF`, but a ref from an older snapshot still acts while the UI is unchanged. So the Guard also rejects snapshot ids issued before a hold was returned (a human may have changed state without rebuilding the element). agent-desktop's default headless policy refuses anything that takes focus or opens a popup (`POLICY_DENIED`); the agent's own desktop runs it `--headed` (nobody else uses that screen), the user's desktop stays headless unless the user allows it. Both drivers ship skills, injected into the worker's system prompt. On macOS / Windows later, a profile may set `computerUse: "native"` to use the provider's own computer use, keeping only the kill switch and audit.
+agent-desktop's refs give most of the "observe again before acting" rule: a ref whose element was rebuilt or whose app exited returns `STALE_REF`, but a ref from an older snapshot still acts while the UI is unchanged. So the Guard also rejects snapshot ids issued before a hold was returned (a human may have changed state without rebuilding the element). agent-desktop's default headless policy refuses anything that takes focus or opens a popup (`POLICY_DENIED`); the agent's own desktop runs it `--headed` (nobody else uses that screen), the user's desktop stays headless unless the user allows it. Both drivers ship skills, injected into the worker's system prompt. A provider's own computer use (§18.5a) can be on next to the drivers.
 
 **Credentials on a node** (decided 2026-12-10; the desktop container needs none, §18.3):
 
@@ -1823,7 +1823,7 @@ The judge (§10.4) runs on the main daemon; while detached or disconnected a nod
 
 #### 18.5a Speed: fewer model round trips per action (proposed 2026-12-19, revised 2026-12-20, not decided)
 
-**Constraint** (from the decisions above): computer use is not built here. Everything below either sits on top of an existing driver MCP or swaps the driver for another existing one as a whole, and runs on macOS, Windows and Linux wherever the driver does (agent-desktop and Cua Driver both cover all three). The Guard stays the only piece we write: it proxies the driver's tools and never clicks, captures or plans by itself.
+**Constraint** (from the decisions above): computer use is not built here. Everything below either sits on top of an existing driver MCP or adds another existing one, and runs on macOS, Windows and Linux wherever the driver does (agent-desktop and Cua Driver both cover all three). The Guard stays the only piece we write: it proxies the driver's tools and never clicks, captures or plans by itself.
 
 Problem with the plan above: the provider (Claude Code, Codex, …) calls the Guard once per action, so every click, keystroke and fresh snapshot costs a full model turn (seconds each). Lessons from **Freefall** (walidboulanouar/freefall, MIT; an open-source alternative to OpenAI Skydive; macOS, with Windows and Linux previews; read 2026-12-19, v0.3.0), whose speed comes from cutting those round trips:
 
@@ -1836,18 +1836,28 @@ Problem with the plan above: the provider (Claude Code, Codex, …) calls the Gu
 
 Proposal, in order:
 
-- **A. Batched driver calls through the Guard (C3).** `desktop_act({ steps: [{ tool, args }, …] })`: a list of the driver's own tool calls (the names and arguments of the filtered tool list, agent-desktop's or Cua Driver's), run one after another within one model turn. No command language of our own, so it works with either driver on every OS it supports. The Guard checks each step as it checks a single call (sensitive screen, judge, stale ref, hold), stops at the first refusal or error, and returns what ran, why it stopped, and the driver's fresh snapshot. The single tools stay for the careful case.
+- **A. Batched driver calls through the Guard (C3).** `desktop_act({ steps: [{ tool, args }, …] })`: a list of the driver's own tool calls (the names and arguments of the filtered tool list, agent-desktop's or Cua Driver's), run one after another within one model turn. No command language of our own, so it works with either driver on every OS it supports. Each step is its own permission request, as a single call would be (§10.5), and the Guard checks stale refs and the hold; the batch stops at the first refusal or error, and returns what ran, why it stopped, and the driver's fresh snapshot. The single tools stay for the careful case.
 - **B. A fast lane for GUI subtasks: only from a driver that has one.** We do not write an action loop or a step model of our own. Freefall's `run_task` is such a lane (its brain streams command lines and asks a fast decision model "done?" / "risky?"); agent-desktop and Cua Driver have none today, so with them the provider keeps planning, step by step or in batches (A). The 2026-12-19 version of this section proposed our own loop (`desktop_task`) on the node; withdrawn, since it would be computer use built here.
-- **C. Freefall as an alternative driver (spike first).** It replaces the driver of a desktop as a whole (one driver per desktop, as above), never mixed with another.
+- **C. Freefall as another driver (spike first).** One more entry for `drivers`, alone or next to the others.
   - MCP tools `observe`, `run_task`, `act`, `decide`, `stop`, `set_mode`. A Guard descriptor would mark `observe` / `decide` as read and `act` / `run_task` as input; `run_task` is judged on its goal, and its steps are audited from Freefall's own log.
-  - Its rules match the Guard's: bound target app, no password text, no coordinate input in background mode.
+  - Its own limits: bound target app, no password text, no coordinate input in background mode.
   - Open points: macOS is its main platform (14 or later, Apple silicon only); Windows (unsigned MSI) and Linux (AppImage, X11 and Wayland) are previews that its README says still need testing on real machines. Its MCP drives the screen through the Freefall app or client connected to `freefall serve`; with none connected it runs dry-run only. It brings its own planner and decision model with their own keys, so which credential it uses on a node (§18.5 model proxy) has to be settled.
   - Spike on all three OSes against agent-desktop with A, on the same tasks: OS permission and consent flow, accessibility coverage, latency.
 - **Timings**: the Guard logs per action the time from the model's request to dispatch, to the app's response, and to the next snapshot (next to the audit of item 4 above), so A / B / C can be compared on the same tasks and OSes.
 - **Stop and takeover** (the kill switch of item 1, in the desktop app, on every OS):
   - A global shortcut: `RegisterEventHotKey` on macOS, `RegisterHotKey` on Windows, the GlobalShortcuts portal on Wayland and a key grab on X11.
   - Any input of the user's pauses input tools where the OS lets the app see global input, with the driver's injected events told apart by their source: a listen-only event tap on macOS (Input Monitoring permission), low-level hooks on Windows (the injected flag), XInput2 raw events on X11 (XTest events marked). A Wayland client can't see global input, so there the shortcut is the only signal.
-- **Native computer use** (a provider's own, e.g. Claude Code on macOS / Windows): its loop does not go through the Guard, so A to C do not apply to it; the kill switch and timings around the session still do.
+- **Provider-bundled computer use next to the drivers** (revised 2026-12-20). Both can be on; the agent picks. Its tool calls must reach the permission layer like any other (⚠️ to check: Claude Code's per-app approval is a dialog of its own, and the docs say nothing of permission rules or hooks for these tools). Batching (A) does not apply to it; the kill switch and timings around the session do. As of 2026-12 (vendor docs, 2026-12-20; ⚠️ not tried here):
+
+  | | Claude Code (`computer-use` MCP) | Codex (Computer Use plugin) | agent-desktop / Cua Driver |
+  |---|---|---|---|
+  | OS | CLI macOS only (14+); Desktop app macOS and Windows | desktop app macOS and Windows; CLI unconfirmed (codex-cli 0.178 on Linux lists `computer_use` as enabled, but the plugin only carries macOS and Windows settings) | macOS, Windows, Linux |
+  | runs under UniQlaw | not with `-p` (so not claude-sdk; claude-tmux maybe); claude.ai login only, so not through the API-key model proxy | unconfirmed for the app-server | any provider, headless, any login |
+  | which desktop | the provider's own host, real desktop | the provider's own host, real desktop | container desktop or the user's |
+  | how | screenshots (downscaled), `zoom`, `computer_batch`; hides other apps while it works; one session per machine | screenshots; macOS in the background, Windows in the foreground | accessibility tree first (agent-desktop refs, text snapshots ≈ 1.4k tokens and up); Cua Driver background input, ≈ 59k tokens of schemas |
+
+  Likely trade-off (to measure with the timings above, same tasks on macOS): bundled tools are tuned to their own model and should do better on screens with poor accessibility data (canvas, games); accessibility-tree drivers should be faster and cheaper where that data is good. So the drivers are the default on every OS, and a bundled one is added where it runs.
+- **Detecting bundled computer use**: Claude Code reports its tools and MCP servers in the SDK's `system/init` message (a `computer-use` server, `mcp__computer-use__*` tools); the claude-sdk mapper reads only the session id and model today. For Codex the feature flag is not enough (see the table); whether the plugin is loaded has to come from the app-server's plugin / MCP status (⚠️ to check). Today the Codex adapter turns `computer_use` off whenever a tool policy applies (`policyFeatures`), which would change once its calls are shown to reach the permission layer.
 
 ### 18.6 Live view and takeover
 
@@ -1932,7 +1942,7 @@ A satellite must be easy to install and run on a user's computer, so `uniqlaw no
 - **C0 (spike)**: (1) podman `keep-id` desktop-only container with D-Bus, AT-SPI, Xvnc, openbox, agent-desktop MCP: work-dir ownership, `sudo apt`, snapshot size (tokens), `STALE_REF`; (2) agent-desktop and cua-driver on the user's GNOME Wayland desktop; (3) a node whose link is cut mid-task still finishes, asks locally, and is replayed from where it left off; with a real Claude Code worker and a cut longer than 60 s, node-local tools keep working and relayed tools return `link_down`; (4) image tool results per adapter.
 - **C1** (2026-12-10, §18.6c; done except the tray app, which moved to C2): `uniqlaw node` as a headless satellite (pairing both ways, WSS link carrying the control API), proxy workers, codex on a node, `worker_start({ computer })`.
 - **C2** (Disconnect, kill switch and approvals at the computer done, §18.6d): the desktop app (§18.6d: own UI, tray), the persisted outbox (sequenced replay across a node restart), Disconnect, approvals while detached or disconnected, the model proxy, reattach after a restart on either side, kill switch.
-- **C3**: desktop container (desktop only, shared work dirs, `desktop_exec`), driver MCP + Guard, VNC proxy with input gate, `uniqlaw desktop view`, console Computers page. Speed (§18.5a, proposed; on existing driver MCPs only, all three OSes): batched `desktop_act` over the driver's own tools with C3; a fast lane only through a driver that has one (Freefall's `run_task`); a spike comparing Freefall with agent-desktop (plus batching) on macOS, Windows and Linux before the driver list is final.
+- **C3**: desktop container (desktop only, shared work dirs, `desktop_exec`), driver MCP + Guard, VNC proxy with input gate, `uniqlaw desktop view`, console Computers page. Speed (§18.5a, proposed; on existing driver MCPs only, all three OSes): batched `desktop_act` over the driver's own tools with C3; a fast lane only through a driver that has one (Freefall's `run_task`); a spike comparing Freefall with agent-desktop (plus batching) on macOS, Windows and Linux before the driver list is final. Provider-bundled computer use may be on next to the drivers, once its calls are shown to reach the permission layer.
 - **C3.5**: office screens.
 - **C4**: judge descriptions and rules, screenshot approvals on chat platforms.
 - **C5**: the node app (first window and tray done in C2, §18.6d; still: pairing and settings in the app, start at login), `.deb` / AppImage, the user's desktop (live view via ScreenCast), hub WebSocket proxy, container image.
