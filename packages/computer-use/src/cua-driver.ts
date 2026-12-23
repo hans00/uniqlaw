@@ -84,7 +84,7 @@ export const cuaDriver: DriverDescriptor = {
       if (!m) continue;
       // The tree is text: a name with a line break in it could pass for another row. A number seen twice names nothing.
       const k = `${id}:${m[1]}`;
-      found.set(k, found.has(k) ? undefined : { role: m[2]!, ...(m[3] ? { name: m[3] } : {}), ...(app ? { app } : {}), ...(window ? { window } : {}) });
+      found.set(k, found.has(k) ? undefined : { role: m[2]!, ...(secret({ role: m[2] }) ? { secure: true } : {}), ...(m[3] ? { name: m[3] } : {}), ...(app ? { app } : {}), ...(window ? { window } : {}) });
     }
     seen.put(id, [...found].filter((x): x is [string, ElementInfo] => !!x[1]));
   },
