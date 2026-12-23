@@ -78,6 +78,21 @@ test("the home directory, what is around it, and UniQlaw's data are never shared
   expect(box({ mounts: ["~/docs", "~/docs/"] }).mounts()).toEqual([join(home, "docs")]);
 });
 
+test("UniQlaw's data is covered in every mount that leads to it, links included", async () => {
+  const { box, calls, projectDir, stateDir, home, dir } = setup();
+  symlinkSync(projectDir, join(home, "alias"));
+  await box({ mounts: [".", "~/alias"] }).ensure();
+  const c = calls().find((x) => x[0] === "run" && x.includes("-d"))!;
+  expect(c.filter((x) => x.includes("tmpfs-mode=0555")).map((x) => /destination=([^,]+)/.exec(x)![1]!).sort()).toEqual([join(home, "alias", ".uniqlaw"), stateDir].sort());
+
+  // .uniqlaw itself is a link into a shared folder.
+  const o = setup(), kept = join(o.home, "docs", "uq-state");
+  rmSync(o.stateDir, { recursive: true }); mkdirSync(kept); symlinkSync(kept, o.stateDir);
+  await o.box({ mounts: ["~/docs"] }).ensure();
+  expect(o.calls().find((x) => x[0] === "run" && x.includes("-d"))!.join(" ")).toContain(`type=tmpfs,destination=${kept},readonly`);
+  expect(() => o.box({ mounts: [kept] }).mounts()).toThrow("UniQlaw's own data");
+});
+
 test("changed settings: the old desktop isn't used, and isn't thrown away; another image is only reported", async () => {
   const { box, made } = setup();
   await box({ mounts: ["~/docs"] }).ensure();

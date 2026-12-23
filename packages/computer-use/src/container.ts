@@ -3,7 +3,7 @@
 // reaches the desktop through the driver (`podman exec … agent-desktop mcp`) and `desktop_exec`.
 import { existsSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir, userInfo } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { Logger } from "@uniqlaw/core";
 import { imageFiles, type ImageUser } from "./image.ts";
@@ -56,6 +56,9 @@ function clipped(stream: ReadableStream<Uint8Array>, onText?: (s: string) => voi
   const done = (async () => { for await (const c of stream) add(dec.decode(c, { stream: true })); })().catch(() => undefined);
   return { text: () => (cut ? `${a}\n… ${cut} characters left out …\n${b}` : a + b), done };
 }
+
+/** Where a path really is, through links (as it is when it isn't there). */
+const real = (p: string) => { try { return realpathSync(p); } catch { return resolve(p); } };
 
 export class DesktopContainer {
   readonly name: string;
@@ -125,7 +128,7 @@ export class DesktopContainer {
       if (/[,:\n]/.test(p)) throw new Error(`computers.desktop.mounts: ${m}: a path with "," or ":" can't be shared`);
       for (const q of [p, realpathSync(p)]) {
         if (inside(this.home, q) || inside(realpathSync(this.home), q)) throw new Error(`computers.desktop.mounts: ${m} contains the home directory; name the folders in it to share`);
-        if (inside(q, this.o.stateDir)) throw new Error(`computers.desktop.mounts: ${m} is UniQlaw's own data`);
+        if (inside(q, this.o.stateDir) || inside(q, real(this.o.stateDir))) throw new Error(`computers.desktop.mounts: ${m} is UniQlaw's own data`);
       }
       return p;
     });
@@ -137,8 +140,10 @@ export class DesktopContainer {
     const keep = e.kind === "podman" ? ",notmpcopyup" : "";
     // UniQlaw's settings, permissions and tokens in a shared project: an empty folder in their place. (Without
     // notmpcopyup podman would copy them into it.)
-    const state = resolve(this.o.stateDir);
-    const masked = mounts.some((m) => inside(state, m)) ? [state] : [];
+    // A mount may be a link to the project, or .uniqlaw one itself: compared by where they really are, covered where
+    // the container sees it.
+    const state = real(this.o.stateDir);
+    const masked = mounts.flatMap((m) => (inside(state, real(m)) ? [join(m, relative(real(m), state))] : []));
     const args = [...(e.ids === "keep-id" ? ["--userns=keep-id"] : e.remap ? ["--userns=host"] : []), "--user", `${u.uid}:${u.gid}`, "--init", "--hostname", "desktop", "--shm-size=1g", "--pids-limit=4096", "-e", `TZ=${Intl.DateTimeFormat().resolvedOptions().timeZone}`,
       "-e", `HOME=${this.home}`, "-e", `UQ_SIZE=${s.size}`, "-w", this.home, ...(s.network === "none" ? ["--network=none"] : []),
       "--mount", `type=tmpfs,destination=/run/uq,tmpfs-mode=1777${keep}`, "-v", `${this.volume}:${this.home}`,
