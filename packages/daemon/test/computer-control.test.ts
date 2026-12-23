@@ -178,6 +178,23 @@ test("a desktop whose viewer is gone goes back to the agents after a while, not 
   expect(c.halt.state).toBeDefined();
 });
 
+test("disconnected while the screen's socket is still connecting: it never begins", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "uq-cu-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  let began = 0;
+  const c = new ComputerUse({ dir, log: silentLogger, drivers: [], emit: () => undefined, box: { screen: async () => { began++; return ["cat"]; }, status: async () => ({ state: "running" }) } as never });
+  cleanups.push(() => c.close());
+  const closed: unknown[] = [], ws = () => ({ close: (code: number) => { closed.push(code); }, send: () => undefined, bufferedAmount: 0 }) as unknown as WebSocket & { onopen(): void };
+  const a = ws(), b = ws(), other = ws(), me = { id: "uplink:1", nameOf: () => undefined };
+  c.remoteScreen(me, a, V1, "Ann"); c.remoteScreen(me, b, V2, "Ann"); c.remoteScreen({ ...me, id: "uplink:12" }, other, V1, "Bob");
+  b.onopen();
+  c.dropRemote("uplink:1");
+  expect(closed).toHaveLength(2);
+  a.onopen(); other.onopen();
+  await Bun.sleep(50);
+  expect(began).toBe(2); // b before it, and the other main daemon's
+});
+
 test("a notification with a Stop button while an agent uses this computer's desktop", async () => {
   if (!Bun.which("dbus-daemon")) return;
   const dir = mkdtempSync(join(tmpdir(), "uq-bus-"));
