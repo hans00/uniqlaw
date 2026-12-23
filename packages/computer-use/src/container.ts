@@ -215,6 +215,7 @@ export class DesktopContainer {
     if (!o.from && !s.image) await this.build(o);
     // What a snapshot was made from stays known, so a newer image is still reported.
     const [image, base] = o.from ? [this.savedRef(o.from), await this.hasSaved(o.from)] : [ref, ref];
+    if (o.from) this.o.log.info(`making the desktop from the snapshot "${o.from}"${e.ids === "keep-id" ? " (podman takes some minutes for the first use of one)" : ""}`);
     const c = this.config(e), u = this.user(e.ids);
     // The way to a shared folder inside the home: made by the user, else the engine makes it as root's.
     const parents = [...new Set(this.mounts().map((m) => dirname(m)).filter((d) => inside(d, this.home)))];
