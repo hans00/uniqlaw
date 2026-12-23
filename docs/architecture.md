@@ -1834,9 +1834,9 @@ The judge (§10.4) runs on the main daemon; while detached or disconnected a nod
 
 ⚠️ Image content in MCP tool results (screenshots) differs per adapter. New capability `toolResultImages`; polyfill: save the image, return its path plus the accessibility text.
 
-#### 18.5a Speed: fewer model round trips per action (proposed 2026-12-19, revised 2026-12-20, not decided)
+#### 18.5a Speed: fewer model round trips per action (proposed 2026-12-19, revised 2026-12-23; the task runner B is the main direction, the rest not decided)
 
-**Constraint** (from the decisions above): computer use is not built here. Everything below either sits on top of an existing driver MCP or adds another existing one, and runs on macOS, Windows and Linux wherever the driver does (agent-desktop and Cua Driver both cover all three). The Guard stays the only piece we write: it proxies the driver's tools and never clicks, captures or plans by itself.
+**Constraint** (from the decisions above): computer use is not built here. Everything below either sits on top of an existing driver MCP or adds another existing one, and runs on macOS, Windows and Linux wherever the driver does (agent-desktop and Cua Driver both cover all three). We write two pieces: the Guard, which proxies the driver's tools, and the task runner (B), which decides which driver tool to call next. Reading the screen and input stay the driver's.
 
 Problem with the plan above: the provider (Claude Code, Codex, …) calls the Guard once per action, so every click, keystroke and fresh snapshot costs a full model turn (seconds each). Lessons from **Freefall** (walidboulanouar/freefall, MIT; an open-source alternative to OpenAI Skydive; macOS, with Windows and Linux previews; read 2026-12-19, v0.3.0), whose speed comes from cutting those round trips:
 
@@ -1853,12 +1853,47 @@ Proposal, in order:
   - The Guard takes a batch apart and makes one permission request per step (§10.5), all before anything is sent; if one is refused, nothing runs and the agent is told which step and why. A step that names its element only by role / name (`run_steps`, for controls that earlier steps reveal) is described by those words.
   - Cua Driver's `run_script` (JavaScript over its tools) can't be taken apart beforehand: one permission request for the whole script, or turned off (`CUA_DRIVER_DISABLE_RUN_SCRIPT=1`). Off by default until decided.
   - The worker prompt says to batch when the next steps are already known.
-- **B. A fast lane for GUI subtasks: only from a driver that has one.** We do not write an action loop or a step model of our own. Freefall's `run_task` is such a lane (its brain streams command lines and asks a fast decision model "done?" / "risky?"); agent-desktop and Cua Driver have no planner of their own, so with them the provider keeps planning, step by step or in batches (A). The 2026-12-19 version of this section proposed our own loop (`desktop_task`) on the node; withdrawn, since it would be computer use built here.
+- **B. Task runner: the agent hands over a task, a decision model takes it step by step** (user, 2026-12-23: the largest gain; replaces the 2026-12-20 withdrawal). One tool, `desktop_task`, on top of whichever driver is on. The agent's model is called once to plan and once to read the result; in between, each step costs a decision (**Jev**, TypeSafe's System One model, already our approval judge, §10.4), not a model turn. This goes further than Freefall, where the planner model writes every action and the decision model only answers "done?", "risky?", "is the plan stale?" and "which element is *this*?".
+
+  **The task.** Jev picks and judges; it does not write text, count or plan. So whatever needs writing is in the task:
+
+  ```jsonc
+  { "goal": "Add Ana Ruiz to the contacts",
+    "app": "Contacts",
+    "values": { "name": "Ana Ruiz", "mail": "ana@example.com" },   // the only text the runner may type
+    "steps": [                                                      // optional; without it the goal is the only step
+      { "do": "Open the form for a new contact", "done": "An empty contact form is shown" },
+      { "do": "Fill in name and mail", "done": "Both fields show the values" },
+      { "do": "Save", "done": "Ana Ruiz is in the list" } ],
+    "limits": { "actions": 30, "seconds": 60 } }
+  ```
+
+  **The loop**, on the node, for each step:
+  1. **Read** the app's accessibility tree through the driver (only the changes where it can).
+  2. **List the candidates in code**: each usable element with what can be done to it (`click "Save"`, `set "Name" to {name}`), plus scroll, wait and a few keys. Filtered to the front window or dialog: a Choice takes up to 255 options, but Jev gets less accurate as unrelated content grows.
+  3. **Ask once, several questions in parallel**: is the step done (Noul); which candidate is next (Choice); does any candidate fit at all (Noul); is something in the way, such as an unexpected dialog or an error (Noul). The next action is asked for even when the step may be done, which saves a round trip.
+  4. **Decide in code** by thresholds: done → next step; a clear pick → act; otherwise hand back.
+  5. **Act** through the Guard and the driver. Every action is an ordinary permission request (§10.5); the task itself grants nothing. Then read again.
+
+  **Handing back.** The runner does not guess. It returns to the agent when no candidate is clear, something is in the way, a permission is refused, two actions in a row changed nothing, or a limit is reached. The result has the status (`done`, `stuck`, `denied`, `limit`, `stopped`), the actions taken, the step it is at, the best candidates with their probabilities, and the current snapshot. The agent then does the hard step itself, or sends a new task for the rest. `done` is what the decision model thinks: the agent checks the snapshot.
+
+  **Known limits of Jev** (its docs, read 2026-12-23) and what follows:
+  - It takes instructions literally and is weak on several hops of reasoning → `done` must be something visible on screen.
+  - It leans towards the first option → the spike measures how often the answer changes with the order.
+  - Text on screen can steer it → it can only choose among our candidates and `values`, and each action still goes through permissions.
+  - Images are an opt-in feature (`TypeSafe-Danger-Zone-Images`) → B starts with the accessibility tree only. Apps without a usable tree go back to the agent; Box questions (where something is in an image) are a later option.
+  - `jev-latest` moves between versions → pin the model, since the thresholds depend on it.
+
+  **Settings**: a decision backend of its own (`computers.decider`: the judge's backends, §10.4, but its own model and thresholds). Off until set: the text of the app's window goes to that service on every step.
+
+  **Speed: not measured.** TypeSafe's cookbook shows 13 questions in one call in 0.24 s. A step also pays for the read, the permission check (a second decision call when no rule matches) and the app's own response.
+
+  **Spike before building**, in the C0 container with agent-desktop: about ten tasks in ordinary apps, the same ones done by single calls, by batches (A) and by `desktop_task`. Measure success, wrong actions, hand-backs, time per action, total time and tokens. First replay recorded snapshots to see how often Jev picks the right next action; build the loop only if that is good enough.
 - **C. Freefall as another driver (spike first).** One more entry for `drivers`, alone or next to the others.
   - MCP tools `observe`, `run_task`, `act`, `decide`, `stop`, `set_mode`. A Guard descriptor would mark `observe` / `decide` as read and `act` / `run_task` as input; `run_task` is judged on its goal, and its steps are audited from Freefall's own log.
   - Its own limits: bound target app, no password text, no coordinate input in background mode.
   - Open points: macOS is its main platform (14 or later, Apple silicon only); Windows (unsigned MSI) and Linux (AppImage, X11 and Wayland) are previews that its README says still need testing on real machines. Its MCP drives the screen through the Freefall app or client connected to `freefall serve`; with none connected it runs dry-run only. It brings its own planner and decision model with their own keys, so which credential it uses on a node (§18.5 model proxy) has to be settled.
-  - Spike on all three OSes against agent-desktop with A, on the same tasks: OS permission and consent flow, accessibility coverage, latency.
+  - Spike on all three OSes against agent-desktop with A and B, on the same tasks: OS permission and consent flow, accessibility coverage, latency.
 - **Timings**: the Guard logs per action the time from the model's request to dispatch, to the app's response, and to the next snapshot (next to the audit of item 4 above), so A / B / C can be compared on the same tasks and OSes.
 - **Stop and takeover** (the kill switch of item 1, in the desktop app, on every OS):
   - A global shortcut: `RegisterEventHotKey` on macOS, `RegisterHotKey` on Windows, the GlobalShortcuts portal on Wayland and a key grab on X11.
@@ -1948,7 +1983,7 @@ A satellite must be easy to install and run on a user's computer, so `uniqlaw no
 - **C0 (spike)**: (1) podman `keep-id` desktop-only container with D-Bus, AT-SPI, Xvnc, openbox, agent-desktop MCP: work-dir ownership, `sudo apt`, snapshot size (tokens), `STALE_REF`; (2) agent-desktop and cua-driver on the user's GNOME Wayland desktop; (3) a node whose link is cut mid-task still finishes, asks locally, and is replayed from where it left off; with a real Claude Code worker and a cut longer than 60 s, node-local tools keep working and relayed tools return `link_down`; (4) image tool results per adapter.
 - **C1** (2026-12-10, §18.6c; done except the tray app, which moved to C2): `uniqlaw node` as a headless satellite (pairing both ways, WSS link carrying the control API), proxy workers, codex on a node, `worker_start({ computer })`.
 - **C2** (Disconnect, kill switch and approvals at the computer done, §18.6d): the desktop app (§18.6d: own UI, tray), the persisted outbox (sequenced replay across a node restart), Disconnect, approvals while detached or disconnected, the model proxy, reattach after a restart on either side, kill switch.
-- **C3**: desktop container (desktop only, shared work dirs, `desktop_exec`), driver MCP + Guard, VNC proxy with input gate, `uniqlaw desktop view`, console Computers page. Speed (§18.5a, proposed; on existing driver MCPs only, all three OSes): the drivers' own batch tools (`desktop_batch`, `run_steps`) through the Guard with C3; a fast lane only through a driver that has one (Freefall's `run_task`); a spike comparing Freefall with agent-desktop (plus batching) on macOS, Windows and Linux before the driver list is final.
+- **C3**: desktop container (desktop only, shared work dirs, `desktop_exec`), driver MCP + Guard, VNC proxy with input gate, `uniqlaw desktop view`, console Computers page. Speed (§18.5a, proposed; on existing driver MCPs only, all three OSes): the drivers' own batch tools (`desktop_batch`, `run_steps`) through the Guard with C3; the task runner (`desktop_task`: the agent plans, Jev decides each step) after its spike; a spike comparing Freefall with agent-desktop (plus batching and the task runner) on macOS, Windows and Linux before the driver list is final.
 - **C3.5**: office screens.
 - **C4**: judge descriptions and rules, screenshot approvals on chat platforms.
 - **C5**: the node app (first window and tray done in C2, §18.6d; still: pairing and settings in the app, start at login), `.deb` / AppImage, the user's desktop (live view via ScreenCast), hub WebSocket proxy, container image.
