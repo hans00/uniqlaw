@@ -314,6 +314,12 @@ test("a shortcut from the system's portal stops computer use; declined or withou
   expect(c.halt.state).toBeUndefined();
   press(SESSION, "stop-computer-use");
   await until(() => c.halt.state?.by === "the shortcut at this computer", "stopped by the shortcut");
+  // Stopped by a paired main daemon before: pressed here, that one can't let agents act again.
+  c.control("resume", { by: "ana" });
+  c.control("halt", { by: "main", from: "m1" });
+  press(SESSION, "stop-computer-use");
+  await until(() => c.halt.state?.by === "the shortcut at this computer", "made a stop of this computer");
+  expect(() => c.control("resume", { by: "main", from: "m1" })).toThrow("stopped at the computer");
   h!.close();
 
   code = 1;

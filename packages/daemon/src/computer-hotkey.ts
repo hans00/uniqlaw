@@ -36,7 +36,7 @@ export class StopHotkey {
       b.onSignal((m) => {
         if (m.sender !== owner) return;
         if (m.interface === "org.freedesktop.portal.Request" && m.member === "Response") answers.get(m.path ?? "")?.(m.body);
-        if (m.interface === SHORTCUTS && m.member === "Activated" && session && m.body[0] === session && m.body[1] === ID && !o.computer.halt.state) o.computer.control("halt", { by: "the shortcut at this computer" });
+        if (m.interface === SHORTCUTS && m.member === "Activated" && session && m.body[0] === session && m.body[1] === ID) o.computer.control("halt", { by: "the shortcut at this computer" });
       });
       for (const iface of ["org.freedesktop.portal.Request", SHORTCUTS]) await toBus("AddMatch", "s", [`type='signal',sender='${PORTAL}',interface='${iface}'`]);
       // Must come first, and only newer portals have it; without a name some desktops give no shortcuts.
