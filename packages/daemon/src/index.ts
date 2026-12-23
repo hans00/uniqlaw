@@ -24,7 +24,7 @@ import { MAIN_CREDENTIAL_PREFIX, MODEL_APIS, localProxyToken, mainModelProxy, no
 import { type Decider, agentDesktop, DESKTOP_NAME, DesktopContainer, DRIVERS, Guard, screenLocked, Turnstile } from "@uniqlaw/computer-use";
 import { ComputerUse } from "./computer.ts";
 import { ActivityNotice } from "./computer-notify.ts";
-import { WorkerDesktops, type DeskOwner } from "./worker-desktops.ts";
+import { KnownTools, WorkerDesktops, type DeskOwner } from "./worker-desktops.ts";
 import { hostname } from "node:os";
 
 export * from "./instance.ts";
@@ -399,11 +399,17 @@ const ds = settings.computers.desktop!;
     }
     if (guards.length) {
       cleanups.push(async () => { await Promise.all(guards.map((g) => g.close())); });
-      const up = Promise.all(guards.map((g) => g.start(() => gateway.setForwarded(g.name, g.tools.map((t) => {
+      const offer = (g: Guard, tools: Guard["tools"]) => gateway.setForwarded(g.name, tools.map((t) => {
         const name = `${g.name}__${t.name}`;
         return { name, description: t.description ?? "", jsonSchema: t.inputSchema,
           handler: (args, caller, o) => (g.name === DESKTOP_NAME && workerDesktops?.has(caller) ? workerDesktops : g).call(caller, t.name, args, { exposed: `mcp__uniqlaw__${name}`, ...o }) };
-      })))));
+      }));
+      // Workers' desktops don't depend on the shared one: when that can't start (its settings changed, it waits for a
+      // reset), workers still get the tools it had.
+      const known = new KnownTools(join(stateDir, "computer", "desktop-tools.json"));
+      const shared = settings.computers.desktop?.perWorker ? guards.find((g) => g.name === DESKTOP_NAME) : undefined;
+      if (shared) { const t = known.read(!!decider); if (t.length) offer(shared, t); }
+      const up = Promise.all(guards.map((g) => g.start(() => { offer(g, g.tools); if (g.name === DESKTOP_NAME) known.write(g.tools); })));
       await Promise.race([up, Bun.sleep(DRIVER_WAIT_MS)]);
     }
     gateway.markReady();

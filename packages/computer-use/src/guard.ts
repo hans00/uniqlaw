@@ -409,6 +409,7 @@ export class Guard {
     let steps: Step[];
     try {
       if (!d.tools[tool] && !local) throw new Error(`${tool} is not available`);
+      if (!this.list.length) throw new Error(this.lastFailure || `${this.name} isn't ready yet; try again in a moment`);
       steps = local ? [{ tool, args, kind: "input" }] : d.steps(tool, args);
       for (const [i, s] of steps.entries()) { const bad = this.unknownArg(s, d.tools[tool] === "batch"); if (bad) throw new Error(steps.length > 1 ? `step ${i + 1}: ${bad}` : bad); }
       if (d.tools[tool] === "batch") {

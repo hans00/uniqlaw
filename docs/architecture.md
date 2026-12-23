@@ -2213,7 +2213,7 @@ The Computers page shows each paired computer that is connected: what acts there
 
 - **Whose**: a worker's calls to `container-desktop__…` go to its own container, `<the shared one>-w-<worker>-<hash>`; every other session keeps the shared one. Same settings, image, tools and rules (`Mcp(container-desktop/…)`); the action log says which worker it was.
 - **Life**: made at the worker's first call (2.7 s here, with the image there), stopped when the worker isn't open, started again with its next call (2.3 s), removed **with its home** when the worker is forgotten. A new worker with an old one's name starts afresh. Looked after once a minute, when a worker closes and at the start, so ones left by a crash go too. With the setting turned off, those of workers that still exist are stopped, not removed.
-- **Changed settings**: a worker's desktop is made anew at the next call; its home stays, programs installed in it are gone. (The shared one waits for `uniqlaw desktop reset`.)
+- **Changed settings**: a worker's desktop is made anew at the next call; its home stays, programs installed in it are gone. (The shared one waits for `uniqlaw desktop reset`; workers go on meanwhile, with the tools it had when it last ran.)
 - **People**: the Computers page lists each with its own screen and take-over, which holds up only that worker; also for a paired computer, where a main daemon sees only its own workers'. The stop switch is for all. The office shows a worker's own screen. `uniqlaw desktop status` names them.
 - **Cost**: about 90 MB of memory each with an editor open; `workers.max` limits how many run.
 - Tried with podman: two workers at once, stop, start, removal. Not tried: docker. Not yet: snapshots of them, `desktop view` for one.
