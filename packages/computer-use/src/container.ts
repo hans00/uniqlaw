@@ -204,22 +204,46 @@ export class DesktopContainer {
 
   /** Have it running: build, create or start what is missing. A container made with other settings is not used (it may
    *  share folders that it shouldn't any more) and not replaced (it holds what was installed in it). */
-  async ensure(o: { signal?: AbortSignal; onText?: (s: string) => void } = {}): Promise<void> {
+  async ensure(o: { signal?: AbortSignal; onText?: (s: string) => void; /** A new one is made from this snapshot. */ from?: string } = {}): Promise<void> {
     const e = await this.find(), ref = this.image(e);
     const s = await this.status(o.signal);
-    if (s.outdated === "settings") throw new Error("computers.desktop changed since the desktop was made; `uniqlaw desktop reset` makes it anew (programs installed in it are gone then, its home stays)");
+    if (s.outdated === "settings") throw new Error("computers.desktop changed since the desktop was made; `uniqlaw desktop reset` makes it anew: its home stays, programs installed in it are gone, unless you keep them (`uniqlaw desktop snapshot`, then `reset --from latest`)");
     if (s.outdated) this.o.log.info("the desktop is from another image than the current one; `uniqlaw desktop reset` makes it anew", { container: this.name });
     if (s.state === "running") return;
     const sig = o.signal ? { signal: o.signal } : {};
     if (s.state === "stopped") { await this.must("starting the desktop", ["start", this.name], sig); return; }
-    if (!s.image) await this.build(o);
+    if (!o.from && !s.image) await this.build(o);
+    // What a snapshot was made from stays known, so a newer image is still reported.
+    const [image, base] = o.from ? [this.savedRef(o.from), await this.hasSaved(o.from)] : [ref, ref];
     const c = this.config(e), u = this.user(e.ids);
     // The way to a shared folder inside the home: made by the user, else the engine makes it as root's.
     const parents = [...new Set(this.mounts().map((m) => dirname(m)).filter((d) => inside(d, this.home)))];
-    await this.must("preparing the desktop's home", ["run", "--rm", ...c.args.filter((a) => a.startsWith("--userns=")), "--user", "0:0", "--network=none", "-v", `${this.volume}:/h`, "--entrypoint", "sh", ref, "-c",
+    await this.must("preparing the desktop's home", ["run", "--rm", ...c.args.filter((a) => a.startsWith("--userns=")), "--user", "0:0", "--network=none", "-v", `${this.volume}:/h`, "--entrypoint", "sh", image, "-c",
       'o=$1; shift; chown "$o" /h; chmod 700 /h; for d; do sudo -u "#${o%:*}" -g "#${o#*:}" mkdir -p "/h/$d"; done', "_", `${u.uid}:${u.gid}`, ...parents.map((d) => d.slice(this.home.length + 1)).filter(Boolean)], sig);
-    await this.must("creating the desktop", ["run", "-d", "--name", this.name, "--label", `${LABEL_CONFIG}=${c.hash}`, "--label", `${LABEL_IMAGE}=${ref}`, ...c.args, ref], sig);
+    await this.must("creating the desktop", ["run", "-d", "--name", this.name, "--label", `${LABEL_CONFIG}=${c.hash}`, "--label", `${LABEL_IMAGE}=${base}`, ...c.args, image], sig);
     this.o.log.info("the agent's desktop is running", { container: this.name, engine: e.kind });
+  }
+
+  private savedRef(name: string) {
+    if (!/^[a-z0-9][a-z0-9_.-]{0,40}$/.test(name)) throw new Error("a snapshot's name has only a-z, 0-9, - _ and . in it");
+    return `localhost/uniqlaw-desktop-saved/${this.name}:${name}`;
+  }
+  /** Keep the desktop as it is, with what was installed in it; its home and the shared folders are not part of it. */
+  async save(name: string): Promise<void> {
+    const ref = this.savedRef(name);
+    if ((await this.status()).state === "none") throw new Error("there is no desktop yet to keep (`uniqlaw desktop up`)");
+    await this.must("keeping the desktop", ["commit", this.name, ref]);
+  }
+  async unsave(name: string): Promise<void> { const ref = this.savedRef(name); await this.hasSaved(name); await this.must("removing the snapshot", ["rmi", ref]); }
+  /** The image a snapshot was made from; throws when there is no such snapshot. */
+  async hasSaved(name: string): Promise<string> {
+    const r = await this.run(["image", "inspect", "--format", `{{index .Config.Labels "${LABEL_IMAGE}"}}`, this.savedRef(name)]);
+    if (r.code !== 0) throw new Error(`no snapshot "${name}" (${(await this.saved()).map((x) => x.name).join(", ") || "there is none yet: `uniqlaw desktop snapshot`"})`);
+    return r.out;
+  }
+  async saved(): Promise<{ name: string; size: string; created: string }[]> {
+    const out = await this.must("listing the snapshots", ["images", "--filter", `reference=${this.savedRef("x").slice(0, -2)}`, "--format", "{{.Tag}}\t{{.Size}}\t{{.CreatedSince}}"]);
+    return out.split("\n").filter(Boolean).map((l) => { const [name = "", size = "", created = ""] = l.split("\t"); return { name, size, created }; });
   }
 
   async stop(): Promise<void> { if ((await this.status()).state === "running") await this.must("stopping the desktop", ["stop", "-t", "5", this.name]); }

@@ -430,5 +430,7 @@ textarea.f-json.bad { border-color: var(--danger); }
 .screen { border: 2px solid var(--line); border-radius: 6px; overflow: hidden; background: #222; margin: 8px 0; }
 .screen.mine { border-color: var(--accent); }
 .screen-view { height: min(70vh, 800px); }
+.screen-text { display: flex; gap: 8px; align-items: flex-start; flex-wrap: wrap; margin: 8px 0; }
+.screen-text textarea { flex: 1 1 260px; min-width: 0; font: inherit; }
 .shots { display: flex; gap: 4px; }
 .shots img { width: 72px; height: 45px; object-fit: cover; border: 1px solid var(--line); border-radius: 3px; display: block; }

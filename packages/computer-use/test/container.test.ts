@@ -105,6 +105,23 @@ test("changed settings: the old desktop isn't used, and isn't thrown away; anoth
   expect((await box().status()).outdated).toBeUndefined();
 });
 
+test("a snapshot keeps what was installed; the desktop is made anew from it with other settings", async () => {
+  const { box, calls } = setup();
+  await expect(box().save("latest")).rejects.toThrow("no desktop yet");
+  await box().ensure();
+  await box().save("latest");
+  await expect(box().save("../x")).rejects.toThrow("a-z");
+  expect(await box().saved()).toEqual([{ name: "latest", size: "1 GB", created: "1 hour ago" }]);
+  const b = box({ mounts: ["~/docs"] });
+  await expect(b.hasSaved("other")).rejects.toThrow('no snapshot "other" (latest)');
+  await b.remove(); await b.ensure({ from: "latest" });
+  expect(calls().filter((x) => x[0] === "run" && x.includes("-d")).at(-1)!.at(-1)).toMatch(/^localhost\/uniqlaw-desktop-saved\/uniqlaw-desktop-.*:latest$/);
+  expect((await b.status()).outdated).toBeUndefined();
+  expect(await box({ mounts: ["~/docs"], packages: ["gimp"] }).status()).toMatchObject({ outdated: "image" });
+  await b.unsave("latest");
+  expect(await b.saved()).toEqual([]);
+});
+
 test("commands: output, exit code, time limit, background", async () => {
   const { box, home } = setup();
   const b = box(); await b.ensure();
