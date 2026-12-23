@@ -74,9 +74,12 @@ test("taken over: nothing of the agent's runs; afterwards it has to read the scr
   expect(hold.release("v2")).toBe(false);
   expect(hold.release("v1")).toBe(true);
   expect(await call("desktop_click", { ref_id: "@s1:ok" })).toContain("Read the screen again");
+  // Something that reads, but not the elements.
+  await call("desktop_screenshot");
+  expect(await call("desktop_click", { ref_id: "@s1:ok" })).toContain("Read the screen again");
   await call("desktop_snapshot", { app: "Forms" });
   expect(await call("desktop_click", { ref_id: "@s1:ok" })).toContain("delivered");
-  expect(calls()).toEqual(["desktop_snapshot", "desktop_snapshot", "desktop_click"]);
+  expect(calls()).toEqual(["desktop_snapshot", "desktop_screenshot", "desktop_snapshot", "desktop_click"]);
 });
 
 test("stopped or taken over while the driver starts: the action isn't sent when it is up", async () => {

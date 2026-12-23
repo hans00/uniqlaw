@@ -326,9 +326,10 @@ export class Guard {
         const r = d.run ? await d.run(tool, args, send, this.semantic && to(this.semantic)) : { result: await send(tool, args) };
         rec.ms.driver = since(t2);
         rec.outcome = d.outcome(r.result);
-        if (!acts && !r.result.isError) this.changedHands = false;
         if (r.fallbacks) rec.fallbacks = r.fallbacks;
         try { d.learn(tool, args, r.result, this.seen); } catch (e) { this.o.log.warn("driver result not understood", { driver: d.name, tool, e: String(e) }); }
+        // Emptied when they gave it back: something in it means the elements were read again.
+        if (!this.seen.empty) this.changedHands = false;
         // Both drivers send the same data twice, as text and as structuredContent: the model needs it once.
         const content = r.result.content.length || !obj(r.result.structuredContent) ? r.result.content : [{ type: "text" as const, text: JSON.stringify(r.result.structuredContent) }];
         return done({ content, ...(r.result.isError ? { isError: true } : {}) });

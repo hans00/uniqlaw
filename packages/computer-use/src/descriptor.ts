@@ -31,6 +31,7 @@ export class SeenElements {
     this.snapshots.set(snapshot, new Map(elements));
     while (this.snapshots.size > this.keep) this.snapshots.delete(this.snapshots.keys().next().value!);
   }
+  get empty() { return this.snapshots.size === 0; }
   get(handle: string): ElementInfo | undefined {
     for (const m of this.snapshots.values()) { const e = m.get(handle); if (e) return e; }
     return undefined;
