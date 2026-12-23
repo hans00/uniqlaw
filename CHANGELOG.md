@@ -4,6 +4,7 @@
 
 First public version.
 
+- A desktop for each worker (docs §18.6m): with `computers.desktop.perWorker` workers no longer wait for each other on the shared desktop. Each is made at its first use, stopped with the worker, and removed with its home when the worker is forgotten. The Computers page shows each one and lets you take it over.
 - Live pictures (docs §18.6l): with `computers.drivers.<driver>.liveView` the Computers page shows your own desktop, about a picture a second (off by default). In the office, the desk of an agent that uses a computer shows its screen. Cua Driver can keep pictures around actions and send one with an approval question, like agent-desktop.
 - The agent's own desktop, used by you (docs §18.6k): a text field for any language and a clipboard button while you have taken it over; `uniqlaw desktop view [--control]` in the TigerVNC viewer; `uniqlaw desktop snapshot` keeps installed programs, `reset --from` makes the desktop anew with them.
 - Paired computers' desktops in the main console (docs §18.6j): on the Computers page, watch the agent's desktop on a paired computer, take it over, and stop computer use there. Disconnecting at the computer ends it at once.
