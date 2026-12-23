@@ -115,6 +115,8 @@ export interface GuardOptions {
   askWithPicture?: boolean;
   /** Whether the screen is locked, for the person's own desktop. */
   locked?: () => Promise<boolean | undefined>;
+  /** The whole screen as a PNG, where the desktop gives it better than the driver does. */
+  picture?: () => Promise<Buffer>;
   /** Turns on `desktop_task`, for drivers that support it. */
   decider?: Decider;
   /** Ends the driver where killing the process here doesn't (inside a container). */
@@ -198,14 +200,25 @@ export class Guard {
     return undefined;
   }
 
-  private async picture(id: string, when: "before" | "after") {
+  private get canPicture() { return !!(this.o.picture ?? this.o.descriptor.screenshot); }
+  private async wholeScreen(timeoutMs: number): Promise<Buffer> {
+    if (this.o.picture) return this.o.picture();
+    const s = this.o.descriptor.screenshot!;
+    const r = await this.main.call(s.tool, s.args, timeoutMs);
+    const img = r.content.find((c) => c.type === "image");
+    if (img?.type !== "image") throw new Error(r.content.find((c) => c.type === "text")?.text?.slice(0, 200) ?? "no image");
+    return Buffer.from(img.data, "base64");
+  }
+  /** The agent asks for the whole screen, and the desktop gives that itself. */
+  private ownPicture(tool: string, args: Args) {
     const s = this.o.descriptor.screenshot;
-    if (!s || !this.o.shots || this.noShots) return false;
+    return this.o.picture && s?.tool === tool && Object.keys(s.args).every((k) => args[k] !== undefined) ? this.o.picture : undefined;
+  }
+
+  private async picture(id: string, when: "before" | "after") {
+    if (!this.canPicture || !this.o.shots || this.noShots) return false;
     try {
-      const r = await this.main.call(s.tool, s.args, 8000);
-      const img = r.content.find((c) => c.type === "image");
-      if (img?.type !== "image") throw new Error(r.content.find((c) => c.type === "text")?.text?.slice(0, 200) ?? "no image");
-      const png = Buffer.from(img.data, "base64");
+      const png = await this.wholeScreen(8000);
       this.o.shots.put(id, when, png);
       // How the last action left the screen is how this one found it.
       if (when === "before" && this.noAfter) this.o.shots.put(this.noAfter, "after", png);
@@ -313,11 +326,7 @@ export class Guard {
         ...(secure ? { passwordField: true as const } : {}), ...(locked !== undefined ? { locked } : {}),
         ...(now?.app || now?.window ? { front: { ...(now.app ? { app: oneLine(now.app) } : {}), ...(now.window ? { window: oneLine([now.window, focus?.name].filter(Boolean).join(" › ")) } : {}) } } : {}) };
     };
-    const shot = this.o.descriptor.screenshot;
-    return { facts, ...(this.o.askWithPicture && shot && !local ? { picture: async () => {
-      const img = (await this.aside(PICTURE_MS, () => this.main.call(shot.tool, shot.args, ASIDE_CALL_MS)))?.content.find((c) => c.type === "image");
-      return img?.type === "image" ? Buffer.from(img.data, "base64") : undefined;
-    } } : {}) };
+    return { facts, ...(this.o.askWithPicture && this.canPicture && !local ? { picture: () => this.aside(PICTURE_MS, () => this.wholeScreen(ASIDE_CALL_MS)) } : {}) };
   }
 
   async call(caller: string, tool: string, args: Args, o: CallOptions = {}): Promise<CallToolResult> {
@@ -459,7 +468,12 @@ export class Guard {
         if (acts && await this.picture(rec.id, "before")) rec.shots = true;
         if (cut.aborted) return stopped(this.barred(kinds) ?? "The user stopped this");
         t2 = performance.now();
-        const to = (c: DriverConnection): Send => async (n, a) => { const r = await c.call(n, a, Math.max(1, left()), cut); sent = true; return r; };
+        const to = (c: DriverConnection): Send => async (n, a) => {
+          const own = this.ownPicture(n, a);
+          const r: CallToolResult = own ? { content: [{ type: "image", mimeType: "image/png", data: (await own()).toString("base64") }] } : await c.call(n, a, Math.max(1, left()), cut);
+          sent = true;
+          return r;
+        };
         const send = to(this.main);
         const r = d.run ? await d.run(tool, args, send, this.semantic && to(this.semantic), { own: !!this.o.settings.own, role: (h) => this.seen.get(h)?.role }) : { result: await send(tool, args) };
         rec.ms.driver = since(t2);
