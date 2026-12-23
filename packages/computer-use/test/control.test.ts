@@ -79,6 +79,22 @@ test("taken over: nothing of the agent's runs; afterwards it has to read the scr
   expect(calls()).toEqual(["desktop_snapshot", "desktop_snapshot", "desktop_click"]);
 });
 
+test("stopped or taken over while the driver starts: the action isn't sent when it is up", async () => {
+  for (const how of ["halt", "hold"] as const) {
+    let starts = 0, go!: () => void;
+    const gate = new Promise<void>((r) => { go = r; });
+    // Closed when idle; the start for the click waits.
+    const { g, halt, hold, call, calls, records, until } = await setup({ idleMs: 20, before: async () => { if (++starts > 1) await gate; } });
+    await until(() => (g as unknown as { main: { pid?: number } }).main.pid === undefined);
+    const click = call("desktop_click", { ref_id: "@s1:ok" });
+    await until(() => starts === 2);
+    if (how === "halt") halt.halt("Ann"); else hold.take("v1", "Ann");
+    go();
+    expect(await click).toContain("Nothing was done");
+    expect([calls(), records.map((r) => r.decision)]).toEqual([[], ["stopped"]]);
+  }
+});
+
 test("a picture before and after an action, not around reading; a driver that can't is asked once", async () => {
   const dir = mkdtempSync(join(tmpdir(), "uq-shots-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -108,6 +124,13 @@ test("old pictures go, then the oldest until the rest fits", () => {
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, "s"));
   const put = (n: string, ageS: number) => { const f = join(dir, "s", `${n}-0-before.png`); writeFileSync(f, "0123456789"); const at = Date.now() / 1000 - ageS; utimesSync(f, at, at); };
+  // Too old to be shown, even before it is gone.
+  put("z", 1000);
+  const kept = new ShotStore(join(dir, "s"), { keepMs: 2000_000 });
+  expect(kept.read("z-0-before.png")).toBeDefined();
+  put("z", 3000);
+  expect(kept.read("z-0-before.png")).toBeUndefined();
+  kept.close();
   put("a", 1000); put("b", 50); put("c", 20); put("d", 1);
   writeFileSync(join(dir, "s", "keep.txt"), "x");
   new ShotStore(join(dir, "s"), { keepMs: 100_000, maxBytes: 25 });

@@ -5,7 +5,7 @@ import { appendFileSync, closeSync, mkdirSync, openSync, readdirSync, readSync, 
 import { join } from "node:path";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { Logger } from "@uniqlaw/core";
-import { DriverConnection, OutcomeUnknown } from "./connection.ts";
+import { DriverConnection, NotSent, OutcomeUnknown } from "./connection.ts";
 import type { HaltSwitch, Hold } from "./control.ts";
 import type { ShotStore } from "./shots.ts";
 import { obj, SeenElements, type Args, type DriverDescriptor, type Outcome, type Send, type Step, type StepKind } from "./descriptor.ts";
@@ -313,7 +313,7 @@ export class Guard {
       const acts = kinds.includes("input");
       this.running++;
       if (acts) this.o.onActive?.(caller, tool, true);
-      let t2 = performance.now();
+      let t2 = performance.now(), sent = false;
       const left = () => callMs - (performance.now() - t0);
       try {
         // Other sessions' actions took the time this one had.
@@ -321,7 +321,7 @@ export class Guard {
         if (acts && await this.picture(rec.id, "before")) rec.shots = true;
         if (cut.aborted) return stopped(this.barred(kinds) ?? "The user stopped this");
         t2 = performance.now();
-        const to = (c: DriverConnection): Send => (n, a) => c.call(n, a, Math.max(1, left()));
+        const to = (c: DriverConnection): Send => async (n, a) => { const r = await c.call(n, a, Math.max(1, left()), cut); sent = true; return r; };
         const send = to(this.main);
         const r = d.run ? await d.run(tool, args, send, this.semantic && to(this.semantic)) : { result: await send(tool, args) };
         rec.ms.driver = since(t2);
@@ -335,6 +335,7 @@ export class Guard {
       } catch (e) {
         rec.ms.driver = since(t2);
         rec.outcome = { ok: false, code: e instanceof OutcomeUnknown ? "outcome_unknown" : "error" };
+        if (e instanceof NotSent && !sent) return stopped(this.barred(kinds) ?? "The user stopped this");
         if (cut.aborted) return stopped(this.barred(kinds) ?? "The user stopped this", "What was under way may or may not have happened.");
         return done(refusal(e instanceof Error ? e.message : String(e)));
       } finally {

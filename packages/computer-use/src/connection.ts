@@ -8,6 +8,8 @@ import type { Logger } from "@uniqlaw/core";
 
 /** The driver went away, or never answered, after it was given an action. */
 export class OutcomeUnknown extends Error {}
+/** Stopped by a person before it was sent. */
+export class NotSent extends Error {}
 
 /** What a driver needs from the daemon's environment to reach the desktop; nothing else is passed on (it may hold secrets). */
 const DESKTOP_ENV = ["LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
@@ -33,6 +35,8 @@ export class DriverConnection {
   private active = 0;
   private closed = false;
   private quit = new AbortController();
+  /** The process that is being started. */
+  private pending?: StdioClientTransport;
 
   constructor(private o: ConnectionOptions) {}
 
@@ -51,7 +55,7 @@ export class DriverConnection {
     for (const k of DESKTOP_ENV) if (process.env[k]) env[k] = process.env[k]!;
     const line = await this.o.command();
     const [command, ...args] = line;
-    const transport = new StdioClientTransport({ command: command!, args, env: { ...env, ...this.o.env }, stderr: "pipe" });
+    const transport = this.pending = new StdioClientTransport({ command: command!, args, env: { ...env, ...this.o.env }, stderr: "pipe" });
     let tail = "";
     transport.stderr?.on("data", (d: Buffer) => { tail = (tail + d.toString()).slice(-1000); });
     const client = new Client({ name: "uniqlaw", version: "0.1.0" });
@@ -64,7 +68,7 @@ export class DriverConnection {
     try { await client.connect(transport, { timeout: START_TIMEOUT_MS }); } catch (e) {
       await client.close().catch(() => undefined);
       throw new Error(`${this.o.name} could not be started (${line.join(" ")}): ${e instanceof Error ? e.message : String(e)}${tail.trim() ? `: ${tail.trim().slice(-300)}` : ""}`);
-    }
+    } finally { this.pending = undefined; }
     if (this.closed) { await client.close().catch(() => undefined); throw new Error(`${this.o.name} is shut down`); }
     this.client = client;
     this.o.log.info("driver started", { driver: this.o.name, version: client.getServerVersion()?.version, pid: transport.pid });
@@ -92,6 +96,7 @@ export class DriverConnection {
 
   /** Stop at once, whatever it is doing. */
   interrupt() {
+    void this.pending?.close().catch(() => undefined);
     const pid = this.pid;
     if (pid) try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
     void this.drop();
@@ -111,9 +116,11 @@ export class DriverConnection {
   }
 
   /** (A plain request, not Client.callTool: that one throws when a result doesn't fit the tool's output schema, after
-   *  the action was done.) */
-  call(name: string, args: Record<string, unknown>, timeoutMs: number): Promise<CallToolResult> {
+   *  the action was done.) Starting the driver can take a while: once `signal` is aborted, nothing is sent. */
+  call(name: string, args: Record<string, unknown>, timeoutMs: number, signal?: AbortSignal): Promise<CallToolResult> {
+    const notSent = () => new NotSent(`${this.o.name} was stopped before ${name} was sent`);
     return this.use(async (c) => {
+      if (signal?.aborted) throw notSent();
       try {
         return await c.request({ method: "tools/call", params: { name, arguments: args } }, CallToolResultSchema, { timeout: timeoutMs });
       } catch (e) {
@@ -125,7 +132,7 @@ export class DriverConnection {
         }
         throw e;
       }
-    });
+    }).catch((e) => { throw signal?.aborted && !(e instanceof OutcomeUnknown) ? notSent() : e; });
   }
 
   async close() { this.closed = true; this.quit.abort(); await this.starting?.catch(() => undefined); await this.drop(); }

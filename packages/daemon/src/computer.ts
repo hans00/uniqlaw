@@ -165,6 +165,7 @@ export class ComputerUse {
   }
 
   close() {
+    this.shots.close();
     clearTimeout(this.lingering);
     for (const v of this.viewers) { v.close(1001, "UniQlaw stops"); v.data.proc?.kill(); }
   }
