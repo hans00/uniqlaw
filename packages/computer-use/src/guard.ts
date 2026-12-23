@@ -396,7 +396,6 @@ export class Guard {
       rec.ms.queue = since(t1);
       if (cut.aborted) return stopped(this.barred(kinds) ?? "The user stopped this");
       if (o.signal?.aborted) { rec.decision = "cancelled"; return done(refusal("Cancelled before it was sent. Nothing was done.")); }
-      clearTimeout(this.afterShot);
       const acts = kinds.includes("input");
       this.running++;
       if (acts) this.o.onActive?.(caller, tool, true);
@@ -405,6 +404,8 @@ export class Guard {
       try {
         // Other sessions' actions took the time this one had.
         if (left() < (callMs - askMs) / 2) { rec.decision = "timeout"; return done(refusal("The desktop was busy with other sessions' actions. Nothing was done; try again.")); }
+        // The picture still to come for the action before is this one. Reading leaves it alone.
+        if (acts) clearTimeout(this.afterShot);
         if (acts && await this.picture(rec.id, "before")) rec.shots = true;
         if (cut.aborted) return stopped(this.barred(kinds) ?? "The user stopped this");
         t2 = performance.now();
