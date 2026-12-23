@@ -81,9 +81,12 @@ export class ComputerUse {
     const look = this.looks.get(name), f = this.frames.get(name);
     if (!look) throw new Error(`"${name}" is not shown (computers.drivers.*.liveView)`);
     if (f && Date.now() - f.at < FRAME_MS) return f.of;
-    // Looking doesn't start the container.
-    if (name === DESKTOP_NAME && (await this.state()).desktop?.state !== "running") return undefined;
-    const of = look().catch((e: unknown) => { this.o.log.warn("no picture of a desktop", { desktop: name, e: e instanceof Error ? e.message : String(e) }); return undefined; });
+    // Kept before anything is waited for: who asks meanwhile gets the same one.
+    const of = (async () => {
+      // Looking doesn't start the container.
+      if (name === DESKTOP_NAME && (await this.state()).desktop?.state !== "running") return undefined;
+      return look();
+    })().catch((e: unknown) => { this.o.log.warn("no picture of a desktop", { desktop: name, e: e instanceof Error ? e.message : String(e) }); return undefined; });
     this.frames.set(name, { at: Date.now(), of });
     return of;
   }

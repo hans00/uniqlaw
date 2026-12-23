@@ -247,3 +247,14 @@ test("a notification with a Stop button while an agent uses this computer's desk
   await until(() => !!c.halt.state, "stopped from the notification");
   await until(() => closed.length === 2, "withdrawn after the stop");
 }, 20_000);
+
+test("one picture for all who ask at the same time, also while the desktop's state is still being asked", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "uq-cu-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  let taken = 0;
+  const c = new ComputerUse({ dir, log: silentLogger, drivers: [], emit: () => undefined, box: { status: async () => { await Bun.sleep(20); return { state: "running", container: "x", image: true, engine: "podman" }; } } as never });
+  cleanups.push(() => c.close());
+  c.canLook("container-desktop", async () => { taken++; await Bun.sleep(20); return Buffer.from("png"); });
+  const all = await Promise.all([1, 2, 3].map(() => c.frame("container-desktop")));
+  expect([all.map(String), taken]).toEqual([["png", "png", "png"], 1]);
+});
