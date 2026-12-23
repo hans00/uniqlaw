@@ -8,6 +8,7 @@ import { workerDesktop, type ComputerUse } from "./computer.ts";
 /** A worker there is: `name` without its prefix. */
 export interface DeskOwner { name: string; created: number; open: boolean }
 export interface WorkerDesktopsOptions {
+  sweepMs?: number;
   /** Off: workers share the instance's desktop; desktops from when it was on are stopped. */
   on: boolean;
   box: DesktopContainer;
@@ -23,15 +24,15 @@ const SWEEP_MS = 60_000;
 
 export class WorkerDesktops {
   private readonly own = new Map<string, Own>();
-  private timer?: ReturnType<typeof setInterval>;
+  private readonly timer: ReturnType<typeof setInterval>;
   private soon?: ReturnType<typeof setTimeout>;
   private sweeping?: Promise<void>;
   private closed = false;
   private lastWarning = "";
 
   constructor(private readonly o: WorkerDesktopsOptions) {
-    if (!o.on) return;
-    this.timer = setInterval(() => void this.sweep(), SWEEP_MS);
+    // Also when it is off: a worker that is forgotten later leaves its desktop from before.
+    this.timer = setInterval(() => void this.sweep(), o.sweepMs ?? SWEEP_MS);
     this.timer.unref?.();
   }
 

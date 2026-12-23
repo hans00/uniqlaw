@@ -37,6 +37,8 @@ export interface DesktopOptions {
   home?: string;
   /** One of the instance's workers' own desktop. `created` tells it from an earlier worker of that name. */
   worker?: { name: string; created: number };
+  /** The instance's desktop, for a worker's: it uses the same engine, which is also where it is looked after. */
+  shared?: DesktopContainer;
 }
 
 export interface DesktopStatus { state: "none" | "stopped" | "running"; container: string; image: boolean; engine: "podman" | "docker"; /** Settings the container was made with are no longer the current ones. */ outdated?: "settings" | "image" }
@@ -90,6 +92,7 @@ export class DesktopContainer {
 
   /** The engine to use, found once. */
   private async find(): Promise<Engine> {
+    if (this.o.shared) return this.o.shared.find();
     if (this.engine) return this.engine;
     return this.finding ??= this.choose().then((e) => (this.engine = e)).finally(() => { this.finding = undefined; });
   }

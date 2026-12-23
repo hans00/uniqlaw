@@ -29,14 +29,16 @@ export class StopHotkey {
       const call = (iface: string, member: string, signature: string, body: unknown[]) => b.call({ destination: PORTAL, path: PATH, interface: iface, member, signature, body });
       let session = "";
       const answers = new Map<string, (body: unknown[]) => void>();
-      const [owner] = await b.call({ destination: BUS, path: "/org/freedesktop/DBus", interface: BUS, member: "StartServiceByName", signature: "su", body: [PORTAL, 0] })
-        .then(() => b.call({ destination: BUS, path: "/org/freedesktop/DBus", interface: BUS, member: "GetNameOwner", signature: "s", body: [PORTAL] }));
+      const toBus = (member: string, signature: string, body: unknown[]) => b.call({ destination: BUS, path: "/org/freedesktop/DBus", interface: BUS, member, signature, body });
+      const ownerOf = () => toBus("GetNameOwner", "s", [PORTAL]);
+      // It may not run yet.
+      const [owner] = await ownerOf().catch(() => toBus("StartServiceByName", "su", [PORTAL, 0]).then(ownerOf));
       b.onSignal((m) => {
         if (m.sender !== owner) return;
         if (m.interface === "org.freedesktop.portal.Request" && m.member === "Response") answers.get(m.path ?? "")?.(m.body);
         if (m.interface === SHORTCUTS && m.member === "Activated" && session && m.body[0] === session && m.body[1] === ID && !o.computer.halt.state) o.computer.control("halt", { by: "the shortcut at this computer" });
       });
-      for (const iface of ["org.freedesktop.portal.Request", SHORTCUTS]) await b.call({ destination: BUS, path: "/org/freedesktop/DBus", interface: BUS, member: "AddMatch", signature: "s", body: [`type='signal',sender='${PORTAL}',interface='${iface}'`] });
+      for (const iface of ["org.freedesktop.portal.Request", SHORTCUTS]) await toBus("AddMatch", "s", [`type='signal',sender='${PORTAL}',interface='${iface}'`]);
       // Must come first, and only newer portals have it; without a name some desktops give no shortcuts.
       await call("org.freedesktop.host.portal.Registry", "Register", "sa{sv}", [APP_ID, []]).catch((e: unknown) => o.log.debug("the portal doesn't take our name", { e: String(e) }));
 

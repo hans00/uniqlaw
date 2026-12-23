@@ -206,3 +206,14 @@ test("a command stopped by a person ends with everything it started", async () =
   await Bun.sleep(2300);
   expect(existsSync(join(dir, "late"))).toBe(false);
 });
+
+test("a worker's desktop is made with the engine the shared one has", async () => {
+  const { projectDir, stateDir, home, fake } = setup();
+  const programs = { podman: [process.execPath, script, "podman", fake], docker: [process.execPath, script, "docker", fake] };
+  const box = (engine: "auto" | "docker", o: object = {}) => new DesktopContainer({ settings: { mounts: [], packages: [], size: "1280x800", network: "none", engine }, projectDir, stateDir, home, instanceId: "bot", log: silentLogger, programs, ...o });
+  await box("docker").ensure();
+  const shared = box("auto"), own = box("auto", { worker: { name: "fix", created: 1 }, shared });
+  await own.ensure();
+  expect((await own.status()).engine).toBe("docker");
+  expect(await shared.workers()).toEqual([{ container: own.name, running: true }]);
+});

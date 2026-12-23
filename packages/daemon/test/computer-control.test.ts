@@ -262,7 +262,18 @@ test("one picture for all who ask at the same time, also while the desktop's sta
   c.canLook("container-desktop", async () => { taken++; await Bun.sleep(20); return Buffer.from("png"); });
   const all = await Promise.all([1, 2, 3].map(() => c.frame("container-desktop")));
   expect([all.map(String), taken]).toEqual([["png", "png", "png"], 1]);
-});
+
+  // A driver busy with a long action: who asks isn't kept waiting for it, and asks don't pile up.
+  let give!: (b: Buffer) => void, asked = 0;
+  c.canLook("agent-desktop", () => { asked++; return new Promise((r) => { give = r; }); });
+  const t = performance.now();
+  expect(await c.frame("agent-desktop")).toBeUndefined();
+  expect(performance.now() - t).toBeLessThan(4500);
+  const later = c.frame("agent-desktop");
+  give(Buffer.from("now"));
+  expect(String(await later)).toBe("now");
+  expect(asked).toBe(1);
+}, 15_000);
 
 test("a shortcut from the system's portal stops computer use; declined or without a portal there is none", async () => {
   if (!Bun.which("dbus-daemon")) return;
