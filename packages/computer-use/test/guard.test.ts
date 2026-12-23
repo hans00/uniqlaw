@@ -33,7 +33,7 @@ const batch = (...e: [string, string][]) => ({ commands_json: JSON.stringify(e.m
 test("only known tools are listed, without the arguments that write files", async () => {
   const { g, call, calls } = await setup();
   expect(g.tools.map((t) => t.name)).toEqual(["desktop_snapshot", "desktop_click", "desktop_type", "desktop_mouse_click", "desktop_screenshot", "desktop_batch"]);
-  expect(Object.keys(g.tools.find((t) => t.name === "desktop_screenshot")!.inputSchema.properties!)).toEqual(["app"]);
+  expect(Object.keys(g.tools.find((t) => t.name === "desktop_screenshot")!.inputSchema.properties!)).toEqual(["app", "screen"]);
   expect((await call("desktop_screenshot", { output_path: "/home/u/.bashrc" })).text).toContain("no argument output_path");
   expect((await call("desktop_batch", { commands_json: JSON.stringify([{ command: "screenshot", args: { "output-path": "/x" } }]) })).text).toContain("no argument output-path");
   expect((await call("desktop_batch", { commands_json: JSON.stringify([{ command: "sandbox-exec", args: {} }]) })).text).toContain("not available");
