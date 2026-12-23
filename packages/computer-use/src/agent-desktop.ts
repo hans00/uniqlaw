@@ -70,7 +70,7 @@ async function batch(args: Args, send: Send, semantic: Send): Promise<RunResult>
   let rest = all, fallbacks = 0, resumed = false, stopped = false;
   while (rest.length && !stopped) {
     const left = until - Date.now();
-    if (left <= 0) { stopped = true; break; }
+    if (left <= 0) return { result: merged(results, all.length, { code: "TIMEOUT", message: "The batch's time ran out; the remaining entries were not started" }), fallbacks };
     // Its clicks get the short wait: one that needs longer stops the batch, and click() below gives it the rest.
     const quick = rest.map((x) => (toolOf(x.command) === "desktop_click" && x.args.timeout_ms === undefined ? { ...x, args: { ...x.args, timeout_ms: QUICK_MS } } : x));
     const result = await send("desktop_batch", { ...args, commands_json: JSON.stringify(quick), stop_on_error: true, timeout_ms: left });

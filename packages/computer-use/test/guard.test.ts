@@ -116,6 +116,15 @@ test("headed batch: the fallback happens in place and the rest goes on; done ste
   expect(sent).toEqual([["@s1:ok", "@s1:popover", "@s2:ok"], ["@s2:ok"]]);
 });
 
+test("a batch whose time runs out during the fallback is not a success", async () => {
+  const { call, calls, records } = await setup({ headed: true });
+  const r = await call("desktop_batch", { ...batch(["click", "@s1:popover"], ["click", "@s2:ok"]), timeout_ms: 60 }); // the second driver takes longer to start
+  expect(r.r.isError).toBe(true);
+  expect(r.json).toMatchObject({ ok: false, data: { total_entries: 2, completed_entries: 1, not_started_entries: 1, stopped_by: { code: "TIMEOUT" } } });
+  expect(records.at(-1)!.outcome!.ok).toBe(false);
+  expect(calls().filter((c) => c.tool === "desktop_batch").length).toBe(1);
+});
+
 test("a batch stops at a real failure, whatever stop_on_error says", async () => {
   for (const headed of [true, false]) {
     const { call, records } = await setup({ headed });
