@@ -36,19 +36,26 @@ export function Office() {
   // While an agent uses a computer, its desk shows that computer (docs §18.6l).
   useEffect(() => {
     let stop = false, timer: ReturnType<typeof setTimeout>;
-    const none = new Set<string>();
-    const round = async () => {
-      if (!document.hidden) await Promise.all([...acting.current].map(async ([k, a]) => {
-        const desktop = `${a.instance}::${a.desktop}`;
-        if (none.has(desktop) || Date.now() > a.until) { acting.current.delete(k); engine.current?.setComputer(a.instance, a.session, undefined); return; }
-        const r = await fetch(`${bases.current.get(a.instance) ?? ""}/api/computer/frame?desktop=${encodeURIComponent(a.desktop)}`).catch(() => undefined);
-        if (r?.status === 404) none.add(desktop); // not to be shown
-        const p = r?.ok ? await createImageBitmap(await r.blob(), { resizeWidth: DESK_SCREEN.w, resizeHeight: DESK_SCREEN.h, resizeQuality: "high" }).catch(() => undefined) : undefined;
-        if (p && !stop) engine.current?.setComputer(a.instance, a.session, p);
-      }));
+    const none = new Set<string>(), asking = new Set<string>();
+    const look = async (k: string, a: Acting) => {
+      if (asking.has(k)) return;
+      asking.add(k);
+      try {
+        const r = await fetch(`${bases.current.get(a.instance) ?? ""}/api/computer/frame?desktop=${encodeURIComponent(a.desktop)}`);
+        if (r.status === 404) none.add(`${a.instance}::${a.desktop}`); // not to be shown
+        const p = r.ok ? await createImageBitmap(await r.blob(), { resizeWidth: DESK_SCREEN.w, resizeHeight: DESK_SCREEN.h, resizeQuality: "high" }) : undefined;
+        if (p && !stop && acting.current.has(k)) engine.current?.setComputer(a.instance, a.session, p);
+      } catch { /* the next round asks again */ } finally { asking.delete(k); }
+    };
+    // Each desk by itself: a computer that is slow to answer holds up no other.
+    const round = () => {
+      for (const [k, a] of acting.current) {
+        if (none.has(`${a.instance}::${a.desktop}`) || Date.now() > a.until) { acting.current.delete(k); engine.current?.setComputer(a.instance, a.session, undefined); }
+        else if (!document.hidden) void look(k, a);
+      }
       if (!stop) timer = setTimeout(round, 1000);
     };
-    void round();
+    round();
     return () => { stop = true; clearTimeout(timer); };
   }, []);
 

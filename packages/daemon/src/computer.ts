@@ -23,6 +23,8 @@ export interface RemoteSide { id: string; nameOf(caller: string): string | undef
 const HOLD_LINGER_MS = 30_000;
 /** Pictures for watching are at least this far apart. */
 const FRAME_MS = 700;
+/** A driver in the middle of a long action takes no picture: who asked is told so after this. */
+const FRAME_WAIT_MS = 3000;
 /** Bytes a slow viewer may be behind before reading from the desktop waits. */
 const BACKLOG = 4 * 1024 * 1024;
 
@@ -73,22 +75,26 @@ export class ComputerUse {
 
   // ── single pictures, for a live view of a driver's desktop and the office's desks ──
   private readonly looks = new Map<string, () => Promise<Buffer | undefined>>();
-  private readonly frames = new Map<string, { at: number; of: Promise<Buffer | undefined> }>();
+  private readonly frames = new Map<string, { at: number; of: Promise<Buffer | undefined>; done?: boolean }>();
   /** A desktop people may see here. */
   canLook(name: string, look: () => Promise<Buffer | undefined>) { this.looks.set(name, look); }
   /** One picture serves everyone who watches. Undefined: none now; throws when there is no such desktop to see. */
   async frame(name: string): Promise<Buffer | undefined> {
     const look = this.looks.get(name), f = this.frames.get(name);
     if (!look) throw new Error(`"${name}" is not shown (computers.drivers.*.liveView)`);
-    if (f && Date.now() - f.at < FRAME_MS) return f.of;
+    // One that still waits for the driver is not asked for a second time.
+    const soon = (of: Promise<Buffer | undefined>) => Promise.race([of, Bun.sleep(FRAME_WAIT_MS).then(() => undefined)]);
+    if (f && (!f.done || Date.now() - f.at < FRAME_MS)) return soon(f.of);
     // Kept before anything is waited for: who asks meanwhile gets the same one.
     const of = (async () => {
       // Looking doesn't start the container.
       if (name === DESKTOP_NAME && (await this.state()).desktop?.state !== "running") return undefined;
       return look();
     })().catch((e: unknown) => { this.o.log.warn("no picture of a desktop", { desktop: name, e: e instanceof Error ? e.message : String(e) }); return undefined; });
-    this.frames.set(name, { at: Date.now(), of });
-    return of;
+    const mine: { at: number; of: typeof of; done?: boolean } = { at: Date.now(), of };
+    this.frames.set(name, mine);
+    void of.then(() => { mine.done = true; });
+    return soon(of);
   }
 
   get hasScreen() { return !!this.o.box; }
