@@ -1,8 +1,10 @@
 // Workers' own desktops (`computers.desktop.perWorker`, docs §18.6m): made when a worker first uses one, stopped while
 // the worker isn't open, removed with its home when the worker is forgotten.
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import { WORKER_PREFIX, type Logger } from "@uniqlaw/core";
-import type { DesktopContainer, Guard } from "@uniqlaw/computer-use";
+import { TASK_TOOL, type DesktopContainer, type Guard } from "@uniqlaw/computer-use";
 import { workerDesktop, type ComputerUse } from "./computer.ts";
 
 /** A worker there is: `name` without its prefix. */
@@ -106,6 +108,15 @@ export class WorkerDesktops {
     clearInterval(this.timer); clearTimeout(this.soon);
     await Promise.all([...this.own.keys()].map((n) => this.drop(n)));
   }
+}
+
+/** The desktop's tools as last read from its driver. Each worker's own Guard checks calls against what its driver has. */
+export class KnownTools {
+  constructor(private readonly file: string) {}
+  read(withTasks: boolean): Tool[] {
+    try { return (JSON.parse(readFileSync(this.file, "utf8")) as Tool[]).filter((t) => typeof t.name === "string" && t.inputSchema?.type === "object" && (withTasks || t.name !== TASK_TOOL)); } catch { return []; }
+  }
+  write(tools: Tool[]) { try { mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 }); writeFileSync(this.file, JSON.stringify(tools), { mode: 0o600 }); } catch { /* read from the driver again next time */ } }
 }
 
 const refusal = (text: string): CallToolResult => ({ isError: true, content: [{ type: "text", text }] });
