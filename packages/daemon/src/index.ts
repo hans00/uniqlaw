@@ -331,7 +331,7 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     if (box) {
       // Nobody else uses that screen: the driver may move the pointer and take the focus. It has its own turnstile.
       guards.push(new Guard({ descriptor: agentDesktop, name: DESKTOP_NAME, ...decider, settings: box.driver("agent-desktop"), prompt: () => box.prompt(agentDesktop.prompt.replace("Desktop apps on this computer (driver agent-desktop): read", "Read")),
-        local: [box.tool()], before: (signal) => box.ensure({ signal }), log: log.child("computer"), ask: (caller, req, signal) => manager.requestPermission(caller, req, signal), ...computer.guard(DESKTOP_NAME, { screenshots: settings.computers.desktop!.screenshots }) }));
+        local: [box.tool()], picture: () => box.picture(), before: (signal) => box.ensure({ signal }), log: log.child("computer"), ask: (caller, req, signal) => manager.requestPermission(caller, req, signal), ...computer.guard(DESKTOP_NAME, { screenshots: settings.computers.desktop!.screenshots }) }));
     }
 
     const transcript = new TranscriptStore(store);
