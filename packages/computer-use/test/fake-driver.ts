@@ -33,7 +33,7 @@ function orderTree(): A {
   const r = (x: string) => `@o${order.n}:${x}`;
   return { role: "window", name: "Order", children: [
     { role: "group", name: "Contact", children: [{ role: "textfield", ref_id: r("mail"), name: "Mail", value: order.mail }, { role: "passwordfield", ref_id: r("pw"), name: "PIN", value: "4711" }] },
-    { role: "button", ref_id: r("save"), name: "Save" }, { role: "button", ref_id: r("noop"), name: "Idle" }, { role: "button", ref_id: r("panel"), name: "Panel" }, { role: "checkbox", ref_id: r("urgent"), name: "Urgent", states: order.urgent ? ["checked"] : [] }, { role: "button", ref_id: r("off"), name: "Gone", states: ["disabled"] },
+    { role: "button", ref_id: r("save"), name: "Save" }, { role: "button", ref_id: r("noop"), name: "Idle" }, { role: "button", ref_id: r("panel"), name: "Panel" }, { role: "button", ref_id: r("vague"), name: "Vague" }, { role: "button", ref_id: r("broken"), name: "Broken" }, { role: "checkbox", ref_id: r("urgent"), name: "Urgent", states: order.urgent ? ["checked"] : [] }, { role: "button", ref_id: r("off"), name: "Gone", states: ["disabled"] },
     ...(order.saved ? [{ role: "statictext", name: "Order saved" }] : []), ...(order.panel ? [{ role: "statictext", name: "Panel is open" }] : [])] };
 }
 function orderRun(tool: string, a: A): A | undefined {
@@ -45,6 +45,8 @@ function orderRun(tool: string, a: A): A | undefined {
   if (tool === "desktop_set_value") order.mail = String(a.value);
   else if (ref === "save") order.saved = true;
   else if (ref === "panel") order.panel = !order.panel;
+  else if (ref === "vague") return failed("click", "TIMEOUT", {}, "unknown");
+  else if (ref === "broken") return failed("click", "ACTION_FAILED", {});
   else if (ref === "urgent") order.urgent = !order.urgent;
   return good(tool.slice("desktop_".length));
 }

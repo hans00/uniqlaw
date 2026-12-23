@@ -115,6 +115,9 @@ test("a picture before and after an action, not around reading; a driver that ca
   // Two actions right after each other: the second's "before" is the first's "after".
   await call("desktop_click", { ref_id: "@s1:ok" }); await call("desktop_click", { ref_id: "@s1:ok" });
   expect(shots.read(`${records[2]!.id}-after.png`)).toBeDefined();
+  // Looking at the screen right after an action doesn't cost it its picture.
+  await call("desktop_snapshot", { app: "Forms" });
+  await until(() => !!shots.read(`${records[3]!.id}-after.png`));
 
   const other = await setup({ shots, descriptor: { ...agentDesktop, screenshot: { tool: "desktop_wait", args: {} } } });
   await other.call("desktop_click", { ref_id: "@s1:ok" }); await other.call("desktop_click", { ref_id: "@s1:ok" });
