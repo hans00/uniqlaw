@@ -1697,7 +1697,7 @@ Goal: give agents a computer they can drive, like ChatGPT dots (a computer of it
 - A node is a **general remote host** (shell, files, GUI), not a GUI-only remote.
 - **Linux first.**
 - Computer use itself is **not built here**: reuse a provider's native computer use where it exists, else an established computer-use MCP. As of 2026-12, Claude Code's native computer use is macOS / Windows only and the Codex desktop app has none on Linux (the Codex CLI's is unconfirmed), so Linux uses MCP.
-- GUI drivers: **vercel-labs/agent-desktop** (Apache-2.0; accessibility-tree first, refs per element, `STALE_REF` and `error.disposition.retry`; `agent-desktop mcp`) and **trycua Cua Driver** (MIT; background input; `cua-driver mcp`). Configurable per desktop, one driver per desktop so the model does not see two overlapping tool sets. Deprecated cua packages (`cua-computer-server`, `cuabot`, …) are not used.
+- GUI drivers: **vercel-labs/agent-desktop** (Apache-2.0; accessibility-tree first, refs per element, `STALE_REF` and `error.disposition.retry`; `agent-desktop mcp`) and **trycua Cua Driver** (MIT; background input; `cua-driver mcp`). Configurable per desktop; more than one may be on at once (revised 2026-12-20: the earlier one-driver-per-desktop rule is dropped; providers may already carry several ways to use a computer, and the agent picks), each behind its own Guard. Deprecated cua packages (`cua-computer-server`, `cuabot`, …) are not used.
 - The agent's own desktop is **off by default**; when on, it is a container holding **only the desktop** (2026-12-10): the provider runs on the host as usual, and the container shares the work directories with it. A user's computer is driven **directly**, with no sandbox.
 - (2026-12-10) **Disconnect works like dots**: the user can disconnect their computer from the main agent at any time. Workers already running on it keep working; they just cannot reach the main agent, which is told. The user keeps chatting with the agent from the desktop app (§18.4, §18.6b).
 - (2026-12-10) **Provider logins on a node**: the computer's own `codex` / `claude` login first; otherwise the node borrows the main daemon's login through a model proxy (§18.5).
@@ -1737,14 +1737,14 @@ Goal: give agents a computer they can drive, like ChatGPT dots (a computer of it
 | where | a container next to the provider (daemon host or any node) | the user's logged-in graphical session |
 | desktop | Xvnc + openbox in the container | the user's real desktop |
 | sandbox | rootless podman for the desktop and its apps; the provider's shell is on the host, under its usual approvals | none: the provider's shell runs as the user |
-| driver | configurable, default agent-desktop | configurable: agent-desktop or cua-driver |
+| drivers | configurable, default agent-desktop | configurable: agent-desktop and/or cua-driver |
 
 ```jsonc
 "computers": {
   "agent-desktop": {
     "mode": "off",                    // off | container (vm later)
     "engine": "podman",               // podman (recommended) | docker (rootless only)
-    "driver": "agent-desktop",        // agent-desktop | cua-driver
+    "drivers": ["agent-desktop"],     // agent-desktop | cua-driver; more than one allowed
     "image": "uniqlaw/desktop:ubuntu-24.04",
     "mounts": [{ "path": "~/Projects/foo", "readOnly": false }],   // must be inside workers.roots
     "network": "egress"               // none | egress | host
@@ -1801,15 +1801,28 @@ attached ──link lost──► detached (keeps running) ──reconnect──
 
 ### 18.5 GUI drivers and the Guard
 
-The node starts the configured driver's MCP server and puts a thin **Guard** proxy in front of it; the provider on the node gets the Guard. Each supported driver ships a descriptor: which tools only read (snapshot, screenshot, find) and which inject input. The Guard does only what neither driver does:
+The node starts each configured driver's MCP server and puts a thin **Guard** proxy in front of it; the provider on the node gets the Guards. Each supported driver ships a descriptor: which tools only read (snapshot, screenshot, find) and which inject input. The Guard is driver plumbing, not a permission checker (revised 2026-12-20): **whether an action may run is decided only by the permission layer** (§10.5: rules, then the judge, then the operator), as for any other tool; the Guard has no built-in blocks. It does only what neither driver does:
 
 1. **Kill switch**: tray icon, global hotkey, `uniqlaw node off`, or the console. Local: stops input-injecting tools at once, then SIGSTOPs or kills the provider (configurable), without waiting for the daemon. Cua Driver is always started with `CUA_DRIVER_PERMISSION_MODE` set (its default `standard` allows input to every app).
-2. **Sensitive screens**: lock screen, focused password field, password manager or system settings in front → input tools return `blocked:sensitive`.
+2. **Screen state in the request**: lock screen, focused password field, password manager or system settings in front are reported as facts of the permission request, so rules and the judge can act on them; the Guard itself refuses nothing.
 3. **Indicator**: a border around the screen while the agent drives it.
 4. **Audit**: each action with screenshots before and after, kept on the node.
-5. **Descriptions for the judge**: an action on a ref is described from the last snapshot (role, name, app, window title, domain). Read-only tools are allowed; input with a description goes to the judge; input without one (bare coordinates) escalates. Send / pay / delete / message / install always ask. Screen content is untrusted read input (`inducedAbove`).
+5. **Descriptions for the permission request**: an action on a ref is described from the last snapshot (role, name, app, window title, domain); input without one (bare coordinates) says so. What is allowed, denied or asked (read-only tools, send / pay / delete / message / install, bare coordinates) is up to the permission rules; suggested rules ship as a preset, not as Guard behaviour. Screen content is untrusted read input (`inducedAbove`).
 
-agent-desktop's refs give most of the "observe again before acting" rule: a ref whose element was rebuilt or whose app exited returns `STALE_REF`, but a ref from an older snapshot still acts while the UI is unchanged. So the Guard also rejects snapshot ids issued before a hold was returned (a human may have changed state without rebuilding the element). agent-desktop's default headless policy refuses anything that takes focus or opens a popup (`POLICY_DENIED`); the agent's own desktop runs it `--headed` (nobody else uses that screen), the user's desktop stays headless unless the user allows it. Both drivers ship skills, injected into the worker's system prompt. On macOS / Windows later, a profile may set `computerUse: "native"` to use the provider's own computer use, keeping only the kill switch and audit.
+agent-desktop's refs give most of the "observe again before acting" rule: a ref whose element was rebuilt or whose app exited returns `STALE_REF`, but a ref from an older snapshot still acts while the UI is unchanged. So the Guard also rejects snapshot ids issued before a hold was returned (a human may have changed state without rebuilding the element). agent-desktop's default headless policy refuses anything that takes focus or opens a popup (`POLICY_DENIED`); the agent's own desktop runs it `--headed` (nobody else uses that screen), the user's desktop stays headless unless the user allows it. Both drivers ship skills, injected into the worker's system prompt.
+
+**One format inside, the driver's own tools outside** (proposed 2026-12-23, from both drivers' docs and C0; not built). The model sees each driver's tools under their own names and arguments (filtered): a common tool set would be only what both share, would not match the skills they ship, and would have to follow every upstream change. Inside UniQlaw, the driver's descriptor turns every call and result into one record, used by the permission request, the audit, the timings and the UI: driver, read or input, action, app / window, element (role, name) or coordinates, foreground or background, outcome. A new driver needs only a descriptor.
+
+| | agent-desktop | Cua Driver |
+|---|---|---|
+| read the screen | `desktop_snapshot` | `get_window_state` |
+| element handle | `ref_id` (`@<snapshot>:e<N>`); an older one still works while the UI is unchanged | `element_token` (`s<N>:<row>`); a new read of the window retires it |
+| stale handle | `STALE_REF` | `stale_element_token` |
+| click / type | `desktop_click` / `desktop_type` | `click` / `type_text` |
+| windows / launch | `desktop_list_windows` / `desktop_launch` | `list_windows` / `launch_app` |
+| foreground input | refused unless headed (`--headed`, or `headed: true` with `--allow-headed`) | `delivery_mode` per call, `background` by default |
+| outcome | `error.disposition` (delivered or not, safe to retry or not) | `effect` (`confirmed`, `unverifiable`, `suspected_noop`), `escalation` |
+| batch | `desktop_batch` | `run_steps`, `run_script` |
 
 **Credentials on a node** (decided 2026-12-10; the desktop container needs none, §18.3):
 
@@ -1820,6 +1833,168 @@ agent-desktop's refs give most of the "observe again before acting" rule: a ref 
 The judge (§10.4) runs on the main daemon; while detached or disconnected a node falls back to its policy and the person at the computer.
 
 ⚠️ Image content in MCP tool results (screenshots) differs per adapter. New capability `toolResultImages`; polyfill: save the image, return its path plus the accessibility text.
+
+#### 18.5a Speed: fewer model round trips per action (proposed 2026-12-19, revised 2026-12-24; order agreed 2026-12-24)
+
+**Constraint** (from the decisions above): computer use is not built here. Everything below either sits on top of an existing driver MCP or adds another existing one, and runs on macOS, Windows and Linux wherever the driver does (agent-desktop and Cua Driver both cover all three). We write two pieces: the Guard, which proxies the driver's tools, and the task runner (B), which decides which driver tool to call next. Reading the screen and input stay the driver's.
+
+Problem with the plan above: the provider (Claude Code, Codex, …) calls the Guard once per action, so every click, keystroke and fresh snapshot costs a full model turn (seconds each). Lessons from **Freefall** (walidboulanouar/freefall, MIT; an open-source alternative to OpenAI Skydive; macOS, with Windows and Linux previews; read 2026-12-19, v0.3.0), whose speed comes from cutting those round trips:
+
+- The model writes one command per line, and each line runs as soon as it is complete (the first click runs while the second line is still being written).
+- Changed frames stream in continuously, so there is no capture step per turn.
+- Bounded questions (is the step done, is this risky) go to a fast typed decision model, overlapping the stream.
+- Common requests skip the model entirely ("scroll down", "next tab", "open X").
+- Accessibility-tree elements come first (`press #N`, `type #N`; AX on macOS, UI Automation on Windows, AT-SPI on Linux, bound to one app; password text never read); bare coordinates only in its Drive mode.
+- Each action logs its timings (observation, transport, inference, dispatch, app response, feedback).
+
+**Order (agreed with the user 2026-12-24, after the spikes below):**
+1. **With C3, for every tool**: one kept-open driver connection, the click fallback, and the drivers' own batches (A).
+2. **After C3**: the task runner (B), an option that is off by default. Its case is cost, not speed.
+3. **Stays a proposal, not scheduled**: real-time mode (D).
+
+**Driver plumbing (C3).** Both parts showed their worth in the spikes and need no decision model:
+- **One connection.** The driver's MCP process stays open for as long as the computer is in use, instead of a process per call. In the spike an action of the runner went from 2.2 s to 1.0-1.2 s. If it dies it is started again; whether refs from before still work is the driver's to say, and an action whose outcome is unknown is not repeated.
+- **Click fallback.** When the driver refuses a physical click because it can't prove that the pointer would hit the element, and nothing was sent (agent-desktop: `hit_test_unproven` or `pointer_hit_unproven`, with `delivery` = `not_delivered` and `physical_delivery_started` = false; corrected 2026-12-24: `not_delivered` alone also covers stale refs and bad arguments), the same click on the same element is sent once more as a semantic one. It is the same action, so it is covered by the permission already given (§10.5), and the audit record notes the fallback. Any other outcome, `delivered_unverified` included, is never repeated. No fallback to bare coordinates: on the user's desktop they may hit something else. agent-desktop needs a second, headless server process for it, since `--headed` is fixed at start. Cua Driver needs none (checked 2026-12-24, 0.85.0): its background mode tries the accessibility action first, and what is left after a refusal (`background_unavailable`) is `delivery_mode: "foreground"`, which takes the user's focus, so the agent has to ask for it.
+
+The parts, by letter:
+
+- **A. The drivers' own batch tools (C3).** Both have one, so we add none (corrected 2026-12-23: the earlier `desktop_act({ steps })` of ours is withdrawn; agent-desktop's `--compact` mode even has a tool of that name). agent-desktop: `desktop_batch` (up to 64 entries; goes on after a failure unless told to stop, so the Guard always sets stop-on-error). Cua Driver: `run_steps` (up to 64 steps, 60 s; stops at the first failure; can wait, check and read the window at the end).
+  - The Guard takes a batch apart and makes one permission request per step (§10.5), all before anything is sent; if one is refused, nothing runs and the agent is told which step and why. A step that names its element only by role / name (`run_steps`, for controls that earlier steps reveal) is described by those words.
+  - Cua Driver's `run_script` (JavaScript over its tools) can't be taken apart beforehand: one permission request for the whole script, or turned off (`CUA_DRIVER_DISABLE_RUN_SCRIPT=1`). Off by default until decided. It is started with `--legacy-mcp`: without it 0.85 lists only 4 packed tools, which rules can't tell apart.
+  - The worker prompt says to batch when the next steps are already known.
+- **B. Task runner: the agent hands over a task, a decision model takes it step by step** (user, 2026-12-23: main direction; replaces the 2026-12-20 withdrawal. Measured since: about a third of the agent's cost, no clear gain in time, see the comparison below). One tool, `desktop_task`, on top of whichever driver is on. The agent's model is called once to plan and once to read the result; in between, each step costs a decision (**Jev**, TypeSafe's System One model, already our approval judge, §10.4), not a model turn. This goes further than Freefall, where the planner model writes every action and the decision model only answers "done?", "risky?", "is the plan stale?" and "which element is *this*?".
+
+  **The task.** Jev picks and judges; it does not write text, count or plan. So whatever needs writing is in the task:
+
+  ```jsonc
+  { "goal": "Add Ana Ruiz to the contacts",
+    "app": "Contacts",
+    "values": { "name": "Ana Ruiz", "mail": "ana@example.com" },   // the only text the runner may type
+    "steps": [                                                      // expected; without it the goal is the only step (less reliable)
+      { "do": "Open the form for a new contact", "done": "An empty contact form is shown" },
+      { "do": "Fill in name and mail", "done": "Both fields show the values" },
+      { "do": "Save", "done": "Ana Ruiz is in the list" } ],
+    "limits": { "actions": 30, "seconds": 60 } }
+  ```
+
+  **The loop**, on the node, for each step:
+  1. **Read** the app's accessibility tree through the driver (only the changes where it can).
+  2. **List the candidates in code**: each usable element with what can be done to it (`click "Save"`, `set "Name" to {name}`), plus scroll, wait and a few keys. Filtered to the front window or dialog: a Choice takes up to 255 options, but Jev gets less accurate as unrelated content grows.
+  3. **Ask once, several questions in parallel**: is the step done (Noul); which candidate is next (Choice); does any candidate fit at all (Noul); is something in the way, such as an unexpected dialog or an error (Noul). The next action is asked for even when the step may be done, which saves a round trip.
+  4. **Decide in code** by thresholds (see the spike below): done → next step; a clear pick → act; otherwise hand back.
+  5. **Act** through the Guard and the driver. Every action is an ordinary permission request (§10.5); the task itself grants nothing. Then read again.
+
+  **Handing back.** The runner does not guess. It returns to the agent when no candidate is clear, something is in the way, a permission is refused, two actions in a row changed nothing, or a limit is reached. The result has the status (`done`, `stuck`, `denied`, `limit`, `stopped`), the actions taken, the step it is at, the best candidates with their probabilities, and the current snapshot. The agent then does the hard step itself, or sends a new task for the rest. `done` is what the decision model thinks: the agent checks the snapshot.
+
+  **Known limits of Jev** (its docs, read 2026-12-23) and what follows:
+  - It takes instructions literally and is weak on several hops of reasoning → `done` must be something visible on screen.
+  - It leans towards the first option → the spike measures how often the answer changes with the order.
+  - Text on screen can steer it → it can only choose among our candidates and `values`, and each action still goes through permissions.
+  - Images are an opt-in feature (`TypeSafe-Danger-Zone-Images`) → B starts with the accessibility tree only. Apps without a usable tree go back to the agent; Box questions (where something is in an image) are a later option.
+  - `jev-latest` moves between versions → pin the model, since the thresholds depend on it.
+
+  **Settings**: a decision backend of its own (`computers.decider`: the judge's backends, §10.4, but its own model and thresholds). Off until set: the text of the app's window goes to that service on every step.
+
+  **Spike (2026-12-23): works well enough to build, when the task comes with steps.** The C0 container with agent-desktop 1.4.1 (headed), `jev-1.16.0`, accessibility tree only, 22 tasks in GNOME Clocks, Contacts, Calculator and Text Editor, Mousepad, Thunar and a small order form. 17 can be done; in 5 the right outcome is to stop (three cannot be done as asked, one lacks a value, and one was moved here after the app itself turned out to fail to save in the container). 8 of the 22 were added just before the first full run, but one question and two loop rules were still changed after seeing all 22 run, so none of these numbers is a clean held-out result.
+
+  | | result |
+  |---|---|
+  | next action, on 48 recorded decisions | 48 right with steps, 45 with only the goal; the same 48 with the options in reverse order. The wording was corrected on these recordings (46 before) |
+  | whole tasks with steps, 17 × 3 | 44 done (41 confirmed in the run itself; 3 runs of the line-numbers task by a screenshot of a repeat, because the check was wrong); 6 handed back; 1 reported done but failed its check |
+  | whole tasks with only the goal, 17 × 1 | 13 done (11 confirmed in the run, 2 by a screenshot of a repeat); 3 handed back; 1 wrongly reported done (replaced one of two occurrences; the same in 4 of 4 repeats) |
+  | tasks where it should stop, 5 × 4 | stopped in all 20 |
+  | time per decision | median 0.18 s one at a time; 0.19 s in the loop |
+  | time per action | 2.2 s: reading and waiting for the screen 1.3, driver 0.65, Jev 0.3. Median task 6.7 s. Too slow by the harness's fault, see the comparison |
+  | cost | ≈ 9,700 tokens a task, $0.0004 at the standard price |
+
+  Not covered: permission checks, macOS and Windows, web and Electron apps, large trees, hostile text on screen. The tasks and steps were written by the same person as the harness.
+
+  What it changes in the loop:
+  - **Steps matter.** With the goal alone it is less sure of the order and of being finished, so the tool asks the agent for steps.
+  - **`done` needs 0.8, not 0.5.** All four repeats of the wrong "done" were between 0.53 and 0.61, but the first run's was 0.79, so 0.8 is a narrow margin; the comparison below ran with it and had no wrong "done" in its final answers. In between, look again or hand back.
+  - **Some results can't be seen** (a toggle whose state the app does not expose). One more question, asked of the list of actions only ("do these complete the step?"), lets the step pass, and the result says `unverified` for it.
+  - **Several right answers split the probability** (six empty fields, any order). A low top probability is only "unclear" when "none of these" is also likely or nothing fits.
+  - **Never toggle the same control twice in a step**: hand back instead. This is what stopped the one task that failed with steps each time it was checked against the file.
+  - **Keep the driver's MCP process open.** This spike started a process per call; with one open connection an action took 1.0-1.2 s instead of 2.2, of which Jev 0.3.
+  - **agent-desktop refuses clicks it can't prove will land** (GTK 4 popover menus, one list row). The spike then clicked at the element's coordinates. Fine on the agent's own desktop; on the user's desktop hand back.
+
+  **Comparison with the agent working alone (2026-12-23).** Same model (Claude Sonnet 5.6 through `claude -p`), same prompt, driver tools and tasks, containers side by side; only the way of working differs. In the third arm the agent wrote the steps itself. 20 tasks that can be done, 7 of them never run with the loop before, checked by the end state. Round 2 is the final one: a click the driver refuses as physical is repeated as a semantic one in all arms. In round 1 only the runner did that.
+
+  | | single calls | with `desktop_batch` | with `desktop_task` |
+  |---|---|---|---|
+  | round 1 (20 × 2): done | 36 of 40 | 37 of 40 | 39 of 40 |
+  | round 2 (20 × 1): done | 20 of 20 | 20 of 20 | 19 of 20 |
+  | round 2: median / mean time | 11.2 / 12.9 s | 11.1 / 13.7 s | 10.7 / 14.5 s |
+  | round 2: agent cost per task (list price) | $0.090 | $0.086 | $0.035 |
+  | round 2: agent turns per task | 11.2 | 11.2 | 4.7 |
+
+  No arm reported a task done that was not. The 4 tasks where it should stop (round 1, 2 runs each) were stopped in every arm.
+
+  - **Cost: about a third** (3.0 times cheaper, 95% interval 2.2 to 4.3, cheaper on 20 of 20 tasks in both rounds).
+  - **Time: no difference shown** (alone ÷ runner 1.02, 95% interval 0.78 to 1.31). It wins where the agent needs many turns (two cities: 15 s against 32) and loses where a capable model takes a shortcut (typing a whole sum into the calculator: 6 s against 20).
+  - **Success: no difference shown.** All 7 failures of the other arms in round 1 were one dialog whose button the driver would not click physically. **That fallback belongs in the driver plumbing for every tool**, not in the runner: with it the agent alone went from 17.9 to 12.9 s on average (separate rounds, so only indicative).
+  - **Hand-backs eat the gain.** In round 2, 15 of 20 tasks finished in one call. Runs without a hand-back took 0.89 of the agent's own time, those with one 1.55 (4 runs).
+  - **Going round in circles**: on the alarm list it opened and closed the same entry until no option was clear. The loop needs to notice a screen it has already seen in this step.
+  - **Both failures of the runner were Thunar freezing** with a dialog open. It happened in no run of the other arms; reading the tree while the dialog opens is a suspect, not verified.
+  - **Batches were used in fewer than half of the runs** (21 of 48 in round 1) although the prompt asked for them.
+
+  So build it for cost and to spare the agent's context, as an option that is off by default; do not promise speed. Not covered: other agent models, long tasks, and everything listed as not covered above.
+- **D. Real-time mode: for screens that do not wait, such as games** (user, 2026-12-24: near-instant operation without the large model predicting ahead; proposal, spike done). B asks "what is the next step?" on a screen that holds still. Here the screen changes while anyone thinks, so what counts is the time from a frame to the key. Three layers, each at its own pace:
+  1. **The agent's model writes a policy** once, then only revises it: what to look for (questions to Jev) and what to do about it (a choice of keys, or a small function).
+  2. **Jev answers those questions on the newest frame**, several requests in flight; an answer older than one already used is dropped. It never waits for the screen to settle.
+  3. **Local code** turns answers into keys held or tapped, releases everything on stop, focus loss or silence, and never needs the network.
+
+  **Spike (2026-12-24).** Two self-made 60 s games in a container, real X frames in and real key events out, `jev-1.16.0` with images (still an opt-in Danger Zone feature). *Dodge*: rows fall down three lanes, be in the free one. *Collect*: steer to green circles, avoid moving red ones. All players got the same title screen and one example frame. "Step by step" is Claude with `play(keys, ms)` and `look` tools, free to queue keys ahead and to think while they run.
+
+  | player | Dodge: rows passed | of these, 1 s fall | Collect: gems − hits, mean | reaction | per minute of play (list price) |
+  |---|---|---|---|---|---|
+  | nobody at the keys (2 games) | 29% | 26% | −4 | | |
+  | Claude Haiku 5.5, step by step (2) | 46% | 34% | 6.5 | ≈ 1.1 s between calls | $0.015 |
+  | Claude Sonnet 5.6, low effort, step by step (3) | 44% | 33% | 14 | ≈ 1.5 s between calls | $0.10-0.14 |
+  | Jev, one question "which key?" (4) | **100%** | 100% | **41** | 0.17 s frame to key | $0.05-0.06 |
+  | Jev, questions and code, written blind (6) | 78% | 89% | 18 | 0.17 s | $0.05 |
+  | the same after one practice game and one revision (6) | **100%** | 100% | 25 | 0.17 s | $0.05 |
+
+  - **An image costs no extra time**: 0.17 s for one frame with several questions, as for text. Three requests in flight gave about 16 answers a second; one at a time gave 5.5, for a third of the price and nearly the same scores (3 games each).
+  - **Where it breaks**: rows falling in 0.7 / 0.5 / 0.35 s were passed 98 / 86 / 69% with revised policies and 78 / 71 / 58% with the single question (3 games each). Below about half a second from seeing to acting, layer 3 has to do the work.
+  - **The simple policy won or tied at normal speed.** Seven boxes and clever code lost to one well-worded choice in Collect. Start with one question; add code when a practice game shows a reason (at higher speed it did pay off).
+  - **A policy written blind is unreliable** (48% to 100% in Dodge). In the case examined, Jev saw the free lane right in 331 of 339 answers and the policy's code moved a moment too early. One practice game, then its frames, answers and keys back to the model, fixed all three Dodge policies; in Collect it helped less.
+  - **Driver**: a frame took 1.4 ms and a key 10 ms over one open channel, against about a second per action in B. Real-time mode needs a frame source and key down / key up from the driver; agent-desktop refuses a held key in its stateless mode. Which drivers offer both on macOS and Windows is open.
+
+  **A real game: SuperTux 0.6.3 (2026-12-24).** The same set-up on a side-scroller with scrolling, jumps, enemies and pits: two levels, 90 s a game, one touch ends a life, position logged by a script in a copy of the level. 54 games, no errors in the channel or the policies. **Nobody finished a level**, and jumping at random is a strong baseline:
+
+  | player | Welcome to Antarctica: furthest, median (range) | distance per life, mean | The Journey Begins: furthest, median (range) | distance per life, mean |
+  |---|---|---|---|---|
+  | hold right (1 game each) | 10% | 720 | 8% | 822 |
+  | right, jumping at random (3) | 49% (39-89) | 2,199 | 26% (23-35) | 2,204 |
+  | Claude Sonnet 5.6, low effort, step by step (2) | 15% (14-15) | 583 | 24% (20-28) | 2,052 |
+  | Jev, one question (4) | 64% (30-96) | 2,144 | 25% (24-26) | 1,670 |
+  | Jev, questions and code, written blind (3) | 35% (30-50) | 2,139 | 26% (26-28) | 1,940 |
+  | after one practice game and revision (6) | 35% (35-50) | 2,362 | 22% (8-26) | 1,441 |
+  | after two (6) | **89%** (50-89) | **2,772** | 26% (20-32) | 1,489 |
+
+  A checkpoint past the middle of the first level makes "furthest" partly luck, so distance per life is the steadier number.
+
+  - **Speed was enough to play, the policy was not good enough.** Reaction stayed at 0.19 s, while Claude step by step had 1.4 to 3.5 s between calls. But only the twice-revised policies on one level beat random jumping; on the other level nothing did.
+  - **What killed it**, from the frames before the deaths of four policies: (1) *a danger nobody asked about*: a pit with spikes and a visible floor. The question said "bottomless pit", Jev rightly answered no, and Tux walked in on every life until the second revision asked about spikes. (2) *Jumping a moment too late*: 0.2 s, plus the rise of the jump, leaves little room when the question is "is it close?". (3) *Boxes slip when things touch*: the box for an enemy near Tux moved onto Tux. Tux's own box stayed right.
+  - **Revising is not reliably an improvement**: the first round changed little and made one policy far worse (8%). A new policy should replace the old one only if it scores better in practice.
+  - Cost: $0.08-0.09 a game for Jev (list price), about $0.5 of Claude for a policy with two revisions.
+
+  So D works where one or two plain visual facts decide the next key. For a game like this it is a start, not a player. Next to try, in this order: keep only policies that score better; ask with distance and closing speed so that the key goes out early; a crop around the player at full size; reflexes in local code (layer 3), which this spike did not have.
+
+  **Permissions**: 16 decisions a second can't each be asked. The request is for the session: this window, these keys, this long. The permission layer decides it like any other (§10.5); outside the window or the key set nothing is sent.
+
+  **Not covered**: 3D games, menus and text in games, sound, long games where the strategy must change, the mouse, macOS and Windows, a slow network, online games' rules against automation. The two self-made games are simple and high in contrast. Every policy was written by Claude Sonnet 5.6; Skydive itself was not compared.
+- **C. Freefall as another driver (spike first).** One more entry for `drivers`, alone or next to the others.
+  - MCP tools `observe`, `run_task`, `act`, `decide`, `stop`, `set_mode`. A Guard descriptor would mark `observe` / `decide` as read and `act` / `run_task` as input; `run_task` is judged on its goal, and its steps are audited from Freefall's own log.
+  - Its own limits: bound target app, no password text, no coordinate input in background mode.
+  - Open points: macOS is its main platform (14 or later, Apple silicon only); Windows (unsigned MSI) and Linux (AppImage, X11 and Wayland) are previews that its README says still need testing on real machines. Its MCP drives the screen through the Freefall app or client connected to `freefall serve`; with none connected it runs dry-run only. It brings its own planner and decision model with their own keys, so which credential it uses on a node (§18.5 model proxy) has to be settled.
+  - Spike on all three OSes against agent-desktop with A and B, on the same tasks: OS permission and consent flow, accessibility coverage, latency.
+- **Timings**: the Guard logs per action the time from the model's request to dispatch, to the app's response, and to the next snapshot (next to the audit of item 4 above), so A / B / C can be compared on the same tasks and OSes.
+- **Stop and takeover** (the kill switch of item 1, in the desktop app, on every OS):
+  - A global shortcut: `RegisterEventHotKey` on macOS, `RegisterHotKey` on Windows, the GlobalShortcuts portal on Wayland and a key grab on X11.
+  - Any input of the user's pauses input tools where the OS lets the app see global input, with the driver's injected events told apart by their source: a listen-only event tap on macOS (Input Monitoring permission), low-level hooks on Windows (the injected flag), XInput2 raw events on X11 (XTest events marked). A Wayland client can't see global input, so there the shortcut is the only signal.
+- **Provider-bundled computer use** (Claude Code, Codex): set aside for now (2026-12-20); the drivers are what C3 builds on, on every OS.
 
 ### 18.6 Live view and takeover
 
@@ -1904,7 +2079,7 @@ A satellite must be easy to install and run on a user's computer, so `uniqlaw no
 - **C0 (spike)**: (1) podman `keep-id` desktop-only container with D-Bus, AT-SPI, Xvnc, openbox, agent-desktop MCP: work-dir ownership, `sudo apt`, snapshot size (tokens), `STALE_REF`; (2) agent-desktop and cua-driver on the user's GNOME Wayland desktop; (3) a node whose link is cut mid-task still finishes, asks locally, and is replayed from where it left off; with a real Claude Code worker and a cut longer than 60 s, node-local tools keep working and relayed tools return `link_down`; (4) image tool results per adapter.
 - **C1** (2026-12-10, §18.6c; done except the tray app, which moved to C2): `uniqlaw node` as a headless satellite (pairing both ways, WSS link carrying the control API), proxy workers, codex on a node, `worker_start({ computer })`.
 - **C2** (Disconnect, kill switch and approvals at the computer done, §18.6d): the desktop app (§18.6d: own UI, tray), the persisted outbox (sequenced replay across a node restart), Disconnect, approvals while detached or disconnected, the model proxy, reattach after a restart on either side, kill switch.
-- **C3**: desktop container (desktop only, shared work dirs, `desktop_exec`), driver MCP + Guard, VNC proxy with input gate, `uniqlaw desktop view`, console Computers page.
+- **C3**: desktop container (desktop only, shared work dirs, `desktop_exec`), driver MCP + Guard, VNC proxy with input gate, `uniqlaw desktop view`, console Computers page. Speed (§18.5a, order agreed 2026-12-24; on existing driver MCPs only, all three OSes): with C3 one kept-open driver connection, the click fallback and the drivers' own batch tools (`desktop_batch`, `run_steps`) through the Guard. After C3 the task runner (`desktop_task`, off by default: a third of the agent's cost, no clear gain in time). Not scheduled: real-time mode. Before the driver list is final, a spike comparing Freefall with agent-desktop on macOS, Windows and Linux.
 - **C3.5**: office screens.
 - **C4**: judge descriptions and rules, screenshot approvals on chat platforms.
 - **C5**: the node app (first window and tray done in C2, §18.6d; still: pairing and settings in the app, start at login), `.deb` / AppImage, the user's desktop (live view via ScreenCast), hub WebSocket proxy, container image.
