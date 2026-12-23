@@ -9,7 +9,7 @@ interface State {
   halted: { by: string; at: number } | null; drivers: string[]; active: { desktop: string; caller: string }[];
   desktop: { state: "none" | "running" | "stopped" | "starting" | "error"; error?: string; outdated?: string; hold: { by: string; mine: boolean } | null; viewers: number } | null;
 }
-interface Action { id: string; ts: string; driver: string; caller: string; tool: string; decision: string; shots?: boolean; steps: { tool: string; element?: string; app?: string; chars?: number; command?: string }[]; outcome?: { ok: boolean; code?: string } }
+interface Action { id: string; ts: string; driver: string; caller: string; tool: string; decision: string; task?: string; shots?: boolean; steps: { tool: string; element?: string; app?: string; chars?: number; command?: string }[]; outcome?: { ok: boolean; code?: string } }
 
 /** Known to this page only: what it takes over, only it can give back. (No randomUUID on plain http.) */
 const VIEWER = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -18,7 +18,7 @@ export function actionText(a: Action): string {
   const s = a.steps[0];
   if (!s) return a.tool;
   const what = s.command ?? [s.element, s.app].filter(Boolean).join(" · ");
-  return `${a.tool.replace(/^desktop_/, "")}${a.steps.length > 1 ? ` ×${a.steps.length}` : ""}${what ? `: ${what}` : ""}${s.chars !== undefined ? ` (${t("{n} characters", { n: s.chars })})` : ""}`;
+  return `${a.task ? "desktop_task › " : ""}${a.tool.replace(/^desktop_/, "")}${a.steps.length > 1 ? ` ×${a.steps.length}` : ""}${what ? `: ${what}` : ""}${s.chars !== undefined ? ` (${t("{n} characters", { n: s.chars })})` : ""}`;
 }
 
 function Screen({ mine, onGone }: { mine: boolean; onGone: () => void }) {

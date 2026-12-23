@@ -1,6 +1,7 @@
 // What UniQlaw knows about a GUI driver (docs §18.5): the agent sees the driver's own tools; the descriptor turns each
 // call and result into the one form the permission request and the action log use. A new driver needs only this.
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { TaskSupport } from "./screen.ts";
 
 export type Args = Record<string, unknown>;
 export type StepKind = "read" | "input";
@@ -64,8 +65,11 @@ export interface DriverDescriptor {
   outcome(result: CallToolResult): Outcome;
   /** The call that takes a picture of the whole screen. */
   screenshot?: { tool: string; args: Args };
-  /** Send the call. `semantic`: the same driver, acting through the accessibility tree only (headed drivers). */
-  run?(tool: string, args: Args, send: Send, semantic: Send | undefined): Promise<RunResult>;
+  /** For the task runner; without it the driver has none. */
+  task?: TaskSupport;
+  /** Send the call. `semantic`: the same driver, acting through the accessibility tree only (headed drivers).
+   *  `own`: the screen is the agents' alone, so a click at a place can't hit anything of a person's. `role`: an element's, from the last readings. */
+  run?(tool: string, args: Args, send: Send, semantic: Send | undefined, o?: { own?: boolean; role?: (handle: string) => string | undefined }): Promise<RunResult>;
 }
 
 export const obj = (v: unknown): Record<string, unknown> | undefined => (v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : undefined);

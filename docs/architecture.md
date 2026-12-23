@@ -1849,12 +1849,12 @@ Problem with the plan above: the provider (Claude Code, Codex, …) calls the Gu
 
 **Order (agreed with the user 2026-12-24, after the spikes below):**
 1. **With C3, for every tool**: one kept-open driver connection, the click fallback, and the drivers' own batches (A).
-2. **After C3**: the task runner (B), an option that is off by default. Its case is cost, not speed.
+2. **After C3**: the task runner (B), an option that is off by default. Its case is cost, not speed. Built 2026-12-24, §18.6h.
 3. **Stays a proposal, not scheduled**: real-time mode (D).
 
 **Driver plumbing (C3).** Both parts showed their worth in the spikes and need no decision model:
 - **One connection.** The driver's MCP process stays open for as long as the computer is in use, instead of a process per call. In the spike an action of the runner went from 2.2 s to 1.0-1.2 s. If it dies it is started again; whether refs from before still work is the driver's to say, and an action whose outcome is unknown is not repeated.
-- **Click fallback.** When the driver refuses a physical click because it can't prove that the pointer would hit the element, and nothing was sent (agent-desktop: `hit_test_unproven` or `pointer_hit_unproven`, with `delivery` = `not_delivered` and `physical_delivery_started` = false; corrected 2026-12-24: `not_delivered` alone also covers stale refs and bad arguments), the same click on the same element is sent once more as a semantic one. It is the same action, so it is covered by the permission already given (§10.5), and the audit record notes the fallback. Any other outcome, `delivered_unverified` included, is never repeated. No fallback to bare coordinates: on the user's desktop they may hit something else. agent-desktop needs a second, headless server process for it, since `--headed` is fixed at start. Cua Driver needs none (checked 2026-12-24, 0.85.0): its background mode tries the accessibility action first, and what is left after a refusal (`background_unavailable`) is `delivery_mode: "foreground"`, which takes the user's focus, so the agent has to ask for it.
+- **Click fallback.** When the driver refuses a physical click because it can't prove that the pointer would hit the element, and nothing was sent (agent-desktop: `hit_test_unproven` or `pointer_hit_unproven`, with `delivery` = `not_delivered` and `physical_delivery_started` = false; corrected 2026-12-24: `not_delivered` alone also covers stale refs and bad arguments), the same click on the same element is sent once more as a semantic one. It is the same action, so it is covered by the permission already given (§10.5), and the audit record notes the fallback. Any other outcome, `delivered_unverified` included, is never repeated. No fallback to bare coordinates on the user's desktop, where they may hit something else; on the agent's own there is one (§18.6h). agent-desktop needs a second, headless server process for it, since `--headed` is fixed at start. Cua Driver needs none (checked 2026-12-24, 0.85.0): its background mode tries the accessibility action first, and what is left after a refusal (`background_unavailable`) is `delivery_mode: "foreground"`, which takes the user's focus, so the agent has to ask for it.
 
 The parts, by letter:
 
@@ -2135,12 +2135,45 @@ What people do, not rules about agents: none of it judges an action (§10.5 does
 - The local API trusts programs of this machine as before (`web.localTrust`): an agent whose shell may run `uniqlaw` or `curl` freely could resume. Set `web.token`, or deny it in permissions.json.
 - Not yet: the user's own desktop as a live view, a paired computer's screen in the main instance's console, clipboard and input methods in the viewer (type CJK text there with an input method installed in the desktop), `desktop view` in a native VNC viewer (it prints the console's address), a global hotkey, screen state for the judge.
 
+### 18.6h C3 progress (2026-12-24): the task runner
+
+`computers.decider` turns on `desktop_task` (§18.5a B) for each driver that supports it: agent-desktop, Cua Driver and the container desktop. Off by default.
+
+```jsonc
+"computers": { "decider": { "provider": "typesafe-jev", "credential": { "env": "TYPESAFE_API_KEY" } } }   // model pinned to jev-1.16.0, doneAt 0.8
+// Each action asks as usual. A start for the agent's own desktop:
+{ "rule": "Mcp(container-desktop)", "action": "allow" }
+```
+
+- **What the agent calls**: `desktop_task { goal, app, steps: [{ do, done }], values?, max_actions?, max_seconds? }`, at most 100 actions and 200 s (default 30 and 60). `values` holds the only texts it may type. It returns the status (`done`, `stuck`, `denied`, `limit`, `stopped`), why, the actions taken, the steps nobody could see the result of (`unverified_steps`), the likeliest next actions, and the window in words, so that the agent can go on from there. When no window has that app's name, the names that exist.
+- **Permissions**: the task grants nothing. It is asked for once (`Mcp(<driver>/desktop_task)`) together with the driver's reading tools it uses; every action is then a request of its own, as the driver tool it is, before it is sent. A refusal ends the task. Stop, takeover, action log and pictures work as for single calls; the log and the console mark the actions of a task.
+- **What leaves the machine**: on every step the text and controls of the app's front window, the goal, the steps and `values` go to the decision service. What stands in a password field does not, but a password given in `values` does.
+- **One reading for all drivers**: each driver has a small adapter that turns its tree into the same list of controls and texts (`agent-desktop-screen.ts`, `cua-screen.ts`); the loop knows no driver. A state the driver doesn't tell is left out, never called "off" (Cua Driver on Linux doesn't say whether a box is checked).
+- **Clicks on the agent's own desktop** go through the accessibility tree first, then with the pointer, then at the element's middle: list rows in GTK 4 have no accessible action, and the driver can't prove a hit. Menus keep the pointer first, as GTK 3 freezes or leaves the menu open otherwise. This holds for the agent's single calls and batches too; on the user's desktop nothing changed (§18.5a).
+- **A compositor in the image** (`xcompmgr`): without one, GTK 4 reports its elements further from where they are, and clicks on small buttons miss while the driver reports success. The text editor's main menu opened in none of 2 runs without it and in all of 4 with it. A desktop made before says that its image is outdated; `uniqlaw desktop reset` takes the new one.
+
+**Checked live** (2026-12-24; container desktop with the new image, real Jev, the spike's tasks with steps written beforehand; the permission layer allowed everything). These tasks were used to find and fix the faults above, so this says that it works, not how well it does on tasks it has never seen.
+
+| | agent-desktop | Cua Driver 0.85.0 (image without the compositor) |
+|---|---|---|
+| tasks that can be done | 14 of 17 done | 9 of 13 done |
+| tasks where it should stop | stopped in 3 of 3 | stopped in 4 of 4 |
+| median time of the done ones | 3.0 s (0.8 s per action) | about 2 s |
+
+- Nothing was reported done that the last window or the file contradicted. Three (agent-desktop) were partly `unverified`: menu entries and a new folder whose result the app doesn't show.
+- Handed back with agent-desktop: the alarm (it was made as asked; then the loop opened it again and wasn't sure), line numbers in GNOME Text Editor (the click on "Preferences" isn't answered in time, and an action of unknown outcome isn't repeated), one order whose first two actions the driver failed (4 later or earlier runs of it were done). GTK 4's "Replace?" dialog can't be answered either: its button has no bounds for the driver.
+- "Save as", thought impossible in the spike, works since the compositor: the file was on disk.
+- Handed back with Cua Driver: closed lists in the background (`background_unavailable`; opening them needs the user's focus), GTK 4 popover menus, a dialog whose fields it doesn't list.
+- The time is that of `desktop_task` itself. The comparison with an agent working alone (§18.5a) was not repeated.
+
+- Not yet: scrolling to what is not in the tree, pictures as input, other systems than Linux (X11, in a container). ⚠️ macOS, Windows and Wayland are untested.
+
 ### 18.7 Milestones
 
 - **C0 (spike)**: (1) podman `keep-id` desktop-only container with D-Bus, AT-SPI, Xvnc, openbox, agent-desktop MCP: work-dir ownership, `sudo apt`, snapshot size (tokens), `STALE_REF`; (2) agent-desktop and cua-driver on the user's GNOME Wayland desktop; (3) a node whose link is cut mid-task still finishes, asks locally, and is replayed from where it left off; with a real Claude Code worker and a cut longer than 60 s, node-local tools keep working and relayed tools return `link_down`; (4) image tool results per adapter.
 - **C1** (2026-12-10, §18.6c; done except the tray app, which moved to C2): `uniqlaw node` as a headless satellite (pairing both ways, WSS link carrying the control API), proxy workers, codex on a node, `worker_start({ computer })`.
 - **C2** (Disconnect, kill switch and approvals at the computer done, §18.6d): the desktop app (§18.6d: own UI, tray), the persisted outbox (sequenced replay across a node restart), Disconnect, approvals while detached or disconnected, the model proxy, reattach after a restart on either side, kill switch.
-- **C3** (2026-12-24, §18.6e–g; done except what those list as not yet): desktop container (desktop only, shared work dirs, `desktop_exec`), driver MCP + Guard, VNC proxy with input gate, `uniqlaw desktop view`, console Computers page. Speed (§18.5a, order agreed 2026-12-24; on existing driver MCPs only, all three OSes): with C3 one kept-open driver connection, the click fallback and the drivers' own batch tools (`desktop_batch`, `run_steps`) through the Guard. After C3 the task runner (`desktop_task`, off by default: a third of the agent's cost, no clear gain in time). Not scheduled: real-time mode. Before the driver list is final, a spike comparing Freefall with agent-desktop on macOS, Windows and Linux.
+- **C3** (2026-12-24, §18.6e–h; done except what those list as not yet): desktop container (desktop only, shared work dirs, `desktop_exec`), driver MCP + Guard, VNC proxy with input gate, `uniqlaw desktop view`, console Computers page. Speed (§18.5a, order agreed 2026-12-24; on existing driver MCPs only, all three OSes): with C3 one kept-open driver connection, the click fallback and the drivers' own batch tools (`desktop_batch`, `run_steps`) through the Guard. After C3 the task runner (`desktop_task`, off by default: a third of the agent's cost, no clear gain in time; done, §18.6h). Not scheduled: real-time mode. Before the driver list is final, a spike comparing Freefall with agent-desktop on macOS, Windows and Linux.
 - **C3.5**: office screens.
 - **C4**: judge descriptions and rules, screenshot approvals on chat platforms.
 - **C5**: the node app (first window and tray done in C2, §18.6d; still: pairing and settings in the app, start at login), `.deb` / AppImage, the user's desktop (live view via ScreenCast), hub WebSocket proxy, container image.

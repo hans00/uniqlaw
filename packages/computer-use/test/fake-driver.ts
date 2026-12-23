@@ -15,19 +15,47 @@ const good = (command: string, data: A = {}) => ({ command, ok: true, data: { ac
 function click(a: A): A {
   const ref = String(a.ref_id);
   if (ref.endsWith("gone")) return failed("click", "STALE_REF", { kind: "resolve_target_destroyed" });
-  if (ref.endsWith("covered")) return failed("click", "ACTION_FAILED", { cause: "window_not_mapped", physical_delivery_started: false });
+  if (ref.endsWith("covered") && headed) return failed("click", "ACTION_FAILED", { cause: "window_not_mapped", physical_delivery_started: false });
   if (ref.endsWith("slow") && Number(a.timeout_ms ?? 5000) < 1000) return failed("click", "TIMEOUT", { kind: "actionability_timeout", last_report: { phase: "preflight", report: { actionable: false } } });
   if (ref.endsWith("unsure") && headed) return failed("click", "TIMEOUT", { kind: "actionability_timeout", last_report: { report: { kind: "hit_test_unproven", physical_delivery_started: true } } }, "delivery_unknown");
+  if (ref.endsWith("row") && !headed) return failed("click", "POLICY_DENIED", {});
+  if (ref.endsWith("oddrow")) return failed("click", "TIMEOUT", { kind: "actionability_timeout", last_report: { report: { kind: "hit_test_unproven", physical_delivery_started: false } } });
   if (ref.endsWith("stuck")) return headed ? failed("click", "TIMEOUT", { kind: "actionability_timeout", last_report: { report: { kind: "hit_test_unproven", physical_delivery_started: false } } }) : failed("click", "POLICY_DENIED", {});
   if (ref.endsWith("popover") && headed) return failed("click", "TIMEOUT", { kind: "actionability_timeout", last_report: { phase: "preflight", report: { kind: "hit_test_unproven", physical_delivery_started: false, reason: "ancestry_unknown" } } });
   return good("click", { ref });
 }
 const TREE = { role: "window", name: "Form", children: [{ role: "button", ref_id: "@s1:ok", name: "Save" }, { role: "menuitem", ref_id: "@s1:popover", name: "Delete\n  all" }, { role: "textfield", ref_id: "@s1:text", name: "Mail" }] };
 
+// The app "Order" (for desktop_task): a form that keeps what is entered, a Save button that then says so, a button that
+// does nothing, and one that opens and closes a panel.
+const order = { mail: "", saved: false, panel: false, urgent: false, n: 0 };
+function orderTree(): A {
+  const r = (x: string) => `@o${order.n}:${x}`;
+  return { role: "window", name: "Order", children: [
+    { role: "group", name: "Contact", children: [{ role: "textfield", ref_id: r("mail"), name: "Mail", value: order.mail }, { role: "passwordfield", ref_id: r("pw"), name: "PIN", value: "4711" }] },
+    { role: "button", ref_id: r("save"), name: "Save" }, { role: "button", ref_id: r("noop"), name: "Idle" }, { role: "button", ref_id: r("panel"), name: "Panel" }, { role: "checkbox", ref_id: r("urgent"), name: "Urgent", states: order.urgent ? ["checked"] : [] }, { role: "button", ref_id: r("off"), name: "Gone", states: ["disabled"] },
+    ...(order.saved ? [{ role: "statictext", name: "Order saved" }] : []), ...(order.panel ? [{ role: "statictext", name: "Panel is open" }] : [])] };
+}
+function orderRun(tool: string, a: A): A | undefined {
+  if (tool === "desktop_list_windows") return { command: "list-windows", ok: true, data: !a.app || a.app === "order" ? [{ id: "w-order", app_name: "Order", title: "Order", is_focused: true }] : [] };
+  if (tool === "desktop_list_surfaces") return { command: "list-surfaces", ok: true, data: { surfaces: [{ type: "window" }] } };
+  if (tool === "desktop_snapshot" && a.window_id === "w-order") { order.n++; return { command: "snapshot", ok: true, data: { app: "Order", snapshot_id: `o${order.n}`, tree: orderTree(), window: { id: "w-order", title: "Order" } } }; }
+  const ref = /^@o\d+:(.+)$/.exec(String(a.ref_id))?.[1];
+  if (!ref) return undefined;
+  if (tool === "desktop_set_value") order.mail = String(a.value);
+  else if (ref === "save") order.saved = true;
+  else if (ref === "panel") order.panel = !order.panel;
+  else if (ref === "urgent") order.urgent = !order.urgent;
+  return good(tool.slice("desktop_".length));
+}
+
 async function run(tool: string, a: A): Promise<A> {
   if (String(a.ref_id).endsWith("die")) process.exit(1);
   if (String(a.ref_id).endsWith("hang")) await new Promise(() => undefined);
+  const o = orderRun(tool, a);
+  if (o) return o;
   if (tool === "desktop_click") return click(a);
+  if (tool === "desktop_get") return good("get", { value: { x: 10, y: 5, width: 100, height: 40 } });
   if (tool === "desktop_snapshot") return { command: "snapshot", ok: true, data: { app: a.app, snapshot_id: "s1", tree: TREE, window: { id: "w", title: "Form" } } };
   if (tool === "desktop_batch") {
     const list = JSON.parse(String(a.commands_json)) as { command: string; args: A }[];
@@ -45,8 +73,9 @@ async function run(tool: string, a: A): Promise<A> {
 
 const s = (props: Record<string, string>, required: string[] = []) => ({ type: "object" as const, additionalProperties: false, properties: Object.fromEntries(Object.entries(props).map(([k, type]) => [k, { type }])), required });
 const TOOLS = {
-  desktop_snapshot: s({ app: "string", interactive_only: "boolean" }), desktop_click: s({ ref_id: "string", timeout_ms: "integer" }, ["ref_id"]), desktop_type: s({ ref_id: "string", text: "string" }, ["ref_id", "text"]),
+  desktop_snapshot: s({ app: "string", interactive_only: "boolean", window_id: "string", max_depth: "integer", surface: "string" }), desktop_click: s({ ref_id: "string", timeout_ms: "integer" }, ["ref_id"]), desktop_type: s({ ref_id: "string", text: "string" }, ["ref_id", "text"]),
   desktop_mouse_click: s({ xy: "string" }), desktop_screenshot: s({ app: "string", output_path: "string" }), desktop_batch: s({ commands_json: "string", stop_on_error: "boolean", timeout_ms: "integer" }, ["commands_json"]),
+  ...(process.env.FAKE_ORDER ? { desktop_list_windows: s({ app: "string" }), desktop_list_surfaces: s({ app: "string" }), desktop_set_value: s({ ref_id: "string", value: "string" }, ["ref_id"]), desktop_press: s({ combo: "string", app: "string" }, ["combo"]) } : {}),
   desktop_sandbox_exec: s({ name: "string" }),
 };
 const server = new Server({ name: "fake", version: "1" }, { capabilities: { tools: {} } });
