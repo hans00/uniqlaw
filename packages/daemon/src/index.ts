@@ -337,7 +337,7 @@ const ds = settings.computers.desktop!;
             const guardOf = (box: DesktopContainer, desktop: string) => new Guard({ descriptor: agentDesktop, name: DESKTOP_NAME, ...decider, settings: box.driver("agent-desktop"), prompt: () => box.prompt(agentDesktop.prompt.replace("Desktop apps on this computer (driver agent-desktop): read", "Read")),
         local: [box.tool()], picture: () => box.picture(), before: (signal) => box.ensure({ signal }), log: log.child("computer"), ask: (caller, req, signal) => manager.requestPermission(caller, req, signal), askWithPicture: ds.askWithScreenshot, ...computer.guard(desktop, { screenshots: ds.screenshots }) });
       guards.push(guardOf(box, DESKTOP_NAME));
-      const boxFor = (w: DeskOwner) => new DesktopContainer({ settings: ds, projectDir, stateDir, instanceId, log: log.child("desktop"), worker: { name: w.name, created: w.created } });
+      const boxFor = (w: DeskOwner) => new DesktopContainer({ settings: ds, projectDir, stateDir, instanceId, log: log.child("desktop"), worker: { name: w.name, created: w.created }, shared: box });
       const own = workerDesktops = new WorkerDesktops({ on: ds.perWorker, box, computer, log: log.child("desktop"), boxFor, guardFor: (_w, b, desktop) => guardOf(b, desktop),
         workers: () => { const open = new Set(manager.listAgents().filter((a) => a.state !== "closed" || a.heldBy).map((a) => a.name)); return manager.listWorkers().map((w) => ({ name: w.key.slice(WORKER_PREFIX.length), created: w.createdAt, open: open.has(w.key) })); } });
       cleanups.push(() => own.close());

@@ -99,11 +99,15 @@ test("ones left from before are tidied up: gone workers' removed, the rest stopp
   await text(d, "worker:fix"); await text(d, "worker:old");
   await d.close();
   workers.pop();
-  const off = new WorkerDesktops({ on: false, box, computer: setup().computer, log: silentLogger, workers: () => workers, boxFor: (w) => container(w), guardFor: () => { throw new Error("not used"); } });
+  const off = new WorkerDesktops({ on: false, sweepMs: 30, box, computer: setup().computer, log: silentLogger, workers: () => workers, boxFor: (w) => container(w), guardFor: () => { throw new Error("not used"); } });
   cleanups.push(() => off.close());
   expect(off.has("worker:fix")).toBe(false);
   await off.sweep();
   expect(boxes()).toEqual({ [box.name]: true, [container(workers[0]).name]: false });
+  // Forgotten later, with no event of its own.
+  workers.pop();
+  for (let i = 0; i < 300 && Object.keys(boxes()).length > 1; i++) await Bun.sleep(10);
+  expect(boxes()).toEqual({ [box.name]: true });
 });
 
 test("changed settings: a worker's is made anew by itself, with its home", async () => {
