@@ -1952,9 +1952,30 @@ Proposal, in order:
   - **A policy written blind is unreliable** (48% to 100% in Dodge). In the case examined, Jev saw the free lane right in 331 of 339 answers and the policy's code moved a moment too early. One practice game, then its frames, answers and keys back to the model, fixed all three Dodge policies; in Collect it helped less.
   - **Driver**: a frame took 1.4 ms and a key 10 ms over one open channel, against about a second per action in B. Real-time mode needs a frame source and key down / key up from the driver; agent-desktop refuses a held key in its stateless mode. Which drivers offer both on macOS and Windows is open.
 
+  **A real game: SuperTux 0.6.3 (2026-12-24).** The same set-up on a side-scroller with scrolling, jumps, enemies and pits: two levels, 90 s a game, one touch ends a life, position logged by a script in a copy of the level. 54 games, no errors in the channel or the policies. **Nobody finished a level**, and jumping at random is a strong baseline:
+
+  | player | Welcome to Antarctica: furthest, median (range) | distance per life, mean | The Journey Begins: furthest, median (range) | distance per life, mean |
+  |---|---|---|---|---|
+  | hold right (1 game each) | 10% | 720 | 8% | 822 |
+  | right, jumping at random (3) | 49% (39-89) | 2,199 | 26% (23-35) | 2,204 |
+  | Claude Sonnet 5.6, low effort, step by step (2) | 15% (14-15) | 583 | 24% (20-28) | 2,052 |
+  | Jev, one question (4) | 64% (30-96) | 2,144 | 25% (24-26) | 1,670 |
+  | Jev, questions and code, written blind (3) | 35% (30-50) | 2,139 | 26% (26-28) | 1,940 |
+  | after one practice game and revision (6) | 35% (35-50) | 2,362 | 22% (8-26) | 1,441 |
+  | after two (6) | **89%** (50-89) | **2,772** | 26% (20-32) | 1,489 |
+
+  A checkpoint past the middle of the first level makes "furthest" partly luck, so distance per life is the steadier number.
+
+  - **Speed was enough to play, the policy was not good enough.** Reaction stayed at 0.19 s, while Claude step by step had 1.4 to 3.5 s between calls. But only the twice-revised policies on one level beat random jumping; on the other level nothing did.
+  - **What killed it**, from the frames before the deaths of four policies: (1) *a danger nobody asked about*: a pit with spikes and a visible floor. The question said "bottomless pit", Jev rightly answered no, and Tux walked in on every life until the second revision asked about spikes. (2) *Jumping a moment too late*: 0.2 s, plus the rise of the jump, leaves little room when the question is "is it close?". (3) *Boxes slip when things touch*: the box for an enemy near Tux moved onto Tux. Tux's own box stayed right.
+  - **Revising is not reliably an improvement**: the first round changed little and made one policy far worse (8%). A new policy should replace the old one only if it scores better in practice.
+  - Cost: $0.08-0.09 a game for Jev (list price), about $0.5 of Claude for a policy with two revisions.
+
+  So D works where one or two plain visual facts decide the next key. For a game like this it is a start, not a player. Next to try, in this order: keep only policies that score better; ask with distance and closing speed so that the key goes out early; a crop around the player at full size; reflexes in local code (layer 3), which this spike did not have.
+
   **Permissions**: 16 decisions a second can't each be asked. The request is for the session: this window, these keys, this long. The permission layer decides it like any other (§10.5); outside the window or the key set nothing is sent.
 
-  **Not covered**: real games (3D, text, menus, sound, scrolling worlds), long games where the strategy must change, the mouse, macOS and Windows, a slow network, online games' rules against automation. The two games are simple and high in contrast. Every policy was written by Claude Sonnet 5.6; Skydive itself was not compared.
+  **Not covered**: 3D games, menus and text in games, sound, long games where the strategy must change, the mouse, macOS and Windows, a slow network, online games' rules against automation. The two self-made games are simple and high in contrast. Every policy was written by Claude Sonnet 5.6; Skydive itself was not compared.
 - **C. Freefall as another driver (spike first).** One more entry for `drivers`, alone or next to the others.
   - MCP tools `observe`, `run_task`, `act`, `decide`, `stop`, `set_mode`. A Guard descriptor would mark `observe` / `decide` as read and `act` / `run_task` as input; `run_task` is judged on its goal, and its steps are audited from Freefall's own log.
   - Its own limits: bound target app, no password text, no coordinate input in background mode.
