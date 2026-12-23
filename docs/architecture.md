@@ -1861,7 +1861,7 @@ Proposal, in order:
   { "goal": "Add Ana Ruiz to the contacts",
     "app": "Contacts",
     "values": { "name": "Ana Ruiz", "mail": "ana@example.com" },   // the only text the runner may type
-    "steps": [                                                      // optional; without it the goal is the only step
+    "steps": [                                                      // expected; without it the goal is the only step (less reliable)
       { "do": "Open the form for a new contact", "done": "An empty contact form is shown" },
       { "do": "Fill in name and mail", "done": "Both fields show the values" },
       { "do": "Save", "done": "Ana Ruiz is in the list" } ],
@@ -1872,7 +1872,7 @@ Proposal, in order:
   1. **Read** the app's accessibility tree through the driver (only the changes where it can).
   2. **List the candidates in code**: each usable element with what can be done to it (`click "Save"`, `set "Name" to {name}`), plus scroll, wait and a few keys. Filtered to the front window or dialog: a Choice takes up to 255 options, but Jev gets less accurate as unrelated content grows.
   3. **Ask once, several questions in parallel**: is the step done (Noul); which candidate is next (Choice); does any candidate fit at all (Noul); is something in the way, such as an unexpected dialog or an error (Noul). The next action is asked for even when the step may be done, which saves a round trip.
-  4. **Decide in code** by thresholds: done → next step; a clear pick → act; otherwise hand back.
+  4. **Decide in code** by thresholds (see the spike below): done → next step; a clear pick → act; otherwise hand back.
   5. **Act** through the Guard and the driver. Every action is an ordinary permission request (§10.5); the task itself grants nothing. Then read again.
 
   **Handing back.** The runner does not guess. It returns to the agent when no candidate is clear, something is in the way, a permission is refused, two actions in a row changed nothing, or a limit is reached. The result has the status (`done`, `stuck`, `denied`, `limit`, `stopped`), the actions taken, the step it is at, the best candidates with their probabilities, and the current snapshot. The agent then does the hard step itself, or sends a new task for the rest. `done` is what the decision model thinks: the agent checks the snapshot.
@@ -1886,9 +1886,28 @@ Proposal, in order:
 
   **Settings**: a decision backend of its own (`computers.decider`: the judge's backends, §10.4, but its own model and thresholds). Off until set: the text of the app's window goes to that service on every step.
 
-  **Speed: not measured.** TypeSafe's cookbook shows 13 questions in one call in 0.24 s. A step also pays for the read, the permission check (a second decision call when no rule matches) and the app's own response.
+  **Spike (2026-12-23): works well enough to build, when the task comes with steps.** The C0 container with agent-desktop 1.4.1 (headed), `jev-1.16.0`, accessibility tree only, 22 tasks in GNOME Clocks, Contacts, Calculator and Text Editor, Mousepad, Thunar and a small order form. 17 can be done; in 5 the right outcome is to stop (three cannot be done as asked, one lacks a value, in one the app itself fails to save). 8 of the 22 were written after the wording of the questions was settled.
 
-  **Spike before building**, in the C0 container with agent-desktop: about ten tasks in ordinary apps, the same ones done by single calls, by batches (A) and by `desktop_task`. Measure success, wrong actions, hand-backs, time per action, total time and tokens. First replay recorded snapshots to see how often Jev picks the right next action; build the loop only if that is good enough.
+  | | result |
+  |---|---|
+  | next action, on 48 recorded decisions | 48 right with steps, 45 with only the goal; the same 48 with the options in reverse order. The wording was corrected on these recordings (46 before) |
+  | whole tasks with steps, 17 × 3 | 44 done and confirmed; 6 handed back; 1 reported done but not confirmed |
+  | whole tasks with only the goal, 17 × 1 | 13 done; 3 handed back; 1 wrongly reported done (replaced one of two occurrences; the same in 4 of 4 repeats) |
+  | tasks where it should stop, 5 × 4 | stopped in all 20 |
+  | time per decision | median 0.18 s one at a time; 0.19 s in the loop |
+  | time per action | 2.2 s: reading and waiting for the screen 1.3, driver 0.65, Jev 0.3. Median task 6.7 s |
+  | cost | ≈ 9,700 tokens a task, $0.0004 at the standard price |
+
+  Not covered: any comparison with the agent doing the same tasks itself or in batches (A), permission checks, macOS and Windows, web and Electron apps, large trees, hostile text on screen. The tasks and steps were written by the same person as the harness.
+
+  What it changes in the loop:
+  - **Steps matter.** With the goal alone it is less sure of the order and of being finished, so the tool asks the agent for steps.
+  - **`done` needs 0.8, not 0.5.** All four repeats of the wrong "done" were between 0.53 and 0.61. In between, look again or hand back.
+  - **Some results can't be seen** (a toggle whose state the app does not expose). One more question, asked of the list of actions only ("do these complete the step?"), lets the step pass, and the result says `unverified` for it.
+  - **Several right answers split the probability** (six empty fields, any order). A low top probability is only "unclear" when "none of these" is also likely or nothing fits.
+  - **Never toggle the same control twice in a step**: hand back instead. This is what stopped the one task that failed with steps each time it was checked against the file.
+  - **The time is in reading, not deciding**: wait for change events instead of polling, and keep the driver's MCP process open (the spike started a process per call).
+  - **agent-desktop refuses clicks it can't prove will land** (GTK 4 popover menus, one list row). The spike then clicked at the element's coordinates. Fine on the agent's own desktop; on the user's desktop hand back.
 - **C. Freefall as another driver (spike first).** One more entry for `drivers`, alone or next to the others.
   - MCP tools `observe`, `run_task`, `act`, `decide`, `stop`, `set_mode`. A Guard descriptor would mark `observe` / `decide` as read and `act` / `run_task` as input; `run_task` is judged on its goal, and its steps are audited from Freefall's own log.
   - Its own limits: bound target app, no password text, no coordinate input in background mode.
@@ -1983,7 +2002,7 @@ A satellite must be easy to install and run on a user's computer, so `uniqlaw no
 - **C0 (spike)**: (1) podman `keep-id` desktop-only container with D-Bus, AT-SPI, Xvnc, openbox, agent-desktop MCP: work-dir ownership, `sudo apt`, snapshot size (tokens), `STALE_REF`; (2) agent-desktop and cua-driver on the user's GNOME Wayland desktop; (3) a node whose link is cut mid-task still finishes, asks locally, and is replayed from where it left off; with a real Claude Code worker and a cut longer than 60 s, node-local tools keep working and relayed tools return `link_down`; (4) image tool results per adapter.
 - **C1** (2026-12-10, §18.6c; done except the tray app, which moved to C2): `uniqlaw node` as a headless satellite (pairing both ways, WSS link carrying the control API), proxy workers, codex on a node, `worker_start({ computer })`.
 - **C2** (Disconnect, kill switch and approvals at the computer done, §18.6d): the desktop app (§18.6d: own UI, tray), the persisted outbox (sequenced replay across a node restart), Disconnect, approvals while detached or disconnected, the model proxy, reattach after a restart on either side, kill switch.
-- **C3**: desktop container (desktop only, shared work dirs, `desktop_exec`), driver MCP + Guard, VNC proxy with input gate, `uniqlaw desktop view`, console Computers page. Speed (§18.5a, proposed; on existing driver MCPs only, all three OSes): the drivers' own batch tools (`desktop_batch`, `run_steps`) through the Guard with C3; the task runner (`desktop_task`: the agent plans, Jev decides each step) after its spike; a spike comparing Freefall with agent-desktop (plus batching and the task runner) on macOS, Windows and Linux before the driver list is final.
+- **C3**: desktop container (desktop only, shared work dirs, `desktop_exec`), driver MCP + Guard, VNC proxy with input gate, `uniqlaw desktop view`, console Computers page. Speed (§18.5a, proposed; on existing driver MCPs only, all three OSes): the drivers' own batch tools (`desktop_batch`, `run_steps`) through the Guard with C3; the task runner (`desktop_task`: the agent plans, Jev decides each step; spike done 2026-12-23); a spike comparing Freefall with agent-desktop (plus batching and the task runner) on macOS, Windows and Linux before the driver list is final.
 - **C3.5**: office screens.
 - **C4**: judge descriptions and rules, screenshot approvals on chat platforms.
 - **C5**: the node app (first window and tray done in C2, §18.6d; still: pairing and settings in the app, start at login), `.deb` / AppImage, the user's desktop (live view via ScreenCast), hub WebSocket proxy, container image.
