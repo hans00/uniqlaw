@@ -118,7 +118,7 @@ export async function runTask(t: Task, h: TaskHost): Promise<TaskResult> {
   const ms = { read: 0, decide: 0, act: 0, permission: 0 };
   const history: string[] = [], unverified: number[] = [];
   let step = 0, acts = 0, inStep = 0, unchanged = 0, decisions = 0, looked = false;
-  let used = new Set<string>(), seen = new Map<string, number>();
+  let used = new Set<string>(), failed = new Set<string>(), seen = new Map<string, number>();
   let screen: Screen | undefined, key = "", last: Answers | undefined;
   const doneAt = h.decider.doneAt ?? 0.8, start = performance.now();
   const timed = async <T>(k: "read" | "decide" | "act", f: () => Promise<T>) => { const t0 = performance.now(); try { return await f(); } finally { ms[k] += performance.now() - t0; } };
@@ -145,7 +145,7 @@ export async function runTask(t: Task, h: TaskHost): Promise<TaskResult> {
     return { status, ...(why ? { why } : {}), step: Math.min(step + 1, t.steps.length), steps: t.steps.length, ...(unverified.length ? { unverified } : {}), actions: history, ...(best.length ? { candidates: best } : {}), ...(screen ? { screen } : {}), decisions, ms };
   };
   /** The step is over; true: it was the last. */
-  const next = () => { step++; inStep = 0; used = new Set(); seen = new Map([[key, 1]]); looked = false; return step >= t.steps.length; };
+  const next = () => { step++; inStep = 0; used = new Set(); failed = new Set(); seen = new Map([[key, 1]]); looked = false; return step >= t.steps.length; };
   const decide = async (s: Screen) => {
     const { state, questions } = taskQuestions(t, step, s, history, (c) => SWITCHES.includes(c.role) && used.has(`${c.op}\n${c.name}`));
     for (let n = 0; ; n++) {
@@ -180,7 +180,8 @@ export async function runTask(t: Task, h: TaskHost): Promise<TaskResult> {
       const again = !!c && TOGGLES.includes(c.role) && used.has(`${c.op}\n${c.name}`);
       if ((unclear || again) && a.blocked < 0.6 && inStep) {
         // Some results can't be seen: a menu entry whose state the app doesn't tell.
-        if (a.enough >= 0.8) { unverified.push(step + 1); if (next()) return end("done"); continue; }
+        // "If each of them worked": so not when one is known not to have.
+        if (a.enough >= 0.8 && !failed.size) { unverified.push(step + 1); if (next()) return end("done"); continue; }
         if (a.done >= 0.5 && !looked) { looked = true; await Bun.sleep(400); await settle(undefined, LOOK_MS); continue; }
       }
       if (acts >= t.actions) return end("limit", `${t.actions} actions are used up`);
@@ -210,7 +211,10 @@ export async function runTask(t: Task, h: TaskHost): Promise<TaskResult> {
       if (now?.menu) what += " (a menu is open)";
       if (!r.ok) what += ` (failed${r.note ? `: ${r.note}` : ""})`; else if (!changed) what += " (nothing changed)";
       history.push(what);
-      if (r.outcome?.code === "outcome_unknown") return end("stuck", r.note);
+      // Whether it was delivered isn't known: going on could do it a second time.
+      if (!r.ok && (r.outcome?.code === "outcome_unknown" || /unknown/.test((r.outcome as { delivery?: string } | undefined)?.delivery ?? ""))) return end("stuck", `it is not known whether the last action happened${r.note ? ` (${r.note})` : ""}; check before doing it again`);
+      const did = `${c.op}\n${c.name}`;
+      if (r.ok) failed.delete(did); else failed.add(did);
       if (unchanged >= 2) return end("stuck", "the last actions changed nothing");
       const times = (seen.get(key) ?? 0) + 1;
       seen.set(key, times);
