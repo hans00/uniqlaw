@@ -17,6 +17,8 @@ test("elements are named from the window's tree; a row a name could have faked n
   expect(seen.get("s01:5")).toEqual({ role: "button", name: "New tab", app: "gnome-text-editor", window: "hello" });
   expect(seen.get("s01:13")).toEqual({ role: "menu item", app: "gnome-text-editor", window: "hello" });
   expect(seen.get("s01:8")).toBeUndefined();
+  d.learn("get_window_state", {}, { content: [], structuredContent: { snapshot_id: "s02", tree_markdown: '- [3] password text "PIN" [actions=[click]] @(1,1) 3x3' } }, seen);
+  expect(seen.get("s02:3")).toEqual({ role: "password text", name: "PIN", secure: true });
 });
 
 test("a batch is taken apart in all its forms", () => {
