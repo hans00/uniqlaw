@@ -1811,6 +1811,19 @@ The node starts each configured driver's MCP server and puts a thin **Guard** pr
 
 agent-desktop's refs give most of the "observe again before acting" rule: a ref whose element was rebuilt or whose app exited returns `STALE_REF`, but a ref from an older snapshot still acts while the UI is unchanged. So the Guard also rejects snapshot ids issued before a hold was returned (a human may have changed state without rebuilding the element). agent-desktop's default headless policy refuses anything that takes focus or opens a popup (`POLICY_DENIED`); the agent's own desktop runs it `--headed` (nobody else uses that screen), the user's desktop stays headless unless the user allows it. Both drivers ship skills, injected into the worker's system prompt.
 
+**One format inside, the driver's own tools outside** (proposed 2026-12-23, from both drivers' docs and C0; not built). The model sees each driver's tools under their own names and arguments (filtered): a common tool set would be only what both share, would not match the skills they ship, and would have to follow every upstream change. Inside UniQlaw, the driver's descriptor turns every call and result into one record, used by the permission request, the audit, the timings and the UI: driver, read or input, action, app / window, element (role, name) or coordinates, foreground or background, outcome. A new driver needs only a descriptor.
+
+| | agent-desktop | Cua Driver |
+|---|---|---|
+| read the screen | `desktop_snapshot` | `get_window_state` |
+| element handle | `ref_id` (`@<snapshot>:e<N>`); an older one still works while the UI is unchanged | `element_token` (`s<N>:<row>`); a new read of the window retires it |
+| stale handle | `STALE_REF` | `stale_element_token` |
+| click / type | `desktop_click` / `desktop_type` | `click` / `type_text` |
+| windows / launch | `desktop_list_windows` / `desktop_launch` | `list_windows` / `launch_app` |
+| foreground input | refused unless headed (`--headed`, or `headed: true` with `--allow-headed`) | `delivery_mode` per call, `background` by default |
+| outcome | `error.disposition` (delivered or not, safe to retry or not) | `effect` (`confirmed`, `unverifiable`, `suspected_noop`), `escalation` |
+| batch | `desktop_batch` | `run_steps`, `run_script` |
+
 **Credentials on a node** (decided 2026-12-10; the desktop container needs none, §18.3):
 
 1. **The computer's own login first**: the user's existing `codex` / `claude` login on that machine, found at pairing (the app lists what it found). Workers there work with no link at all, and terminal handoff (`codex resume`, `claude --resume`) just works.
@@ -1836,8 +1849,11 @@ Problem with the plan above: the provider (Claude Code, Codex, …) calls the Gu
 
 Proposal, in order:
 
-- **A. Batched driver calls through the Guard (C3).** `desktop_act({ steps: [{ tool, args }, …] })`: a list of the driver's own tool calls (the names and arguments of the filtered tool list, agent-desktop's or Cua Driver's), run one after another within one model turn. No command language of our own, so it works with either driver on every OS it supports. Each step is its own permission request, as a single call would be (§10.5), and the Guard checks stale refs and the hold; the batch stops at the first refusal or error, and returns what ran, why it stopped, and the driver's fresh snapshot. The single tools stay for the careful case.
-- **B. A fast lane for GUI subtasks: only from a driver that has one.** We do not write an action loop or a step model of our own. Freefall's `run_task` is such a lane (its brain streams command lines and asks a fast decision model "done?" / "risky?"); agent-desktop and Cua Driver have none today, so with them the provider keeps planning, step by step or in batches (A). The 2026-12-19 version of this section proposed our own loop (`desktop_task`) on the node; withdrawn, since it would be computer use built here.
+- **A. The drivers' own batch tools (C3).** Both have one, so we add none (corrected 2026-12-23: the earlier `desktop_act({ steps })` of ours is withdrawn; agent-desktop's `--compact` mode even has a tool of that name). agent-desktop: `desktop_batch` (up to 64 entries; goes on after a failure unless told to stop, so the Guard always sets stop-on-error). Cua Driver: `run_steps` (up to 64 steps, 60 s; stops at the first failure; can wait, check and read the window at the end).
+  - The Guard takes a batch apart and makes one permission request per step (§10.5), all before anything is sent; if one is refused, nothing runs and the agent is told which step and why. A step that names its element only by role / name (`run_steps`, for controls that earlier steps reveal) is described by those words.
+  - Cua Driver's `run_script` (JavaScript over its tools) can't be taken apart beforehand: one permission request for the whole script, or turned off (`CUA_DRIVER_DISABLE_RUN_SCRIPT=1`). Off by default until decided.
+  - The worker prompt says to batch when the next steps are already known.
+- **B. A fast lane for GUI subtasks: only from a driver that has one.** We do not write an action loop or a step model of our own. Freefall's `run_task` is such a lane (its brain streams command lines and asks a fast decision model "done?" / "risky?"); agent-desktop and Cua Driver have no planner of their own, so with them the provider keeps planning, step by step or in batches (A). The 2026-12-19 version of this section proposed our own loop (`desktop_task`) on the node; withdrawn, since it would be computer use built here.
 - **C. Freefall as another driver (spike first).** One more entry for `drivers`, alone or next to the others.
   - MCP tools `observe`, `run_task`, `act`, `decide`, `stop`, `set_mode`. A Guard descriptor would mark `observe` / `decide` as read and `act` / `run_task` as input; `run_task` is judged on its goal, and its steps are audited from Freefall's own log.
   - Its own limits: bound target app, no password text, no coordinate input in background mode.
@@ -1932,7 +1948,7 @@ A satellite must be easy to install and run on a user's computer, so `uniqlaw no
 - **C0 (spike)**: (1) podman `keep-id` desktop-only container with D-Bus, AT-SPI, Xvnc, openbox, agent-desktop MCP: work-dir ownership, `sudo apt`, snapshot size (tokens), `STALE_REF`; (2) agent-desktop and cua-driver on the user's GNOME Wayland desktop; (3) a node whose link is cut mid-task still finishes, asks locally, and is replayed from where it left off; with a real Claude Code worker and a cut longer than 60 s, node-local tools keep working and relayed tools return `link_down`; (4) image tool results per adapter.
 - **C1** (2026-12-10, §18.6c; done except the tray app, which moved to C2): `uniqlaw node` as a headless satellite (pairing both ways, WSS link carrying the control API), proxy workers, codex on a node, `worker_start({ computer })`.
 - **C2** (Disconnect, kill switch and approvals at the computer done, §18.6d): the desktop app (§18.6d: own UI, tray), the persisted outbox (sequenced replay across a node restart), Disconnect, approvals while detached or disconnected, the model proxy, reattach after a restart on either side, kill switch.
-- **C3**: desktop container (desktop only, shared work dirs, `desktop_exec`), driver MCP + Guard, VNC proxy with input gate, `uniqlaw desktop view`, console Computers page. Speed (§18.5a, proposed; on existing driver MCPs only, all three OSes): batched `desktop_act` over the driver's own tools with C3; a fast lane only through a driver that has one (Freefall's `run_task`); a spike comparing Freefall with agent-desktop (plus batching) on macOS, Windows and Linux before the driver list is final.
+- **C3**: desktop container (desktop only, shared work dirs, `desktop_exec`), driver MCP + Guard, VNC proxy with input gate, `uniqlaw desktop view`, console Computers page. Speed (§18.5a, proposed; on existing driver MCPs only, all three OSes): the drivers' own batch tools (`desktop_batch`, `run_steps`) through the Guard with C3; a fast lane only through a driver that has one (Freefall's `run_task`); a spike comparing Freefall with agent-desktop (plus batching) on macOS, Windows and Linux before the driver list is final.
 - **C3.5**: office screens.
 - **C4**: judge descriptions and rules, screenshot approvals on chat platforms.
 - **C5**: the node app (first window and tray done in C2, §18.6d; still: pairing and settings in the app, start at login), `.deb` / AppImage, the user's desktop (live view via ScreenCast), hub WebSocket proxy, container image.
