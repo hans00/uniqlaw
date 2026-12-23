@@ -117,12 +117,16 @@ test("headed batch: the fallback happens in place and the rest goes on; done ste
 });
 
 test("a batch whose time runs out during the fallback is not a success", async () => {
-  const { call, calls, records } = await setup({ headed: true });
-  const r = await call("desktop_batch", { ...batch(["click", "@s1:popover"], ["click", "@s2:ok"]), timeout_ms: 60 }); // the second driver takes longer to start
-  expect(r.r.isError).toBe(true);
-  expect(r.json).toMatchObject({ ok: false, data: { total_entries: 2, completed_entries: 1, not_started_entries: 1, stopped_by: { code: "TIMEOUT" } } });
-  expect(records.at(-1)!.outcome!.ok).toBe(false);
-  expect(calls().filter((c) => c.tool === "desktop_batch").length).toBe(1);
+  const answer = (o: Record<string, unknown>) => ({ content: [{ type: "text" as const, text: JSON.stringify(o) }] });
+  const refused = { command: "click", ok: false, error: { code: "TIMEOUT", disposition: { delivery: "not_delivered" }, details: { kind: "hit_test_unproven", physical_delivery_started: false } } };
+  const sent: string[] = [];
+  const { result } = await agentDesktop.run!("desktop_batch", { ...batch(["click", "@s1:popover"], ["click", "@s2:ok"]), timeout_ms: 200 },
+    async (tool) => { sent.push(tool); return answer(tool === "desktop_batch" ? { command: "batch", ok: true, data: { results: [refused], stopped: { index: 0 } } } : refused); },
+    async () => { await Bun.sleep(250); return answer({ command: "click", ok: true }); });
+  expect(result.isError).toBe(true);
+  expect(JSON.parse((result.content[0] as { text: string }).text)).toMatchObject({ ok: false, data: { completed_entries: 1, not_started_entries: 1, stopped_by: { code: "TIMEOUT" } } });
+  expect(agentDesktop.outcome(result).ok).toBe(false);
+  expect(sent).toEqual(["desktop_batch", "desktop_click"]);
 });
 
 test("a batch stops at a real failure, whatever stop_on_error says", async () => {
