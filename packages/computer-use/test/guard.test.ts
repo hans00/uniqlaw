@@ -129,6 +129,23 @@ test("a batch whose time runs out during the fallback is not a success", async (
   expect(sent).toEqual(["desktop_batch", "desktop_click"]);
 });
 
+test("a click refused after the batch's time is over is not tried again", async () => {
+  const answer = (x: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(x) }] });
+  const refused = { command: "click", ok: false, error: { code: "TIMEOUT", disposition: { delivery: "not_delivered" }, details: { kind: "hit_test_unproven", physical_delivery_started: false } } };
+  const run = async (batchMs: number, clickMs: number) => {
+    const sent: [string, unknown][] = [];
+    const { result } = await agentDesktop.run!("desktop_batch", { ...batch(["click", "@s1:popover"]), timeout_ms: 100 },
+      async (tool, a) => { sent.push([tool, a.timeout_ms]); await Bun.sleep(tool === "desktop_batch" ? batchMs : clickMs); return answer(tool === "desktop_batch" ? { command: "batch", ok: true, data: { results: [refused], stopped: { index: 0 } } } : refused); },
+      async () => { sent.push(["semantic", 0]); return answer({ command: "click", ok: true }); });
+    return { sent, ok: agentDesktop.outcome(result).ok };
+  };
+  const late = await run(150, 0);
+  expect([late.sent.map(([t]) => t), late.ok]).toEqual([["desktop_batch"], false]);
+  const mid = await run(0, 150);
+  expect([mid.sent.map(([t]) => t), mid.ok]).toEqual([["desktop_batch", "desktop_click"], false]);
+  expect(mid.sent[1]![1] as number).toBeLessThanOrEqual(100);
+});
+
 test("a batch stops at a real failure, whatever stop_on_error says", async () => {
   for (const headed of [true, false]) {
     const { call, records } = await setup({ headed });

@@ -35,14 +35,16 @@ function pointerRefused(e: Record<string, unknown> | undefined): boolean {
 }
 const timedOut = (e: Record<string, unknown> | undefined) => obj(e?.error)?.code === "TIMEOUT" && notDelivered(e);
 
-async function click(args: Args, send: Send, semantic: Send): Promise<RunResult> {
-  const budget = typeof args.timeout_ms === "number" ? args.timeout_ms : CLICK_MS;
+/** `until`: when the batch it is in is over; nothing more is sent after that. */
+async function click(args: Args, send: Send, semantic: Send, until = Infinity): Promise<RunResult> {
+  const left = () => until - Date.now();
+  const budget = Math.min(typeof args.timeout_ms === "number" ? args.timeout_ms : CLICK_MS, left());
   let result = await send("desktop_click", { ...args, timeout_ms: Math.min(QUICK_MS, budget) });
   let e = envelope(result);
   // Not ready yet (disabled, still loading): the wait the agent asked for. Nothing was sent, so this is no repeat.
-  if (budget > QUICK_MS && timedOut(e) && !pointerRefused(e)) { result = await send("desktop_click", { ...args, timeout_ms: budget }); e = envelope(result); }
-  if (!pointerRefused(e)) return { result };
-  const second = await semantic("desktop_click", args);
+  if (budget > QUICK_MS && left() > 0 && timedOut(e) && !pointerRefused(e)) { result = await send("desktop_click", { ...args, timeout_ms: Math.min(budget, left()) }); e = envelope(result); }
+  if (!pointerRefused(e) || left() <= 0) return { result };
+  const second = await semantic("desktop_click", until === Infinity ? args : { ...args, timeout_ms: Math.min(budget, left()) });
   // Refused as well: what the agent needs to know is why the real click didn't happen, not what headless mode forbids.
   return { result: notDelivered(envelope(second)) ? result : second, fallbacks: 1 };
 }
@@ -62,6 +64,8 @@ function entriesOf(args: Args): Entry[] {
 }
 const toolOf = (command: string) => `desktop_${command.replaceAll("-", "_")}`;
 
+const OUT_OF_TIME = { code: "TIMEOUT", message: "The batch's time ran out; the remaining entries were not started" };
+
 /** A batch, going on with the click fallback where the driver stopped at a click it refused. */
 async function batch(args: Args, send: Send, semantic: Send): Promise<RunResult> {
   const until = Date.now() + (typeof args.timeout_ms === "number" ? args.timeout_ms : BATCH_MS);
@@ -70,7 +74,7 @@ async function batch(args: Args, send: Send, semantic: Send): Promise<RunResult>
   let rest = all, fallbacks = 0, resumed = false, stopped = false;
   while (rest.length && !stopped) {
     const left = until - Date.now();
-    if (left <= 0) return { result: merged(results, all.length, { code: "TIMEOUT", message: "The batch's time ran out; the remaining entries were not started" }), fallbacks };
+    if (left <= 0) return { result: merged(results, all.length, OUT_OF_TIME), fallbacks };
     // Its clicks get the short wait: one that needs longer stops the batch, and click() below gives it the rest.
     const quick = rest.map((x) => (toolOf(x.command) === "desktop_click" && x.args.timeout_ms === undefined ? { ...x, args: { ...x.args, timeout_ms: QUICK_MS } } : x));
     const result = await send("desktop_batch", { ...args, commands_json: JSON.stringify(quick), stop_on_error: true, timeout_ms: left });
@@ -86,7 +90,8 @@ async function batch(args: Args, send: Send, semantic: Send): Promise<RunResult>
     if (!again) { results.push(...part); stopped = failed !== undefined; break; }
     resumed = true;
     results.push(...part.slice(0, failed));
-    const c = await click(entry!.args, send, semantic);
+    if (Date.now() >= until) return { result: merged(results, all.length, OUT_OF_TIME), fallbacks };
+    const c = await click(entry!.args, send, semantic, until);
     fallbacks += c.fallbacks ?? 0;
     const e = envelope(c.result);
     results.push(e ?? { command: "click", ok: false, error: textOf(c.result) });
