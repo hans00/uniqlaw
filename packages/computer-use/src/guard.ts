@@ -293,6 +293,13 @@ export class Guard {
     return this.turnstile.run(async () => (this.closed || performance.now() > late || this.barred(["read"]) ? undefined : look()));
   }
 
+  /** The screen as it is now, for a person watching. Undefined: the desktop is busy, taken over, or can't be pictured. */
+  async look(): Promise<Buffer | undefined> {
+    const shot = this.o.descriptor.screenshot;
+    const img = shot && (await this.aside(PICTURE_MS, () => this.main.call(shot.tool, shot.args, ASIDE_CALL_MS)))?.content.find((c) => c.type === "image");
+    return img?.type === "image" ? Buffer.from(img.data, "base64") : undefined;
+  }
+
   /** What is known about the screen, for a request no rule has decided. */
   private screen(s: Step, local: boolean): ScreenRequest {
     const facts = async (): Promise<ScreenFacts> => {
@@ -314,10 +321,7 @@ export class Guard {
         ...(now?.app || now?.window ? { front: { ...(now.app ? { app: oneLine(now.app) } : {}), ...(now.window ? { window: oneLine([now.window, focus?.name].filter(Boolean).join(" › ")) } : {}) } } : {}) };
     };
     const shot = this.o.descriptor.screenshot;
-    return { facts, ...(this.o.askWithPicture && shot && !local ? { picture: async () => {
-      const img = (await this.aside(PICTURE_MS, () => this.main.call(shot.tool, shot.args, ASIDE_CALL_MS)))?.content.find((c) => c.type === "image");
-      return img?.type === "image" ? Buffer.from(img.data, "base64") : undefined;
-    } } : {}) };
+    return { facts, ...(this.o.askWithPicture && shot && !local ? { picture: () => this.look() } : {}) };
   }
 
   async call(caller: string, tool: string, args: Args, o: CallOptions = {}): Promise<CallToolResult> {

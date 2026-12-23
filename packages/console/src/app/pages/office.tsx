@@ -5,7 +5,7 @@ import { instance, selectInstance } from "../api.ts";
 import { activeSessions, avatarOf, isBusy, isWorker, loadWindow, nameOf, peerMap, saveWindow, useFleet, WINDOWS, type FleetInstance } from "../fleet.ts";
 import { t } from "../i18n.ts";
 import { ago, sessionTitle } from "../labels.ts";
-import { OfficeEngine, type Hit, type OfficeRoomInput } from "../office/engine.ts";
+import { DESK_SCREEN, OfficeEngine, type Hit, type OfficeRoomInput } from "../office/engine.ts";
 import { SessionChat } from "../session-chat.tsx";
 import { openSession } from "../shell.tsx";
 import { localTheme, officePalette, scheme, serverTheme } from "../theme.ts";
@@ -15,13 +15,42 @@ const roomsOf = (fleet: FleetInstance[], windowMs: number): OfficeRoomInput[] =>
   sessions: activeSessions(f.agents, windowMs).map((a) => ({ key: a.name, label: sessionTitle(a), state: a.state, worker: isWorker(a), lastActivityAt: a.lastActivityAt ?? 0 })),
 }));
 
+/** A session on a computer, and which. */
+interface Acting { instance: string; session: string; desktop: string; /** When its desk stops showing it: a while after the action, or after the longest one there can be. */ until: number }
+/** An agent pauses between two actions: its desk keeps the computer this long after one. */
+const COMPUTER_STAYS_MS = 10_000;
+
 export function Office() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const engine = useRef<OfficeEngine>();
   const [sel, setSel] = useState<Hit | null>(null);
   const [chat, setChat] = useState<string | null>(null);
   const [windowMs, setWindowMs] = useState(loadWindow);
-  const fleet = useFleet((ev) => engine.current?.event(ev.instance, ev));
+  const acting = useRef(new Map<string, Acting>());
+  const fleet = useFleet((ev) => {
+    engine.current?.event(ev.instance, ev);
+    if (ev.type === "computer" && ev.op !== "control" && ev.channelKey && ev.desktop) acting.current.set(`${ev.instance}::${ev.channelKey}`, { instance: ev.instance, session: ev.channelKey, desktop: ev.desktop, until: Date.now() + (ev.op === "end" ? COMPUTER_STAYS_MS : 300_000) });
+  });
+  const bases = useRef(new Map<string, string>());
+  bases.current = new Map(fleet.map((f) => [f.id, f.base]));
+  // While an agent uses a computer, its desk shows that computer (docs §18.6l).
+  useEffect(() => {
+    let stop = false, timer: ReturnType<typeof setTimeout>;
+    const none = new Set<string>();
+    const round = async () => {
+      if (!document.hidden) await Promise.all([...acting.current].map(async ([k, a]) => {
+        const desktop = `${a.instance}::${a.desktop}`;
+        if (none.has(desktop) || Date.now() > a.until) { acting.current.delete(k); engine.current?.setComputer(a.instance, a.session, undefined); return; }
+        const r = await fetch(`${bases.current.get(a.instance) ?? ""}/api/computer/frame?desktop=${encodeURIComponent(a.desktop)}`).catch(() => undefined);
+        if (r?.status === 404) none.add(desktop); // not to be shown
+        const p = r?.ok ? await createImageBitmap(await r.blob(), { resizeWidth: DESK_SCREEN.w, resizeHeight: DESK_SCREEN.h, resizeQuality: "high" }).catch(() => undefined) : undefined;
+        if (p && !stop) engine.current?.setComputer(a.instance, a.session, p);
+      }));
+      if (!stop) timer = setTimeout(round, 1000);
+    };
+    void round();
+    return () => { stop = true; clearTimeout(timer); };
+  }, []);
 
   useEffect(() => {
     const e = new OfficeEngine(canvas.current!, officePalette(scheme.value), scheme.value);

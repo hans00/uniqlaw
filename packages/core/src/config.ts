@@ -264,12 +264,26 @@ export const settingsSchema = z.object({
         /** When a person is asked about an action, send a picture of the whole screen along to that chat (Telegram,
          *  Slack, …), deleted there once it is answered where the platform allows. */
         askWithScreenshot: z.boolean().default(false),
+        /** Let the console's Computers page show this screen live (about a picture a second, while someone watches), and
+         *  the office a tiny one while an agent acts. It shows whatever is on the screen to every signed-in browser. Never
+         *  to the main daemon of a paired computer. */
+        liveView: z.boolean().default(false),
         env: z.record(z.string(), z.string()).default({}),
       }).optional(),
       /** Cua Driver (must be installed). `{}` turns it on. */
       "cua-driver": z.object({
         /** The program, and anything before it, when it isn't `cua-driver` on the PATH. */
         command: z.array(z.string()).min(1).optional(),
+        /** Keep a picture of the screen from before and after each action (.uniqlaw/computer/shots, 7 days), to look
+         *  back at on the console's Computers page. They show whatever is on the screen. */
+        screenshots: z.boolean().default(false),
+        /** When a person is asked about an action, send a picture of the whole screen along to that chat (Telegram,
+         *  Slack, …), deleted there once it is answered where the platform allows. */
+        askWithScreenshot: z.boolean().default(false),
+        /** Let the console's Computers page show this screen live (about a picture a second, while someone watches), and
+         *  the office a tiny one while an agent acts. It shows whatever is on the screen to every signed-in browser. Never
+         *  to the main daemon of a paired computer. */
+        liveView: z.boolean().default(false),
         env: z.record(z.string(), z.string()).default({}),
       }).optional(),
     }).strict().prefault({}),

@@ -39,6 +39,9 @@ interface Look { skin: string; hair: string; shirt: string; hairStyle: number; m
 interface Tint { shirt: string; hair: string }
 interface Room { id: string; name: string; avatar?: HTMLImageElement; avatarUrl?: string; emoji?: string; tint?: Tint; tintOf?: string; online: boolean;
   rx: number; ry: number; w: number; h: number; workTop: number; inbox: string[]; outbox: string[]; flagUntil: number; leaving?: number; bornAt: number; visitedAt: number }
+/** A desk's screen, in the office's pixels. */
+export const DESK_SCREEN = { w: 16, h: 10 };
+
 interface Desk {
   id: string; room: string; kind: DeskKind; session?: string; label: string; ox: number; oy: number; look: Look;
   state: string; tool?: string; permission: boolean; asks: Set<string>; idleSince: number; walking: boolean; leaving?: number; bornAt: number; quietSince?: number;
@@ -222,6 +225,14 @@ export class OfficeEngine {
   /** The desk a session's events land on. */
   private deskOf(room: string, key: string): Desk | undefined {
     return this.desks.get(`${room}::w:${key}`) ?? this.desks.get(`${room}::clone:${key}`) ?? this.desks.get(`${room}::main`);
+  }
+
+  /** What a session's computer shows while it uses one: a picture as small as the desk's screen. */
+  private readonly computers = new Map<string, ImageBitmap>();
+  setComputer(room: string, session: string, picture: ImageBitmap | undefined) {
+    const k = `${room}::${session}`;
+    this.computers.get(k)?.close();
+    if (picture) this.computers.set(k, picture); else this.computers.delete(k);
   }
 
   event(room: string, ev: RuntimeEvent) {
@@ -687,8 +698,10 @@ export class OfficeEngine {
     if (k.kind === "main") px(ox + 26, oy + 37, 12, 3, "#d4a017");      // a brass name plate
     px(ox + 15, oy + 23, 4, 4, "#2a2c33"); px(ox + 12, oy + 26, 10, 1, "#2a2c33");
     px(ox + 8, oy + 11, 18, 13, "#2a2c33");
-    const scr = { x: ox + 9, y: oy + 12, w: 16, h: 10 };
+    const scr = { x: ox + 9, y: oy + 12, w: DESK_SCREEN.w, h: DESK_SCREEN.h };
+    const computer = k.session === undefined ? undefined : this.computers.get(`${k.room}::${k.session}`);
     if (k.state === "closed") px(scr.x, scr.y, scr.w, scr.h, "#0d0f14");
+    else if (computer) g.drawImage(computer, scr.x, scr.y, scr.w, scr.h);
     else {
       px(scr.x, scr.y, scr.w, scr.h, P.screen);
       if (busy && k.tool) for (let l = 0; l < 4; l++) { const h = hash(`${frame >> 1}:${l}:${k.id}`); px(scr.x + 1 + (h % 3), scr.y + 1 + l * 2 + ((frame >> 1) % 2), 4 + (h % 9), 1, l % 2 ? "#7ee787" : "#79c0ff"); }

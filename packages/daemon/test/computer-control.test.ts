@@ -147,6 +147,24 @@ test("a paired computer's desktop in the main daemon's console, directly and thr
   expect((await act("take")).j.error).toContain("disconnected");
 }, 30_000);
 
+test("pictures of a desktop: the agent's own, a driver's only when that is on; one serves everyone who asks", async () => {
+  const { api, base } = await daemon({}, { settings: { computers: { desktop: {}, drivers: { "agent-desktop": { command: ["agent-desktop"] } } } } });
+  const frame = (desktop: string) => fetch(`${base}/api/computer/frame?desktop=${desktop}`);
+  await until(async () => (await api("/api/computer")).j.desktop?.state === "running", "the desktop runs");
+  expect((await api("/api/computer")).j.live).toEqual([]);
+  expect((await frame("agent-desktop")).status).toBe(404);
+  expect((await frame("nope")).status).toBe(404);
+  const log = join(bin, "calls.jsonl"), shots = () => (existsSync(log) ? readFileSync(log, "utf8") : "").split("desktop_screenshot").length - 1, before = shots();
+  const [a, b] = await Promise.all([frame("container-desktop"), frame("container-desktop")]);
+  expect([a.status, a.headers.get("content-type"), a.headers.get("cache-control"), await a.text()]).toEqual([200, "image/png", "no-store", "hi"]);
+  expect(await b.text()).toBe("hi");
+  expect(shots() - before).toBe(1);
+
+  const on = await daemon({}, { settings: { computers: { drivers: { "agent-desktop": { command: ["agent-desktop"], liveView: true } } } } });
+  expect((await on.api("/api/computer")).j.live).toEqual(["agent-desktop"]);
+  expect(await (await fetch(`${on.base}/api/computer/frame?desktop=agent-desktop`)).text()).toBe("hi");
+}, 20_000);
+
 test("the screen needs the console's sign-in, and no page of another site gets it", async () => {
   process.env.UQ_TEST_SCREEN_TOKEN = "sekrit";
   cleanups.push(() => { delete process.env.UQ_TEST_SCREEN_TOKEN; });

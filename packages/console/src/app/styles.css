@@ -429,6 +429,7 @@ textarea.f-json.bad { border-color: var(--danger); }
 /* the agent's desktop */
 .screen { border: 2px solid var(--line); border-radius: 6px; overflow: hidden; background: #222; margin: 8px 0; }
 .screen.mine { border-color: var(--accent); }
+.screen-live { display: block; width: 100%; min-height: 120px; max-height: min(70vh, 800px); object-fit: contain; }
 .screen-view { height: min(70vh, 800px); }
 .screen-text { display: flex; gap: 8px; align-items: flex-start; flex-wrap: wrap; margin: 8px 0; }
 .screen-text textarea { flex: 1 1 260px; min-width: 0; font: inherit; }

@@ -87,7 +87,7 @@ export function useFleet(onEvent: (ev: FleetEvent) => void) {
         if (ev.type === "state" || ev.type === "turn_start" || ev.type === "turn_end") refresh(ev.instance);
         cb.current(ev);
       };
-      for (const t of ["state", "turn_start", "turn_end", "bus", "tool", "permission", "message"]) es.addEventListener(t, handle as EventListener);
+      for (const t of ["state", "turn_start", "turn_end", "bus", "tool", "permission", "message", "computer"]) es.addEventListener(t, handle as EventListener);
       es.addEventListener("link", ((m: MessageEvent) => { try { const l = JSON.parse(m.data) as { instance: string; live: boolean }; patch(l.instance, { live: l.live }); if (l.live) refresh(l.instance, 0); } catch {} }) as EventListener);
     };
     void start();

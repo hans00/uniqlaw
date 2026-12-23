@@ -21,6 +21,8 @@ export interface RemoteSide { id: string; nameOf(caller: string): string | undef
 
 /** After its viewer is gone (a reload, a bad connection), a desktop that was taken over goes back to the agents. */
 const HOLD_LINGER_MS = 30_000;
+/** Pictures for watching are at least this far apart. */
+const FRAME_MS = 700;
 /** Bytes a slow viewer may be behind before reading from the desktop waits. */
 const BACKLOG = 4 * 1024 * 1024;
 
@@ -69,6 +71,23 @@ export class ComputerUse {
       } };
   }
 
+  // ── single pictures, for a live view of a driver's desktop and the office's desks ──
+  private readonly looks = new Map<string, () => Promise<Buffer | undefined>>();
+  private readonly frames = new Map<string, { at: number; of: Promise<Buffer | undefined> }>();
+  /** A desktop people may see here. */
+  canLook(name: string, look: () => Promise<Buffer | undefined>) { this.looks.set(name, look); }
+  /** One picture serves everyone who watches. Undefined: none now; throws when there is no such desktop to see. */
+  async frame(name: string): Promise<Buffer | undefined> {
+    const look = this.looks.get(name), f = this.frames.get(name);
+    if (!look) throw new Error(`"${name}" is not shown (computers.drivers.*.liveView)`);
+    if (f && Date.now() - f.at < FRAME_MS) return f.of;
+    // Looking doesn't start the container.
+    if (name === DESKTOP_NAME && (await this.state()).desktop?.state !== "running") return undefined;
+    const of = look().catch((e: unknown) => { this.o.log.warn("no picture of a desktop", { desktop: name, e: e instanceof Error ? e.message : String(e) }); return undefined; });
+    this.frames.set(name, { at: Date.now(), of });
+    return of;
+  }
+
   get hasScreen() { return !!this.o.box; }
 
   async state(viewer?: string) {
@@ -77,7 +96,7 @@ export class ComputerUse {
     if (box && (!this.status || Date.now() - this.status.at > 3000)) this.status = { at: Date.now(), of: box.status().catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) })) };
     const s = await this.status?.of;
     return {
-      halted: this.halt.state ?? null, drivers: this.o.drivers,
+      halted: this.halt.state ?? null, drivers: this.o.drivers, live: [...this.looks.keys()].filter((n) => n !== DESKTOP_NAME),
       active: [...this.active].map(([desktop, a]) => ({ desktop, ...a })),
       desktop: s ? { ...("error" in s ? { state: "error", error: s.error } : { state: this.starting ? "starting" : s.state, container: s.container, engine: s.engine, ...(s.outdated ? { outdated: s.outdated } : {}) }),
         ...(this.startError ? { error: this.startError } : {}), hold: held ? { by: held.by, at: held.at, mine: held.viewer === viewer } : null, viewers: new Set([...this.viewers].map((v) => v.data.viewer)).size } : null,
@@ -92,7 +111,7 @@ export class ComputerUse {
   /** Without what is only this computer's business: other sessions' names, and the pictures and log of what was done. */
   async remoteState(r: RemoteSide, viewer?: string) {
     const s = await this.state(viewer === undefined ? undefined : this.remoteViewer(r.id, viewer));
-    return { ...s, halted: s.halted && { by: s.halted.by, at: s.halted.at, ...(s.halted.from !== r.id ? { elsewhere: true } : {}) }, active: s.active.map((a) => ({ ...a, caller: r.nameOf(a.caller) ?? "" })) };
+    return { ...s, live: [], halted: s.halted && { by: s.halted.by, at: s.halted.at, ...(s.halted.from !== r.id ? { elsewhere: true } : {}) }, active: s.active.map((a) => ({ ...a, caller: r.nameOf(a.caller) ?? "" })) };
   }
   remoteControl(r: RemoteSide, action: string, o: { by: string; viewer?: string }) {
     this.control(action, { by: o.by, from: r.id, ...(o.viewer === undefined ? {} : { viewer: this.remoteViewer(r.id, o.viewer) }) });
