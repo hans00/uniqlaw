@@ -123,10 +123,15 @@ test("commands: output, exit code, time limit, background", async () => {
 });
 
 test("desktop_exec asks like every other tool, under the desktop's own name, and is logged", async () => {
-  const { box, dir, calls } = setup();
+  const { box, dir, calls, fake } = setup();
   const b = box(), asked: PermissionRequest[] = [], records: ActionRecord[] = [];
   let allow = false;
-  const g = new Guard({ descriptor: agentDesktop, name: DESKTOP_NAME, settings: { command: async () => [...await b.exec(), process.execPath, join(import.meta.dir, "fake-driver.ts")], headed: true, env: { FAKE_LOG: join(dir, "driver.jsonl") } }, local: [b.tool()],
+  const before = process.env.DOCKER_HOST;
+  process.env.DOCKER_HOST = "unix:///elsewhere.sock";
+  const settings = b.driver(process.execPath, join(import.meta.dir, "fake-driver.ts"));
+  if (before === undefined) delete process.env.DOCKER_HOST; else process.env.DOCKER_HOST = before;
+  settings.env.FAKE_LOG = join(dir, "driver.jsonl");
+  const g = new Guard({ descriptor: agentDesktop, name: DESKTOP_NAME, settings, local: [b.tool()],
     before: (signal) => b.ensure({ signal }), log: silentLogger, ask: async (_c, r) => { asked.push(r); return allow ? { behavior: "allow" } : { behavior: "deny", message: "no" }; }, record: (r) => records.push(r) });
   cleanups.push(() => g.close());
   await g.start(() => undefined);
@@ -139,6 +144,8 @@ test("desktop_exec asks like every other tool, under the desktop's own name, and
   await g.call("tg:1", "desktop_click", { ref_id: "@s1:ok" });
   expect(asked.map((a) => a.tool)).toEqual(["mcp__container-desktop__desktop_exec", "mcp__container-desktop__desktop_exec", "mcp__container-desktop__desktop_click"]);
   expect(asked[0]!.input).toMatchObject({ args: { cmd: "echo hi" } });
+  // The driver is started through the same engine as the rest.
+  expect(readFileSync(join(fake, "driver-host"), "utf8")).toBe("unix:///elsewhere.sock");
   expect(records.map((r) => [r.driver, r.decision, r.steps[0]!.command])).toEqual([["container-desktop", "deny", "echo hi"], ["container-desktop", "allow", "echo hi"], ["container-desktop", "allow", undefined]]);
 });
 

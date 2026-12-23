@@ -11,6 +11,7 @@ const save = () => writeFileSync(file, JSON.stringify(s));
 appendFileSync(join(dir, "calls.jsonl"), JSON.stringify(a) + "\n");
 const die = (m: string, code = 125): never => { console.error(m); process.exit(code); };
 
+if (a.some((x) => x.endsWith("fake-driver.ts"))) writeFileSync(join(dir, "driver-host"), process.env.DOCKER_HOST ?? "");
 if (a[0] === "info") {
   const f = join(dir, "docker-options");
   console.log(kind === "podman" ? String(!existsSync(join(dir, "rootful"))) : JSON.stringify(existsSync(f) ? readFileSync(f, "utf8").split(" ") : []));

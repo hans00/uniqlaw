@@ -117,6 +117,13 @@ export class DesktopContainer {
 
   /** What follows it runs in the desktop's session. */
   async exec(cwd?: string): Promise<string[]> { return [...await this.inside(cwd), "uq-session"]; }
+
+  /** The Guard's settings for a driver in here. The process it starts is the engine's program, which needs the daemon's
+   *  environment (DOCKER_HOST, DOCKER_CONTEXT, CONTAINER_HOST, …) to reach the same engine as everything else here; none
+   *  of it goes on into the container. */
+  driver(...command: string[]) {
+    return { command: async () => [...await this.exec(), ...command], headed: true, env: { ...process.env } as Record<string, string> };
+  }
   private async inside(cwd?: string): Promise<string[]> { return [...(await this.find()).cmd, "exec", "-i", ...(cwd ? ["-w", cwd] : []), this.name]; }
 
   /** The shared folders, checked. The desktop has a home of its own at the same path as the user's: sharing the real
