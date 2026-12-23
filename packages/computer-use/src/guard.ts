@@ -83,6 +83,9 @@ const HOLD_GRACE_MS = 2000;
 const CALL_MS = 245_000;
 /** For reading what a permission request says about the screen; what isn't there by then is left out. */
 const FACTS_MS = 1500;
+/** A picture for the person asked: not begun later than this. */
+const PICTURE_MS = 4000;
+const ASIDE_CALL_MS = 15_000;
 /** Of that, at most this for permission (all steps of a batch together), so that there is time left to act. */
 const ASK_MS = 170_000;
 const TEXT_ARGS = ["text", "value"];
@@ -282,6 +285,14 @@ export class Guard {
     return Object.fromEntries(Object.entries(s.args).map(([k, v]) => [k, TEXT_ARGS.includes(k) && typeof v === "string" ? `(${v.length} characters for a password field)` : v]));
   }
 
+  /** A look at the screen for a permission request: in turn with everything else on this desktop, and not at all when its
+   *  turn doesn't come in time. Once begun it may take longer than anyone waits for it: giving up on a call ends the
+   *  driver's connection, and with it another session's action. */
+  private aside<T>(waitMs: number, look: () => Promise<T>): Promise<T | undefined> {
+    const late = performance.now() + waitMs;
+    return this.turnstile.run(async () => (this.closed || performance.now() > late || this.barred(["read"]) ? undefined : look()));
+  }
+
   /** What is known about the screen, for a request no rule has decided. */
   private screen(s: Step, local: boolean): ScreenRequest {
     const facts = async (): Promise<ScreenFacts> => {
@@ -293,7 +304,7 @@ export class Guard {
       const { front } = this.o.descriptor;
       const [locked, now] = await Promise.all([
         within(own ? undefined : this.o.locked?.()),
-        within(s.kind === "input" && !e && !app ? front?.((t, a) => this.main.call(t, a, FACTS_MS)) : undefined),
+        within(s.kind === "input" && !e && !app ? front && this.aside(FACTS_MS, () => front((t, a) => this.main.call(t, a, ASIDE_CALL_MS))) : undefined),
       ]);
       const secure = e ? (e as ElementInfo).secure : now?.focus?.secure;
       const focus = now?.focus;
@@ -304,7 +315,7 @@ export class Guard {
     };
     const shot = this.o.descriptor.screenshot;
     return { facts, ...(this.o.askWithPicture && shot && !local ? { picture: async () => {
-      const img = (await this.main.call(shot.tool, shot.args, 5000)).content.find((c) => c.type === "image");
+      const img = (await this.aside(PICTURE_MS, () => this.main.call(shot.tool, shot.args, ASIDE_CALL_MS)))?.content.find((c) => c.type === "image");
       return img?.type === "image" ? Buffer.from(img.data, "base64") : undefined;
     } } : {}) };
   }
