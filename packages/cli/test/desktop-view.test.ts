@@ -8,7 +8,7 @@ import { nativeViewer, viewDesktop } from "../src/desktop-view.ts";
 const cleanups: (() => unknown)[] = [];
 afterEach(() => { for (const c of cleanups.splice(0).reverse()) c(); });
 
-function setup(body: string) {
+function setup(body: string, greetAfterMs = 0) {
   const dir = mkdtempSync(join(tmpdir(), "uq-viewer-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   const sh = (name: string, text: string) => { writeFileSync(join(dir, name), text); chmodSync(join(dir, name), 0o755); return join(dir, name); };
@@ -22,7 +22,7 @@ ${body}`);
   const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req, s) => {
     seen.push({ auth: req.headers.get("authorization"), viewer: new URL(req.url).searchParams.get("viewer") });
     return s.upgrade(req) ? undefined : new Response("no", { status: 400 });
-  }, websocket: { open: (ws) => { ws.sendBinary(Buffer.from("RFB 003.008\n")); }, message: (_ws, m) => { got.push(String(m)); } } });
+  }, websocket: { open: (ws) => { setTimeout(() => { acts.push("shown"); ws.sendBinary(Buffer.from("RFB 003.008\n")); }, greetAfterMs); }, message: (_ws, m) => { got.push(String(m)); } } });
   cleanups.push(() => server.stop(true));
   return { dir, viewer, got, acts, seen, out: join(dir, "seen"), url: `ws://127.0.0.1:${server.port}/screen`,
     act: async (a: string, id: string) => { acts.push(`${a} ${id}`); return { ok: true } as { ok: boolean; error?: string }; } };
@@ -38,14 +38,15 @@ test("watching: only looks, over a socket only this user can open", async () => 
   expect(readFileSync(s.out, "utf8")).toBe("RFB 003.008\n");
   expect(s.got).toEqual(["RFB 003.008\n"]);
   expect(s.seen).toEqual([{ auth: "Bearer t", viewer: expect.stringMatching(/^[0-9a-f]{32}$/) }]);
-  expect(s.acts).toEqual([]);
+  expect(s.acts).toEqual(["shown"]);
   expect(existsSync(dirname(args.at(-1)!))).toBe(false);
 });
 
 test("--control: taken over once the screen is there, given back when the viewer is closed; refused: the viewer goes", async () => {
-  const s = setup(TALK);
+  // The desktop of a paired computer speaks some time after this end is open.
+  const s = setup(TALK, 200);
   await viewDesktop({ viewer: s.viewer, url: s.url, headers: {}, control: true, act: s.act });
-  expect(s.acts).toEqual([`take ${s.seen[0]!.viewer}`, `release ${s.seen[0]!.viewer}`]);
+  expect(s.acts).toEqual(["shown", `take ${s.seen[0]!.viewer}`, `release ${s.seen[0]!.viewer}`]);
   const n = setup(`connect(sock).on("close", () => {}); setInterval(() => {}, 1000);`);
   await expect(viewDesktop({ viewer: n.viewer, url: n.url, headers: {}, control: true, act: async () => ({ ok: false, error: "Ann is operating it already" }) })).rejects.toThrow("Ann is operating it");
 });

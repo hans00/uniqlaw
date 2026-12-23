@@ -38,11 +38,16 @@ export async function viewDesktop(o: ViewOptions): Promise<void> {
     const up = ws = new WebSocket(`${o.url}${o.url.includes("?") ? "&" : "?"}viewer=${id}`, { headers: o.headers } as unknown as string[]);
     up.binaryType = "arraybuffer";
     // The desktop speaks first in RFB, so nothing of the viewer's comes before this is open.
-    up.onmessage = (e) => { s.write(Buffer.from(e.data as ArrayBuffer)); };
+    let shown = false;
+    up.onmessage = (e) => {
+      s.write(Buffer.from(e.data as ArrayBuffer));
+      // Only now does the computer whose desktop it is know this viewer: a paired one connects back after this opened.
+      if (o.control && !shown) void o.act("take", id).then((r) => { if (r.ok) taken = true; else fail(String(r.error)); }, (e: unknown) => fail(String(e)));
+      shown = true;
+    };
     s.on("data", (b) => { if (up.readyState === WebSocket.OPEN) up.send(b as Uint8Array<ArrayBuffer>); });
     s.on("close", () => up.close());
     up.onclose = (e) => { if (up === ws && !s.destroyed) fail(e.reason || "the desktop's screen can't be shown (is it running? `uniqlaw desktop up`)"); };
-    if (o.control) up.onopen = () => void o.act("take", id).then((r) => { if (r.ok) taken = true; else fail(String(r.error)); }, (e: unknown) => fail(String(e)));
   });
   const release = async () => { if (taken) { taken = false; await o.act("release", id).catch(() => undefined); } };
   // Ctrl+C here closes the viewer; giving the desktop back follows below.
