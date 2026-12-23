@@ -490,6 +490,7 @@ export default {
   "This computer's screen ({driver})": "このコンピューターの画面（{driver}）",
   "No picture right now.": "今は画像がありません。",
   "About a picture a second. To act on it, use the computer itself.": "およそ毎秒1枚です。操作はこのコンピューターで直接行ってください。",
+  "The desktop of worker {name}": "ワーカー {name} のデスクトップ",
   "No agent is acting right now.": "現在操作中のエージェントはいません。",
   "The agent's own desktop": "エージェント専用のデスクトップ",
   "Its settings or image changed. To use them, run:": "設定またはイメージが変わりました。反映するには次を実行してください：",

@@ -416,7 +416,8 @@ export function startApi(o: ApiOptions) {
             if (viewer !== undefined && !VIEWER_ID.test(viewer)) return json({ ok: false, error: "invalid viewer id" }, 400);
             const name = who.kind === "device" ? who.device.name : who.kind === "hub" ? who.via.name : who.kind;
             // A paired computer's: asked over its link (docs §18.6j). Its log and pictures stay there.
-            const there = url.searchParams.get("computer");
+            const there = url.searchParams.get("computer"), desktop = url.searchParams.get("desktop") ?? undefined;
+            const deskOf = (b: { desktop?: unknown }) => (typeof b.desktop === "string" ? { desktop: b.desktop } : {});
             if (there !== null) {
               const l = o.nodes?.linkOf(there);
               if (!l) return json({ ok: false, error: `no paired computer "${there}"` }, 404);
@@ -424,12 +425,12 @@ export function startApi(o: ApiOptions) {
                 if (req.method === "GET" && path === "/api/computer") return json({ ok: true, ...await l.computerState(viewer) });
                 if (req.method === "GET" && path === "/api/computer/screen") {
                   if (!viewer) return json({ ok: false, error: "viewer is required" }, 400);
-                  if (server.upgrade(req, { data: o.nodes!.screens.viewerData(there, viewer, name) })) return undefined as unknown as Response;
+                  if (server.upgrade(req, { data: o.nodes!.screens.viewerData(there, viewer, name, desktop) })) return undefined as unknown as Response;
                   return json({ ok: false, error: "expected a WebSocket upgrade" }, 426);
                 }
                 if (req.method === "POST" && path === "/api/computer/control") {
-                  const b = (await req.json().catch(() => ({}))) as { action?: string; viewer?: string; fromLabel?: string };
-                  const s = await l.computerControl(b.action ?? "", { by: who.kind === "local" && b.fromLabel ? requesterOf(who, { fromLabel: b.fromLabel }) : name, ...(typeof b.viewer === "string" && VIEWER_ID.test(b.viewer) ? { viewer: b.viewer } : {}) });
+                  const b = (await req.json().catch(() => ({}))) as { action?: string; viewer?: string; desktop?: string; fromLabel?: string };
+                  const s = await l.computerControl(b.action ?? "", { by: who.kind === "local" && b.fromLabel ? requesterOf(who, { fromLabel: b.fromLabel }) : name, ...(typeof b.viewer === "string" && VIEWER_ID.test(b.viewer) ? { viewer: b.viewer } : {}), ...deskOf(b) });
                   log.info("computer use: control", { computer: there, action: b.action, by: approver(who) });
                   return json({ ok: true, ...s });
                 }
@@ -441,7 +442,7 @@ export function startApi(o: ApiOptions) {
             if (req.method === "GET" && path === "/api/computer") return json({ ok: true, ...await c.state(viewer) });
             if (req.method === "GET" && path === "/api/computer/frame") {
               let png: Buffer | undefined;
-              try { png = await c.frame(url.searchParams.get("desktop") ?? ""); } catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 404); }
+              try { png = await c.frame(desktop ?? ""); } catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 404); }
               if (!png) return json({ ok: false, error: "no picture right now" }, 503);
               return new Response(png as Uint8Array<ArrayBuffer>, { headers: { "content-type": "image/png", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
             }
@@ -454,14 +455,14 @@ export function startApi(o: ApiOptions) {
             }
             if (req.method === "GET" && path === "/api/computer/screen") {
               if (!viewer) return json({ ok: false, error: "viewer is required" }, 400);
-              if (!c.hasScreen) return json({ ok: false, error: "no desktop to show (computers.desktop is not set)" }, 404);
-              if (server.upgrade(req, { data: c.socketData(viewer, name) })) return undefined as unknown as Response;
+              if (!c.hasScreen(desktop)) return json({ ok: false, error: desktop ? `there is no desktop "${desktop}" now` : "no desktop to show (computers.desktop is not set)" }, 404);
+              if (server.upgrade(req, { data: c.socketData(viewer, name, desktop) })) return undefined as unknown as Response;
               return json({ ok: false, error: "expected a WebSocket upgrade" }, 426);
             }
             if (req.method === "POST" && path === "/api/computer/control") {
-              const b = (await req.json().catch(() => ({}))) as { action?: string; viewer?: string; fromLabel?: string };
+              const b = (await req.json().catch(() => ({}))) as { action?: string; viewer?: string; desktop?: string; fromLabel?: string };
               const by = who.kind === "local" && b.fromLabel ? requesterOf(who, { fromLabel: b.fromLabel }) : name;
-              try { c.control(b.action ?? "", { by, ...(typeof b.viewer === "string" && VIEWER_ID.test(b.viewer) ? { viewer: b.viewer } : {}) }); }
+              try { c.control(b.action ?? "", { by, ...(typeof b.viewer === "string" && VIEWER_ID.test(b.viewer) ? { viewer: b.viewer } : {}), ...deskOf(b) }); }
               catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 409); }
               log.info("computer use: control", { action: b.action, by: approver(who) });
               return json({ ok: true, ...await c.state(typeof b.viewer === "string" ? b.viewer : undefined) });

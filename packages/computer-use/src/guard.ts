@@ -233,6 +233,8 @@ export class Guard {
     }
   }
 
+  /** Why the driver could not be started. */
+  get failure() { return this.lastFailure; }
   get name() { return this.o.name ?? this.o.descriptor.name; }
   get prompt() { return (this.o.prompt?.() ?? this.o.descriptor.prompt) + (this.hasTasks ? TASK_PROMPT : ""); }
   private get hasTasks() { return this.list.some((t) => t.name === TASK_TOOL); }

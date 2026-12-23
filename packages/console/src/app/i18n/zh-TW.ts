@@ -490,6 +490,7 @@ export default {
   "This computer's screen ({driver})": "這台電腦的螢幕（{driver}）",
   "No picture right now.": "現在沒有畫面。",
   "About a picture a second. To act on it, use the computer itself.": "大約每秒一張。要操作請直接用這台電腦。",
+  "The desktop of worker {name}": "worker {name} 的桌面",
   "No agent is acting right now.": "目前沒有 agent 在操作。",
   "The agent's own desktop": "Agent 自己的桌面",
   "Its settings or image changed. To use them, run:": "設定或映像檔已變更。要套用請執行：",

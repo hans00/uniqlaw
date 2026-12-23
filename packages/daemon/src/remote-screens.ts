@@ -5,11 +5,11 @@ import type { ServerWebSocket } from "bun";
 import type { Logger } from "@uniqlaw/core";
 
 /** A console page watching a paired computer's desktop. */
-export interface RemoteViewerData { kind: "remote-viewer"; stream: string; computer: string; viewer: string; by: string }
+export interface RemoteViewerData { kind: "remote-viewer"; stream: string; computer: string; viewer: string; by: string; desktop?: string }
 /** The computer's side of it. */
 export interface NodeScreenData { kind: "node-screen"; stream: string }
 
-export interface ScreenLink { deviceId: string; openScreen(o: { stream: string; viewer: string; by: string }): Promise<void> }
+export interface ScreenLink { deviceId: string; openScreen(o: { stream: string; viewer: string; by: string; desktop?: string }): Promise<void> }
 interface Pipe { deviceId: string; client: ServerWebSocket<RemoteViewerData>; node?: ServerWebSocket<NodeScreenData>; timer: ReturnType<typeof setTimeout> }
 
 /** The computer has this long to bring the screen (it may first have to be asked over a slow link). */
@@ -21,8 +21,8 @@ export class RemoteScreens {
   private readonly pipes = new Map<string, Pipe>();
   constructor(private readonly linkOf: (computer: string) => ScreenLink | undefined, private readonly log: Logger) {}
 
-  viewerData(computer: string, viewer: string, by: string): RemoteViewerData {
-    return { kind: "remote-viewer", stream: crypto.randomUUID(), computer, viewer, by };
+  viewerData(computer: string, viewer: string, by: string, desktop?: string): RemoteViewerData {
+    return { kind: "remote-viewer", stream: crypto.randomUUID(), computer, viewer, by, ...(desktop ? { desktop } : {}) };
   }
 
   /** Is this stream waiting for this computer? (Checked before the upgrade.) */
@@ -48,10 +48,10 @@ export class RemoteScreens {
 
   readonly viewer = {
     open: (ws: ServerWebSocket<RemoteViewerData>) => {
-      const { stream, computer, viewer, by } = ws.data, link = this.linkOf(computer);
+      const { stream, computer, viewer, by, desktop } = ws.data, link = this.linkOf(computer);
       if (!link) { ws.close(1000, "no such computer"); return; }
       this.pipes.set(stream, { deviceId: link.deviceId, client: ws, timer: setTimeout(() => this.end(stream, "the computer did not bring its screen"), OPEN_MS) });
-      link.openScreen({ stream, viewer, by }).catch((e: unknown) => { this.log.warn("a computer's screen can't be shown", { computer, e: e instanceof Error ? e.message : String(e) }); this.end(stream, reason(e)); });
+      link.openScreen({ stream, viewer, by, ...(desktop ? { desktop } : {}) }).catch((e: unknown) => { this.log.warn("a computer's screen can't be shown", { computer, e: e instanceof Error ? e.message : String(e) }); this.end(stream, reason(e)); });
     },
     // RFB's server speaks first: nothing is to come from a viewer before the computer is there.
     message: (ws: ServerWebSocket<RemoteViewerData>, m: string | Buffer) => this.pass(ws.data.stream, this.pipes.get(ws.data.stream)?.node, m),
