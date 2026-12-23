@@ -33,7 +33,7 @@ function orderTree(): A {
   const r = (x: string) => `@o${order.n}:${x}`;
   return { role: "window", name: "Order", children: [
     { role: "group", name: "Contact", children: [{ role: "textfield", ref_id: r("mail"), name: "Mail", value: order.mail }, { role: "passwordfield", ref_id: r("pw"), name: "PIN", value: "4711" }] },
-    { role: "button", ref_id: r("save"), name: "Save" }, { role: "button", ref_id: r("noop"), name: "Idle" }, { role: "button", ref_id: r("panel"), name: "Panel" }, { role: "button", ref_id: r("vague"), name: "Vague" }, { role: "button", ref_id: r("broken"), name: "Broken" }, { role: "button", ref_id: r("freeze"), name: "Freeze" }, { role: "checkbox", ref_id: r("urgent"), name: "Urgent", states: order.urgent ? ["checked"] : [] }, { role: "button", ref_id: r("off"), name: "Gone", states: ["disabled"] },
+    { role: "button", ref_id: r("save"), name: "Save" }, { role: "button", ref_id: r("noop"), name: "Idle" }, { role: "button", ref_id: r("panel"), name: "Panel" }, { role: "button", ref_id: r("vague"), name: "Vague" }, { role: "button", ref_id: r("broken"), name: "Broken" }, { role: "button", ref_id: r("freeze"), name: "Freeze" }, { role: "button", ref_id: r("hang"), name: "Hang" }, { role: "checkbox", ref_id: r("urgent"), name: "Urgent", states: order.urgent ? ["checked"] : [] }, { role: "button", ref_id: r("off"), name: "Gone", states: ["disabled"] },
     ...(order.saved ? [{ role: "statictext", name: "Order saved" }] : []), ...(order.panel ? [{ role: "statictext", name: "Panel is open" }] : [])] };
 }
 function orderRun(tool: string, a: A): A | undefined {
