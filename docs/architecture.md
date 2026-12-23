@@ -1834,7 +1834,7 @@ The judge (§10.4) runs on the main daemon; while detached or disconnected a nod
 
 ⚠️ Image content in MCP tool results (screenshots) differs per adapter. New capability `toolResultImages`; polyfill: save the image, return its path plus the accessibility text.
 
-#### 18.5a Speed: fewer model round trips per action (proposed 2026-12-19, revised 2026-12-23; the task runner B is the main direction, the rest not decided)
+#### 18.5a Speed: fewer model round trips per action (proposed 2026-12-19, revised 2026-12-24; order agreed 2026-12-24)
 
 **Constraint** (from the decisions above): computer use is not built here. Everything below either sits on top of an existing driver MCP or adds another existing one, and runs on macOS, Windows and Linux wherever the driver does (agent-desktop and Cua Driver both cover all three). We write two pieces: the Guard, which proxies the driver's tools, and the task runner (B), which decides which driver tool to call next. Reading the screen and input stay the driver's.
 
@@ -1847,7 +1847,16 @@ Problem with the plan above: the provider (Claude Code, Codex, …) calls the Gu
 - Accessibility-tree elements come first (`press #N`, `type #N`; AX on macOS, UI Automation on Windows, AT-SPI on Linux, bound to one app; password text never read); bare coordinates only in its Drive mode.
 - Each action logs its timings (observation, transport, inference, dispatch, app response, feedback).
 
-Proposal, in order:
+**Order (agreed with the user 2026-12-24, after the spikes below):**
+1. **With C3, for every tool**: one kept-open driver connection, the click fallback, and the drivers' own batches (A).
+2. **After C3**: the task runner (B), an option that is off by default. Its case is cost, not speed.
+3. **Stays a proposal, not scheduled**: real-time mode (D).
+
+**Driver plumbing (C3).** Both parts showed their worth in the spikes and need no decision model:
+- **One connection.** The driver's MCP process stays open for as long as the computer is in use, instead of a process per call. In the spike an action of the runner went from 2.2 s to 1.0-1.2 s. If it dies it is started again; refs from before are stale, and an action whose outcome is unknown is not repeated.
+- **Click fallback.** When the driver refuses a physical click and says that nothing was delivered (agent-desktop: `disposition.delivery` = `not_delivered`), the same click on the same element is sent once more as a semantic one. It is the same action, so it is covered by the permission already given (§10.5), and the audit record notes the fallback. Any other outcome, `delivered_unverified` included, is never repeated. No fallback to bare coordinates: on the user's desktop they may hit something else. agent-desktop needs a second, headless server process for it, since `--headed` is fixed at start. For Cua Driver, whether it refuses such clicks and how it reports it is still to be checked.
+
+The parts, by letter:
 
 - **A. The drivers' own batch tools (C3).** Both have one, so we add none (corrected 2026-12-23: the earlier `desktop_act({ steps })` of ours is withdrawn; agent-desktop's `--compact` mode even has a tool of that name). agent-desktop: `desktop_batch` (up to 64 entries; goes on after a failure unless told to stop, so the Guard always sets stop-on-error). Cua Driver: `run_steps` (up to 64 steps, 60 s; stops at the first failure; can wait, check and read the window at the end).
   - The Guard takes a batch apart and makes one permission request per step (§10.5), all before anything is sent; if one is refused, nothing runs and the agent is told which step and why. A step that names its element only by role / name (`run_steps`, for controls that earlier steps reveal) is described by those words.
@@ -2070,7 +2079,7 @@ A satellite must be easy to install and run on a user's computer, so `uniqlaw no
 - **C0 (spike)**: (1) podman `keep-id` desktop-only container with D-Bus, AT-SPI, Xvnc, openbox, agent-desktop MCP: work-dir ownership, `sudo apt`, snapshot size (tokens), `STALE_REF`; (2) agent-desktop and cua-driver on the user's GNOME Wayland desktop; (3) a node whose link is cut mid-task still finishes, asks locally, and is replayed from where it left off; with a real Claude Code worker and a cut longer than 60 s, node-local tools keep working and relayed tools return `link_down`; (4) image tool results per adapter.
 - **C1** (2026-12-10, §18.6c; done except the tray app, which moved to C2): `uniqlaw node` as a headless satellite (pairing both ways, WSS link carrying the control API), proxy workers, codex on a node, `worker_start({ computer })`.
 - **C2** (Disconnect, kill switch and approvals at the computer done, §18.6d): the desktop app (§18.6d: own UI, tray), the persisted outbox (sequenced replay across a node restart), Disconnect, approvals while detached or disconnected, the model proxy, reattach after a restart on either side, kill switch.
-- **C3**: desktop container (desktop only, shared work dirs, `desktop_exec`), driver MCP + Guard, VNC proxy with input gate, `uniqlaw desktop view`, console Computers page. Speed (§18.5a, proposed; on existing driver MCPs only, all three OSes): the drivers' own batch tools (`desktop_batch`, `run_steps`) through the Guard with C3; the task runner (`desktop_task`: the agent plans, Jev decides each step; spike and comparison done 2026-12-23: a third of the cost, no clear gain in time); a spike comparing Freefall with agent-desktop (plus batching and the task runner) on macOS, Windows and Linux before the driver list is final.
+- **C3**: desktop container (desktop only, shared work dirs, `desktop_exec`), driver MCP + Guard, VNC proxy with input gate, `uniqlaw desktop view`, console Computers page. Speed (§18.5a, order agreed 2026-12-24; on existing driver MCPs only, all three OSes): with C3 one kept-open driver connection, the click fallback and the drivers' own batch tools (`desktop_batch`, `run_steps`) through the Guard. After C3 the task runner (`desktop_task`, off by default: a third of the agent's cost, no clear gain in time). Not scheduled: real-time mode. Before the driver list is final, a spike comparing Freefall with agent-desktop on macOS, Windows and Linux.
 - **C3.5**: office screens.
 - **C4**: judge descriptions and rules, screenshot approvals on chat platforms.
 - **C5**: the node app (first window and tray done in C2, §18.6d; still: pairing and settings in the app, start at login), `.deb` / AppImage, the user's desktop (live view via ScreenCast), hub WebSocket proxy, container image.
