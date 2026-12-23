@@ -1930,6 +1930,31 @@ Proposal, in order:
   - **Batches were used in fewer than half of the runs** (21 of 48 in round 1) although the prompt asked for them.
 
   So build it for cost and to spare the agent's context, as an option that is off by default; do not promise speed. Not covered: other agent models, long tasks, and everything listed as not covered above.
+- **D. Real-time mode: for screens that do not wait, such as games** (user, 2026-12-24: near-instant operation without the large model predicting ahead; proposal, spike done). B asks "what is the next step?" on a screen that holds still. Here the screen changes while anyone thinks, so what counts is the time from a frame to the key. Three layers, each at its own pace:
+  1. **The agent's model writes a policy** once, then only revises it: what to look for (questions to Jev) and what to do about it (a choice of keys, or a small function).
+  2. **Jev answers those questions on the newest frame**, several requests in flight; an answer older than one already used is dropped. It never waits for the screen to settle.
+  3. **Local code** turns answers into keys held or tapped, releases everything on stop, focus loss or silence, and never needs the network.
+
+  **Spike (2026-12-24).** Two self-made 60 s games in a container, real X frames in and real key events out, `jev-1.16.0` with images (still an opt-in Danger Zone feature). *Dodge*: rows fall down three lanes, be in the free one. *Collect*: steer to green circles, avoid moving red ones. All players got the same title screen and one example frame. "Step by step" is Claude with `play(keys, ms)` and `look` tools, free to queue keys ahead and to think while they run.
+
+  | player | Dodge: rows passed | of these, 1 s fall | Collect: gems − hits, mean | reaction | per minute of play (list price) |
+  |---|---|---|---|---|---|
+  | nobody at the keys (2 games) | 29% | 26% | −4 | | |
+  | Claude Haiku 5.5, step by step (2) | 46% | 34% | 6.5 | ≈ 1.1 s between calls | $0.015 |
+  | Claude Sonnet 5.6, low effort, step by step (3) | 44% | 33% | 14 | ≈ 1.5 s between calls | $0.10-0.14 |
+  | Jev, one question "which key?" (4) | **100%** | 100% | **41** | 0.17 s frame to key | $0.05-0.06 |
+  | Jev, questions and code, written blind (6) | 78% | 89% | 18 | 0.17 s | $0.05 |
+  | the same after one practice game and one revision (6) | **100%** | 100% | 25 | 0.17 s | $0.05 |
+
+  - **An image costs no extra time**: 0.17 s for one frame with several questions, as for text. Three requests in flight gave about 16 answers a second; one at a time gave 5.5, for a third of the price and nearly the same scores (3 games each).
+  - **Where it breaks**: rows falling in 0.7 / 0.5 / 0.35 s were passed 98 / 86 / 69% with revised policies and 78 / 71 / 58% with the single question (3 games each). Below about half a second from seeing to acting, layer 3 has to do the work.
+  - **The simple policy won or tied at normal speed.** Seven boxes and clever code lost to one well-worded choice in Collect. Start with one question; add code when a practice game shows a reason (at higher speed it did pay off).
+  - **A policy written blind is unreliable** (48% to 100% in Dodge). In the case examined, Jev saw the free lane right in 331 of 339 answers and the policy's code moved a moment too early. One practice game, then its frames, answers and keys back to the model, fixed all three Dodge policies; in Collect it helped less.
+  - **Driver**: a frame took 1.4 ms and a key 10 ms over one open channel, against about a second per action in B. Real-time mode needs a frame source and key down / key up from the driver; agent-desktop refuses a held key in its stateless mode. Which drivers offer both on macOS and Windows is open.
+
+  **Permissions**: 16 decisions a second can't each be asked. The request is for the session: this window, these keys, this long. The permission layer decides it like any other (§10.5); outside the window or the key set nothing is sent.
+
+  **Not covered**: real games (3D, text, menus, sound, scrolling worlds), long games where the strategy must change, the mouse, macOS and Windows, a slow network, online games' rules against automation. The two games are simple and high in contrast. Every policy was written by Claude Sonnet 5.6; Skydive itself was not compared.
 - **C. Freefall as another driver (spike first).** One more entry for `drivers`, alone or next to the others.
   - MCP tools `observe`, `run_task`, `act`, `decide`, `stop`, `set_mode`. A Guard descriptor would mark `observe` / `decide` as read and `act` / `run_task` as input; `run_task` is judged on its goal, and its steps are audited from Freefall's own log.
   - Its own limits: bound target app, no password text, no coordinate input in background mode.
