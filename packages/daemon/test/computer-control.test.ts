@@ -17,7 +17,7 @@ beforeAll(() => {
   const sh = (name: string, body: string) => { writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`); chmodSync(join(bin, name), 0o755); };
   sh("podman", `exec '${process.execPath}' '${join(CU, "fake-engine.ts")}' podman '${join(bin, "fake")}' "$@"`);
   sh("agent-desktop", `FAKE_LOG='${join(bin, "calls.jsonl")}' exec '${process.execPath}' '${join(CU, "fake-driver.ts")}' "$@"`);
-  sh("socat", `printf 'RFB 003.008\\n'; exec cat >>'${join(bin, "rfb-in")}'`);
+  sh("socat", `exec '${process.execPath}' '${join(CU, "fake-rfb.ts")}' '${join(bin, "rfb-in")}'`);
   process.env.PATH = `${bin}:${oldPath}`;
 });
 afterAll(() => { process.env.PATH = oldPath; rmSync(bin, { recursive: true, force: true }); });

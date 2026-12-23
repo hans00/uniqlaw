@@ -58,14 +58,33 @@ export type RuntimeEvent =
 export function subscribe(on: (ev: RuntimeEvent) => void, onLive: (live: boolean) => void): () => void {
   return subscribeAt(routed("/api/events"), on, onLive);
 }
-/** The same for a given URL (another instance's stream through the hub: /i/<id>/api/events). */
+interface Listener { on: (ev: RuntimeEvent) => void; onLive: (live: boolean) => void }
+interface Stream { es: EventSource; live?: boolean; listeners: Set<Listener> }
+const streams = new Map<string, Stream>();
+/** The same for a given URL (another instance's stream through the hub: /i/<id>/api/events). One connection per URL,
+ *  however many listen: over HTTP/1.1 a browser opens six to a server, and calls wait behind them. */
 export function subscribeAt(url: string, on: (ev: RuntimeEvent) => void, onLive: (live: boolean) => void = () => {}): () => void {
-  const es = new EventSource(url);
-  const handle = (m: MessageEvent) => { try { on(JSON.parse(m.data) as RuntimeEvent); } catch {} };
-  for (const t of ["state", "turn_start", "turn_end", "transcript", "console", "bus", "tool", "permission", "message", "computer"]) es.addEventListener(t, handle as EventListener);
-  es.addEventListener("hello", () => onLive(true));
-  es.onerror = () => onLive(false);
-  return () => es.close();
+  const me: Listener = { on, onLive };
+  let s = streams.get(url);
+  if (s) { s.listeners.add(me); if (s.live !== undefined) onLive(s.live); } else {
+    const es = new EventSource(url), fresh: Stream = s = { es, listeners: new Set([me]) };
+    streams.set(url, fresh);
+    const handle = (m: MessageEvent) => {
+      let ev: RuntimeEvent;
+      try { ev = JSON.parse(m.data) as RuntimeEvent; } catch { return; }
+      for (const l of [...fresh.listeners]) try { l.on(ev); } catch (e) { console.error(e); }
+    };
+    const live = (v: boolean) => { fresh.live = v; for (const l of [...fresh.listeners]) l.onLive(v); };
+    for (const t of ["state", "turn_start", "turn_end", "transcript", "console", "bus", "tool", "permission", "message", "computer"]) es.addEventListener(t, handle as EventListener);
+    es.addEventListener("hello", () => live(true));
+    es.onerror = () => live(false);
+  }
+  const mine = s;
+  return () => {
+    if (!mine.listeners.delete(me) || mine.listeners.size) return;
+    mine.es.close();
+    if (streams.get(url) === mine) streams.delete(url);
+  };
 }
 
 /** Line diff (LCS) for small texts: each line marked " " (same), "-" (only in a) or "+" (only in b). */
