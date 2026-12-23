@@ -21,6 +21,7 @@ import { NodeLinks } from "./node-links.ts";
 import { NodePairing } from "./node-pair.ts";
 import { NodeNotifications } from "./node-notify.ts";
 import { MAIN_CREDENTIAL_PREFIX, MODEL_APIS, localProxyToken, mainModelProxy, nodeModelRoute, proxyCredential, type ModelApi } from "./model-proxy.ts";
+import { ActionLog, DRIVERS, Guard, Turnstile } from "@uniqlaw/computer-use";
 import { hostname } from "node:os";
 
 export * from "./instance.ts";
@@ -161,6 +162,8 @@ export interface Daemon {
 
 /** Deadline of each shutdown step (a platform that hangs must not hold up a restart). */
 export const CLEANUP_TIMEOUT_MS = 10_000;
+/** How long a start waits for the GUI drivers' tool lists. */
+const DRIVER_WAIT_MS = 5_000;
 
 export interface DaemonOptions {
   logToStderr?: boolean;
@@ -309,6 +312,11 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     }
     for (const s of schedulers.values()) if (s.tools) gateway.addTools(s.tools());
 
+    const turnstile = new Turnstile();
+    const actions = new ActionLog(join(stateDir, "computer"));
+    const guards = Object.entries(settings.computers.drivers).filter(([, s]) => s).map(([name, s]) => new Guard({ descriptor: DRIVERS[name]!, settings: s!, turnstile, log: log.child("computer"),
+      ask: (caller, req, signal) => manager.requestPermission(caller, req, signal), record: (r) => actions.append(r) }));
+
     const transcript = new TranscriptStore(store);
     const engine = settings.transcription.engine;
     const transcriber = engine === "none" ? undefined : transcribers.get(engine);
@@ -328,6 +336,7 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
           const text = sch.promptFragment?.({ channelKey: session.channelKey, toolNames })?.trim();
           if (text) parts.fragments.push({ id: `plugin:${name}`, text });
         }
+        for (const g of guards) if (toolNames.some((n) => n.startsWith(`${g.name}__`))) parts.fragments.push({ id: `driver:${g.name}`, text: g.prompt });
         return parts;
       },
       // The dream session reads memory as data; hints are for sessions that talk to someone.
@@ -350,6 +359,17 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
       },
       execute: (kind) => opts.onRestart!(kind) });
     gateway.addTools(restart.tools());
+    // GUI drivers (docs §18.5). Their tools are there before sessions open when the driver starts in time; later, open
+    // sessions are told that their tools changed.
+    if (guards.length) {
+      cleanups.push(async () => { await Promise.all(guards.map((g) => g.close())); });
+      const up = Promise.all(guards.map((g) => g.start(() => gateway.setForwarded(g.name, g.tools.map((t) => {
+        const name = `${g.name}__${t.name}`;
+        return { name, description: t.description ?? "", jsonSchema: t.inputSchema,
+          handler: (args, caller, o) => g.call(caller, t.name, args, { exposed: `mcp__uniqlaw__${name}`, ...o }) };
+      })))));
+      await Promise.race([up, Bun.sleep(DRIVER_WAIT_MS)]);
+    }
     gateway.markReady();
     // Before restore(): reopening a session consumes its inflight-turn key, which re-arms the tasks it answers.
     restart.prepare();

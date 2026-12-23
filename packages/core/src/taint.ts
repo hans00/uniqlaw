@@ -81,6 +81,8 @@ registerTaintDetector((tool, input, ctx) => {
 registerTaintDetector((tool, _input, ctx) => {
   if (!tool.startsWith("mcp__")) return [];
   if (/^mcp__uniqlaw__(agent_ask|task_status)$/.test(tool)) return [{ kind: "peer-message", id: tool, at: ctx.at }];
+  // A GUI driver's tool brings what is on the screen (web pages, mail, documents), whatever it does.
+  if (/^mcp__uniqlaw__.+?__/.test(tool)) return [{ kind: "third-party-tool", id: tool, at: ctx.at }];
   if (tool.startsWith("mcp__uniqlaw__")) return [];
   if ((ctx.localTools ?? []).some((re) => re.test(tool))) return [];
   return ctx.thirdPartyTools.some((re) => re.test(tool)) ? [{ kind: "third-party-tool", id: tool, at: ctx.at }] : [];

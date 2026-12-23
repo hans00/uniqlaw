@@ -3,7 +3,7 @@
 // or no match: what the agent would ask about goes to the judge (when one is set), then the operator.
 import { isAbsolute, join, resolve } from "node:path";
 import { homedir } from "node:os";
-import { TOOL_GROUPS, nativeToolGroups, type ToolGroup, type ToolPolicy } from "./channel-policy.ts";
+import { TOOL_GROUPS, nativeToolGroups, splitDriverTool, type ToolGroup, type ToolPolicy } from "./channel-policy.ts";
 import { analyzeShell, shellQuote, type ShellDialect } from "./shell.ts";
 import { normalizePath, pathMatches } from "./path-rules.ts";
 
@@ -118,6 +118,9 @@ const UNIQLAW_GROUPS = new Set<ToolGroup>(["chat", "memory", "cron", "worker", "
 export function ruleRequest(tool: string, input: unknown): RuleRequest {
   const mcp = /^mcp__(.+?)__(.+)$/.exec(tool);
   if (mcp) {
+    // A GUI driver's tool, served by UniQlaw's gateway as `<driver>__<tool>` (docs §18.5): an MCP server of its own here.
+    const driver = mcp[1] === "uniqlaw" ? splitDriverTool(mcp[2]!) : undefined;
+    if (driver) return { tool: "Mcp", name: `${driver.driver}/${driver.tool}` };
     if (mcp[1] === "uniqlaw") {
       const g = MCP_GROUP.get(mcp[2]!);
       return { tool: g === "agents" ? "Agent" : "UniQlaw", name: mcp[2]!, ...(g ? { group: g } : {}) };

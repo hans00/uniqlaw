@@ -1,0 +1,10 @@
+// Computer use on existing GUI driver MCP servers (docs §18.5).
+import { agentDesktop } from "./agent-desktop.ts";
+import { cuaDriver } from "./cua-driver.ts";
+import type { DriverDescriptor } from "./descriptor.ts";
+
+export * from "./connection.ts";
+export * from "./descriptor.ts";
+export * from "./guard.ts";
+export { agentDesktop, cuaDriver };
+export const DRIVERS: Record<string, DriverDescriptor> = { [agentDesktop.name]: agentDesktop, [cuaDriver.name]: cuaDriver };

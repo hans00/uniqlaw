@@ -5,7 +5,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
 import { MCP_ASK_WAIT_MS, detachedNote, type AskWait, type ChannelManager } from "./manager.ts";
-import type { GatewayTool, Logger } from "./plugin.ts";
+import type { ForwardedTool, GatewayTool, Logger } from "./plugin.ts";
 import { groupAllowed, mcpToolAllowed } from "./channel-policy.ts";
 
 /** What the gateway has seen of one session's MCP client since it started (docs §11.4). Claude Code holds a GET
@@ -47,6 +47,7 @@ export const GATEWAY_TOOL_NAMES = ["agents_list", "agent_ask", "agent_trigger", 
 
 export class McpGateway {
   private extra: GatewayTool[] = [];
+  private forwarded = new Map<string, { tools: ForwardedTool[]; schemas: Map<string, z.ZodType> }>();
   private tokens = new Map<string, string>(); // token → channelKey
   private byKey = new Map<string, string>();  // channelKey → token
   /** Separate per-session tokens for the permission hook URL only (it sits in a provider's settings file): they
@@ -191,6 +192,15 @@ export class McpGateway {
   /** Plugin-contributed tools (registered before sessions open, so prompts list them). */
   addTools(tools: GatewayTool[]) { this.extra.push(...tools); }
 
+  /** Another MCP server's tools, replacing what it had (it may come up later than the daemon: sessions are told). */
+  setForwarded(server: string, tools: ForwardedTool[]) {
+    // Checked without filling in defaults: the call goes on as the agent made it (its server has the defaults, and the
+    // judge recognises the call by its arguments).
+    const check = (s: Record<string, unknown>) => z.fromJSONSchema({ ...s, properties: Object.fromEntries(Object.entries((s.properties ?? {}) as Record<string, object>).map(([k, v]) => [k, { ...v, default: undefined }])) } as Parameters<typeof z.fromJSONSchema>[0]);
+    this.forwarded.set(server, { tools, schemas: new Map(tools.map((t) => [t.name, check(t.jsonSchema)])) });
+  }
+  private forwardedTools(): ForwardedTool[] { return [...this.forwarded.values()].flatMap((f) => f.tools); }
+
   /** Plain HTTP routes under a path prefix (a computer's model proxy, docs §18.5); they do their own auth. */
   private readonly routes: [string, (req: Request, rest: string) => Promise<Response>][] = [];
   addRoute(prefix: string, fn: (req: Request, rest: string) => Promise<Response>) { this.routes.push([prefix, fn]); }
@@ -199,15 +209,37 @@ export class McpGateway {
    *  chat; for an inbound A2A session its entry over the read-only A2A default; see ChannelManager.toolPolicy). */
   toolNames(channelKey?: string) {
     const all = [...GATEWAY_TOOL_NAMES, ...this.extra.map((t) => t.name)];
-    if (channelKey === undefined) return all;
+    const forwarded = this.forwardedTools().map((t) => t.name);
+    if (channelKey === undefined) return [...all, ...forwarded];
     const policy = this.manager().toolPolicy(channelKey);
-    return all.filter((n) => mcpToolAllowed(policy, n));
+    return [...all.filter((n) => mcpToolAllowed(policy, n)), ...forwarded.filter((n) => this.forwardedAllowed(channelKey, n))];
+  }
+
+  /** Forwarded tools are listed with the schema their server gave, not the SDK's rewrite of it through zod (which adds
+   *  bounds to every integer: a third more text for the model to read). */
+  private async ownSchemas(res: Response): Promise<Response> {
+    if (res.status !== 200 || !res.headers.get("content-type")?.includes("application/json")) return res;
+    const body = await res.json() as unknown;
+    const own = new Map(this.forwardedTools().map((t) => [t.name, t.jsonSchema]));
+    for (const m of (Array.isArray(body) ? body : [body]) as { result?: { tools?: { name: string; inputSchema: unknown }[] } }[]) {
+      if (Array.isArray(m?.result?.tools)) for (const t of m.result.tools) if (own.has(t.name)) t.inputSchema = own.get(t.name);
+    }
+    const headers = new Headers(res.headers);
+    headers.delete("content-length");
+    return new Response(JSON.stringify(body), { status: 200, headers });
+  }
+
+  /** Not listed when the session's rules deny the tool for good; anything else is asked per call. */
+  private forwardedAllowed(channelKey: string, name: string): boolean {
+    const mgr = this.manager();
+    return mcpToolAllowed(mgr.toolPolicy(channelKey), name) && mgr.toolAllowed(channelKey, name);
   }
 
   /** What tools/list would serve this session right now, as a fingerprint (names, and plugin tools' shapes). */
   private toolsFingerprint(channelKey: string): string {
     const names = this.toolNames(channelKey);
     const shapes = this.extra.filter((t) => names.includes(t.name)).map((t) => [t.name, t.description, Object.keys(t.inputSchema).sort()]);
+    for (const t of this.forwardedTools()) if (names.includes(t.name)) shapes.push([t.name, t.description, Object.keys((t.jsonSchema.properties ?? {}) as object).sort()]);
     return Bun.hash(JSON.stringify([[...names].sort(), shapes])).toString(36);
   }
 
@@ -316,6 +348,7 @@ export class McpGateway {
     await this.build(caller, signals.length > 1 ? AbortSignal.any(signals) : signals[0]).connect(transport);
     let res: Response;
     try { res = await transport.handleRequest(req); } finally { for (const k of calls) if (this.inflight.get(k) === cancel) this.inflight.delete(k); }
+    if (listing !== undefined && this.forwarded.size) res = await this.ownSchemas(res);
     if (listing !== undefined && res.ok) {
       this.staleAt.delete(caller);
       if (this.listed.get(caller) !== listing) { this.listed.set(caller, listing); this.save(); }
@@ -507,6 +540,13 @@ export class McpGateway {
     for (const t of this.extra) {
       s.registerTool(t.name, { description: t.description, inputSchema: t.inputSchema },
         wrap(async (a: Record<string, unknown>) => t.handler(a, caller)));
+    }
+    for (const f of this.forwarded.values()) for (const t of f.tools) {
+      if (!this.forwardedAllowed(caller, t.name)) continue;
+      (real.registerTool as (...a: unknown[]) => unknown)(t.name, { description: t.description, inputSchema: f.schemas.get(t.name) }, async (a: Record<string, unknown>, extra: { signal?: AbortSignal }) => {
+        const signal = askWait(extra.signal).signal;
+        try { return await t.handler(a, caller, signal ? { signal } : {}); } catch (e) { this.log.warn("tool failed", { caller, tool: t.name, e: String(e) }); return fail(e); }
+      });
     }
     return real;
   }

@@ -1,6 +1,6 @@
 // Owns all ChannelRuntimes: inbound routing, core slash commands, the message
 // bus (agents_list / agent_ask / agent_trigger / notify) and idle cleanup.
-import type { AgentProvider, Attachment, AgentQuestion, PaneInspection, Profile, TurnInput, UsageLimit } from "./provider.ts";
+import type { AgentProvider, Attachment, AgentQuestion, PaneInspection, PermissionDecision, Profile, TurnInput, UsageLimit } from "./provider.ts";
 import type { ChannelHealth } from "./channel-supervisor.ts";
 import { insideRoots, type HealthMonitor, type SessionHealth } from "./health.ts";
 import type { ChatCommand, InboundRequest, RemoteAgent, RemoteDirectory, ScheduledFire, SessionInfo, Transcriber } from "./plugin.ts";
@@ -658,6 +658,16 @@ export class ChannelManager {
    *  undefined = defer to the provider's own dialog (no live session, judge off or escalated). */
   async permissionHook(channelKey: string, req: { tool: string; input: unknown }) {
     return this.runtimes.get(channelKey)?.permissionHook(req);
+  }
+
+  /** Permission for something UniQlaw does for this session's agent (a GUI driver's action): see ChannelRuntime. A
+   *  tool call can't be held longer than MCP_ASK_WAIT_MS, so an answer after that is no answer. */
+  async requestPermission(channelKey: string, req: { tool: string; input: unknown; call?: { tool: string; input: unknown } }, signal?: AbortSignal): Promise<PermissionDecision> {
+    const rt = this.runtimes.get(channelKey);
+    if (!rt) return { behavior: "deny", message: "this session isn't running here" };
+    const late = AbortSignal.timeout(MCP_ASK_WAIT_MS);
+    const d = await rt.requestPermission(req, signal ? AbortSignal.any([signal, late]) : late);
+    return late.aborted && d.behavior === "deny" ? { behavior: "deny", message: "no one answered the permission request in time" } : d;
   }
 
   runtime(channelKey: string, multiparty = false): ChannelRuntime {

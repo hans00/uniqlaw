@@ -304,6 +304,9 @@ const CHAT_INSTEAD = "💬 Chat about this";
 const CHAT_INSTEAD_TEXT = "The user chose to talk about these questions in the chat instead of answering them. "
   + "Don't guess the answers: end your turn with a short note and wait for their next message.";
 
+/** Who takes the answer to a permission request: the provider's session, or UniQlaw itself. */
+type Responder = Pick<AgentSession, "respondPermission">;
+
 export class ChannelRuntime {
   private _state: RuntimeState = "closed";
   get state(): RuntimeState { return this._state; }
@@ -336,6 +339,8 @@ export class ChannelRuntime {
   private toolsInFlight = new Map<string, string>();
   /** Permission prompts waiting for a human, by provider request id (the stall watchdog is paused meanwhile). */
   private pendingPermissions = new Map<string, AbortController>();
+  /** requestPermission: the agent's tool call a request belongs to. */
+  private ownCalls = new WeakMap<object, { tool: string; input: unknown }>();
   private permissionChain: Promise<void> = Promise.resolve();
   /** Requests the permission hook judged and escalated: the provider's dialog for each follows and reuses the
    *  verdict when it shows the same request (dialogVerdict). Dropped when the turn ends or is interrupted. */
@@ -1651,12 +1656,12 @@ export class ChannelRuntime {
    * went away), the turn's end, or the session closing all cancel the waiting prompt instead of leaving the turn
    * stuck behind it (with `timeoutSec: 0` it would never end).
    */
-  private startPermission(ev: Extract<AgentEvent, { type: "permission_request" }>) {
+  private startPermission(ev: Extract<AgentEvent, { type: "permission_request" }>, by?: Responder): Promise<void> {
     const ac = new AbortController();
     this.pendingPermissions.get(ev.id)?.abort();
     this.pendingPermissions.set(ev.id, ac);
-    this.permissionChain = this.permissionChain
-      .then(() => (ac.signal.aborted ? undefined : this.onPermissionInner(ev, ac.signal)))
+    return this.permissionChain = this.permissionChain
+      .then(() => (ac.signal.aborted ? undefined : this.onPermissionInner(ev, ac.signal, by)))
       .catch((e) => this.log.error("permission handling failed", { tool: ev.tool, e: String(e) }))
       .finally(() => {
         if (this.pendingPermissions.get(ev.id) === ac) this.pendingPermissions.delete(ev.id);
@@ -1669,13 +1674,29 @@ export class ChannelRuntime {
     for (const [k, ac] of this.pendingPermissions) if (id === undefined || k === id) ac.abort();
   }
 
-  private async onPermissionInner(ev: Extract<AgentEvent, { type: "permission_request" }>, signal?: AbortSignal) {
-    const s = this.session;
+  /** Ask for something UniQlaw itself does for the agent (a GUI driver's action, docs §18.5), the same way as a
+   *  provider's request: rules, judge, operator. `call`: the agent's tool call it belongs to, as the provider reports
+   *  it (so that the judge doesn't take the call itself for an earlier action). Resolves once decided; a request that
+   *  is withdrawn (`signal`, the turn's end) is a refusal. */
+  async requestPermission(req: { tool: string; input: unknown; call?: { tool: string; input: unknown } }, signal?: AbortSignal): Promise<PermissionDecision> {
+    let answer: PermissionDecision | undefined;
+    const ev = { type: "permission_request" as const, id: `own:${crypto.randomUUID()}`, tool: req.tool, input: req.input, title: "" };
+    if (req.call) this.ownCalls.set(ev, req.call);
+    const withdraw = () => this.cancelPermissions(ev.id);
+    signal?.addEventListener("abort", withdraw, { once: true });
+    try {
+      if (!signal?.aborted) await this.startPermission(ev, { respondPermission: async (_id, d) => { answer = d; } });
+    } finally { signal?.removeEventListener("abort", withdraw); }
+    return answer ?? { behavior: "deny", message: "the request was withdrawn before anyone answered it" };
+  }
+
+  private async onPermissionInner(ev: Extract<AgentEvent, { type: "permission_request" }>, signal?: AbortSignal, by?: Responder) {
+    const s = by ?? this.session;
     if (!s?.respondPermission) return;
     const perms = this.perms;
     // A question for the human (AskUserQuestion, request_user_input), not a permission: the approval policy and the
     // judge don't answer it, the person the agent is talking to does.
-    if (ev.kind === "question") return this.askQuestions(s, ev, signal);
+    if (ev.kind === "question") return this.askQuestions(s as AgentSession, ev, signal);
     // The permission rules (docs §10.5) bind first, whatever the mode and whether a judge runs; any provider's names.
     const cwd = this.host.cwdFor?.(this.channelKey) ?? this.host.projectDir;
     const d = decide(perms.rules, ruleRequest(ev.tool, ev.input),
@@ -1958,8 +1979,9 @@ export class ChannelRuntime {
     const human = this.trustedHumanText();
     const attachments = this.trustedHumanAttachments();
     const scheduled = human ? undefined : this.scheduledTask();
-    const own = this.ownEntry(ev);
-    const trace = this.capabilities.toolTrace === false ? undefined : this.traceBefore(ev);
+    const call = this.ownCalls.get(ev) ?? ev;
+    const own = this.ownEntry(call);
+    const trace = this.capabilities.toolTrace === false ? undefined : this.traceBefore(call);
     const targets = structured ? await this.targetsOf(ev, cwd) : undefined;
     // Taint: untrusted content in the context, a fact in the judge's state (weighed by both questions).
     const taint = await this.taintBefore(own?.id);
@@ -2131,7 +2153,7 @@ export class ChannelRuntime {
     try { this.host.approvalAudit?.append(rec); } catch (e) { this.log.warn("approval audit append failed", { e: String(e) }); }
   }
 
-  private async deny(s: AgentSession, ev: { id: string; options?: string[] }, message: string) {
+  private async deny(s: Responder, ev: { id: string; options?: string[] }, message: string) {
     if (this.turn) this.turn.denied = true;
     const idx = ev.options?.findIndex((o) => /^(no|deny|cancel|reject)/i.test(o.trim())) ?? -1;
     const d: PermissionDecision = { behavior: "deny", message };

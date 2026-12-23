@@ -248,6 +248,25 @@ export const settingsSchema = z.object({
    *  (a profile there with `credential: "main:anthropic"` / `"main:openai"`); API keys only, never a login. */
   computers: z.object({
     modelProxy: z.object({ anthropic: z.string().optional(), openai: z.string().optional() }).prefault({}),
+    /** GUI drivers (docs §18.5): agents of this instance see and use the desktop this daemon runs in, through a
+     *  driver's own tools. None by default. Every call, reads too, goes through .uniqlaw/permissions.json as
+     *  `Mcp(<driver>/<tool>)`; what no rule decides is asked. */
+    drivers: z.object({
+      /** agent-desktop (must be installed). `{}` turns it on. */
+      "agent-desktop": z.object({
+        /** The program, and anything before it, when it isn't `agent-desktop` on the PATH. */
+        command: z.array(z.string()).min(1).optional(),
+        /** Move the real pointer and take the focus. For a desktop nobody else uses; on your own, leave it off. */
+        headed: z.boolean().default(false),
+        env: z.record(z.string(), z.string()).default({}),
+      }).optional(),
+      /** Cua Driver (must be installed). `{}` turns it on. */
+      "cua-driver": z.object({
+        /** The program, and anything before it, when it isn't `cua-driver` on the PATH. */
+        command: z.array(z.string()).min(1).optional(),
+        env: z.record(z.string(), z.string()).default({}),
+      }).optional(),
+    }).strict().prefault({}),
   }).prefault({}),
   /** Switching a chat between profiles (/profile, usage-limit fallback): the conversation moves as raw transcript. */
   profileSwitch: z.object({

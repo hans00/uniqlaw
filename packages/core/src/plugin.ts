@@ -1,4 +1,5 @@
 // One plugin shell for every kind (docs §3).
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { z } from "zod";
 import type { AgentProvider } from "./provider.ts";
 import type { PlatformAdapter } from "./platform.ts";
@@ -82,6 +83,15 @@ export interface GatewayTool {
   /** zod raw shape of the arguments. */
   inputSchema: Record<string, z.ZodTypeAny>;
   handler(args: Record<string, unknown>, caller: string): Promise<unknown>;
+}
+
+/** A tool of another MCP server that the gateway serves as its own (a GUI driver's, docs §18.5): its schema is JSON
+ *  Schema, and the handler's MCP result (images too) goes to the caller as it is. Named `<server>__<tool>`. */
+export interface ForwardedTool {
+  name: string;
+  description: string;
+  jsonSchema: Record<string, unknown>;
+  handler(args: Record<string, unknown>, caller: string, o: { signal?: AbortSignal }): Promise<CallToolResult>;
 }
 
 export interface Scheduler {
