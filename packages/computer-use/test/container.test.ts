@@ -9,15 +9,17 @@ import { agentDesktop, DESKTOP_NAME, DesktopContainer, Guard, type ActionRecord,
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => { for (const c of cleanups.splice(0).reverse()) await c(); });
 
-function setup() {
+const script = join(import.meta.dir, "fake-engine.ts");
+function setup(...engines: ("podman" | "docker")[]) {
+  if (!engines.length) engines = ["podman"];
   const dir = mkdtempSync(join(tmpdir(), "uq-box-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   const home = join(dir, "home"), projectDir = join(home, "proj"), stateDir = join(projectDir, ".uniqlaw"), fake = join(dir, "fake");
   mkdirSync(stateDir, { recursive: true }); mkdirSync(join(home, "docs")); mkdirSync(fake);
-  const box = (s: Partial<DesktopSettings> = {}) => new DesktopContainer({ settings: { mounts: [], packages: [], size: "1280x800", network: "internet", ...s }, projectDir, stateDir, home, instanceId: "My Bot!", log: silentLogger,
-    podman: [process.execPath, join(import.meta.dir, "fake-podman.ts"), fake] });
+  const box = (s: Partial<DesktopSettings> = {}) => new DesktopContainer({ settings: { mounts: [], packages: [], size: "1280x800", network: "internet", engine: "auto", ...s }, projectDir, stateDir, home, instanceId: "My Bot!", log: silentLogger,
+    programs: { podman: engines.includes("podman") ? [process.execPath, script, "podman", fake] : ["/nonexistent/podman"], docker: engines.includes("docker") ? [process.execPath, script, "docker", fake] : ["/nonexistent/docker"] } });
   const calls = () => (existsSync(join(fake, "calls.jsonl")) ? readFileSync(join(fake, "calls.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as string[]) : []);
-  const made = () => calls().filter((c) => !["image", "container"].includes(c[0]!)).map((c) => (c[0] === "run" ? (c.includes("-d") ? "create" : "prepare") : c[0]!));
+  const made = () => calls().filter((c) => !["image", "container", "info"].includes(c[0]!)).map((c) => (c[0] === "run" ? (c.includes("-d") ? "create" : "prepare") : c[0]!));
   return { dir, home, projectDir, stateDir, fake, box, calls, made };
 }
 
@@ -39,8 +41,34 @@ test("runs as the user with a home of its own; UniQlaw's data in a shared projec
   expect(c).toContain(`${projectDir}:${projectDir}:z`);
   expect(c).toContain(`${join(home, "docs")}:${join(home, "docs")}:z`);
   expect(c).toContain(`${box().volume}:${home}`);
-  expect(c).toContain(`type=tmpfs,destination=${stateDir},ro=true,tmpfs-mode=0555,notmpcopyup`);
+  expect(c).toContain(`type=tmpfs,destination=${stateDir},readonly,tmpfs-mode=0555,notmpcopyup`);
   expect(c.join(" ")).not.toContain("--privileged");
+});
+
+test("docker: root's runs as the user's own ids, rootless docker as the container's root", async () => {
+  for (const [options, user, userns] of [["name=seccomp", `${process.getuid!()}:${process.getgid!()}`, undefined], ["name=seccomp name=userns", `${process.getuid!()}:${process.getgid!()}`, "--userns=host"], ["name=rootless", "0:0", undefined]] as const) {
+    const { box, calls, fake, stateDir, made } = setup("docker");
+    writeFileSync(join(fake, "docker-options"), options);
+    await box({ mounts: ["."] }).ensure();
+    const c = calls().find((x) => x[0] === "run" && x.includes("-d"))!;
+    expect(c[c.indexOf("--user") + 1]).toBe(user);
+    expect(c.find((x) => x.startsWith("--userns"))).toBe(userns);
+    expect(c).toContain(`type=tmpfs,destination=${stateDir},readonly,tmpfs-mode=0555`); // docker has no notmpcopyup, and copies nothing
+    await box({ mounts: ["."] }).ensure();
+    expect(made()).toEqual(["build", "prepare", "create"]);
+  }
+});
+
+test("auto: podman first, docker when it is the one there or has the desktop already; neither is said", async () => {
+  expect((await setup("podman", "docker").box().status()).engine).toBe("podman");
+  const both = setup("podman", "docker");
+  await both.box({ engine: "docker" }).ensure();
+  expect(await both.box().status()).toMatchObject({ engine: "docker", state: "running" });
+  expect((await setup("docker").box().status()).engine).toBe("docker");
+  await expect(setup("docker").box({ engine: "podman" }).ensure()).rejects.toThrow("needs podman or docker (podman:");
+  const rootful = setup("podman");
+  writeFileSync(join(rootful.fake, "rootful"), "");
+  await expect(rootful.box().ensure()).rejects.toThrow("only rootless podman");
 });
 
 test("the home directory, what is around it, and UniQlaw's data are never shared, also not through a link", () => {
@@ -75,7 +103,7 @@ test("commands: output, exit code, time limit, background", async () => {
   expect(performance.now() - t).toBeLessThan(2500);
   const log = /goes to (\S+)/.exec(bg.out)![1]!;
   cleanups.push(() => rmSync(log, { force: true }));
-  for (let i = 0; i < 50 && !readFileSync(log, "utf8"); i++) await Bun.sleep(20);
+  for (let i = 0; i < 400 && !readFileSync(log, "utf8"); i++) await Bun.sleep(20);
   expect(readFileSync(log, "utf8")).toBe("up\n");
 });
 
@@ -83,7 +111,7 @@ test("desktop_exec asks like every other tool, under the desktop's own name, and
   const { box, dir, calls } = setup();
   const b = box(), asked: PermissionRequest[] = [], records: ActionRecord[] = [];
   let allow = false;
-  const g = new Guard({ descriptor: agentDesktop, name: DESKTOP_NAME, settings: { command: [...b.exec(), process.execPath, join(import.meta.dir, "fake-driver.ts")], headed: true, env: { FAKE_LOG: join(dir, "driver.jsonl") } }, local: [b.tool()],
+  const g = new Guard({ descriptor: agentDesktop, name: DESKTOP_NAME, settings: { command: async () => [...await b.exec(), process.execPath, join(import.meta.dir, "fake-driver.ts")], headed: true, env: { FAKE_LOG: join(dir, "driver.jsonl") } }, local: [b.tool()],
     before: (signal) => b.ensure({ signal }), log: silentLogger, ask: async (_c, r) => { asked.push(r); return allow ? { behavior: "allow" } : { behavior: "deny", message: "no" }; }, record: (r) => records.push(r) });
   cleanups.push(() => g.close());
   await g.start(() => undefined);
@@ -103,10 +131,24 @@ test("shutting down doesn't wait for an image build", async () => {
   const { box, fake } = setup();
   writeFileSync(join(fake, "slow-build"), "");
   const b = box();
-  const g = new Guard({ descriptor: agentDesktop, name: DESKTOP_NAME, settings: { command: b.exec() }, before: (signal) => b.ensure({ signal }), log: silentLogger, ask: async () => ({ behavior: "allow" }) });
+  const g = new Guard({ descriptor: agentDesktop, name: DESKTOP_NAME, settings: { command: () => b.exec() }, before: (signal) => b.ensure({ signal }), log: silentLogger, ask: async () => ({ behavior: "allow" }) });
   const started = g.start(() => undefined);
   await Bun.sleep(500);
   const t = performance.now();
   await g.close(); await started;
   expect(performance.now() - t).toBeLessThan(3000);
+});
+
+test("a command stopped by a person ends with everything it started", async () => {
+  const { box, dir } = setup();
+  const b = box();
+  await b.ensure();
+  const stop = new AbortController(), t = performance.now();
+  const run = b.tool().run({ cmd: `(sleep 2; touch ${join(dir, "late")}) & echo on; touch ${join(dir, "started")}; wait`, cwd: dir }, { signal: stop.signal, timeoutMs: 60_000 });
+  for (let i = 0; i < 400 && !existsSync(join(dir, "started")); i++) await Bun.sleep(10);
+  stop.abort();
+  expect(((await run).content[0] as { text: string }).text).toContain("stopped before it ended");
+  expect(performance.now() - t).toBeLessThan(2000);
+  await Bun.sleep(2300);
+  expect(existsSync(join(dir, "late"))).toBe(false);
 });

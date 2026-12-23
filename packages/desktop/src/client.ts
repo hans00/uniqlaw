@@ -52,6 +52,12 @@ export class NodeClient {
   /** Connect / Disconnect one main agent (`link`), or all of them. */
   setAccess(action: "connect" | "disconnect", link?: string) { return this.call<NodeStatus>("/api/node", { action, ...(link !== undefined ? { link } : {}) }); }
   kill() { return this.call<NodeStatus>("/api/node", { action: "kill" }); }
+  /** Whether agents can use a desktop here, and whether that was stopped (undefined: they can't). */
+  async computerUse(): Promise<"on" | "halted" | undefined> {
+    const s = await this.call<{ halted: unknown; drivers: string[]; desktop: unknown }>("/api/computer").catch(() => undefined);
+    return s && (s.drivers.length || s.desktop) ? (s.halted ? "halted" : "on") : undefined;
+  }
+  controlComputerUse(action: "halt" | "resume") { return this.call("/api/computer/control", { action, fromLabel: "desktop-app" }); }
   answer(id: string, choice: number) { return this.call<{ ok: true }>("/api/node", { action: "answer", id, choice }); }
   /** The main agent's avatar, or undefined when it has none. */
   async avatar(link?: string): Promise<{ type: string; body: Uint8Array } | undefined> {

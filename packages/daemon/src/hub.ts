@@ -131,15 +131,25 @@ export class Hub {
     return Promise.all([...locals, ...remotes]);
   }
 
+  /** Where instance `id` serves, and what proves this hub to it. */
+  private credentials(id: string): { base: string; headers: Record<string, string> } {
+    const local = this.locals().find((r) => r.instanceId === id);
+    if (local) return { base: baseOf(local), headers: { [HUB_HEADER]: hubSecret()! } };
+    const remote = this.remotes().find((r) => r.id === id);
+    if (!remote) throw new UnknownInstance(id);
+    return { base: remote.url, headers: { authorization: `Bearer ${remote.token}` } };
+  }
+
+  /** For a WebSocket to instance `id` on behalf of a browser signed in here. */
+  socketTo(id: string, apiPath: string, via: { id: string; name: string }): { url: string; headers: Record<string, string> } {
+    const { base, headers } = this.credentials(id);
+    return { url: `${base}${apiPath}`, headers: { ...headers, [VIA_ID_HEADER]: via.id, [VIA_NAME_HEADER]: encodeURIComponent(via.name) } };
+  }
+
   /** Send `apiPath` (with its query) to an instance with the hub's credentials. */
   async forward(id: string, apiPath: string, init: { method: string; body?: BodyInit | null; headers?: Record<string, string>; signal?: AbortSignal }): Promise<Response> {
-    const local = this.locals().find((r) => r.instanceId === id);
-    const remote = local ? undefined : this.remotes().find((r) => r.id === id);
-    if (!local && !remote) throw new UnknownInstance(id);
-    const headers: Record<string, string> = { ...init.headers };
-    let base: string;
-    if (local) { base = baseOf(local); headers[HUB_HEADER] = hubSecret()!; }
-    else { base = remote!.url; headers.authorization = `Bearer ${remote!.token}`; }
+    const { base, headers: own } = this.credentials(id);
+    const headers: Record<string, string> = { ...init.headers, ...own };
     return this.fetch(`${base}${apiPath}`, { method: init.method, headers, redirect: "manual",
       ...(init.body != null ? { body: init.body, duplex: "half" } as RequestInit : {}), ...(init.signal ? { signal: init.signal } : {}) });
   }

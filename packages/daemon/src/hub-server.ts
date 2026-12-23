@@ -42,7 +42,8 @@ export interface HubServerOptions {
   list?: () => RuntimeInfo[];
 }
 
-/** A computer's link (docs §18) relayed to its instance: the computer's socket and the one to the instance. */
+/** A WebSocket relayed to an instance (a computer's link, docs §18; a viewer of a desktop's screen, §18.6): the
+ *  caller's socket and the one to the instance. */
 interface LinkPipe { up: WebSocket; client?: ServerWebSocket<LinkPipe>; early: (string | ArrayBuffer)[]; upClosed?: { code: number; reason: string } }
 /** Paths a computer uses on its instance (docs §18): open here without the hub's sign-in, since the instance checks
  *  them (pairing needs its operator's approval; the link and model calls its `uqn_` token). */
@@ -115,7 +116,11 @@ export async function startHubServer(o: HubServerOptions): Promise<{ port: numbe
 
     // A computer pairing with, linking to or calling models through an instance (docs §18): its own credentials.
     if (proxied && NODE_PATH.test(proxied[2]!)) {
-      if (proxied[2] === "/api/nodes/link") return linkThrough(req, proxied[1]!);
+      if (proxied[2] === "/api/nodes/link") {
+        const ip = peerOf(req);
+        return linkThrough(req, proxied[1]!, () => ({ url: `${hub.nodeBase(proxied[1]!)}/api/nodes/link`, headers: { authorization: req.headers.get("authorization") ?? "", ...(ip ? { "x-forwarded-for": ip } : {}) } }),
+          "the link or can't be reached (pair this computer again if it keeps failing)");
+      }
       return hub.nodeForward(req, proxied[1]!, `${proxied[2]}${url.search}`, peerOf(req));
     }
     // A computer given the hub's own address: it pairs with an instance, whose address the Computers page shows.
@@ -148,6 +153,7 @@ export async function startHubServer(o: HubServerOptions): Promise<{ port: numbe
 
     if (proxied) {
       const via = who.kind === "device" ? { id: who.device.id, name: who.device.name } : { id: "cli", name: "Hub (local)" };
+      if (proxied[2] === "/api/computer/screen") return linkThrough(req, proxied[1]!, () => hub.socketTo(proxied[1]!, `${proxied[2]}${url.search}`, via), "to show the screen, or can't be reached");
       return hub.proxy(req, proxied[1]!, `${proxied[2]}${url.search}`, via);
     }
     if (req.method === "GET" && path === "/api/console/me") {
@@ -178,18 +184,16 @@ export async function startHubServer(o: HubServerOptions): Promise<{ port: numbe
     return json({ ok: false, error: "this is the hub: pick an instance (/i/<id>/api/…)", hub: true }, 404);
   };
 
-  /** The computer's link: the socket to the instance opens first (with the computer's token), so a refusal is an
+  /** The socket to the instance opens first (with the computer's token, or the hub's for a browser signed in here), so a refusal is an
    *  HTTP error here as it would be there; then frames go both ways untouched, and either side's close closes the
    *  other with its code (4003, "pair again", included). */
-  const linkThrough = async (req: Request, id: string): Promise<Response> => {
+  const linkThrough = async (req: Request, id: string, target: () => { url: string; headers: Record<string, string> }, refused: string): Promise<Response> => {
     if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") return json({ ok: false, error: "expected a WebSocket upgrade" }, 426);
-    let base: string;
-    try { base = hub.nodeBase(id); } catch { return json({ ok: false, error: `unknown instance ${id}` }, 404); }
-    const u = new URL(`${base}/api/nodes/link`);
+    let to: ReturnType<typeof target>;
+    try { to = target(); } catch { return json({ ok: false, error: `unknown instance ${id}` }, 404); }
+    const u = new URL(to.url);
     u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
-    const ip = peerOf(req);
-    const headers: Record<string, string> = { authorization: req.headers.get("authorization") ?? "", ...(ip ? { "x-forwarded-for": ip } : {}) };
-    const up = new WebSocket(u.toString(), { headers } as unknown as string[]);
+    const up = new WebSocket(u.toString(), { headers: to.headers } as unknown as string[]);
     up.binaryType = "arraybuffer";
     const pipe: LinkPipe = { up, early: [] };
     const opened = await new Promise<boolean>((resolve) => {
@@ -200,7 +204,7 @@ export async function startHubServer(o: HubServerOptions): Promise<{ port: numbe
     });
     if (!opened) {
       try { up.close(); } catch { /* never opened */ }
-      return json({ ok: false, error: `instance ${id} refused the link or can't be reached (pair this computer again if it keeps failing)` }, 502);
+      return json({ ok: false, error: `instance ${id} refused ${refused}` }, 502);
     }
     up.onmessage = (e) => { const d = e.data as string | ArrayBuffer; if (pipe.client) pipe.client.send(d); else pipe.early.push(d); };
     up.onclose = (e) => { pipe.upClosed = { code: e.code, reason: e.reason }; pipe.client?.close(closeCode(e.code), e.reason); };

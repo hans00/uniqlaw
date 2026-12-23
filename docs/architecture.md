@@ -31,7 +31,7 @@
 **Non-goals (first version)**
 
 - No live conversion of conversation history between providers (switching provider = new session, optionally with an injected summary).
-- No sandbox of our own. The security boundary is left to the provider's permission mechanism, our tool gate, and the OS/container. (Exception, §18: the agent's own desktop is a podman container that UniQlaw creates and manages.)
+- No sandbox of our own. The security boundary is left to the provider's permission mechanism, our tool gate, and the OS/container. (Exception, §18: the agent's own desktop is a podman or docker container that UniQlaw creates and manages.)
 
 ---
 
@@ -1736,7 +1736,7 @@ Goal: give agents a computer they can drive, like ChatGPT dots (a computer of it
 | default | `off` (or `container`) | appears once the user pairs it |
 | where | a container next to the provider (daemon host or any node) | the user's logged-in graphical session |
 | desktop | Xvnc + openbox in the container | the user's real desktop |
-| sandbox | rootless podman for the desktop and its apps; the provider's shell is on the host, under its usual approvals | none: the provider's shell runs as the user |
+| sandbox | a podman or docker container for the desktop and its apps; the provider's shell is on the host, under its usual approvals | none: the provider's shell runs as the user |
 | driver | configurable, default agent-desktop | configurable: agent-desktop or cua-driver |
 
 ```jsonc
@@ -1761,7 +1761,7 @@ The container holds the desktop only: Xvnc, a window manager, D-Bus + AT-SPI, th
 - **Software for the desktop is installed in the container.** The Guard exposes one extra tool, `desktop_exec({ cmd, cwd? })`: it runs a command inside the container as the user (passwordless `sudo` available there), e.g. `sudo apt install gimp`, or a launch with the right `DISPLAY`. `apt` writes the container's own layers, never the host. Files written into a mount *with* sudo end up owned by a subordinate UID: the Guard records them and offers `podman unshare chown`; the worker prompt says not to use sudo in the work directory. The worker prompt also says: GUI software goes in through `desktop_exec`, command-line work stays in your own shell.
 - **What is not isolated**: the provider's own shell runs on the host, so what it installs (`npm i -g`, `pip install --user`) lands on the host, exactly as for a worker without a desktop; its approvals (§10.4) and the provider's own sandbox apply as usual. Apps the agent starts from its own shell would open on the host's screen, so the worker gets no `DISPLAY` / `WAYLAND_DISPLAY` and the prompt sends GUI launches through the driver or `desktop_exec`.
 - **No login in the container**: the provider keeps its usual login on the host; the container holds no provider credentials.
-- **Docker** is supported rootless only, with the user as container root (which maps to the host user); many GUI apps dislike running as root, hence not the default. Rootful docker is refused (root-owned files).
+- **Docker** works too (§18.6f). Rootful docker runs the desktop with the user's own uid, so files in `mounts` are the user's; `sudo` in it is real root on those folders. Rootless docker has no `keep-id`: the user is the container's root, which is the host user outside.
 - **Persistence**: the container is kept (no `--rm`); its home is a named volume (browser logins, app settings survive). `uniqlaw desktop reset` (recreate from image), `snapshot` (`podman commit`), and `packages` in settings for reproducible rebuilds.
 - Mounts: only the listed directories, `:Z` under SELinux. Network defaults to egress only. Optional hardening later: `--runtime=runsc` (gVisor) or krun (microVM), once their ownership semantics are checked.
 - agent-desktop reads apps through AT-SPI over the session D-Bus and "containers without the bus see no apps", so the entrypoint starts `dbus-run-session` → AT-SPI bus → Xvnc → openbox (C0: works, needs `--init` and a stale-lock cleanup).
@@ -1918,14 +1918,14 @@ First part of C3: the driver connection, the Guard's permission requests and act
 - **Cua Driver** runs with `--legacy-mcp` (without it 0.85 lists 4 packed tools, which can't be ruled one by one), telemetry off, `run_script` off. No fallback of ours: its background mode tries the accessibility action first, and what is left after a refusal, `delivery_mode: "foreground"`, takes the user's focus, so the agent has to ask for it.
 - **Action log**: `<state>/computer/YYYY-MM.jsonl` on the machine with the desktop: session, tool, element, decision, outcome, fallbacks, timings. Typed text as its length only.
 - Checked on Linux (X11, in a container). ⚠️ Not yet tried on macOS, Windows or Wayland.
-- Not yet: input stop (kill switch), indicator, screenshots before and after, screen state (lock screen, password field) as a fact for the judge, VNC, `toolResultImages`.
+- Stop switch, indicator and screenshots: §18.6g. Not yet: screen state (lock screen, password field) as a fact for the judge, `toolResultImages`.
 
 ### 18.6f C3 progress (2026-12-24): the agent's own desktop
 
 `computers.desktop: {}` gives the instance's agents a desktop in a container (§18.3; `packages/computer-use`: `container.ts`, `image.ts`). Off by default.
 
 ```jsonc
-"computers": { "desktop": { "mounts": ["~/Projects/foo"], "packages": ["libreoffice"], "size": "1280x800", "network": "internet" } }
+"computers": { "desktop": { "mounts": ["~/Projects/foo"], "packages": ["libreoffice"], "size": "1280x800", "network": "internet", "engine": "auto" } }
 // Rules apart from those for a driver on the user's own desktop:
 { "rule": "Mcp(container-desktop)", "action": "allow" }, { "rule": "Mcp(container-desktop/desktop_exec)", "action": "default" }
 ```
@@ -1936,15 +1936,36 @@ First part of C3: the driver connection, the Guard's permission requests and act
 - **Isolation** (checked): the user's uid, no host home (its own volume at the same path), only the folders in `mounts`; the home directory or anything around it is refused. When a shared folder holds UniQlaw's own `.uniqlaw` (settings, tokens, permissions), an empty read-only folder covers it; not that of other instances in the same folder. No service on the host's loopback is reachable; the local network is, unless `network: "none"`. The screen has no TCP port, only a unix socket inside.
 - **`desktop_exec`** asks like every other tool and its command is in the action log. The time limit is enforced in the container too. Files a `sudo` left in a shared folder are named in the result, with the `chown` that gives them back (it works from inside; no `podman unshare` needed).
 - Tried with Claude Code (Sonnet): opened a page in the container's Firefox, filled in a field, pressed the button, read the new title: 26 s, one click through the fallback.
-- Linux with rootless podman only. ⚠️ Not tried: arm64, SELinux, a computer node, podman machine on macOS / Windows. Docker is not supported (it was "rootless only" in §18.3).
-- Not yet: viewing and taking over the screen (VNC proxy), `snapshot`, a container per worker.
+- **Engine** (`engine: "auto" | "podman" | "docker"`): auto takes the one that has this desktop already, else podman, else docker. The host user is made in the image (`sudo` needs the name; a new docker volume takes the owner the folder has in the image).
+
+  | engine | runs as | files in `mounts` | `sudo` inside |
+  |---|---|---|---|
+  | rootless podman | the user's uid (`--userns=keep-id`) | the user's | a subordinate uid: no power over the host user's files |
+  | rootful docker | the user's uid, no mapping (`--userns=host` when the daemon has `userns-remap`) | the user's | **real root** on the shared folders; a root-owned or setuid file can be left there |
+  | rootless docker | root inside = the host user | the user's | the same user |
+
+  All three were run through the same check here (Docker 29.8): build, ownership, `sudo apt`, loopback closed, `.uniqlaw` covered, a form in Firefox, stop and start. Rootful podman is refused.
+- ⚠️ Not tried: arm64, SELinux, a computer node, Docker Desktop / podman machine on macOS. Not on Windows itself (WSL is Linux).
+- Not yet: `snapshot`, a container per worker.
+
+### 18.6g C3 progress (2026-12-24): stop, watch, take over, look back
+
+What people do, not rules about agents: none of it judges an action (§10.5 does).
+
+- **Stop switch** (`HaltSwitch`): one for all computer use of the instance. While it is on, input and `desktop_exec` are refused before anyone is asked; reading the screen works. Turning it on withdraws what waits for permission or its turn, kills the driver in the middle of an action (reported as "may or may not have happened") and the running `desktop_exec` with its process group (3 ms in the check). It doesn't end what was started with `background: true`; `uniqlaw desktop stop` does. Kept in `<state>/computer/control.json` over a restart; only a person turns it off. Where: the console's Computers page, `uniqlaw desktop halt | resume`, `/desktop halt | resume` in an operator's chat, the tray menu, the notification.
+- **Watching**: `/api/computer/screen` (WebSocket, console sign-in, same-origin) pipes the container's VNC socket (`exec … socat`) to noVNC on the Computers page; no port is opened. The daemon parses the viewer's side of RFB and drops keys, pointer, clipboard and resizing unless that viewer has taken over; an unknown message ends the connection. Through the hub too (`/i/<id>/api/computer/screen`, with the hub's credentials).
+- **Taking over**: one viewer at a time, and it must be watching. Every agent call on that desktop, reads too, is refused with who has it; an action under way gets 2 s to end (cut in the middle, it can leave a key down), a running `desktop_exec` goes on. Given back by the button, or 30 s after the viewer is gone; keys still held are let go. The agent must then read the screen before it acts on an element.
+- **Pictures**: before and after each action (about 40 ms before it; after it, once the screen settled, without holding up the agent), `<state>/computer/shots/`, 0600, 7 days and 500 MB at most, shown with the action log on the Computers page. `computers.desktop.screenshots` (default on), `computers.drivers.agent-desktop.screenshots` (default off: it is the user's screen). When the driver can't take them they are off until the next start. Not for Cua Driver.
+- **Sign that an agent acts**: on the user's own desktop, a notification with a Stop button from the first action until 10 s without one (Linux, `org.freedesktop.Notifications`); on the Computers page, which session acts on which desktop. A border around the screen (§18.5) isn't drawn: GNOME on Wayland lets no ordinary program draw over the others.
+- The local API trusts programs of this machine as before (`web.localTrust`): an agent whose shell may run `uniqlaw` or `curl` freely could resume. Set `web.token`, or deny it in permissions.json.
+- Not yet: the user's own desktop as a live view, a paired computer's screen in the main instance's console, clipboard and input methods in the viewer (type CJK text there with an input method installed in the desktop), `desktop view` in a native VNC viewer (it prints the console's address), a global hotkey, screen state for the judge.
 
 ### 18.7 Milestones
 
 - **C0 (spike)**: (1) podman `keep-id` desktop-only container with D-Bus, AT-SPI, Xvnc, openbox, agent-desktop MCP: work-dir ownership, `sudo apt`, snapshot size (tokens), `STALE_REF`; (2) agent-desktop and cua-driver on the user's GNOME Wayland desktop; (3) a node whose link is cut mid-task still finishes, asks locally, and is replayed from where it left off; with a real Claude Code worker and a cut longer than 60 s, node-local tools keep working and relayed tools return `link_down`; (4) image tool results per adapter.
 - **C1** (2026-12-10, §18.6c; done except the tray app, which moved to C2): `uniqlaw node` as a headless satellite (pairing both ways, WSS link carrying the control API), proxy workers, codex on a node, `worker_start({ computer })`.
 - **C2** (Disconnect, kill switch and approvals at the computer done, §18.6d): the desktop app (§18.6d: own UI, tray), the persisted outbox (sequenced replay across a node restart), Disconnect, approvals while detached or disconnected, the model proxy, reattach after a restart on either side, kill switch.
-- **C3**: desktop container (desktop only, shared work dirs, `desktop_exec`), driver MCP + Guard, VNC proxy with input gate, `uniqlaw desktop view`, console Computers page.
+- **C3** (2026-12-24, §18.6e–g; done except what those list as not yet): desktop container (desktop only, shared work dirs, `desktop_exec`), driver MCP + Guard, VNC proxy with input gate, `uniqlaw desktop view`, console Computers page.
 - **C3.5**: office screens.
 - **C4**: judge descriptions and rules, screenshot approvals on chat platforms.
 - **C5**: the node app (first window and tray done in C2, §18.6d; still: pairing and settings in the app, start at login), `.deb` / AppImage, the user's desktop (live view via ScreenCast), hub WebSocket proxy, container image.

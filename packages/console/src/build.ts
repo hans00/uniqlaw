@@ -17,7 +17,7 @@ export function consoleAssets(): Promise<Map<string, ConsoleAsset>> {
 }
 
 async function build(dev: boolean): Promise<Map<string, ConsoleAsset>> {
-  const r = await Bun.build({ entrypoints: [ENTRY], target: "browser", minify: !dev, sourcemap: dev ? "inline" : "none",
+  const r = await Bun.build({ entrypoints: [ENTRY], target: "browser", splitting: true, minify: !dev, sourcemap: dev ? "inline" : "none",
     define: { "process.env.NODE_ENV": JSON.stringify(dev ? "development" : "production") } });
   if (!r.success) throw new AggregateError(r.logs, `console build failed: ${r.logs.map(String).join("\n")}`);
   const out = new Map<string, ConsoleAsset>();

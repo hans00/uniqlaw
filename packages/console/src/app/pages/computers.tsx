@@ -5,6 +5,7 @@ import { useEffect, useState } from "preact/hooks";
 import { t } from "../i18n.ts";
 import { api, fmtTime, hubMode, instance, prettyCode } from "../api.ts";
 import { identity } from "../identity.tsx";
+import { AgentDesktop } from "./agent-desktop.tsx";
 
 interface Req { id: string; code: string; name: string; ip?: string; createdAt: number; expiresAt: number }
 interface Worker { name: string; state: string; cwd: string; profile?: string }
@@ -37,6 +38,7 @@ export function Computers() {
   return (
     <div class="stack">
       {err && <p class="error">{err}</p>}
+      <AgentDesktop />
       <section class="card pad">
         <h2>{t("Connect a computer")}</h2>
         <p class="muted small">{t("A computer paired with {name} lets its agents run workers there. On that computer, enter this address in the UniQlaw desktop app, or run the command:", { name })}</p>

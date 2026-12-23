@@ -21,7 +21,9 @@ import { NodeLinks } from "./node-links.ts";
 import { NodePairing } from "./node-pair.ts";
 import { NodeNotifications } from "./node-notify.ts";
 import { MAIN_CREDENTIAL_PREFIX, MODEL_APIS, localProxyToken, mainModelProxy, nodeModelRoute, proxyCredential, type ModelApi } from "./model-proxy.ts";
-import { ActionLog, agentDesktop, DESKTOP_NAME, DesktopContainer, DRIVERS, Guard, Turnstile } from "@uniqlaw/computer-use";
+import { agentDesktop, DESKTOP_NAME, DesktopContainer, DRIVERS, Guard, Turnstile } from "@uniqlaw/computer-use";
+import { ComputerUse } from "./computer.ts";
+import { ActivityNotice } from "./computer-notify.ts";
 import { hostname } from "node:os";
 
 export * from "./instance.ts";
@@ -33,6 +35,8 @@ export * from "./nodes.ts";
 export * from "./node-uplink.ts";
 export * from "./node-links.ts";
 export * from "./node-notify.ts";
+export * from "./computer.ts";
+export * from "./computer-notify.ts";
 export * from "./model-proxy.ts";
 export * from "./node-pair.ts";
 export * from "./node-setup.ts";
@@ -179,6 +183,8 @@ export interface DaemonOptions {
   channels?: SupervisorOptions;
   /** Session health timings (tests). */
   health?: Partial<HealthOptions>;
+  /** The notification that an agent uses this desktop: false = off; an address = that bus (as `node.notifications`). */
+  notices?: false | { address: string };
   /** Computer node link timings (tests). */
   node?: { heartbeatMs?: number; linkDownNoticeMs?: number;
     /** Desktop notifications of a node: false = off; an address = that bus. Default: the session bus, except under
@@ -313,14 +319,16 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     for (const s of schedulers.values()) if (s.tools) gateway.addTools(s.tools());
 
     const turnstile = new Turnstile();
-    const actions = new ActionLog(join(stateDir, "computer"));
+    const box = settings.computers.desktop && new DesktopContainer({ settings: settings.computers.desktop, projectDir, stateDir, instanceId, log: log.child("desktop") });
+    const computer = new ComputerUse({ dir: join(stateDir, "computer"), log: log.child("computer"), drivers: Object.entries(settings.computers.drivers).filter(([, s]) => s).map(([n]) => n), ...(box ? { box } : {}),
+      emit: (e) => manager.events.emit("event", e) });
+    cleanups.push(() => computer.close());
     const guards = Object.entries(settings.computers.drivers).filter(([, s]) => s).map(([name, s]) => new Guard({ descriptor: DRIVERS[name]!, settings: s!, turnstile, log: log.child("computer"),
-      ask: (caller, req, signal) => manager.requestPermission(caller, req, signal), record: (r) => actions.append(r) }));
-    if (settings.computers.desktop) {
-      const box = new DesktopContainer({ settings: settings.computers.desktop, projectDir, stateDir, instanceId, log: log.child("desktop") });
+      ask: (caller, req, signal) => manager.requestPermission(caller, req, signal), ...computer.guard(name, { screenshots: "screenshots" in s! && s.screenshots }) }));
+    if (box) {
       // Nobody else uses that screen: the driver may move the pointer and take the focus. It has its own turnstile.
-      guards.push(new Guard({ descriptor: agentDesktop, name: DESKTOP_NAME, settings: { command: [...box.exec(), "agent-desktop"], headed: true }, prompt: () => box.prompt(agentDesktop.prompt.replace("Desktop apps on this computer (driver agent-desktop): read", "Read")),
-        local: [box.tool()], before: (signal) => box.ensure({ signal }), log: log.child("computer"), ask: (caller, req, signal) => manager.requestPermission(caller, req, signal), record: (r) => actions.append(r) }));
+      guards.push(new Guard({ descriptor: agentDesktop, name: DESKTOP_NAME, settings: { command: async () => [...await box.exec(), "agent-desktop"], headed: true }, prompt: () => box.prompt(agentDesktop.prompt.replace("Desktop apps on this computer (driver agent-desktop): read", "Read")),
+        local: [box.tool()], before: (signal) => box.ensure({ signal }), log: log.child("computer"), ask: (caller, req, signal) => manager.requestPermission(caller, req, signal), ...computer.guard(DESKTOP_NAME, { screenshots: settings.computers.desktop!.screenshots }) }));
     }
 
     const transcript = new TranscriptStore(store);
@@ -329,7 +337,7 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     if (engine !== "none" && !transcriber) throw new Error(`transcription.engine "${engine}" is not a loaded transcriber plugin; add "plugins": { "${engine}": { … } } (built-in: whisper, transcribe-api)`);
     manager = new ChannelManager({
       log, settings, store, transcript, projectDir, instanceId, providers, platforms, profiles, ...(transcriber ? { transcriber } : {}), attachmentsDir: join(stateDir, "attachments"),
-      chatCommands: [...schedulers.values()].flatMap((s) => s.chatCommands?.() ?? []),
+      chatCommands: [...schedulers.values()].flatMap((s) => s.chatCommands?.() ?? []).concat(guards.length ? [computer.chatCommand()] : []),
       gatewayFor: (key) => gateway.endpointFor(key),
       approvalJudge: (cfg) => judges.get(judgeKey(cfg)),
       permissions,
@@ -367,6 +375,11 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     gateway.addTools(restart.tools());
     // GUI drivers (docs §18.5). Their tools are there before sessions open when the driver starts in time; later, open
     // sessions are told that their tools changed.
+    // People at this computer see when an agent works on its desktop, and can stop it there.
+    if (Object.values(settings.computers.drivers).some(Boolean) && opts.notices !== false && (opts.notices || process.env.NODE_ENV !== "test")) {
+      const notice = ActivityNotice.start({ computer, log: log.child("notify"), ...(opts.notices ? { address: opts.notices.address } : {}) });
+      cleanups.push(async () => (await notice)?.close());
+    }
     if (guards.length) {
       cleanups.push(async () => { await Promise.all(guards.map((g) => g.close())); });
       const up = Promise.all(guards.map((g) => g.start(() => gateway.setForwarded(g.name, g.tools.map((t) => {
@@ -510,7 +523,7 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     if (settings.web.enabled) {
       const token = settings.web.token ? await resolveSecret(settings.web.token as SecretRef) : undefined;
       const cronDir = (settings.plugins.cron as { dir?: string } | undefined)?.dir ?? ".uniqlaw/jobs";
-      const api = startApi({ manager, store, instanceId, nodes, links: () => links, unpair, pairing,
+      const api = startApi({ manager, store, instanceId, nodes, computer, links: () => links, unpair, pairing,
         modelProxy: (req, rest, deviceId) => mainModelProxy(req, rest, { settings, computer: nodes.nameOf(deviceId) ?? deviceId, log: log.child("model-proxy") }),
         host: settings.web.host, port: settings.web.port, log: log.child("api"), version: VERSION, token, localTrust: settings.web.localTrust, trustedProxies: settings.web.trustedProxies, restart,
         sessionForToken: (t) => gateway.sessionForToken(t),

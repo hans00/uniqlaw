@@ -77,6 +77,9 @@ const USAGE = `uniqlaw <command> [options]
                                                (one computer may pair with several; each sees only its own workers);
                                                a running daemon pairs and links at once
   computers [list|approve <code>|deny <code>|revoke <id>]  computers paired with this (main) daemon
+  desktop  halt|resume                         stop every agent's computer use at once (this computer's desktop and
+                                               their own one), until you resume it; /desktop halt in a chat too
+  desktop  view                                where to watch and take over the agent's own desktop (console)
   desktop  [status|up|stop|reset [--home]]     the agent's own desktop in a container (computers.desktop, docs §18.3):
                                                up builds and starts it; reset makes it anew from the image and the
                                                settings: programs installed in it are gone, its home (browser logins)
@@ -639,6 +642,26 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
       throw new Error(usageFor("computers"));
     }
     case "desktop": {
+      if (pos[0] === "halt" || pos[0] === "resume") {
+        const rt = readRuntime(projectDir);
+        if (rt && isAlive(rt.pid)) {
+          const r = await api(projectDir, "/api/computer/control", { action: pos[0], fromLabel: "cli" });
+          if (!r.ok) throw new Error(String(r.error));
+        } else {
+          // Nothing runs now: it holds from the next start.
+          const { HaltSwitch } = await import("@uniqlaw/computer-use");
+          const s = new HaltSwitch(join(stateDirOf(projectDir), "computer", "control.json"));
+          if (pos[0] === "halt") s.halt("cli"); else s.resume();
+        }
+        console.log(pos[0] === "halt" ? "computer use is stopped; agents act again after: uniqlaw desktop resume" : "agents may use the desktops they have again");
+        return;
+      }
+      if (pos[0] === "view") {
+        const rt = readRuntime(projectDir);
+        if (!rt || !isAlive(rt.pid) || !rt.webPort) throw new Error("daemon is not running (or web.enabled=false)");
+        console.log(`http://127.0.0.1:${rt.webPort}/#computers`);
+        return;
+      }
       const settings = loadSettings(projectDir);
       if (!settings.computers.desktop) throw new Error("no desktop is set up: add \"computers\": { \"desktop\": {} } to .uniqlaw/settings.json");
       const { DesktopContainer } = await import("@uniqlaw/computer-use");
@@ -658,7 +681,7 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
         await up();
       } else if (action !== "status") throw new Error(usageFor("desktop"));
       const s = await box.status();
-      console.log(`${s.state === "none" ? "not made yet" : s.state}  ${s.container}${s.outdated ? `\n${s.outdated === "settings" ? "made with other settings than the current ones: not used until" : "made from an older image:"} \`uniqlaw desktop reset\`` : ""}`);
+      console.log(`${s.state === "none" ? "not made yet" : s.state}  ${s.container} (${s.engine})${s.outdated ? `\n${s.outdated === "settings" ? "made with other settings than the current ones: not used until" : "made from an older image:"} \`uniqlaw desktop reset\`` : ""}`);
       return;
     }
     case "workers": {

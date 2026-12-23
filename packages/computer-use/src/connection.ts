@@ -18,7 +18,7 @@ const START_TIMEOUT_MS = 20_000;
 
 export interface ConnectionOptions {
   name: string;
-  command: string[];
+  command: () => Promise<string[]>;
   env?: Record<string, string>;
   log: Logger;
   idleMs?: number;
@@ -49,7 +49,8 @@ export class DriverConnection {
     await this.o.before?.(this.quit.signal);
     const env: Record<string, string> = getDefaultEnvironment();
     for (const k of DESKTOP_ENV) if (process.env[k]) env[k] = process.env[k]!;
-    const [command, ...args] = this.o.command;
+    const line = await this.o.command();
+    const [command, ...args] = line;
     const transport = new StdioClientTransport({ command: command!, args, env: { ...env, ...this.o.env }, stderr: "pipe" });
     let tail = "";
     transport.stderr?.on("data", (d: Buffer) => { tail = (tail + d.toString()).slice(-1000); });
@@ -62,7 +63,7 @@ export class DriverConnection {
     };
     try { await client.connect(transport, { timeout: START_TIMEOUT_MS }); } catch (e) {
       await client.close().catch(() => undefined);
-      throw new Error(`${this.o.name} could not be started (${this.o.command.join(" ")}): ${e instanceof Error ? e.message : String(e)}${tail.trim() ? `: ${tail.trim().slice(-300)}` : ""}`);
+      throw new Error(`${this.o.name} could not be started (${line.join(" ")}): ${e instanceof Error ? e.message : String(e)}${tail.trim() ? `: ${tail.trim().slice(-300)}` : ""}`);
     }
     if (this.closed) { await client.close().catch(() => undefined); throw new Error(`${this.o.name} is shut down`); }
     this.client = client;
@@ -87,6 +88,13 @@ export class DriverConnection {
     this.client = undefined;
     clearTimeout(this.idle);
     await c?.close().catch(() => undefined);
+  }
+
+  /** Stop at once, whatever it is doing. */
+  interrupt() {
+    const pid = this.pid;
+    if (pid) try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
+    void this.drop();
   }
 
   listTools(): Promise<Tool[]> {

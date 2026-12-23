@@ -425,3 +425,10 @@ textarea.f-json.bad { border-color: var(--danger); }
 .sent-file { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin: 4px 0; }
 .sent-file img { max-width: min(360px, 100%); max-height: 280px; border-radius: 8px; display: block; }
 .sent-file .chip-static { text-decoration: none; }
+
+/* the agent's desktop */
+.screen { border: 2px solid var(--line); border-radius: 6px; overflow: hidden; background: #222; margin: 8px 0; }
+.screen.mine { border-color: var(--accent); }
+.screen-view { height: min(70vh, 800px); }
+.shots { display: flex; gap: 4px; }
+.shots img { width: 72px; height: 45px; object-fit: cover; border: 1px solid var(--line); border-radius: 3px; display: block; }

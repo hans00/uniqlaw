@@ -1,0 +1,159 @@
+// People's side of computer use over the API (docs §18.6), with a stand-in podman, driver and VNC server on the PATH.
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { silentLogger, type RuntimeEvent } from "@uniqlaw/core";
+import { ActivityNotice, ComputerUse, DBus, startDaemon, startHubServer } from "../src/index.ts";
+
+const FIX = join(import.meta.dir, "fixtures"), CU = join(import.meta.dir, "../../computer-use/test");
+const cleanups: (() => unknown)[] = [];
+afterEach(async () => { for (const c of cleanups.splice(0).reverse()) await c(); });
+process.env.XDG_STATE_HOME ??= mkdtempSync(join(tmpdir(), "uq-xdg-"));
+
+const bin = mkdtempSync(join(tmpdir(), "uq-bin-")), oldPath = process.env.PATH;
+beforeAll(() => {
+  mkdirSync(join(bin, "fake"));
+  const sh = (name: string, body: string) => { writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`); chmodSync(join(bin, name), 0o755); };
+  sh("podman", `exec '${process.execPath}' '${join(CU, "fake-engine.ts")}' podman '${join(bin, "fake")}' "$@"`);
+  sh("agent-desktop", `FAKE_LOG='${join(bin, "calls.jsonl")}' exec '${process.execPath}' '${join(CU, "fake-driver.ts")}' "$@"`);
+  sh("socat", `printf 'RFB 003.008\\n'; exec cat >>'${join(bin, "rfb-in")}'`);
+  process.env.PATH = `${bin}:${oldPath}`;
+});
+afterAll(() => { process.env.PATH = oldPath; rmSync(bin, { recursive: true, force: true }); });
+
+const until = async (f: () => boolean | Promise<boolean>, what: string) => { for (let i = 0; i < 500; i++) { if (await f()) return; await Bun.sleep(10); } throw new Error(`timed out: ${what}`); };
+const V1 = "a".repeat(32), V2 = "b".repeat(32);
+
+async function daemon(web: Record<string, unknown> = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "uq-proj-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, ".uniqlaw"));
+  writeFileSync(join(dir, ".uniqlaw", "settings.json"), JSON.stringify({ profiles: { main: { provider: "fake" } }, computers: { desktop: {} }, web: { enabled: true, port: 0, ...web },
+    plugins: { fake: { module: join(FIX, "fake-provider.ts") } } }));
+  rmSync(join(bin, "fake", "podman.json"), { force: true });
+  const d = await startDaemon(dir);
+  cleanups.push(() => d.stop());
+  const base = `http://127.0.0.1:${d.webPort}`;
+  const api = async (path: string, body?: unknown, headers: Record<string, string> = {}) => {
+    const r = await fetch(`${base}${path}`, body === undefined ? { headers } : { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+    return { status: r.status, j: await r.json() as any };
+  };
+  return { dir, d, base, api };
+}
+async function viewer(url: string, headers: Record<string, string> = {}) {
+  const ws = new WebSocket(url.replace(/^http/, "ws"), { headers } as unknown as string[]);
+  ws.binaryType = "arraybuffer";
+  let got = "";
+  ws.onmessage = (e) => { got += Buffer.from(e.data as ArrayBuffer).toString("latin1"); };
+  await new Promise<void>((res, rej) => { ws.onopen = () => res(); ws.onerror = () => rej(new Error("refused")); });
+  cleanups.push(() => ws.close());
+  await until(() => got.startsWith("RFB"), "the desktop's greeting");
+  ws.send(Buffer.concat([Buffer.from("RFB 003.008\n"), Buffer.from([1, 1])]));
+  return ws;
+}
+const key = (down: number) => Buffer.from([4, down, 0, 0, 0, 0, 0, 97]);
+const sent = () => (existsSync(join(bin, "rfb-in")) ? readFileSync(join(bin, "rfb-in")) : Buffer.alloc(0));
+
+test("watch, take over, give back; stop and resume; also through the hub", async () => {
+  const { d, base, api } = await daemon();
+  const events: RuntimeEvent[] = [];
+  d.manager.events.on("event", (e: RuntimeEvent) => { if (e.type === "computer") events.push(e); });
+  await until(async () => (await api("/api/computer")).j.desktop?.state === "running", "the desktop runs");
+  expect(existsSync(join(bin, "fake", "podman.json"))).toBe(true); // the stand-in, never a real engine
+  expect((await api("/api/computer/control", { action: "take", viewer: V1 })).status).toBe(409); // not watching
+  const ws = await viewer(`${base}/api/computer/screen?viewer=${V1}`);
+  await until(() => sent().length === 14, "the handshake arrives");
+  ws.send(key(1)); // only watching: dropped
+  expect((await api("/api/computer/control", { action: "take", viewer: V1 })).j.desktop.hold).toMatchObject({ mine: true });
+  expect((await api(`/api/computer?viewer=${V2}`)).j.desktop.hold).toMatchObject({ mine: false });
+  ws.send(key(1));
+  await until(() => sent().length === 22, "the key arrives");
+  expect((await api("/api/computer/control", { action: "release", viewer: V2 })).status).toBe(409);
+  expect((await api("/api/computer/control", { action: "release", viewer: V1 })).j.desktop.hold).toBeNull();
+  await until(() => sent().length === 30, "the key is let go");
+  expect(sent().subarray(14)).toEqual(Buffer.concat([key(1), key(0)]));
+
+  expect((await api("/api/computer/control", { action: "halt", fromLabel: "cli" })).j.halted.by).toBe("cli");
+  expect((await api("/api/computer/control", { action: "resume" })).j.halted).toBeNull();
+  expect((await api("/api/computer/control", { action: "explode" })).status).toBe(409);
+  expect(events.filter((e) => e.type === "computer" && e.op === "control").length).toBe(4);
+  expect((await api("/api/computer/shots/..%2F..%2Fsettings.json")).status).toBe(404);
+
+  // The hub relays the screen with its own credentials, for browsers signed in there only.
+  const stateDir = mkdtempSync(join(tmpdir(), "uq-hub-"));
+  cleanups.push(() => rmSync(stateDir, { recursive: true, force: true }));
+  const hub = await startHubServer({ port: 0, version: "t", log: silentLogger, stateDir });
+  cleanups.push(() => hub.stop());
+  const id = (await api("/api/console/me")).j.instanceId as string;
+  const at = `${hub.url}/i/${id}/api/computer/screen?viewer=${V2}`;
+  await expect(viewer(at)).rejects.toThrow("refused");
+  const token = (JSON.parse(readFileSync(join(stateDir, "runtime.json"), "utf8")) as { token: string }).token;
+  await viewer(at, { authorization: `Bearer ${token}` });
+  const taken = await (await fetch(`${hub.url}/i/${id}/api/computer/control`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify({ action: "take", viewer: V2 }) })).json() as any;
+  expect(taken.desktop.hold).toMatchObject({ by: "Hub (local)", mine: true });
+}, 30_000);
+
+test("the screen needs the console's sign-in, and no page of another site gets it", async () => {
+  process.env.UQ_TEST_SCREEN_TOKEN = "sekrit";
+  cleanups.push(() => { delete process.env.UQ_TEST_SCREEN_TOKEN; });
+  const { base, api } = await daemon({ token: { env: "UQ_TEST_SCREEN_TOKEN" } });
+  expect((await api("/api/computer")).status).toBe(401);
+  await expect(viewer(`${base}/api/computer/screen?viewer=${V1}`)).rejects.toThrow("refused");
+  await expect(viewer(`${base}/api/computer/screen?viewer=${V1}`, { authorization: "Bearer sekrit", origin: "https://evil.example" })).rejects.toThrow("refused");
+  await until(async () => (await api("/api/computer", undefined, { authorization: "Bearer sekrit" })).j.desktop?.state === "running", "the desktop runs");
+  await viewer(`${base}/api/computer/screen?viewer=${V1}`, { authorization: "Bearer sekrit" });
+}, 20_000);
+
+test("a desktop whose viewer is gone goes back to the agents after a while, not on a reload", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "uq-cu-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const c = new ComputerUse({ dir, log: silentLogger, drivers: [], emit: () => undefined, lingerMs: 150, box: { screen: async () => ["cat"], status: async () => ({ state: "running" }) } as never });
+  cleanups.push(() => c.close());
+  const sock = () => ({ data: c.socketData(V1, "Ann"), close: () => undefined, sendBinary: () => 0, getBufferedAmount: () => 0 }) as never;
+  const a = sock();
+  c.screen.open(a);
+  c.control("take", { by: "Ann", viewer: V1 });
+  c.screen.close(a);
+  const b = sock();
+  c.screen.open(b);
+  await Bun.sleep(250);
+  expect(c.hold.state?.by).toBe("Ann");
+  c.screen.close(b);
+  await until(() => !c.hold.state, "given back");
+  expect(await c.chatCommand().run("halt", { channelKey: "tg:1" })).toContain("Computer use is stopped");
+  expect(c.halt.state).toBeDefined();
+});
+
+test("a notification with a Stop button while an agent uses this computer's desktop", async () => {
+  if (!Bun.which("dbus-daemon")) return;
+  const dir = mkdtempSync(join(tmpdir(), "uq-bus-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "bus.conf"), `<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig><type>session</type><listen>unix:path=${join(dir, "bus")}</listen><auth>EXTERNAL</auth>
+<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>`);
+  const p = Bun.spawn(["dbus-daemon", "--config-file", join(dir, "bus.conf"), "--nofork", "--nopidfile"], { stdout: "ignore", stderr: "ignore" });
+  cleanups.push(() => p.kill());
+  await until(() => existsSync(join(dir, "bus")), "the bus");
+  const address = `unix:path=${join(dir, "bus")}`, N = "org.freedesktop.Notifications", PATH = "/org/freedesktop/Notifications";
+  const service = await DBus.session(address);
+  cleanups.push(() => service.close());
+  await service.requestName(N);
+  const posted: unknown[][] = [], closed: number[] = [];
+  service.export(PATH, N, { methods: { GetCapabilities: { out: "as", fn: () => ["actions"] }, Notify: { in: "susssasa{sv}i", out: "u", fn: (...a) => posted.push(a) }, CloseNotification: { in: "u", fn: (id) => { closed.push(Number(id)); } } } });
+
+  const c = new ComputerUse({ dir: join(dir, "c"), log: silentLogger, drivers: ["agent-desktop"], emit: () => undefined });
+  const n = await ActivityNotice.start({ computer: c, log: silentLogger, address, quietMs: 100 });
+  cleanups.push(() => n!.close());
+  const g = c.guard("agent-desktop", { screenshots: false }), own = c.guard("container-desktop", { screenshots: false });
+  own.onActive!("tg:1", "desktop_click", true); own.onActive!("tg:1", "desktop_click", false); // its own desktop: no one to tell
+  for (let i = 0; i < 3; i++) { g.onActive!("tg:1", "desktop_click", true); g.onActive!("tg:1", "desktop_click", false); }
+  await until(() => closed.length === 1, "withdrawn when quiet");
+  expect(posted.map((a) => [a[3], a[5]])).toEqual([["An agent is using this computer", ["stop", "Stop"]]]);
+  g.onActive!("tg:1", "desktop_click", true);
+  await until(() => posted.length === 2, "shown again");
+  await Bun.sleep(50);
+  service.emit(PATH, N, "ActionInvoked", "us", [2, "stop"]);
+  await until(() => !!c.halt.state, "stopped from the notification");
+  await until(() => closed.length === 2, "withdrawn after the stop");
+}, 20_000);

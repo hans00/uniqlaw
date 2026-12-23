@@ -12,6 +12,8 @@ import { defaultJobTarget, deleteJob, isValidCron, isValidJobName, loadJobs, nex
 import { consoleAssets } from "@uniqlaw/console";
 import { avatarImage, loadIdentity, type IdentityFields } from "./identity.ts";
 import { HUB_HEADER, VIA_ID_HEADER, VIA_NAME_HEADER, isHubSecret } from "./hub.ts";
+import type { ServerWebSocket } from "bun";
+import type { ComputerUse, ScreenSocketData } from "./computer.ts";
 import type { NodeHub, NodeSocketData } from "./nodes.ts";
 import type { NodeLinks } from "./node-links.ts";
 import type { ChatReply, NodeLinkConfig } from "./node-uplink.ts";
@@ -23,6 +25,8 @@ export interface ApiOptions {
   manager: ChannelManager;
   /** This instance's id (sent with /api/console/me; the hub keys instances by it). */
   instanceId?: string;
+  /** Computer use of this instance: its stop switch, the container desktop's screen, what was done (docs §18.6). */
+  computer?: ComputerUse;
   /** Paired computers (docs §18): their link (`/api/nodes/link`, a WebSocket) and pairing. */
   nodes?: NodeHub;
   /** This instance as a computer node: its Connect / Disconnect switch, kill switch and local approvals
@@ -139,6 +143,9 @@ export function hostnameOf(host: string): string {
   const i = host.lastIndexOf(":");
   return (i > -1 && host.indexOf(":") === i ? host.slice(0, i) : host).toLowerCase();
 }
+
+/** A viewer of the desktop's screen: made up by its page, known to it alone. */
+const VIEWER_ID = /^[\w-]{16,64}$/;
 
 /** Signs that a browser sent the request (they always add these to fetch / form / navigation requests). */
 export function fromBrowser(req: Request) {
@@ -276,11 +283,13 @@ export function startApi(o: ApiOptions) {
   };
 
   try {
-    server = Bun.serve<NodeSocketData>({
+    server = Bun.serve<NodeSocketData | ScreenSocketData>({
       hostname: o.host, port: o.port, idleTimeout: 0,
-      // Only computer nodes use WebSockets (docs §18.1); a socket exists only after the token check below.
+      // Computer nodes (docs §18.1) and viewers of the agent's desktop (§18.6); a socket exists only after the checks below.
       websocket: { idleTimeout: 120, sendPings: true, maxPayloadLength: 8 * 1024 * 1024,
-        open: (ws) => o.nodes?.websocket.open(ws), message: (ws, m) => o.nodes?.websocket.message(ws, m), close: (ws) => o.nodes?.websocket.close(ws) },
+        open: (ws) => { if (ws.data.kind === "screen") o.computer?.screen.open(ws as ServerWebSocket<ScreenSocketData>); else o.nodes?.websocket.open(ws as ServerWebSocket<NodeSocketData>); },
+        message: (ws, m) => { if (ws.data.kind === "screen") o.computer?.screen.message(ws as ServerWebSocket<ScreenSocketData>, m); else o.nodes?.websocket.message(ws as ServerWebSocket<NodeSocketData>, m); },
+        close: (ws) => { if (ws.data.kind === "screen") o.computer?.screen.close(ws as ServerWebSocket<ScreenSocketData>); else o.nodes?.websocket.close(ws as ServerWebSocket<NodeSocketData>); } },
       async fetch(req) {
         const url = new URL(req.url);
         const path = url.pathname;
@@ -394,6 +403,37 @@ export function startApi(o: ApiOptions) {
             const f = manager.chatFile(fm[1]!);
             if (!f || !existsSync(f.path)) return json({ ok: false, error: "no such file (it was removed)" }, 404);
             return sentFile(readFileSync(f.path), f.name, url.searchParams.get("inline") === "1");
+          }
+          // ── computer use (docs §18.6): the stop switch, the agent's own desktop, what was done ──
+          if (path === "/api/computer" || path.startsWith("/api/computer/")) {
+            const c = o.computer;
+            if (!c) return json({ ok: false, error: "computer use is not available in this daemon" }, 404);
+            const viewer = url.searchParams.get("viewer") ?? undefined;
+            if (viewer !== undefined && !VIEWER_ID.test(viewer)) return json({ ok: false, error: "invalid viewer id" }, 400);
+            if (req.method === "GET" && path === "/api/computer") return json({ ok: true, ...await c.state(viewer) });
+            if (req.method === "GET" && path === "/api/computer/actions") return json({ ok: true, actions: c.recent(Math.min(Math.max(Number(url.searchParams.get("limit")) || 20, 1), 200)) });
+            const shot = path.match(/^\/api\/computer\/shots\/([\w.-]{1,100})$/);
+            if (req.method === "GET" && shot) {
+              const png = c.shot(shot[1]!);
+              if (!png) return json({ ok: false, error: "no such screenshot (they are kept for a week)" }, 404);
+              return new Response(png as Uint8Array<ArrayBuffer>, { headers: { "content-type": "image/png", "cache-control": "private, max-age=3600", "x-content-type-options": "nosniff" } });
+            }
+            const name = who.kind === "device" ? who.device.name : who.kind === "hub" ? who.via.name : who.kind;
+            if (req.method === "GET" && path === "/api/computer/screen") {
+              if (!viewer) return json({ ok: false, error: "viewer is required" }, 400);
+              if (!c.hasScreen) return json({ ok: false, error: "no desktop to show (computers.desktop is not set)" }, 404);
+              if (server.upgrade(req, { data: c.socketData(viewer, name) })) return undefined as unknown as Response;
+              return json({ ok: false, error: "expected a WebSocket upgrade" }, 426);
+            }
+            if (req.method === "POST" && path === "/api/computer/control") {
+              const b = (await req.json().catch(() => ({}))) as { action?: string; viewer?: string; fromLabel?: string };
+              const by = who.kind === "local" && b.fromLabel ? requesterOf(who, { fromLabel: b.fromLabel }) : name;
+              try { c.control(b.action ?? "", { by, ...(typeof b.viewer === "string" && VIEWER_ID.test(b.viewer) ? { viewer: b.viewer } : {}) }); }
+              catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 409); }
+              log.info("computer use: control", { action: b.action, by: approver(who) });
+              return json({ ok: true, ...await c.state(typeof b.viewer === "string" ? b.viewer : undefined) });
+            }
+            return json({ ok: false, error: "not found" }, 404);
           }
           if (req.method === "GET" && path === "/api/agents") return json({ ok: true, agents: agentsDetail() });
           // Profile pictures of chat users and groups, fetched from the platform by the daemon (a Telegram file URL

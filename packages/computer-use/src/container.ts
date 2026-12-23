@@ -1,4 +1,4 @@
-// The agent's own desktop: one rootless podman container per instance (docs §18.3). It is kept: what was installed in
+// The agent's own desktop: one container per instance, in podman (rootless) or docker (docs §18.3). It is kept: what was installed in
 // it and its home (browser logins, settings) stay until `uniqlaw desktop reset`. The agent itself runs outside; it
 // reaches the desktop through the driver (`podman exec … agent-desktop mcp`) and `desktop_exec`.
 import { existsSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -6,7 +6,7 @@ import { homedir, tmpdir, userInfo } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { Logger } from "@uniqlaw/core";
-import { imageFiles } from "./image.ts";
+import { imageFiles, type ImageUser } from "./image.ts";
 
 export interface DesktopSettings {
   /** Folders shared with the desktop, at the same path. */
@@ -15,7 +15,15 @@ export interface DesktopSettings {
   packages: string[];
   size: string;
   network: "internet" | "none";
+  /** auto: the one that has this desktop already, else podman, else docker. */
+  engine: "auto" | "podman" | "docker";
 }
+
+/** How the container gets the host user's ids, so that files in shared folders are the user's. keep-id: podman maps
+ *  them. direct: root's docker, no mapping, the ids are the host's. root: rootless docker, where the container's root
+ *  is the host user (and no other id is). */
+type IdMode = "keep-id" | "direct" | "root";
+interface Engine { kind: "podman" | "docker"; cmd: string[]; ids: IdMode; /** Docker's userns-remap is on: this container opts out. */ remap?: boolean }
 
 export interface DesktopOptions {
   settings: DesktopSettings;
@@ -23,12 +31,12 @@ export interface DesktopOptions {
   stateDir: string;
   instanceId: string;
   log: Logger;
-  /** Default: `podman`. */
-  podman?: string[];
+  /** Tests: the program for an engine (default: its name). */
+  programs?: Partial<Record<"podman" | "docker", string[]>>;
   home?: string;
 }
 
-export interface DesktopStatus { state: "none" | "stopped" | "running"; container: string; image: boolean; /** Settings the container was made with are no longer the current ones. */ outdated?: "settings" | "image" }
+export interface DesktopStatus { state: "none" | "stopped" | "running"; container: string; image: boolean; engine: "podman" | "docker"; /** Settings the container was made with are no longer the current ones. */ outdated?: "settings" | "image" }
 
 const LABEL_CONFIG = "uniqlaw.config", LABEL_IMAGE = "uniqlaw.image";
 const hash = (v: unknown) => new Bun.CryptoHasher("sha256").update(JSON.stringify(v)).digest("hex").slice(0, 12);
@@ -53,20 +61,60 @@ export class DesktopContainer {
   readonly name: string;
   readonly volume: string;
   private readonly home: string;
-  private readonly podman: string[];
+  private engine?: Engine;
+  private finding?: Promise<Engine>;
 
   constructor(private o: DesktopOptions) {
     this.home = o.home ?? homedir();
-    this.podman = o.podman ?? ["podman"];
     const slug = o.instanceId.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30) || "main";
     this.name = `uniqlaw-desktop-${slug}-${hash(resolve(o.stateDir)).slice(0, 6)}`;
     this.volume = `${this.name}-home`;
   }
 
-  get image(): string { return `localhost/uniqlaw-desktop:${hash(imageFiles(this.o.settings.packages))}`; }
+  private user(ids: IdMode): ImageUser {
+    const u = userInfo();
+    return ids === "root" ? { name: "root", uid: 0, gid: 0, home: this.home } : { name: /^[a-z_][\w-]*$/i.test(u.username) ? u.username : "user", uid: u.uid, gid: u.gid, home: this.home };
+  }
+  private files(e: Engine) { return imageFiles(this.o.settings.packages, this.user(e.ids)); }
+  private image(e: Engine): string { return `localhost/uniqlaw-desktop:${hash(this.files(e))}`; }
+
+  /** The engine to use, found once. */
+  private async find(): Promise<Engine> {
+    if (this.engine) return this.engine;
+    return this.finding ??= this.choose().then((e) => (this.engine = e)).finally(() => { this.finding = undefined; });
+  }
+
+  private async choose(): Promise<Engine> {
+    if (process.platform === "win32") throw new Error("the agent's desktop needs Linux or macOS (on Windows: UniQlaw inside WSL)");
+    const want = this.o.settings.engine;
+    const found: Engine[] = [], why: string[] = [];
+    for (const kind of want === "auto" ? ["podman", "docker"] as const : [want]) {
+      try { found.push(await this.probe(kind)); } catch (e) { why.push(`${kind}: ${e instanceof Error ? e.message : String(e)}`); }
+    }
+    if (!found.length) throw new Error(`the agent's desktop needs podman or docker (${why.join("; ")})`);
+    if (found.length > 1) for (const e of found) if ((await this.runIn(e, ["container", "inspect", "--format", "{{.State.Running}}", this.name])).code === 0) return e;
+    return found[0]!;
+  }
+
+  private async probe(kind: "podman" | "docker"): Promise<Engine> {
+    // Looked up here: spawn() goes by the PATH this process was started with, whatever it is now.
+    const bin = this.o.programs?.[kind] ?? [Bun.which(kind, { PATH: process.env.PATH ?? "" }) ?? ""];
+    if (!bin[0]) throw new Error("not installed");
+    const e: Engine = { kind, cmd: bin, ids: "keep-id" };
+    const r = await this.runIn(e, ["info", "--format", kind === "podman" ? "{{.Host.Security.Rootless}}" : "{{json .SecurityOptions}}"], { signal: AbortSignal.timeout(15_000) });
+    if (r.code !== 0) throw new Error((r.err || r.out).slice(-300) || `exit code ${r.code}`);
+    if (kind === "podman") {
+      if (r.out !== "true") throw new Error("only rootless podman is supported");
+      return e;
+    }
+    e.ids = /name=rootless/.test(r.out) ? "root" : "direct";
+    if (/name=userns/.test(r.out)) e.remap = true;
+    return e;
+  }
 
   /** What follows it runs in the desktop's session. */
-  exec(cwd?: string): string[] { return [...this.podman, "exec", "-i", ...(cwd ? ["-w", cwd] : []), this.name, "uq-session"]; }
+  async exec(cwd?: string): Promise<string[]> { return [...await this.inside(cwd), "uq-session"]; }
+  private async inside(cwd?: string): Promise<string[]> { return [...(await this.find()).cmd, "exec", "-i", ...(cwd ? ["-w", cwd] : []), this.name]; }
 
   /** The shared folders, checked. The desktop has a home of its own at the same path as the user's: sharing the real
    *  one (or anything around it) would hand over every login in it. */
@@ -84,24 +132,26 @@ export class DesktopContainer {
     return [...new Set(out)].sort();
   }
 
-  private config(): { args: string[]; hash: string } {
-    const s = this.o.settings, mounts = this.mounts(), u = userInfo();
+  private config(e: Engine): { args: string[]; hash: string } {
+    const s = this.o.settings, mounts = this.mounts(), u = this.user(e.ids);
+    const keep = e.kind === "podman" ? ",notmpcopyup" : "";
     // UniQlaw's settings, permissions and tokens in a shared project: an empty folder in their place. (Without
     // notmpcopyup podman would copy them into it.)
     const state = resolve(this.o.stateDir);
     const masked = mounts.some((m) => inside(state, m)) ? [state] : [];
-    const args = ["--userns=keep-id", "--user", `${u.uid}:${u.gid}`, "--init", "--hostname", "desktop", "--shm-size=1g", "--pids-limit=4096", "--tz=local",
+    const args = [...(e.ids === "keep-id" ? ["--userns=keep-id"] : e.remap ? ["--userns=host"] : []), "--user", `${u.uid}:${u.gid}`, "--init", "--hostname", "desktop", "--shm-size=1g", "--pids-limit=4096", "-e", `TZ=${Intl.DateTimeFormat().resolvedOptions().timeZone}`,
       "-e", `HOME=${this.home}`, "-e", `UQ_SIZE=${s.size}`, "-w", this.home, ...(s.network === "none" ? ["--network=none"] : []),
-      "--mount", "type=tmpfs,destination=/run/uq,tmpfs-mode=1777,notmpcopyup", "-v", `${this.volume}:${this.home}`,
+      "--mount", `type=tmpfs,destination=/run/uq,tmpfs-mode=1777${keep}`, "-v", `${this.volume}:${this.home}`,
       ...mounts.flatMap((m) => ["-v", `${m}:${m}:z`]),
-      ...masked.flatMap((m) => ["--mount", `type=tmpfs,destination=${m},ro=true,tmpfs-mode=0555,notmpcopyup`])];
+      ...masked.flatMap((m) => ["--mount", `type=tmpfs,destination=${m},readonly,tmpfs-mode=0555${keep}`])];
     return { args, hash: hash(args) };
   }
 
-  private async run(args: string[], o: { signal?: AbortSignal; onText?: (s: string) => void; cwd?: string } = {}): Promise<{ code: number; out: string; err: string }> {
+  private async run(args: string[], o: Parameters<DesktopContainer["runIn"]>[2] = {}) { return this.runIn(await this.find(), args, o); }
+  private async runIn(e: Engine, args: string[], o: { signal?: AbortSignal; onText?: (s: string) => void; cwd?: string } = {}): Promise<{ code: number; out: string; err: string }> {
     let p;
-    try { p = Bun.spawn([...this.podman, ...args], { stdin: "ignore", stdout: "pipe", stderr: "pipe", ...(o.cwd ? { cwd: o.cwd } : {}), ...(o.signal ? { signal: o.signal } : {}) }); } catch (e) {
-      throw new Error(`the agent's desktop needs podman, which could not be started: ${e instanceof Error ? e.message : String(e)}`);
+    try { p = Bun.spawn([...e.cmd, ...args], { env: process.env, stdin: "ignore", stdout: "pipe", stderr: "pipe", ...(o.cwd ? { cwd: o.cwd } : {}), ...(o.signal ? { signal: o.signal } : {}) }); } catch (x) {
+      throw new Error(`could not be started: ${x instanceof Error ? x.message : String(x)}`);
     }
     const out = clipped(p.stdout, o.onText), err = clipped(p.stderr, o.onText);
     const code = await p.exited;
@@ -118,30 +168,32 @@ export class DesktopContainer {
   }
 
   async status(signal?: AbortSignal): Promise<DesktopStatus> {
-    const image = (await this.run(["image", "exists", this.image], { ...(signal ? { signal } : {}) })).code === 0;
+    const e = await this.find(), ref = this.image(e);
+    const image = (await this.run(["image", "inspect", "--format", "{{.Id}}", ref], { ...(signal ? { signal } : {}) })).code === 0;
     const r = await this.run(["container", "inspect", "--format", `{{.State.Running}} {{index .Config.Labels "${LABEL_CONFIG}"}} {{index .Config.Labels "${LABEL_IMAGE}"}}`, this.name], { ...(signal ? { signal } : {}) });
     if (r.code !== 0) {
-      if (!/no such|not exist/i.test(r.err)) throw new Error(`podman: ${r.err.slice(-300)}`);
-      return { state: "none", container: this.name, image };
+      if (!/no such|not exist/i.test(r.err)) throw new Error(`${e.kind}: ${r.err.slice(-300)}`);
+      return { state: "none", container: this.name, image, engine: e.kind };
     }
     const [running, config, img] = r.out.split(" ");
-    const outdated = config !== this.config().hash ? "settings" : img !== this.image ? "image" : undefined;
-    return { state: running === "true" ? "running" : "stopped", container: this.name, image, ...(outdated ? { outdated } : {}) };
+    const outdated = config !== this.config(e).hash ? "settings" : img !== ref ? "image" : undefined;
+    return { state: running === "true" ? "running" : "stopped", container: this.name, image, engine: e.kind, ...(outdated ? { outdated } : {}) };
   }
 
   async build(o: { signal?: AbortSignal; onText?: (s: string) => void } = {}): Promise<void> {
+    const e = await this.find(), ref = this.image(e);
     const dir = mkdtempSync(join(tmpdir(), "uq-image-"));
     try {
-      for (const [n, text] of Object.entries(imageFiles(this.o.settings.packages))) writeFileSync(join(dir, n), text);
-      this.o.log.info("building the agent's desktop (once; this takes minutes)", { image: this.image });
-      await this.must("building the desktop image", ["build", "-t", this.image, dir], o);
+      for (const [n, text] of Object.entries(this.files(e))) writeFileSync(join(dir, n), text);
+      this.o.log.info("building the agent's desktop (once; this takes minutes)", { image: ref, engine: e.kind });
+      await this.must("building the desktop image", ["build", "-t", ref, dir], o);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
 
   /** Have it running: build, create or start what is missing. A container made with other settings is not used (it may
    *  share folders that it shouldn't any more) and not replaced (it holds what was installed in it). */
   async ensure(o: { signal?: AbortSignal; onText?: (s: string) => void } = {}): Promise<void> {
-    if (process.getuid?.() === 0) throw new Error("the agent's desktop needs rootless podman; UniQlaw runs as root");
+    const e = await this.find(), ref = this.image(e);
     const s = await this.status(o.signal);
     if (s.outdated === "settings") throw new Error("computers.desktop changed since the desktop was made; `uniqlaw desktop reset` makes it anew (programs installed in it are gone then, its home stays)");
     if (s.outdated) this.o.log.info("the desktop is from another image than the current one; `uniqlaw desktop reset` makes it anew", { container: this.name });
@@ -149,49 +201,64 @@ export class DesktopContainer {
     const sig = o.signal ? { signal: o.signal } : {};
     if (s.state === "stopped") { await this.must("starting the desktop", ["start", this.name], sig); return; }
     if (!s.image) await this.build(o);
-    const c = this.config();
-    // The way to a shared folder inside the home: made by the user, else podman makes it as root's.
+    const c = this.config(e), u = this.user(e.ids);
+    // The way to a shared folder inside the home: made by the user, else the engine makes it as root's.
     const parents = [...new Set(this.mounts().map((m) => dirname(m)).filter((d) => inside(d, this.home)))];
-    await this.must("preparing the desktop's home", ["run", "--rm", "--userns=keep-id", "--user", "0:0", "--network=none", "-v", `${this.volume}:/h`, "--entrypoint", "sh", this.image, "-c",
-      'o=$1; shift; chown "$o" /h; chmod 700 /h; for d; do sudo -u "#${o%:*}" -g "#${o#*:}" mkdir -p "/h/$d"; done', "_", `${userInfo().uid}:${userInfo().gid}`, ...parents.map((d) => d.slice(this.home.length + 1)).filter(Boolean)], sig);
-    await this.must("creating the desktop", ["run", "-d", "--name", this.name, "--label", `${LABEL_CONFIG}=${c.hash}`, "--label", `${LABEL_IMAGE}=${this.image}`, ...c.args, this.image], sig);
-    this.o.log.info("the agent's desktop is running", { container: this.name });
+    await this.must("preparing the desktop's home", ["run", "--rm", ...c.args.filter((a) => a.startsWith("--userns=")), "--user", "0:0", "--network=none", "-v", `${this.volume}:/h`, "--entrypoint", "sh", ref, "-c",
+      'o=$1; shift; chown "$o" /h; chmod 700 /h; for d; do sudo -u "#${o%:*}" -g "#${o#*:}" mkdir -p "/h/$d"; done', "_", `${u.uid}:${u.gid}`, ...parents.map((d) => d.slice(this.home.length + 1)).filter(Boolean)], sig);
+    await this.must("creating the desktop", ["run", "-d", "--name", this.name, "--label", `${LABEL_CONFIG}=${c.hash}`, "--label", `${LABEL_IMAGE}=${ref}`, ...c.args, ref], sig);
+    this.o.log.info("the agent's desktop is running", { container: this.name, engine: e.kind });
   }
 
   async stop(): Promise<void> { if ((await this.status()).state === "running") await this.must("stopping the desktop", ["stop", "-t", "5", this.name]); }
 
   /** Remove the container (and its home, if asked). */
   async remove(o: { home?: boolean } = {}): Promise<void> {
-    await this.must("removing the desktop", ["rm", "-f", "-i", "-t", "5", this.name]);
+    if ((await this.status()).state === "running") await this.stop();
+    if ((await this.status()).state !== "none") await this.must("removing the desktop", ["rm", "-f", this.name]);
     if (o.home) await this.must("removing the desktop's home", ["volume", "rm", "-f", this.volume]);
   }
 
   /** Run a shell command in the desktop. Its end is `timeoutMs` away at most, enforced in the container too: killing
-   *  `podman exec` alone leaves the command running. */
+   *  the `exec` alone leaves the command running. */
   async shell(cmd: string, o: { cwd?: string; background?: boolean; timeoutMs: number; signal?: AbortSignal }): Promise<{ code: number | undefined; out: string }> {
     const secs = Math.max(1, Math.floor(o.timeoutMs / 1000));
     const from = Math.floor(Date.now() / 1000);
+    const mark = `/tmp/exec-${crypto.randomUUID()}.pid`;
     const inner = o.background
       ? ["bash", "-c", 'l=$(mktemp /tmp/exec-XXXXXX.log); setsid -f bash -lc "$1" >"$l" 2>&1 </dev/null; echo "Started. Its output goes to $l in the desktop."', "_", cmd]
-      : ["timeout", "-k", "5", String(secs), "bash", "-lc", cmd];
-    const [bin, ...rest] = this.exec(o.cwd ?? this.home);
-    const p = Bun.spawn([bin!, ...rest.filter((a) => a !== "-i"), ...inner], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+      : ["bash", "-c", 'echo $$ >"$1"; shift; exec timeout -k 5 "$@"', "_", mark, String(secs), "bash", "-lc", cmd];
+    const p = Bun.spawn([...await this.exec(o.cwd ?? this.home), ...inner], { env: process.env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     const out = clipped(p.stdout), err = clipped(p.stderr);
-    const ended = await Promise.race([p.exited.then(() => true), Bun.sleep(secs * 1000 + 8000).then(() => false)]);
+    let cut!: () => void;
+    const aborted = new Promise<false>((r) => { cut = () => r(false); });
+    o.signal?.addEventListener("abort", cut, { once: true });
+    if (o.signal?.aborted) cut();
+    const ended = await Promise.race([p.exited.then(() => true), Bun.sleep(secs * 1000 + 8000).then(() => false), aborted]);
+    o.signal?.removeEventListener("abort", cut);
+    // `timeout` leads a process group of its own: the command and what it started.
+    void this.run(["exec", this.name, "bash", "-c", `${ended ? "" : 'kill -KILL -- "-$(cat "$1")"; '}rm -f "$1"`, "_", mark]).catch(() => undefined);
     if (!ended) p.kill();
     await Promise.race([Promise.all([out.done, err.done]), Bun.sleep(1000)]);
     let text = [out.text().trim(), err.text().trim()].filter(Boolean).join("\n");
     const code = ended ? p.exitCode ?? undefined : undefined;
-    if (!ended || code === 124 || code === 137) text += `\n(stopped after ${secs} s; for something that takes longer, or an app with a window, use background: true)`;
+    if (o.signal?.aborted) text += "\n(stopped before it ended)";
+    else if (!ended || code === 124 || code === 137) text += `\n(stopped after ${secs} s; for something that takes longer, or an app with a window, use background: true)`;
     if (/\bsudo\b/.test(cmd) && !o.background) text += await this.foreignFiles(from);
     return { code, out: text.trim() };
   }
+
+  /** End the driver in there: ending `exec` out here leaves it to finish what it was given. */
+  async killDriver(): Promise<void> { await this.run(["exec", this.name, "pkill", "-KILL", "-x", "agent-desktop"]).catch(() => undefined); }
+
+  /** A pipe to the desktop's screen (RFB, no password: only this container's user can open the socket). */
+  async screen(): Promise<string[]> { return [...await this.inside(), "socat", "-", "UNIX-CONNECT:/run/uq/rfb.sock"]; }
 
   /** Files a `sudo` left in the shared folders belong to nobody the user knows on the host. */
   private async foreignFiles(from: number): Promise<string> {
     const mounts = this.mounts();
     if (!mounts.length) return "";
-    const r = await this.run(["exec", this.name, "timeout", "5", "find", ...mounts, "-xdev", "-newerct", `@${from}`, "-not", "-uid", String(userInfo().uid), "-not", "-path", `${resolve(this.o.stateDir)}*`]);
+    const r = await this.run(["exec", this.name, "timeout", "5", "find", ...mounts, "-xdev", "-newerct", `@${from}`, "-not", "-uid", String(this.user((await this.find()).ids).uid), "-not", "-path", `${resolve(this.o.stateDir)}*`]);
     const files = r.out.split("\n").filter(Boolean);
     return files.length ? `\nThese files in shared folders now belong to root; give them back with \`sudo chown $(id -u):$(id -g) <file>\`:\n${files.slice(0, 20).join("\n")}${files.length > 20 ? `\n… and ${files.length - 20} more` : ""}` : "";
   }
@@ -207,7 +274,7 @@ export class DesktopContainer {
       run: async (a, o) => {
         await this.ensure(o.signal ? { signal: o.signal } : {});
         const want = typeof a.timeout_s === "number" ? a.timeout_s * 1000 : 120_000;
-        const r = await this.shell(String(a.cmd), { ...(typeof a.cwd === "string" ? { cwd: a.cwd } : {}), background: a.background === true, timeoutMs: Math.min(want, Math.max(1000, o.timeoutMs - 12_000)) });
+        const r = await this.shell(String(a.cmd), { ...(typeof a.cwd === "string" ? { cwd: a.cwd } : {}), background: a.background === true, timeoutMs: Math.min(want, Math.max(1000, o.timeoutMs - 12_000)), ...(o.signal ? { signal: o.signal } : {}) });
         return { content: [{ type: "text", text: `${r.out || "(no output)"}${r.code ? `\nexit code ${r.code}` : ""}` }], ...(r.code !== 0 ? { isError: true } : {}) };
       },
     };

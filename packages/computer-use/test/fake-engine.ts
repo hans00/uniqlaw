@@ -1,17 +1,20 @@
-// A stand-in for podman: containers, images and volumes are names in $FAKE_DIR/state.json; `exec` runs the command
-// here. Every call is appended to $FAKE_DIR/calls.jsonl.
+// A stand-in for podman and docker (first argument): containers, images and volumes are names in <dir>/<engine>.json; `exec` runs the command
+// here. Every call is appended to <dir>/calls.jsonl.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const dir = process.argv[2]!, a = process.argv.slice(3);
-const file = join(dir, "state.json");
+const kind = process.argv[2]!, dir = process.argv[3]!, a = process.argv.slice(4);
+const file = join(dir, `${kind}.json`);
 interface State { images: string[]; box?: { name: string; running: boolean; labels: Record<string, string> } }
 const s: State = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { images: [] };
 const save = () => writeFileSync(file, JSON.stringify(s));
 appendFileSync(join(dir, "calls.jsonl"), JSON.stringify(a) + "\n");
 const die = (m: string, code = 125): never => { console.error(m); process.exit(code); };
 
-if (a[0] === "image") process.exit(s.images.includes(a[2]!) ? 0 : 1);
+if (a[0] === "info") {
+  const f = join(dir, "docker-options");
+  console.log(kind === "podman" ? String(!existsSync(join(dir, "rootful"))) : JSON.stringify(existsSync(f) ? readFileSync(f, "utf8").split(" ") : []));
+} else if (a[0] === "image") process.exit(s.images.includes(a.at(-1)!) ? 0 : 1);
 else if (a[0] === "container") {
   if (s.box?.name !== a.at(-1)) die(`Error: no such container ${a.at(-1)}`);
   console.log(`${s.box!.running} ${s.box!.labels["uniqlaw.config"]} ${s.box!.labels["uniqlaw.image"]}`);
@@ -25,6 +28,7 @@ else if (a[0] === "container") {
   const i = a.indexOf(s.box!.name);
   const cmd = a.slice(i + 1);
   if (cmd[0] === "uq-session") cmd.shift();
+  if (cmd[0] === "pkill") process.exit(0); // it would run on this machine, not in a container
   const w = a.indexOf("-w");
   process.exit(await Bun.spawn(cmd, { stdin: "inherit", stdout: "inherit", stderr: "inherit", ...(w > 0 && w < i ? { cwd: a[w + 1]! } : {}) }).exited);
 }
