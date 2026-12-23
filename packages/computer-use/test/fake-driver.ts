@@ -24,7 +24,7 @@ function click(a: A): A {
   if (ref.endsWith("popover") && headed) return failed("click", "TIMEOUT", { kind: "actionability_timeout", last_report: { phase: "preflight", report: { kind: "hit_test_unproven", physical_delivery_started: false, reason: "ancestry_unknown" } } });
   return good("click", { ref });
 }
-const TREE = { role: "window", name: "Form", children: [{ role: "button", ref_id: "@s1:ok", name: "Save" }, { role: "menuitem", ref_id: "@s1:popover", name: "Delete\n  all" }, { role: "textfield", ref_id: "@s1:text", name: "Mail" }] };
+const TREE = { role: "window", name: "Form", children: [ { role: "textfield", ref_id: "@s1:pw", name: "PIN", states: ["secure", "focused"] },{ role: "button", ref_id: "@s1:ok", name: "Save" }, { role: "menuitem", ref_id: "@s1:popover", name: "Delete\n  all" }, { role: "textfield", ref_id: "@s1:text", name: "Mail" }] };
 
 // The app "Order" (for desktop_task): a form that keeps what is entered, a Save button that then says so, a button that
 // does nothing, and one that opens and closes a panel.
@@ -56,7 +56,7 @@ async function run(tool: string, a: A): Promise<A> {
   if (o) return o;
   if (tool === "desktop_click") return click(a);
   if (tool === "desktop_get") return good("get", { value: { x: 10, y: 5, width: 100, height: 40 } });
-  if (tool === "desktop_snapshot") return { command: "snapshot", ok: true, data: { app: a.app, snapshot_id: "s1", tree: TREE, window: { id: "w", title: "Form" } } };
+  if (tool === "desktop_snapshot") return { command: "snapshot", ok: true, data: { app: a.app ?? "Forms", snapshot_id: "s1", tree: TREE, window: { id: "w", title: "Form" } } };
   if (tool === "desktop_batch") {
     const list = JSON.parse(String(a.commands_json)) as { command: string; args: A }[];
     const results: A[] = [];

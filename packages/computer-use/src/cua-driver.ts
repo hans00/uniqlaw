@@ -44,6 +44,9 @@ function batchStep(s: unknown, defaults: Args): Step {
   return step(keys[0]!, { ...defaults, ...args });
 }
 
+/** A password field: "password text" (AT-SPI), AXSecureTextField, or marked as one. */
+export const secret = (e: Record<string, unknown>) => e.is_password === true || /password|secure/i.test(str(e.role) ?? "");
+
 export const cuaDriver: DriverDescriptor = {
   name: "cua-driver",
   program: ["cua-driver"],
@@ -72,7 +75,7 @@ export const cuaDriver: DriverDescriptor = {
     const rows = Array.isArray(d!.elements) ? d!.elements.map(obj).filter((e) => !!e) : [];
     if (rows.length) return seen.put(id, rows.map((e): [string, ElementInfo] => {
       const role = str(e.role), name = str(e.label);
-      return [str(e.element_token) ?? `${id}:${String(e.element_index)}`, { ...(role ? { role } : {}), ...(name ? { name } : {}), ...(app ? { app } : {}), ...(window ? { window } : {}) }];
+      return [str(e.element_token) ?? `${id}:${String(e.element_index)}`, { ...(role ? { role } : {}), ...(secret(e) ? { secure: true } : {}), ...(name ? { name } : {}), ...(app ? { app } : {}), ...(window ? { window } : {}) }];
     }));
     if (!tree) return;
     const found = new Map<string, ElementInfo | undefined>();
@@ -84,6 +87,13 @@ export const cuaDriver: DriverDescriptor = {
       found.set(k, found.has(k) ? undefined : { role: m[2]!, ...(m[3] ? { name: m[3] } : {}), ...(app ? { app } : {}), ...(window ? { window } : {}) });
     }
     seen.put(id, [...found].filter((x): x is [string, ElementInfo] => !!x[1]));
+  },
+  // It doesn't say which element has the focus.
+  async front(read) {
+    const windows = obj((await read("list_windows", { on_screen_only: true })).structuredContent)?.windows;
+    const top = (Array.isArray(windows) ? windows.map(obj) : []).filter((w) => !!w).sort((a, b) => Number(b.z_index ?? 0) - Number(a.z_index ?? 0))[0];
+    const app = str(top?.app_name), window = str(top?.title);
+    return top && { ...(app ? { app } : {}), ...(window ? { window } : {}) };
   },
   outcome(result) {
     const d = obj(result.structuredContent);

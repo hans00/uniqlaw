@@ -545,7 +545,7 @@ export class McpGateway {
       if (!this.forwardedAllowed(caller, t.name)) continue;
       (real.registerTool as (...a: unknown[]) => unknown)(t.name, { description: t.description, inputSchema: f.schemas.get(t.name) }, async (a: Record<string, unknown>, extra: { signal?: AbortSignal }) => {
         const signal = askWait(extra.signal).signal;
-        try { return await t.handler(a, caller, signal ? { signal } : {}); } catch (e) { this.log.warn("tool failed", { caller, tool: t.name, e: String(e) }); return fail(e); }
+        try { return mgr.showImages(caller, await t.handler(a, caller, signal ? { signal } : {})); } catch (e) { this.log.warn("tool failed", { caller, tool: t.name, e: String(e) }); return fail(e); }
       });
     }
     return real;

@@ -261,6 +261,9 @@ export const settingsSchema = z.object({
         /** Keep a picture of the screen from before and after each action (.uniqlaw/computer/shots, 7 days), to look
          *  back at on the console's Computers page. They show whatever is on the screen. */
         screenshots: z.boolean().default(false),
+        /** When a person is asked about an action, send a picture of the whole screen along to that chat (Telegram,
+         *  Slack, …), deleted there once it is answered where the platform allows. */
+        askWithScreenshot: z.boolean().default(false),
         env: z.record(z.string(), z.string()).default({}),
       }).optional(),
       /** Cua Driver (must be installed). `{}` turns it on. */
@@ -298,6 +301,9 @@ export const settingsSchema = z.object({
       /** Keep a picture of the screen from before and after each action (.uniqlaw/computer/shots, 7 days), to look
        *  back at on the console's Computers page. They show whatever is on the screen. */
       screenshots: z.boolean().default(true),
+      /** When a person is asked about an action, send a picture of this desktop along to that chat (Telegram, Slack,
+       *  …), deleted there once it is answered where the platform allows. */
+      askWithScreenshot: z.boolean().default(true),
       size: z.string().regex(/^[1-9]\d{2,3}x[1-9]\d{2,3}$/, "WIDTHxHEIGHT").default("1280x800"),
       /** none: no network at all. internet: it also reaches the local network, but not services on this machine's loopback. */
       network: z.enum(["internet", "none"]).default("internet"),

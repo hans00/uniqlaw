@@ -10,6 +10,7 @@ export * from "./descriptor.ts";
 export * from "./guard.ts";
 export * from "./rfb.ts";
 export * from "./screen.ts";
+export { screenLocked } from "./screen-lock.ts";
 export * from "./shots.ts";
 export * from "./task.ts";
 export { agentDesktop, cuaDriver };

@@ -74,6 +74,7 @@ export function capabilitiesFor(o: { steer: boolean; modelSwitch: "live" | "spaw
     // ACP says MCP is per session, but agents can't be trusted with it (opencode acp leaks).
     mcp: o.shareProcess ? "per-session" : "per-process",
     nativeTools: false,
+    toolResultImages: false, // not checked
     attachments: ["image", "file", "audio"],
     slashCommands: true,
     // The opencode preset gets what the opencode provider gets (docs §10.5): the rule table as opencode permission

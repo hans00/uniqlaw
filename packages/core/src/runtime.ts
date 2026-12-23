@@ -1,12 +1,15 @@
 // Per-channel runtime: owns one AgentSession, the input queue, the turn state
 // machine, output routing (by Origin) and approvals. Provider-agnostic.
-import { resolve } from "node:path";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import type { AgentEvent, AgentQuestion, AgentProvider, AgentSession, Attachment, Liveness, PaneInspection, PermissionDecision, SessionRepair, Profile, SystemPromptParts, TurnInput, UsageLimit } from "./provider.ts";
 import type { LiveStream, MsgRef, PlatformAdapter, Target, TaskStream } from "./platform.ts";
 import type { Origin } from "./origin.ts";
 import type { Logger } from "./plugin.ts";
 import type { Settings } from "./config.ts";
 import { sessionLabel, type StateStore } from "./state.ts";
+import { screenLines, type ScreenFacts, type ScreenRequest } from "./screen-facts.ts";
 import type { RuntimeEvent, TranscriptKind, TranscriptStore } from "./transcript.ts";
 import { ModelRouter, agenticSchema } from "./model-router.ts";
 import { groupAllowed, resolveToolStatus } from "./channel-policy.ts";
@@ -253,6 +256,8 @@ export function holdSilentTail(view: string): string {
   return view.slice(0, m.index).trimEnd();
 }
 const TYPING_PULSE_MS = 4000;
+/** How long an approval prompt waits for its picture of the screen. */
+const ASK_PICTURE_MS = 4000;
 const STEER_RACE_MS = 3000;
 /** Streaming: wait before the first live message, then throttle edits (platform rate limits). */
 const STREAM_FIRST_MS = 800;
@@ -341,6 +346,8 @@ export class ChannelRuntime {
   private pendingPermissions = new Map<string, AbortController>();
   /** requestPermission: the agent's tool call a request belongs to. */
   private ownCalls = new WeakMap<object, { tool: string; input: unknown }>();
+  /** requestPermission: what is known about the screen the request is about, read once. */
+  private screens = new WeakMap<object, ScreenRequest & { read?: Promise<ScreenFacts | undefined> }>();
   private permissionChain: Promise<void> = Promise.resolve();
   /** Requests the permission hook judged and escalated: the provider's dialog for each follows and reuses the
    *  verdict when it shows the same request (dialogVerdict). Dropped when the turn ends or is interrupted. */
@@ -1678,16 +1685,42 @@ export class ChannelRuntime {
    *  provider's request: rules, judge, operator. `call`: the agent's tool call it belongs to, as the provider reports
    *  it (so that the judge doesn't take the call itself for an earlier action). Resolves once decided; a request that
    *  is withdrawn (`signal`, the turn's end) is a refusal. */
-  async requestPermission(req: { tool: string; input: unknown; call?: { tool: string; input: unknown } }, signal?: AbortSignal): Promise<PermissionDecision> {
+  async requestPermission(req: { tool: string; input: unknown; call?: { tool: string; input: unknown }; screen?: ScreenRequest }, signal?: AbortSignal): Promise<PermissionDecision> {
     let answer: PermissionDecision | undefined;
     const ev = { type: "permission_request" as const, id: `own:${crypto.randomUUID()}`, tool: req.tool, input: req.input, title: "" };
     if (req.call) this.ownCalls.set(ev, req.call);
+    if (req.screen) this.screens.set(ev, { ...req.screen });
     const withdraw = () => this.cancelPermissions(ev.id);
     signal?.addEventListener("abort", withdraw, { once: true });
     try {
       if (!signal?.aborted) await this.startPermission(ev, { respondPermission: async (_id, d) => { answer = d; } });
     } finally { signal?.removeEventListener("abort", withdraw); }
     return answer ?? { behavior: "deny", message: "the request was withdrawn before anyone answered it" };
+  }
+
+  private screenOf(ev: object): Promise<ScreenFacts | undefined> | undefined {
+    const s = this.screens.get(ev);
+    return s && (s.read ??= s.facts().catch((e) => { this.log.warn("screen facts unavailable", { e: String(e) }); return undefined; }));
+  }
+
+  /** The screen as a picture above the question; returns how to take it away again. */
+  private async showScreen(ev: object, platform: PlatformAdapter, target: Target, signal?: AbortSignal): Promise<() => void> {
+    const shot = this.screens.get(ev)?.picture, nothing = () => undefined;
+    if (!shot || !platform.sendFile) return nothing;
+    const dir = mkdtempSync(join(tmpdir(), "uq-ask-"));
+    const clean = () => rmSync(dir, { recursive: true, force: true });
+    let late = false;
+    const sending = (async () => {
+      const png = await shot();
+      if (!png || late || signal?.aborted) return undefined;
+      const path = join(dir, "screen.png");
+      writeFileSync(path, png, { mode: 0o600 });
+      return platform.sendFile!(target, { path, name: "screen.png", kind: "image", mime: "image/png" });
+    })().catch((e) => { this.log.warn("the approval's picture of the screen was not sent", { e: String(e) }); return undefined; }).finally(clean);
+    // The question doesn't wait long for it; one that arrives late is still taken away in the end.
+    await Promise.race([sending, Bun.sleep(ASK_PICTURE_MS)]);
+    late = true;
+    return () => void sending.then((ref) => ref && platform.delete?.(ref)).catch(() => undefined);
   }
 
   private async onPermissionInner(ev: Extract<AgentEvent, { type: "permission_request" }>, signal?: AbortSignal, by?: Responder) {
@@ -1735,17 +1768,20 @@ export class ChannelRuntime {
     // strip rule lines / tips and show it once.
     // Structured input as YAML (commands and file contents as blocks, not escaped JSON); raw dialog text cleaned.
     const detail = (typeof ev.input === "string" ? cleanDialogText(ev.input) : toolInputYaml(ev.input)).replace(/```/g, "`\u200b``");
+    const facts = await this.screenOf(ev);
     const title = cleanDialogText(ev.title || "Permission request").split("\n")[0]!.slice(0, 120);
-    const body = [...(judged?.note ? [`🤖 ${judged.note}`] : []), `**${this.displayName()}** wants to run **${ev.tool}**`, "```", truncate(detail, 2000), "```"].join("\n");
+    const body = [...(judged?.note ? [`🤖 ${judged.note}`] : []), `**${this.displayName()}** wants to run **${ev.tool}**`, ...(facts ? screenLines(facts) : []), "```", truncate(detail, 2000), "```"].join("\n");
     // A human is being asked: live UIs show it (the office raises a hand) until it is decided.
     const live = (op: "ask" | "done") => { try { this.host.emit?.({ type: "permission", channelKey: this.channelKey, op, id: ev.id, tool: ev.tool, at: Date.now() }); } catch { /* listener */ } };
     live("ask");
     this.showTurnState("waiting");
-    const choice = await platform.askChoice({ platform: target.platform, chatId: target.chatId, threadId: target.threadId }, {
+    const where = { platform: target.platform, chatId: target.chatId, threadId: target.threadId };
+    const hideScreen = await this.showScreen(ev, platform, where, signal);
+    const choice = await platform.askChoice(where, {
       title, body, options, approverIds: [],
       timeoutMs: this.perms.timeoutSec * 1000,
       ...(signal ? { signal } : {}),
-    }).catch(() => null).finally(() => { live("done"); if (this.turn) this.showTurnState("working"); });
+    }).catch(() => null).finally(() => { hideScreen(); live("done"); if (this.turn) this.showTurnState("working"); });
     // Withdrawn while the human was deciding: the provider moved on, there is nothing left to answer.
     if (signal?.aborted) { decided("cancelled"); this.record("permission", `${ev.tool}: cancelled (resolved elsewhere)`, { decision: "cancelled" }); return; }
     if (choice === null) { decided("timeout"); return this.deny(s, ev, "approval timed out"); }
@@ -1985,7 +2021,8 @@ export class ChannelRuntime {
     const targets = structured ? await this.targetsOf(ev, cwd) : undefined;
     // Taint: untrusted content in the context, a fact in the judge's state (weighed by both questions).
     const taint = await this.taintBefore(own?.id);
-    const { altered, gaps, ...input } = buildJudgeInput({ tool: ev.tool, input: ev.input, policy, cwd, sessionKind: kind, dialect,
+    const screen = await this.screenOf(ev);
+    const { altered, gaps, ...input } = buildJudgeInput({ ...(screen ? { screen } : {}), tool: ev.tool, input: ev.input, policy, cwd, sessionKind: kind, dialect,
       ...(human ? { humanRequest: human } : {}), ...(human && this.lastReply ? { previousAgentMessage: this.lastReply } : {}), ...(attachments.length ? { humanAttachments: attachments } : {}), ...(scheduled ? { scheduledTask: scheduled } : {}), ...(trace ? { trace } : {}), ...(targets ? { targets } : {}), ...(taint ? { taint } : {}), ...(cfg.environment?.length ? { environment: cfg.environment } : {}) });
     const blockers = allowBlockers({ tool: ev.tool, input: ev.input, structured, altered });
     if (ev.options?.length && onceOption(ev.options) === undefined) blockers.push("no-once-option");

@@ -9,6 +9,9 @@ export interface ProviderCapabilities {
   /** false: the provider emits no tool_start / tool_end events, so the approval judge's action trace is unavailable
    *  (default: available). */
   toolTrace?: boolean;
+  /** false: an image in an MCP tool's result doesn't reach the model (or nobody has checked), so it is given the path of a
+   *  saved file instead (default: it does). */
+  toolResultImages?: boolean;
   /** Shell dialect of each shell tool (lowercase tool name → dialect), for the approval judge's command normalizer
    *  (see shell.ts). Tools not listed are read as POSIX ("unknown"); a `PowerShell` tool is always powershell. */
   shellDialects?: Readonly<Record<string, import("./shell.ts").ShellDialect>>;

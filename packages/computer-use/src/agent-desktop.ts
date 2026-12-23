@@ -196,7 +196,8 @@ export const agentDesktop: DriverDescriptor = {
       const out: [string, ElementInfo][] = [];
       const add = (n: Record<string, unknown>, window = win) => {
         const ref = str(n.ref_id), role = str(n.role), name = nameOf(n);
-        if (ref) out.push([ref, { ...(role ? { role } : {}), ...(name ? { name } : {}), ...(app ? { app } : {}), ...(window ? { window } : {}) }]);
+        const secure = (Array.isArray(n.states) && n.states.includes("secure")) || /password|secure/i.test(role ?? "");
+        if (ref) out.push([ref, { ...(role ? { role } : {}), ...(secure ? { secure } : {}), ...(name ? { name } : {}), ...(app ? { app } : {}), ...(window ? { window } : {}) }]);
       };
       const walk = (n: Record<string, unknown>) => { add(n); if (Array.isArray(n.children)) for (const c of n.children) if (obj(c)) walk(c as Record<string, unknown>); };
       if (obj(d.tree)) walk(d.tree as Record<string, unknown>);
@@ -211,6 +212,17 @@ export const agentDesktop: DriverDescriptor = {
     const entries = obj(e?.data)?.results;
     if (Array.isArray(entries)) for (const r of entries) read(obj(r), {});
     else read(e, args);
+  },
+  async front(read) {
+    const d = obj(envelope(await read("desktop_snapshot", {}))?.data);
+    if (!d) return undefined;
+    const find = (n: Record<string, unknown>): ElementInfo | undefined => {
+      const states = Array.isArray(n.states) ? n.states : [], role = str(n.role), name = nameOf(n);
+      for (const c of Array.isArray(n.children) ? n.children : []) { const f = obj(c) && find(c as Record<string, unknown>); if (f) return f; }
+      return states.includes("focused") ? { ...(role ? { role } : {}), ...(name ? { name } : {}), ...(states.includes("secure") || /password|secure/i.test(role ?? "") ? { secure: true } : {}) } : undefined;
+    };
+    const app = str(d.app), window = str(obj(d.window)?.title), focus = obj(d.tree) && find(d.tree as Record<string, unknown>);
+    return { ...(app ? { app } : {}), ...(window ? { window } : {}), ...(focus ? { focus } : {}) };
   },
   outcome(result): Outcome {
     const e = envelope(result);

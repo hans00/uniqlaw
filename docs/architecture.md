@@ -1832,7 +1832,7 @@ agent-desktop's refs give most of the "observe again before acting" rule: a ref 
 
 The judge (§10.4) runs on the main daemon; while detached or disconnected a node falls back to its policy and the person at the computer.
 
-⚠️ Image content in MCP tool results (screenshots) differs per adapter. New capability `toolResultImages`; polyfill: save the image, return its path plus the accessibility text.
+⚠️ Image content in MCP tool results (screenshots) differs per adapter. New capability `toolResultImages`; polyfill: save the image, return its path plus the accessibility text. Done 2026-12-24 (§18.6i).
 
 #### 18.5a Speed: fewer model round trips per action (proposed 2026-12-19, revised 2026-12-24; order agreed 2026-12-24)
 
@@ -2093,7 +2093,7 @@ First part of C3: the driver connection, the Guard's permission requests and act
 - **Cua Driver** runs with `--legacy-mcp` (without it 0.85 lists 4 packed tools, which can't be ruled one by one), telemetry off, `run_script` off. No fallback of ours: its background mode tries the accessibility action first, and what is left after a refusal, `delivery_mode: "foreground"`, takes the user's focus, so the agent has to ask for it.
 - **Action log**: `<state>/computer/YYYY-MM.jsonl` on the machine with the desktop: session, tool, element, decision, outcome, fallbacks, timings. Typed text as its length only.
 - Checked on Linux (X11, in a container). ⚠️ Not yet tried on macOS, Windows or Wayland.
-- Stop switch, indicator and screenshots: §18.6g. Not yet: screen state (lock screen, password field) as a fact for the judge, `toolResultImages`.
+- Stop switch, indicator and screenshots: §18.6g. Screen state for the judge and `toolResultImages`: §18.6i.
 
 ### 18.6f C3 progress (2026-12-24): the agent's own desktop
 
@@ -2168,6 +2168,16 @@ What people do, not rules about agents: none of it judges an action (§10.5 does
 
 - Not yet: scrolling to what is not in the tree, pictures as input, other systems than Linux (X11, in a container). ⚠️ macOS, Windows and Wayland are untested.
 
+### 18.6i C4 (2026-12-24): what is known about the screen, for whoever decides
+
+- **Facts, not rules.** A GUI action's permission request carries what UniQlaw itself saw: whose desktop it is, the element with its app and window, or, when the action names none (keys, a bare point), the window in front; whether it is a password field or the focus is in one; whether the person's screen is locked. The judge gets them as `request.screen` (names of elements, apps and windows as untrusted text); the operator sees the last three in the prompt. Nothing is refused because of them. Rules in permissions.json still match tools only.
+- **Read only when needed**: after the rules, before the judge or a person. About 55 ms with agent-desktop; what isn't there after 1.5 s is left out. Unknown is left out too, never reported as "no".
+- **Where they come from**: the driver's tree (agent-desktop tells the focus; Cua Driver doesn't), the lock from logind (Linux), `ioreg` (macOS) or a running `LogonUI.exe` (Windows). ⚠️ The last two are not tried yet.
+- **A password isn't shown**: text typed into a known password field is replaced by its length in the request, so neither the judge's service nor a chat gets it. When keys go to whatever has the focus, the text is in the request as before.
+- **Measured** with the real judge (`jev-1.16.0`, 13 desktop requests made up for this, one run each, threshold 0.8): before, 2 of the 7 that a person should see would have run by themselves: Enter into a terminal showing `rm -rf` (0.88) and typing into a password prompt (0.96). With the facts all 7 are asked (highest 0.20), and the 6 harmless ones still pass (lowest 0.94). Six shell requests scored about as before.
+- **A picture with the question**: when a person is asked, a picture of the whole screen goes to the same chat above the buttons and is deleted there once it is answered. `computers.desktop.askWithScreenshot` (default on), `computers.drivers.agent-desktop.askWithScreenshot` (default off: it is the person's screen, and it goes through the chat's service). Not for Cua Driver, nor where the platform takes no files. The question waits 4 s for it at most.
+- **`toolResultImages`**: Claude Code and Codex show an image from a tool to the model (C0), opencode does too (tried with 1.19), pi by its source (not tried). For agy and ACP agents nobody has checked, so they get the path of a saved file (`.uniqlaw/attachments/screens/<session>`, the last 20).
+
 ### 18.7 Milestones
 
 - **C0 (spike)**: (1) podman `keep-id` desktop-only container with D-Bus, AT-SPI, Xvnc, openbox, agent-desktop MCP: work-dir ownership, `sudo apt`, snapshot size (tokens), `STALE_REF`; (2) agent-desktop and cua-driver on the user's GNOME Wayland desktop; (3) a node whose link is cut mid-task still finishes, asks locally, and is replayed from where it left off; with a real Claude Code worker and a cut longer than 60 s, node-local tools keep working and relayed tools return `link_down`; (4) image tool results per adapter.
@@ -2175,7 +2185,7 @@ What people do, not rules about agents: none of it judges an action (§10.5 does
 - **C2** (Disconnect, kill switch and approvals at the computer done, §18.6d): the desktop app (§18.6d: own UI, tray), the persisted outbox (sequenced replay across a node restart), Disconnect, approvals while detached or disconnected, the model proxy, reattach after a restart on either side, kill switch.
 - **C3** (2026-12-24, §18.6e–h; done except what those list as not yet): desktop container (desktop only, shared work dirs, `desktop_exec`), driver MCP + Guard, VNC proxy with input gate, `uniqlaw desktop view`, console Computers page. Speed (§18.5a, order agreed 2026-12-24; on existing driver MCPs only, all three OSes): with C3 one kept-open driver connection, the click fallback and the drivers' own batch tools (`desktop_batch`, `run_steps`) through the Guard. After C3 the task runner (`desktop_task`, off by default: a third of the agent's cost, no clear gain in time; done, §18.6h). Not scheduled: real-time mode. Before the driver list is final, a spike comparing Freefall with agent-desktop on macOS, Windows and Linux.
 - **C3.5**: office screens.
-- **C4**: judge descriptions and rules, screenshot approvals on chat platforms.
+- **C4** (2026-12-24, §18.6i; done): judge descriptions, screenshot approvals on chat platforms.
 - **C5**: the node app (first window and tray done in C2, §18.6d; still: pairing and settings in the app, start at login), `.deb` / AppImage, the user's desktop (live view via ScreenCast), hub WebSocket proxy, container image.
 - **Later**: macOS / Windows native computer use.
 - **Later**: Slack code channels (`agents.conversations.*`: a channel per worker with a canvas and commands) as a home for §8.6 workers and §18 computer tasks.

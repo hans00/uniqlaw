@@ -21,7 +21,7 @@ import { NodeLinks } from "./node-links.ts";
 import { NodePairing } from "./node-pair.ts";
 import { NodeNotifications } from "./node-notify.ts";
 import { MAIN_CREDENTIAL_PREFIX, MODEL_APIS, localProxyToken, mainModelProxy, nodeModelRoute, proxyCredential, type ModelApi } from "./model-proxy.ts";
-import { type Decider, agentDesktop, DESKTOP_NAME, DesktopContainer, DRIVERS, Guard, Turnstile } from "@uniqlaw/computer-use";
+import { type Decider, agentDesktop, DESKTOP_NAME, DesktopContainer, DRIVERS, Guard, screenLocked, Turnstile } from "@uniqlaw/computer-use";
 import { ComputerUse } from "./computer.ts";
 import { ActivityNotice } from "./computer-notify.ts";
 import { hostname } from "node:os";
@@ -327,11 +327,11 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     const api = dc && (await import("@uniqlaw/judge-typesafe")).createSystemOne(dc.provider, { ...(dc.credential ? { credential: dc.credential } : {}), model: dc.model, ...dc.options }, (r) => resolveSecret(r), "computers.decider");
     const decider = api && { decider: { name: api.name, doneAt: dc.doneAt, ask: api.ask.bind(api) } satisfies Decider };
     const guards = Object.entries(settings.computers.drivers).filter(([, s]) => s).map(([name, s]) => new Guard({ descriptor: DRIVERS[name]!, settings: s!, turnstile, ...decider, log: log.child("computer"),
-      ask: (caller, req, signal) => manager.requestPermission(caller, req, signal), ...computer.guard(name, { screenshots: "screenshots" in s! && s.screenshots }) }));
+      ask: (caller, req, signal) => manager.requestPermission(caller, req, signal), ...("askWithScreenshot" in s! && s.askWithScreenshot ? { askWithPicture: true } : {}), locked: () => screenLocked(), ...computer.guard(name, { screenshots: "screenshots" in s! && s.screenshots }) }));
     if (box) {
       // Nobody else uses that screen: the driver may move the pointer and take the focus. It has its own turnstile.
       guards.push(new Guard({ descriptor: agentDesktop, name: DESKTOP_NAME, ...decider, settings: box.driver("agent-desktop"), prompt: () => box.prompt(agentDesktop.prompt.replace("Desktop apps on this computer (driver agent-desktop): read", "Read")),
-        local: [box.tool()], before: (signal) => box.ensure({ signal }), log: log.child("computer"), ask: (caller, req, signal) => manager.requestPermission(caller, req, signal), ...computer.guard(DESKTOP_NAME, { screenshots: settings.computers.desktop!.screenshots }) }));
+        local: [box.tool()], before: (signal) => box.ensure({ signal }), log: log.child("computer"), ask: (caller, req, signal) => manager.requestPermission(caller, req, signal), askWithPicture: settings.computers.desktop!.askWithScreenshot, ...computer.guard(DESKTOP_NAME, { screenshots: settings.computers.desktop!.screenshots }) }));
     }
 
     const transcript = new TranscriptStore(store);

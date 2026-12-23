@@ -16,12 +16,13 @@ import { byKeyPrefix, type ToolPolicy } from "./channel-policy.ts";
 import { decide, ruleRequest, toolPolicyOf, type ScopeKind } from "./rules.ts";
 import { resolvePermissions, ruleGaps, type PermissionsFile } from "./permissions-file.ts";
 import type { PermissionPolicy } from "./permissions.ts";
+import type { ScreenRequest } from "./screen-facts.ts";
 import { BEAT_JOBS, ChatActivity, type ChatActivityInfo } from "./chat-activity.ts";
 import { a2aCallerOf, a2aSessionKey, isA2ASession } from "./a2a-policy.ts";
 import { formatTimestamp, isPassthroughSlashCommand, renderReplyLine, renderSourceLine, replySnippet } from "./format.ts";
 import { EventEmitter } from "node:events";
 import type { BusMode, RuntimeEvent, TranscriptStore } from "./transcript.ts";
-import { realpathSync, statSync } from "node:fs";
+import { mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { agentInbox, keepFile, safeFileName, safeSegment } from "./file-inbox.ts";
 import { expandHome } from "./credentials.ts";
 import { basename, extname, isAbsolute, join, resolve, sep } from "node:path";
@@ -117,6 +118,8 @@ export interface AskWait { ms?: number; signal?: AbortSignal }
  *  request with no traffic after 255 s (Bun idleTimeout), and clients have their own request timeouts, so a call
  *  held longer fails on the caller's side ("The operation timed out.") while the task runs on: past this the ask
  *  is handed back as async (taskId, answer as a new message) before the transport can drop it. */
+/** Kept per session for a provider that gets images as files. */
+const SAVED_IMAGES = 20;
 export const MCP_ASK_WAIT_MS = 240_000;
 
 /** An agent_ask's outcome: the answer (`result`, wait=true), or only the taskId (async). `detachedAfterSec`: a
@@ -643,6 +646,22 @@ export class ChannelManager {
   private profileAdjust?: (channelKey: string, p: Profile) => Profile;
   setProfileAdjust(f: ((channelKey: string, p: Profile) => Profile) | undefined) { this.profileAdjust = f; }
 
+  /** A tool's result as this session's provider can use it: images as files where its model wouldn't see them. */
+  showImages<R extends { content: { type: string }[] }>(channelKey: string, result: R): R {
+    const profile = this.runtimes.get(channelKey)?.profile ?? this.profileFor(channelKey);
+    if (this.deps.providers.get(profile.provider)?.capabilities(profile).toolResultImages !== false) return result;
+    return { ...result, content: result.content.map((c) => {
+      if (c.type !== "image") return c;
+      const { data, mimeType } = c as unknown as { data: string; mimeType: string };
+      const dir = join(this.attachmentsDir(), "screens", safeSegment(channelKey));
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const path = join(dir, `${Date.now()}-${crypto.randomUUID().slice(0, 8)}.${/jpe?g/.test(mimeType) ? "jpg" : "png"}`);
+      writeFileSync(path, Buffer.from(data, "base64"), { mode: 0o600 });
+      for (const old of readdirSync(dir).sort().slice(0, -SAVED_IMAGES)) rmSync(join(dir, old), { force: true });
+      return { type: "text", text: `[image: saved as ${path}; open it with a tool that shows images, or read the screen as text]` };
+    }) };
+  }
+
   /** Strict rules of this session that the profile's provider can't enforce (docs §10.5). */
   strictGaps(channelKey: string, profile: Profile = this.profileFor(channelKey)): string[] {
     const caps = this.deps.providers.get(profile.provider)?.capabilities(profile);
@@ -662,7 +681,7 @@ export class ChannelManager {
 
   /** Permission for something UniQlaw does for this session's agent (a GUI driver's action): see ChannelRuntime. A
    *  tool call can't be held longer than MCP_ASK_WAIT_MS, so an answer after that is no answer. */
-  async requestPermission(channelKey: string, req: { tool: string; input: unknown; call?: { tool: string; input: unknown } }, signal?: AbortSignal): Promise<PermissionDecision> {
+  async requestPermission(channelKey: string, req: { tool: string; input: unknown; call?: { tool: string; input: unknown }; screen?: ScreenRequest }, signal?: AbortSignal): Promise<PermissionDecision> {
     const rt = this.runtimes.get(channelKey);
     if (!rt) return { behavior: "deny", message: "this session isn't running here" };
     const late = AbortSignal.timeout(MCP_ASK_WAIT_MS);

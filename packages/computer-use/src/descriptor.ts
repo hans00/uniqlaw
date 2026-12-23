@@ -21,7 +21,10 @@ export interface Step {
   window?: string;
 }
 
-export interface ElementInfo { role?: string; name?: string; app?: string; window?: string }
+export interface ElementInfo { role?: string; name?: string; app?: string; window?: string; /** A password field. */ secure?: boolean }
+
+/** What is in front, for an action that names no element. `focus`: where keys go, when the driver tells. */
+export interface Front { app?: string; window?: string; focus?: ElementInfo }
 
 /** Elements as the last reads showed them, to say in words what an action on a handle is about. */
 export class SeenElements {
@@ -65,6 +68,8 @@ export interface DriverDescriptor {
   outcome(result: CallToolResult): Outcome;
   /** The call that takes a picture of the whole screen. */
   screenshot?: { tool: string; args: Args };
+  /** The window in front. `read` calls the driver's reading tools. */
+  front?(read: Send): Promise<Front | undefined>;
   /** For the task runner; without it the driver has none. */
   task?: TaskSupport;
   /** Send the call. `semantic`: the same driver, acting through the accessibility tree only (headed drivers).
