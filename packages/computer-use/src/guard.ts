@@ -22,7 +22,7 @@ export interface PermissionRequest { tool: string; input: Record<string, unknown
 export type PermissionAnswer = { behavior: "allow" } | { behavior: "deny"; message?: string };
 export type AskPermission = (caller: string, req: PermissionRequest, signal?: AbortSignal) => Promise<PermissionAnswer>;
 
-export interface ActionStep { tool: string; kind: string; role?: string; element?: string; app?: string; window?: string; point?: string; chars?: number }
+export interface ActionStep { tool: string; kind: string; role?: string; element?: string; app?: string; window?: string; point?: string; chars?: number; command?: string }
 /** One line of the action log. Text that was typed is not in it, only its length. */
 export interface ActionRecord {
   ts: string; driver: string; caller: string; tool: string; steps: ActionStep[];
@@ -62,8 +62,16 @@ const TEXT_ARGS = ["text", "value"];
 const oneLine = (s: string) => { const t = s.replace(/[\s\p{Cc}\p{Cf}]+/gu, " ").trim(); return t.length > 120 ? `${t.slice(0, 119)}…` : t; };
 const refusal = (text: string): CallToolResult => ({ content: [{ type: "text", text }], isError: true });
 
+/** A tool the Guard has besides the driver's (the container desktop's `desktop_exec`): same permission, same log. */
+export interface LocalTool { tool: Tool; run(args: Args, o: { timeoutMs: number; signal?: AbortSignal }): Promise<CallToolResult> }
+
 export interface GuardOptions {
   descriptor: DriverDescriptor;
+  /** The name rules and the agent know it by, when it isn't the driver's (the same driver on another desktop). */
+  name?: string;
+  prompt?: () => string;
+  local?: LocalTool[];
+  before?: (signal: AbortSignal) => Promise<void>;
   settings: DriverSettings;
   ask: AskPermission;
   log: Logger;
@@ -83,18 +91,20 @@ export class Guard {
   private list: Tool[] = [];
   private retry?: ReturnType<typeof setTimeout>;
   private closed = false;
+  private lastFailure = "";
 
   constructor(private o: GuardOptions) {
     const d = o.descriptor, s = o.settings;
-    const conn = (headed: boolean) => new DriverConnection({ name: d.name, command: [...(s.command ?? d.program), ...d.args({ headed })], env: { ...d.env, ...s.env }, log: o.log,
+    const conn = (headed: boolean) => new DriverConnection({ name: this.name, ...(o.before ? { before: o.before } : {}), command: [...(s.command ?? d.program), ...d.args({ headed })], env: { ...d.env, ...s.env }, log: o.log,
       ...(o.idleMs !== undefined ? { idleMs: o.idleMs } : {}) });
     this.main = conn(!!s.headed);
     if (s.headed && d.run) this.semantic = conn(false);
     this.turnstile = o.turnstile ?? new Turnstile();
   }
 
-  get name() { return this.o.descriptor.name; }
-  get prompt() { return this.o.descriptor.prompt; }
+  get name() { return this.o.name ?? this.o.descriptor.name; }
+  get prompt() { return this.o.prompt?.() ?? this.o.descriptor.prompt; }
+  private local(tool: string) { return this.o.local?.find((l) => l.tool.name === tool); }
   /** The driver's tools the agent gets, with the driver's own names; empty until it could be started. */
   get tools(): Tool[] { return this.list; }
 
@@ -111,11 +121,14 @@ export class Guard {
         return { name: t.name, description: t.description ?? "", inputSchema: { ...t.inputSchema, properties } };
       });
       if (!this.list.length) throw new Error(`${d.name} has none of the tools UniQlaw knows (another version?)`);
-      this.o.log.info("driver ready", { driver: d.name, tools: this.list.length });
+      this.list.push(...(this.o.local ?? []).map((l) => l.tool));
+      this.o.log.info("driver ready", { driver: this.name, tools: this.list.length });
       onTools();
     } catch (e) {
       if (this.closed) return;
-      this.o.log.warn("driver unavailable; trying again in a minute", { driver: this.name, e: e instanceof Error ? e.message : String(e) });
+      const why = e instanceof Error ? e.message : String(e);
+      if (why !== this.lastFailure) this.o.log.warn("driver unavailable; trying again every minute", { driver: this.name, e: why });
+      this.lastFailure = why;
       this.retry = setTimeout(() => void this.start(onTools), RETRY_MS);
       this.retry.unref?.();
     }
@@ -148,10 +161,11 @@ export class Guard {
   /** `exposed`: the tool's name as the provider knows it. */
   async call(caller: string, tool: string, args: Args, o: { exposed?: string; signal?: AbortSignal } = {}): Promise<CallToolResult> {
     const d = this.o.descriptor;
+    const local = this.local(tool);
     let steps: Step[];
     try {
-      if (!d.tools[tool]) throw new Error(`${tool} is not available`);
-      steps = d.steps(tool, args);
+      if (!d.tools[tool] && !local) throw new Error(`${tool} is not available`);
+      steps = local ? [{ tool, args, kind: "input" }] : d.steps(tool, args);
       for (const [i, s] of steps.entries()) { const bad = this.unknownArg(s, d.tools[tool] === "batch"); if (bad) throw new Error(steps.length > 1 ? `step ${i + 1}: ${bad}` : bad); }
       if (d.tools[tool] === "batch") {
         const props = this.list.find((t) => t.name === tool)?.inputSchema.properties ?? {};
@@ -161,16 +175,16 @@ export class Guard {
     } catch (e) { return refusal(`${(e as Error).message}. Nothing was done.`); }
 
     const t0 = performance.now();
-    const rec: ActionRecord = { ts: new Date().toISOString(), driver: d.name, caller, tool, decision: "allow", ms: { permission: 0 },
+    const rec: ActionRecord = { ts: new Date().toISOString(), driver: this.name, caller, tool, decision: "allow", ms: { permission: 0 },
       steps: steps.map((s) => { const { known: _, ...x } = this.describe(s); const typed = TEXT_ARGS.map((k) => s.args[k]).find((v) => typeof v === "string") as string | undefined;
-        return { tool: s.tool, kind: s.kind, ...x, ...(typed !== undefined && s.kind === "input" ? { chars: typed.length } : {}) }; }) };
+        return { tool: s.tool, kind: s.kind, ...x, ...(local && typeof s.args.cmd === "string" ? { command: s.args.cmd.slice(0, 1000) } : {}), ...(typed !== undefined && s.kind === "input" ? { chars: typed.length } : {}) }; }) };
     const since = (t: number) => Math.round(performance.now() - t);
     const done = (r: CallToolResult) => { try { this.o.record?.(rec); } catch (e) { this.o.log.warn("action log failed", { e: String(e) }); } return r; };
     const callMs = this.o.callMs ?? CALL_MS, askMs = Math.min(this.o.askMs ?? ASK_MS, callMs);
     const late = AbortSignal.timeout(askMs);
     const signal = o.signal ? AbortSignal.any([o.signal, late]) : late;
     for (const [i, s] of steps.entries()) {
-      const a = signal.aborted ? undefined : await this.o.ask(caller, { tool: `mcp__${d.name}__${s.tool}`, input: this.input(s, i, steps.length), call: { tool: o.exposed ?? tool, input: args } }, signal);
+      const a = signal.aborted ? undefined : await this.o.ask(caller, { tool: `mcp__${this.name}__${s.tool}`, input: this.input(s, i, steps.length), call: { tool: o.exposed ?? tool, input: args } }, signal);
       rec.ms.permission = since(t0);
       if (late.aborted && !o.signal?.aborted) { rec.decision = "timeout"; return done(refusal("No one answered the permission request in time. Nothing was done.")); }
       if (!a || o.signal?.aborted) { rec.decision = "cancelled"; return done(refusal("Cancelled while waiting for permission. Nothing was done.")); }
@@ -181,6 +195,19 @@ export class Guard {
       }
     }
     const t1 = performance.now();
+    // Not on the screen, so it doesn't wait for it, nor hold it up (an install takes minutes).
+    if (local) {
+      try {
+        const r = await local.run(args, { timeoutMs: callMs - (performance.now() - t0), ...(o.signal ? { signal: o.signal } : {}) });
+        rec.ms.driver = since(t1);
+        rec.outcome = { ok: !r.isError };
+        return done(r);
+      } catch (e) {
+        rec.ms.driver = since(t1);
+        rec.outcome = { ok: false, code: "error" };
+        return done(refusal(e instanceof Error ? e.message : String(e)));
+      }
+    }
     return this.turnstile.run(async () => {
       rec.ms.queue = since(t1);
       if (o.signal?.aborted) { rec.decision = "cancelled"; return done(refusal("Cancelled before it was sent. Nothing was done.")); }

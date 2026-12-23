@@ -1,0 +1,30 @@
+// A stand-in for podman: containers, images and volumes are names in $FAKE_DIR/state.json; `exec` runs the command
+// here. Every call is appended to $FAKE_DIR/calls.jsonl.
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const dir = process.argv[2]!, a = process.argv.slice(3);
+const file = join(dir, "state.json");
+interface State { images: string[]; box?: { name: string; running: boolean; labels: Record<string, string> } }
+const s: State = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { images: [] };
+const save = () => writeFileSync(file, JSON.stringify(s));
+appendFileSync(join(dir, "calls.jsonl"), JSON.stringify(a) + "\n");
+const die = (m: string, code = 125): never => { console.error(m); process.exit(code); };
+
+if (a[0] === "image") process.exit(s.images.includes(a[2]!) ? 0 : 1);
+else if (a[0] === "container") {
+  if (s.box?.name !== a.at(-1)) die(`Error: no such container ${a.at(-1)}`);
+  console.log(`${s.box!.running} ${s.box!.labels["uniqlaw.config"]} ${s.box!.labels["uniqlaw.image"]}`);
+} else if (a[0] === "build") {
+  if (existsSync(join(dir, "slow-build"))) await Bun.sleep(60_000);
+  s.images.push(a[2]!); save();
+} else if (a[0] === "run" && a.includes("-d")) {
+  if (s.box) die("name in use");
+  s.box = { name: a[a.indexOf("--name") + 1]!, running: true, labels: Object.fromEntries(a.flatMap((x, i) => (a[i - 1] === "--label" ? [x.split("=") as [string, string]] : []))) }; save();
+} else if (a[0] === "start") { s.box!.running = true; save(); } else if (a[0] === "stop") { s.box!.running = false; save(); } else if (a[0] === "rm") { delete s.box; save(); } else if (a[0] === "exec") {
+  const i = a.indexOf(s.box!.name);
+  const cmd = a.slice(i + 1);
+  if (cmd[0] === "uq-session") cmd.shift();
+  const w = a.indexOf("-w");
+  process.exit(await Bun.spawn(cmd, { stdin: "inherit", stdout: "inherit", stderr: "inherit", ...(w > 0 && w < i ? { cwd: a[w + 1]! } : {}) }).exited);
+}

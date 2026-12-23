@@ -24,6 +24,7 @@
       },
       "dependencies": {
         "@modelcontextprotocol/sdk": "^1.32.0",
+        "@uniqlaw/computer-use": "workspace:*",
         "@uniqlaw/core": "workspace:*",
         "@uniqlaw/credentials": "workspace:*",
         "@uniqlaw/daemon": "workspace:*",

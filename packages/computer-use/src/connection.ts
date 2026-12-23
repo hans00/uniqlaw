@@ -22,6 +22,8 @@ export interface ConnectionOptions {
   env?: Record<string, string>;
   log: Logger;
   idleMs?: number;
+  /** Has the place the driver runs in ready, before each start of it. */
+  before?: (signal: AbortSignal) => Promise<void>;
 }
 
 export class DriverConnection {
@@ -30,6 +32,7 @@ export class DriverConnection {
   private idle?: ReturnType<typeof setTimeout>;
   private active = 0;
   private closed = false;
+  private quit = new AbortController();
 
   constructor(private o: ConnectionOptions) {}
 
@@ -43,6 +46,7 @@ export class DriverConnection {
   }
 
   private async start(): Promise<Client> {
+    await this.o.before?.(this.quit.signal);
     const env: Record<string, string> = getDefaultEnvironment();
     for (const k of DESKTOP_ENV) if (process.env[k]) env[k] = process.env[k]!;
     const [command, ...args] = this.o.command;
@@ -116,5 +120,5 @@ export class DriverConnection {
     });
   }
 
-  async close() { this.closed = true; await this.starting?.catch(() => undefined); await this.drop(); }
+  async close() { this.closed = true; this.quit.abort(); await this.starting?.catch(() => undefined); await this.drop(); }
 }

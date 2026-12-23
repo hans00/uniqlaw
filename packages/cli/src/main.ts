@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { findProjectDir } from "./project.ts";
 import { deriveInstanceId, findLink, isAlive, listInstances, loadSettings, readRuntime, runForever, selfCommand, readHubRuntime, startHubServer, stateDirOf, VERSION } from "@uniqlaw/daemon";
-import { createLogger, MemoryStore, migrateMemoryProvenance, readOnlyMemory, StateStore } from "@uniqlaw/core";
+import { createLogger, MemoryStore, migrateMemoryProvenance, readOnlyMemory, StateStore, type Logger } from "@uniqlaw/core";
 import { resolveSecret, type SecretRef } from "@uniqlaw/core";
 import { PLATFORM_SECRETS, PLATFORMS } from "./init.ts";
 
@@ -77,6 +77,10 @@ const USAGE = `uniqlaw <command> [options]
                                                (one computer may pair with several; each sees only its own workers);
                                                a running daemon pairs and links at once
   computers [list|approve <code>|deny <code>|revoke <id>]  computers paired with this (main) daemon
+  desktop  [status|up|stop|reset [--home]]     the agent's own desktop in a container (computers.desktop, docs §18.3):
+                                               up builds and starts it; reset makes it anew from the image and the
+                                               settings: programs installed in it are gone, its home (browser logins)
+                                               stays unless --home
   workers  [--project DIR]                     list worker sessions (other coding agents started by sessions)
   worker   start <name> --profile P [--cwd DIR] [--computer C] [task...]   start a worker (and hand it a task);
                                                --computer: on a paired computer (worker:<name>@<computer>)
@@ -87,7 +91,7 @@ const USAGE = `uniqlaw <command> [options]
   mcp-shim                                     stdio⇄HTTP MCP bridge to the gateway (env UNIQLAW_MCP_URL, UNIQLAW_TOKEN)
 `;
 
-const BOOL_FLAGS = new Set(["help", "agent", "no-agent", "slack-no-agent", "allow-insecure", "no-credential", "now", "cancel", "graceful", "dry-run", "fix", "forget", "force", "json", "yes", "no-web", "heartbeat", "allow-empty", "telegram", "discord", "slack", "line", "a2a"]);
+const BOOL_FLAGS = new Set(["help", "agent", "no-agent", "slack-no-agent", "allow-insecure", "no-credential", "now", "cancel", "graceful", "dry-run", "fix", "forget", "force", "json", "yes", "no-web", "heartbeat", "allow-empty", "telegram", "discord", "slack", "line", "a2a", "home"]);
 
 const INIT_HELP = `uniqlaw init [--project DIR] [--force]                       interactive setup wizard
 uniqlaw init --yes [options]                                   non-interactive (for scripts)
@@ -120,7 +124,7 @@ const COMMAND_FLAGS: Record<string, string[]> = {
   restart: ["reason", "now", "cancel", "from", "json", "in", "at", "graceful"],
   status: [], ls: [], send: [], trigger: [], pairing: [], console: [], workers: [],
   worker: ["profile", "cwd", "forget", "computer"], attach: [], release: [], profile: [], a2a: [], hub: ["host", "port", "public-url", "trusted-proxies", "a2a", "names", "default", "grpc-port", "grpc-public-host"], "mcp-shim": [],
-  node: ["name", "allow-insecure"], computers: [],
+  node: ["name", "allow-insecure"], computers: [], desktop: ["home"],
 };
 
 /** A command's lines from USAGE (with its continuation lines), or init's own longer help. */
@@ -633,6 +637,29 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
         return;
       }
       throw new Error(usageFor("computers"));
+    }
+    case "desktop": {
+      const settings = loadSettings(projectDir);
+      if (!settings.computers.desktop) throw new Error("no desktop is set up: add \"computers\": { \"desktop\": {} } to .uniqlaw/settings.json");
+      const { DesktopContainer } = await import("@uniqlaw/computer-use");
+      const say = (m: string, d?: unknown) => console.error(`${m}${d ? ` ${JSON.stringify(d)}` : ""}`);
+      const log: Logger = { debug: () => undefined, info: say, warn: say, error: say, child: () => log };
+      const box = new DesktopContainer({ settings: settings.computers.desktop, projectDir, stateDir: stateDirOf(projectDir), instanceId: deriveInstanceId(projectDir, settings.instance.id), log });
+      const [action = "status"] = pos;
+      if (flags.home && action !== "reset") throw new Error(usageFor("desktop"));
+      const up = () => box.ensure({ onText: (s) => process.stderr.write(s) });
+      if (action === "up") await up();
+      else if (action === "stop") await box.stop();
+      else if (action === "reset") {
+        // What it needs must be there before the old one goes.
+        box.mounts();
+        if (!(await box.status()).image) await box.build({ onText: (s) => process.stderr.write(s) });
+        await box.remove({ home: !!flags.home });
+        await up();
+      } else if (action !== "status") throw new Error(usageFor("desktop"));
+      const s = await box.status();
+      console.log(`${s.state === "none" ? "not made yet" : s.state}  ${s.container}${s.outdated ? `\n${s.outdated === "settings" ? "made with other settings than the current ones: not used until" : "made from an older image:"} \`uniqlaw desktop reset\`` : ""}`);
+      return;
     }
     case "workers": {
       const r = await api(projectDir, "/api/workers");

@@ -4,6 +4,7 @@ import { cuaDriver } from "./cua-driver.ts";
 import type { DriverDescriptor } from "./descriptor.ts";
 
 export * from "./connection.ts";
+export * from "./container.ts";
 export * from "./descriptor.ts";
 export * from "./guard.ts";
 export { agentDesktop, cuaDriver };

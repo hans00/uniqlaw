@@ -21,7 +21,7 @@ import { NodeLinks } from "./node-links.ts";
 import { NodePairing } from "./node-pair.ts";
 import { NodeNotifications } from "./node-notify.ts";
 import { MAIN_CREDENTIAL_PREFIX, MODEL_APIS, localProxyToken, mainModelProxy, nodeModelRoute, proxyCredential, type ModelApi } from "./model-proxy.ts";
-import { ActionLog, DRIVERS, Guard, Turnstile } from "@uniqlaw/computer-use";
+import { ActionLog, agentDesktop, DESKTOP_NAME, DesktopContainer, DRIVERS, Guard, Turnstile } from "@uniqlaw/computer-use";
 import { hostname } from "node:os";
 
 export * from "./instance.ts";
@@ -316,6 +316,12 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     const actions = new ActionLog(join(stateDir, "computer"));
     const guards = Object.entries(settings.computers.drivers).filter(([, s]) => s).map(([name, s]) => new Guard({ descriptor: DRIVERS[name]!, settings: s!, turnstile, log: log.child("computer"),
       ask: (caller, req, signal) => manager.requestPermission(caller, req, signal), record: (r) => actions.append(r) }));
+    if (settings.computers.desktop) {
+      const box = new DesktopContainer({ settings: settings.computers.desktop, projectDir, stateDir, instanceId, log: log.child("desktop") });
+      // Nobody else uses that screen: the driver may move the pointer and take the focus. It has its own turnstile.
+      guards.push(new Guard({ descriptor: agentDesktop, name: DESKTOP_NAME, settings: { command: [...box.exec(), "agent-desktop"], headed: true }, prompt: () => box.prompt(agentDesktop.prompt.replace("Desktop apps on this computer (driver agent-desktop): read", "Read")),
+        local: [box.tool()], before: (signal) => box.ensure({ signal }), log: log.child("computer"), ask: (caller, req, signal) => manager.requestPermission(caller, req, signal), record: (r) => actions.append(r) }));
+    }
 
     const transcript = new TranscriptStore(store);
     const engine = settings.transcription.engine;

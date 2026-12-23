@@ -42,7 +42,9 @@ async function click(args: Args, send: Send, semantic: Send): Promise<RunResult>
   // Not ready yet (disabled, still loading): the wait the agent asked for. Nothing was sent, so this is no repeat.
   if (budget > QUICK_MS && timedOut(e) && !pointerRefused(e)) { result = await send("desktop_click", { ...args, timeout_ms: budget }); e = envelope(result); }
   if (!pointerRefused(e)) return { result };
-  return { result: await semantic("desktop_click", args), fallbacks: 1 };
+  const second = await semantic("desktop_click", args);
+  // Refused as well: what the agent needs to know is why the real click didn't happen, not what headless mode forbids.
+  return { result: notDelivered(envelope(second)) ? result : second, fallbacks: 1 };
 }
 
 interface Entry { command: string; args: Args }

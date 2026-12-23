@@ -1918,7 +1918,26 @@ First part of C3: the driver connection, the Guard's permission requests and act
 - **Cua Driver** runs with `--legacy-mcp` (without it 0.85 lists 4 packed tools, which can't be ruled one by one), telemetry off, `run_script` off. No fallback of ours: its background mode tries the accessibility action first, and what is left after a refusal, `delivery_mode: "foreground"`, takes the user's focus, so the agent has to ask for it.
 - **Action log**: `<state>/computer/YYYY-MM.jsonl` on the machine with the desktop: session, tool, element, decision, outcome, fallbacks, timings. Typed text as its length only.
 - Checked on Linux (X11, in a container). ⚠️ Not yet tried on macOS, Windows or Wayland.
-- Not yet: the desktop container, input stop (kill switch), indicator, screenshots before and after, screen state (lock screen, password field) as a fact for the judge, VNC, `toolResultImages`.
+- Not yet: input stop (kill switch), indicator, screenshots before and after, screen state (lock screen, password field) as a fact for the judge, VNC, `toolResultImages`.
+
+### 18.6f C3 progress (2026-12-24): the agent's own desktop
+
+`computers.desktop: {}` gives the instance's agents a desktop in a container (§18.3; `packages/computer-use`: `container.ts`, `image.ts`). Off by default.
+
+```jsonc
+"computers": { "desktop": { "mounts": ["~/Projects/foo"], "packages": ["libreoffice"], "size": "1280x800", "network": "internet" } }
+// Rules apart from those for a driver on the user's own desktop:
+{ "rule": "Mcp(container-desktop)", "action": "allow" }, { "rule": "Mcp(container-desktop/desktop_exec)", "action": "default" }
+```
+
+- **One per instance**, `uniqlaw-desktop-<instance>-<hash>`, shared by its sessions (their actions go one at a time). Its tools are agent-desktop's (`--headed`, nobody else uses the screen) plus `desktop_exec`, named `container-desktop__…`. It runs next to `computers.drivers`.
+- **Image**: Debian 13, Xvnc, openbox, AT-SPI, agent-desktop 1.4.1 (pinned by hash), Firefox ESR, an editor, a file manager, CJK fonts; about 1 GB, built on this machine at the first start (75 s here). `packages` are built in. Old images are not removed.
+- **Kept**: it stays running over a restart of UniQlaw, and what was installed in it stays. `uniqlaw desktop status | up | stop | reset [--home]`; a stopped one starts with the next call. When the settings changed, it is **not used until `reset`**: it may still share a folder that it shouldn't, and replacing it by itself would lose what was installed. A newer image is only reported.
+- **Isolation** (checked): the user's uid, no host home (its own volume at the same path), only the folders in `mounts`; the home directory or anything around it is refused. When a shared folder holds UniQlaw's own `.uniqlaw` (settings, tokens, permissions), an empty read-only folder covers it; not that of other instances in the same folder. No service on the host's loopback is reachable; the local network is, unless `network: "none"`. The screen has no TCP port, only a unix socket inside.
+- **`desktop_exec`** asks like every other tool and its command is in the action log. The time limit is enforced in the container too. Files a `sudo` left in a shared folder are named in the result, with the `chown` that gives them back (it works from inside; no `podman unshare` needed).
+- Tried with Claude Code (Sonnet): opened a page in the container's Firefox, filled in a field, pressed the button, read the new title: 26 s, one click through the fallback.
+- Linux with rootless podman only. ⚠️ Not tried: arm64, SELinux, a computer node, podman machine on macOS / Windows. Docker is not supported (it was "rootless only" in §18.3).
+- Not yet: viewing and taking over the screen (VNC proxy), `snapshot`, a container per worker.
 
 ### 18.7 Milestones
 

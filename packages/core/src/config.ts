@@ -267,6 +267,18 @@ export const settingsSchema = z.object({
         env: z.record(z.string(), z.string()).default({}),
       }).optional(),
     }).strict().prefault({}),
+    /** A desktop of the agent's own, in a container on this machine (docs §18.3; needs rootless podman on Linux). `{}`
+     *  turns it on; the first start builds its image (minutes, about 1.5 GB). Rules for it are
+     *  `Mcp(container-desktop/<tool>)`. After a change here: `uniqlaw desktop reset`. */
+    desktop: z.object({
+      /** Folders shared with it, at the same path (`~` works; not the home directory itself). None by default. */
+      mounts: z.array(z.string()).default([]),
+      /** Debian packages to have in its image, e.g. ["libreoffice", "gimp"]. */
+      packages: z.array(z.string().regex(/^[a-z0-9][a-z0-9+.-]*$/, "not a Debian package name")).default([]),
+      size: z.string().regex(/^[1-9]\d{2,3}x[1-9]\d{2,3}$/, "WIDTHxHEIGHT").default("1280x800"),
+      /** none: no network at all. internet: it also reaches the local network, but not services on this machine's loopback. */
+      network: z.enum(["internet", "none"]).default("internet"),
+    }).optional(),
   }).prefault({}),
   /** Switching a chat between profiles (/profile, usage-limit fallback): the conversation moves as raw transcript. */
   profileSwitch: z.object({
