@@ -148,6 +148,19 @@ test("the stop switch ends a task between and during its actions", async () => {
   expect((await s.run()).text).toContain("The user stopped computer use");
 });
 
+test("stopped while an action is under way: it is reported, as not known to have happened, without the screen from before", async () => {
+  const s = await setup(() => ({ use: '"Hang"' }));
+  const run = s.run();
+  for (let i = 0; i < 400 && !s.acts().length; i++) await Bun.sleep(10);
+  s.halt.halt("ana");
+  const { json } = await run;
+  expect(json.status).toBe("stopped");
+  expect(json.why).toStartWith("The user stopped computer use");
+  expect(json.actions).toEqual([expect.stringMatching(/"Hang".*may or may not have happened/)]);
+  expect(json.screen).toBeUndefined();
+  expect(json.best_candidates).toBeUndefined();
+});
+
 test("arguments that don't fit are named", () => {
   const ok = { goal: "g", app: "a", steps: [{ do: "x", done: "y" }] };
   expect(parseTask(ok)).toMatchObject({ actions: 30, seconds: 60, values: {} });
