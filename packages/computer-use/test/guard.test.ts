@@ -261,6 +261,12 @@ test("what a request says about the screen: the element, or what is in front; a 
   expect(await asked.at(-1)!.screen!.facts()).toMatchObject({ element: "none", front: { app: "Forms", window: expect.any(String) }, passwordField: true });
   // Pictures only where they are wanted.
   expect(asked.at(-1)!.screen!.picture).toBeUndefined();
+  // While another action runs, the request does without: a look that gave up would end that action's connection.
+  void call("desktop_click", { ref_id: "@s1:hang" });
+  for (let i = 0; i < 200 && calls().at(-1)!.args.ref_id !== "@s1:hang"; i++) await Bun.sleep(10);
+  const n = calls().length;
+  expect(await asked.at(-2)!.screen!.facts()).not.toHaveProperty("front");
+  expect(calls().length).toBe(n);
 });
 
 test("locked or not: what the system says, and nothing when it doesn't", async () => {

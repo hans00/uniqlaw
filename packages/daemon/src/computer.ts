@@ -139,7 +139,7 @@ export class ComputerUse {
 
   /** `/desktop …` in an operator's chat. */
   chatCommand(): ChatCommand {
-    return { name: "desktop", description: "Stop or resume computer use: /desktop halt | resume | status", run: async (arg) => {
+    return { name: "desktop", operatorsOnly: true, description: "Stop or resume computer use: /desktop halt | resume | status", run: async (arg) => {
       const a = arg.trim().toLowerCase();
       if (a === "halt" || a === "resume") this.control(a, { by: "an operator (chat)" });
       else if (a && a !== "status") return "Usage: /desktop halt | resume | status";

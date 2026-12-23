@@ -12,7 +12,7 @@ afterEach(async () => { for (const c of cleanups.splice(0).reverse()) await c();
 
 interface State { current_step: string; step_is_done_when: string; actions_already_taken: string[]; screen: { text: string[]; fields: { field: string; value: string }[] }; controls_on_screen: string[] }
 /** What the model would say: the control to use by a part of its text (undefined: none), and whether the step is done. */
-type Script = (s: State) => { use?: string; p?: number; done?: number; enough?: number; blocked?: number; value?: string };
+type Script = (s: State) => { use?: string; p?: number; done?: number; enough?: number; blocked?: number; value?: string; /** Takes this long to say so. */ ms?: number };
 
 async function setup(script: Script, answer: (r: PermissionRequest) => PermissionAnswer | Promise<PermissionAnswer> = () => ({ behavior: "allow" })) {
   const dir = mkdtempSync(join(tmpdir(), "uq-task-"));
@@ -24,6 +24,7 @@ async function setup(script: Script, answer: (r: PermissionRequest) => Permissio
     decider: { name: "Jev", ask: async (state, questions) => {
       const s = state as State, r = script(s);
       sent.push(structuredClone(s));
+      if (r.ms) await Bun.sleep(r.ms);
       const options = (questions.next as { criteria: Record<string, string> }).criteria;
       const k = r.use ? Object.keys(options).find((o) => options[o]!.includes(r.use!)) ?? "none" : "none", p = r.p ?? 0.9;
       return { done: { type: "noul", noul: r.done ?? 0.1 }, fits: { noul: k === "none" ? 0.1 : 0.9 }, enough: { noul: r.enough ?? 0.1 }, blocked: { noul: r.blocked ?? 0.05 },
@@ -44,6 +45,12 @@ async function setup(script: Script, answer: (r: PermissionRequest) => Permissio
 /** A model that does the order right. */
 const right: Script = (s) => (s.current_step === "Save" ? (s.screen.text.includes("Order saved") ? { done: 0.97 } : { use: '"Save"' })
   : s.screen.fields.some((f) => f.value === "ana@example.com") ? { done: 0.95, use: '"Save"' } : { use: '"Mail"', value: "mail" });
+
+test("an answer that comes when the time is over starts nothing", async () => {
+  const { run, acts } = await setup(() => ({ use: '"Save"', ms: 5100 }));
+  expect((await run({ max_seconds: 5 })).json).toMatchObject({ status: "limit", actions: [] });
+  expect(acts()).toEqual([]);
+}, 15_000);
 
 test("a task runs through the driver's own tools; the reading is asked once, every action by itself", async () => {
   const { run, acts, asked, records, sent, g } = await setup(right);
