@@ -73,6 +73,8 @@ export interface SchedulerApi {
 export interface ChatCommand {
   name: string;
   description: string;
+  /** For the operators of this daemon only: not from a paired computer's chat, whose person is trusted to talk, not to run it. */
+  operatorsOnly?: boolean;
   run(arg: string, ctx: { channelKey: string }): Promise<string>;
 }
 
