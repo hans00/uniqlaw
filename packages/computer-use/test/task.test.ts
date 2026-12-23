@@ -123,6 +123,13 @@ test("it hands back rather than guess: nothing fits, no value given, nothing cha
   expect(json.why).toBe('no window of an app "nothere" that can be read; apps with a window: Order');
 }, 20_000);
 
+test("the decision service fails after an action: no advice about controls it was never asked about", async () => {
+  const { run } = await setup((s) => { if (s.actions_already_taken[0] !== "none") throw Object.assign(new Error("HTTP 401"), { status: 401 }); return right(s); });
+  const { json } = await run();
+  expect(json).toMatchObject({ status: "stuck", why: "HTTP 401", actions: [expect.stringContaining('"Mail"')], screen: expect.anything() });
+  expect(json.best_candidates).toBeUndefined();
+});
+
 test("limits, a result that can't be seen, and a decision service that is down", async () => {
   const one = { steps: [{ do: "x", done: "y" }] };
   expect((await (await setup(() => ({ use: '"Panel"' }))).run({ ...one, max_actions: 1 })).json).toMatchObject({ status: "limit", why: "1 actions are used up" });
