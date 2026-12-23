@@ -30,6 +30,8 @@ export class ComputerUse {
   private readonly actions: ActionLog;
   private readonly shots: ShotStore;
   private readonly viewers = new Set<ScreenSocket>();
+  /** Sockets to main daemons that are still connecting. */
+  private readonly opening = new Set<ScreenSocket>();
   private lingering?: ReturnType<typeof setTimeout>;
   private active = new Map<string, { caller: string; since: number }>();
   private starting?: Promise<void>;
@@ -102,16 +104,18 @@ export class ComputerUse {
       sendBinary: (b) => ws.send(b as Uint8Array<ArrayBuffer>), getBufferedAmount: () => ws.bufferedAmount,
       close: (_code, reason) => { try { ws.close(1000, reason); } catch { /* gone */ } } };
     ws.binaryType = "arraybuffer";
-    ws.onopen = () => this.screen.open(sock);
+    this.opening.add(sock);
+    // Cut off while it was still connecting: it must not begin.
+    ws.onopen = () => { if (this.opening.delete(sock)) this.screen.open(sock); else sock.close(); };
     ws.onmessage = (e) => this.screen.message(sock, typeof e.data === "string" ? e.data : Buffer.from(e.data as ArrayBuffer));
-    ws.onclose = () => this.screen.close(sock);
+    ws.onclose = () => { this.opening.delete(sock); this.screen.close(sock); };
     ws.onerror = () => { /* onclose follows */ };
   }
   /** That main daemon is cut off (disconnected, unpaired, link down): its viewers go, and what one held goes back. */
   dropRemote(id: string) {
     const its = (v: string) => v.startsWith(`${id}/`);
     if (this.hold.state && its(this.hold.state.viewer)) this.hold.release();
-    for (const v of [...this.viewers]) if (its(v.data.viewer)) v.close(1000, "this computer was disconnected");
+    for (const v of [...this.viewers, ...this.opening]) if (its(v.data.viewer)) { this.opening.delete(v); v.close(1000, "this computer was disconnected"); }
   }
 
   /** What a person does. Throws when it can't be done now. */

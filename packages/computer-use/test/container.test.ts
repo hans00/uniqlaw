@@ -139,6 +139,21 @@ test("commands: output, exit code, time limit, background", async () => {
   expect(readFileSync(log, "utf8")).toBe("up\n");
 });
 
+test("stopped while the desktop's session still starts: the command never runs", async () => {
+  const { box, dir, fake } = setup();
+  const b = box(); await b.ensure();
+  writeFileSync(join(fake, "slow-session"), "");
+  for (const background of [false, true]) {
+    const stop = new AbortController(), ran = join(dir, `ran-${background}`);
+    setTimeout(() => stop.abort(), 300);
+    expect((await b.shell(`touch '${ran}'`, { timeoutMs: 5000, signal: stop.signal, background })).out).toContain("stopped before it ended");
+    await Bun.sleep(700);
+    expect(existsSync(ran)).toBe(false);
+  }
+  await b.shell(`touch '${join(dir, "ran")}'`, { timeoutMs: 5000 });
+  expect(existsSync(join(dir, "ran"))).toBe(true);
+}, 15_000);
+
 test("desktop_exec asks like every other tool, under the desktop's own name, and is logged", async () => {
   const { box, dir, calls, fake } = setup();
   const b = box(), asked: PermissionRequest[] = [], records: ActionRecord[] = [];

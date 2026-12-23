@@ -119,6 +119,8 @@ export async function runTask(t: Task, h: TaskHost): Promise<TaskResult> {
   const history: string[] = [], unverified: number[] = [];
   let step = 0, acts = 0, inStep = 0, unchanged = 0, decisions = 0, looked = false;
   let used = new Set<string>(), failed = new Set<string>(), seen = new Map<string, number>();
+  /** An action was sent and what it did hasn't been seen. */
+  let unread = false;
   let screen: Screen | undefined, key = "", last: Answers | undefined;
   const doneAt = h.decider.doneAt ?? 0.8, start = performance.now();
   const timed = async <T>(k: "read" | "decide" | "act", f: () => Promise<T>) => { const t0 = performance.now(); try { return await f(); } finally { ms[k] += performance.now() - t0; } };
@@ -206,13 +208,18 @@ export async function runTask(t: Task, h: TaskHost): Promise<TaskResult> {
       if (r.denied !== undefined) return end("denied", `${what}: ${r.denied}`);
       acts++; inStep++;
       const from = s.window;
+      if (!r.ok) what += ` (failed${r.note ? `: ${r.note}` : ""})`;
+      // Written down before the screen is read again: that can fail, and then it was still sent.
+      const at = history.push(what) - 1;
+      unread = true;
       const changed = await settle(key, SETTLE_MS);
+      unread = false;
       const now = screen as Screen | undefined;
       unchanged = changed ? 0 : unchanged + 1;
       if (now && now.window !== from) what += ` (this opened or changed the window to "${now.window}")`;
       if (now?.menu) what += " (a menu is open)";
-      if (!r.ok) what += ` (failed${r.note ? `: ${r.note}` : ""})`; else if (!changed) what += " (nothing changed)";
-      history.push(what);
+      if (r.ok && !changed) what += " (nothing changed)";
+      history[at] = what;
       // Whether it was delivered isn't known: going on could do it a second time.
       if (!r.ok && (r.outcome?.code === "outcome_unknown" || /unknown/.test((r.outcome as { delivery?: string } | undefined)?.delivery ?? ""))) return end("stuck", `it is not known whether the last action happened${r.note ? ` (${r.note})` : ""}; check before doing it again`);
       const did = `${c.op}\n${c.name}`;
@@ -223,7 +230,10 @@ export async function runTask(t: Task, h: TaskHost): Promise<TaskResult> {
       if (changed && times >= 3) return end("stuck", "it goes round in circles: the screen was like this before in this step");
     }
   } catch (e) {
+    // The screen of before, and what looked right on it, would invite doing it again.
+    if (unread) { screen = undefined; last = undefined; history[history.length - 1] += " (what it did wasn't seen)"; }
     if (h.signal.aborted) return end("stopped", "cancelled");
+    if (unread) return end("stuck", `the screen can't be read after the last action (${e instanceof Error ? e.message : String(e)}); check what it did before doing it again`);
     return end("stuck", e instanceof Error ? e.message : String(e));
   }
 }
