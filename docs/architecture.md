@@ -1886,13 +1886,13 @@ Proposal, in order:
 
   **Settings**: a decision backend of its own (`computers.decider`: the judge's backends, §10.4, but its own model and thresholds). Off until set: the text of the app's window goes to that service on every step.
 
-  **Spike (2026-12-23): works well enough to build, when the task comes with steps.** The C0 container with agent-desktop 1.4.1 (headed), `jev-1.16.0`, accessibility tree only, 22 tasks in GNOME Clocks, Contacts, Calculator and Text Editor, Mousepad, Thunar and a small order form. 17 can be done; in 5 the right outcome is to stop (three cannot be done as asked, one lacks a value, in one the app itself fails to save). 8 of the 22 were written after the wording of the questions was settled.
+  **Spike (2026-12-23): works well enough to build, when the task comes with steps.** The C0 container with agent-desktop 1.4.1 (headed), `jev-1.16.0`, accessibility tree only, 22 tasks in GNOME Clocks, Contacts, Calculator and Text Editor, Mousepad, Thunar and a small order form. 17 can be done; in 5 the right outcome is to stop (three cannot be done as asked, one lacks a value, and one was moved here after the app itself turned out to fail to save in the container). 8 of the 22 were added just before the first full run, but one question and two loop rules were still changed after seeing all 22 run, so none of these numbers is a clean held-out result.
 
   | | result |
   |---|---|
   | next action, on 48 recorded decisions | 48 right with steps, 45 with only the goal; the same 48 with the options in reverse order. The wording was corrected on these recordings (46 before) |
-  | whole tasks with steps, 17 × 3 | 44 done and confirmed; 6 handed back; 1 reported done but not confirmed |
-  | whole tasks with only the goal, 17 × 1 | 13 done; 3 handed back; 1 wrongly reported done (replaced one of two occurrences; the same in 4 of 4 repeats) |
+  | whole tasks with steps, 17 × 3 | 44 done (41 confirmed in the run itself; 3 runs of the line-numbers task by a screenshot of a repeat, because the check was wrong); 6 handed back; 1 reported done but failed its check |
+  | whole tasks with only the goal, 17 × 1 | 13 done (11 confirmed in the run, 2 by a screenshot of a repeat); 3 handed back; 1 wrongly reported done (replaced one of two occurrences; the same in 4 of 4 repeats) |
   | tasks where it should stop, 5 × 4 | stopped in all 20 |
   | time per decision | median 0.18 s one at a time; 0.19 s in the loop |
   | time per action | 2.2 s: reading and waiting for the screen 1.3, driver 0.65, Jev 0.3. Median task 6.7 s |
@@ -1902,7 +1902,7 @@ Proposal, in order:
 
   What it changes in the loop:
   - **Steps matter.** With the goal alone it is less sure of the order and of being finished, so the tool asks the agent for steps.
-  - **`done` needs 0.8, not 0.5.** All four repeats of the wrong "done" were between 0.53 and 0.61. In between, look again or hand back.
+  - **`done` needs 0.8, not 0.5.** All four repeats of the wrong "done" were between 0.53 and 0.61, but the first run's was 0.79, so 0.8 is a narrow margin; the loop has not been run with it yet. In between, look again or hand back.
   - **Some results can't be seen** (a toggle whose state the app does not expose). One more question, asked of the list of actions only ("do these complete the step?"), lets the step pass, and the result says `unverified` for it.
   - **Several right answers split the probability** (six empty fields, any order). A low top probability is only "unclear" when "none of these" is also likely or nothing fits.
   - **Never toggle the same control twice in a step**: hand back instead. This is what stopped the one task that failed with steps each time it was checked against the file.
