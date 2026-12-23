@@ -1853,7 +1853,7 @@ Proposal, in order:
   - The Guard takes a batch apart and makes one permission request per step (§10.5), all before anything is sent; if one is refused, nothing runs and the agent is told which step and why. A step that names its element only by role / name (`run_steps`, for controls that earlier steps reveal) is described by those words.
   - Cua Driver's `run_script` (JavaScript over its tools) can't be taken apart beforehand: one permission request for the whole script, or turned off (`CUA_DRIVER_DISABLE_RUN_SCRIPT=1`). Off by default until decided.
   - The worker prompt says to batch when the next steps are already known.
-- **B. Task runner: the agent hands over a task, a decision model takes it step by step** (user, 2026-12-23: the largest gain; replaces the 2026-12-20 withdrawal). One tool, `desktop_task`, on top of whichever driver is on. The agent's model is called once to plan and once to read the result; in between, each step costs a decision (**Jev**, TypeSafe's System One model, already our approval judge, §10.4), not a model turn. This goes further than Freefall, where the planner model writes every action and the decision model only answers "done?", "risky?", "is the plan stale?" and "which element is *this*?".
+- **B. Task runner: the agent hands over a task, a decision model takes it step by step** (user, 2026-12-23: main direction; replaces the 2026-12-20 withdrawal. Measured since: about a third of the agent's cost, no clear gain in time, see the comparison below). One tool, `desktop_task`, on top of whichever driver is on. The agent's model is called once to plan and once to read the result; in between, each step costs a decision (**Jev**, TypeSafe's System One model, already our approval judge, §10.4), not a model turn. This goes further than Freefall, where the planner model writes every action and the decision model only answers "done?", "risky?", "is the plan stale?" and "which element is *this*?".
 
   **The task.** Jev picks and judges; it does not write text, count or plan. So whatever needs writing is in the task:
 
@@ -1895,19 +1895,41 @@ Proposal, in order:
   | whole tasks with only the goal, 17 × 1 | 13 done (11 confirmed in the run, 2 by a screenshot of a repeat); 3 handed back; 1 wrongly reported done (replaced one of two occurrences; the same in 4 of 4 repeats) |
   | tasks where it should stop, 5 × 4 | stopped in all 20 |
   | time per decision | median 0.18 s one at a time; 0.19 s in the loop |
-  | time per action | 2.2 s: reading and waiting for the screen 1.3, driver 0.65, Jev 0.3. Median task 6.7 s |
+  | time per action | 2.2 s: reading and waiting for the screen 1.3, driver 0.65, Jev 0.3. Median task 6.7 s. Too slow by the harness's fault, see the comparison |
   | cost | ≈ 9,700 tokens a task, $0.0004 at the standard price |
 
-  Not covered: any comparison with the agent doing the same tasks itself or in batches (A), permission checks, macOS and Windows, web and Electron apps, large trees, hostile text on screen. The tasks and steps were written by the same person as the harness.
+  Not covered: permission checks, macOS and Windows, web and Electron apps, large trees, hostile text on screen. The tasks and steps were written by the same person as the harness.
 
   What it changes in the loop:
   - **Steps matter.** With the goal alone it is less sure of the order and of being finished, so the tool asks the agent for steps.
-  - **`done` needs 0.8, not 0.5.** All four repeats of the wrong "done" were between 0.53 and 0.61, but the first run's was 0.79, so 0.8 is a narrow margin; the loop has not been run with it yet. In between, look again or hand back.
+  - **`done` needs 0.8, not 0.5.** All four repeats of the wrong "done" were between 0.53 and 0.61, but the first run's was 0.79, so 0.8 is a narrow margin; the comparison below ran with it and had no wrong "done" in its final answers. In between, look again or hand back.
   - **Some results can't be seen** (a toggle whose state the app does not expose). One more question, asked of the list of actions only ("do these complete the step?"), lets the step pass, and the result says `unverified` for it.
   - **Several right answers split the probability** (six empty fields, any order). A low top probability is only "unclear" when "none of these" is also likely or nothing fits.
   - **Never toggle the same control twice in a step**: hand back instead. This is what stopped the one task that failed with steps each time it was checked against the file.
-  - **The time is in reading, not deciding**: wait for change events instead of polling, and keep the driver's MCP process open (the spike started a process per call).
+  - **Keep the driver's MCP process open.** This spike started a process per call; with one open connection an action took 1.0-1.2 s instead of 2.2, of which Jev 0.3.
   - **agent-desktop refuses clicks it can't prove will land** (GTK 4 popover menus, one list row). The spike then clicked at the element's coordinates. Fine on the agent's own desktop; on the user's desktop hand back.
+
+  **Comparison with the agent working alone (2026-12-23).** Same model (Claude Sonnet 5.6 through `claude -p`), same prompt, driver tools and tasks, containers side by side; only the way of working differs. In the third arm the agent wrote the steps itself. 20 tasks that can be done, 7 of them never run with the loop before, checked by the end state. Round 2 is the final one: a click the driver refuses as physical is repeated as a semantic one in all arms. In round 1 only the runner did that.
+
+  | | single calls | with `desktop_batch` | with `desktop_task` |
+  |---|---|---|---|
+  | round 1 (20 × 2): done | 36 of 40 | 37 of 40 | 39 of 40 |
+  | round 2 (20 × 1): done | 20 of 20 | 20 of 20 | 19 of 20 |
+  | round 2: median / mean time | 11.2 / 12.9 s | 11.1 / 13.7 s | 10.7 / 14.5 s |
+  | round 2: agent cost per task (list price) | $0.090 | $0.086 | $0.035 |
+  | round 2: agent turns per task | 11.2 | 11.2 | 4.7 |
+
+  No arm reported a task done that was not. The 4 tasks where it should stop (round 1, 2 runs each) were stopped in every arm.
+
+  - **Cost: about a third** (3.0 times cheaper, 95% interval 2.2 to 4.3, cheaper on 20 of 20 tasks in both rounds).
+  - **Time: no difference shown** (alone ÷ runner 1.02, 95% interval 0.78 to 1.31). It wins where the agent needs many turns (two cities: 15 s against 32) and loses where a capable model takes a shortcut (typing a whole sum into the calculator: 6 s against 20).
+  - **Success: no difference shown.** All 7 failures of the other arms in round 1 were one dialog whose button the driver would not click physically. **That fallback belongs in the driver plumbing for every tool**, not in the runner: with it the agent alone went from 17.9 to 12.9 s on average (separate rounds, so only indicative).
+  - **Hand-backs eat the gain.** In round 2, 15 of 20 tasks finished in one call. Runs without a hand-back took 0.89 of the agent's own time, those with one 1.55 (4 runs).
+  - **Going round in circles**: on the alarm list it opened and closed the same entry until no option was clear. The loop needs to notice a screen it has already seen in this step.
+  - **Both failures of the runner were Thunar freezing** with a dialog open. It happened in no run of the other arms; reading the tree while the dialog opens is a suspect, not verified.
+  - **Batches were used in fewer than half of the runs** (21 of 48 in round 1) although the prompt asked for them.
+
+  So build it for cost and to spare the agent's context, as an option that is off by default; do not promise speed. Not covered: other agent models, long tasks, and everything listed as not covered above.
 - **C. Freefall as another driver (spike first).** One more entry for `drivers`, alone or next to the others.
   - MCP tools `observe`, `run_task`, `act`, `decide`, `stop`, `set_mode`. A Guard descriptor would mark `observe` / `decide` as read and `act` / `run_task` as input; `run_task` is judged on its goal, and its steps are audited from Freefall's own log.
   - Its own limits: bound target app, no password text, no coordinate input in background mode.
@@ -2002,7 +2024,7 @@ A satellite must be easy to install and run on a user's computer, so `uniqlaw no
 - **C0 (spike)**: (1) podman `keep-id` desktop-only container with D-Bus, AT-SPI, Xvnc, openbox, agent-desktop MCP: work-dir ownership, `sudo apt`, snapshot size (tokens), `STALE_REF`; (2) agent-desktop and cua-driver on the user's GNOME Wayland desktop; (3) a node whose link is cut mid-task still finishes, asks locally, and is replayed from where it left off; with a real Claude Code worker and a cut longer than 60 s, node-local tools keep working and relayed tools return `link_down`; (4) image tool results per adapter.
 - **C1** (2026-12-10, §18.6c; done except the tray app, which moved to C2): `uniqlaw node` as a headless satellite (pairing both ways, WSS link carrying the control API), proxy workers, codex on a node, `worker_start({ computer })`.
 - **C2** (Disconnect, kill switch and approvals at the computer done, §18.6d): the desktop app (§18.6d: own UI, tray), the persisted outbox (sequenced replay across a node restart), Disconnect, approvals while detached or disconnected, the model proxy, reattach after a restart on either side, kill switch.
-- **C3**: desktop container (desktop only, shared work dirs, `desktop_exec`), driver MCP + Guard, VNC proxy with input gate, `uniqlaw desktop view`, console Computers page. Speed (§18.5a, proposed; on existing driver MCPs only, all three OSes): the drivers' own batch tools (`desktop_batch`, `run_steps`) through the Guard with C3; the task runner (`desktop_task`: the agent plans, Jev decides each step; spike done 2026-12-23); a spike comparing Freefall with agent-desktop (plus batching and the task runner) on macOS, Windows and Linux before the driver list is final.
+- **C3**: desktop container (desktop only, shared work dirs, `desktop_exec`), driver MCP + Guard, VNC proxy with input gate, `uniqlaw desktop view`, console Computers page. Speed (§18.5a, proposed; on existing driver MCPs only, all three OSes): the drivers' own batch tools (`desktop_batch`, `run_steps`) through the Guard with C3; the task runner (`desktop_task`: the agent plans, Jev decides each step; spike and comparison done 2026-12-23: a third of the cost, no clear gain in time); a spike comparing Freefall with agent-desktop (plus batching and the task runner) on macOS, Windows and Linux before the driver list is final.
 - **C3.5**: office screens.
 - **C4**: judge descriptions and rules, screenshot approvals on chat platforms.
 - **C5**: the node app (first window and tray done in C2, §18.6d; still: pairing and settings in the app, start at login), `.deb` / AppImage, the user's desktop (live view via ScreenCast), hub WebSocket proxy, container image.
