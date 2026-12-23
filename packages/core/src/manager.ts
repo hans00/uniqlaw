@@ -866,6 +866,7 @@ export class ChannelManager {
     }
     const pc = this.deps.chatCommands?.length ? msg.text.trim().match(/^\/([a-z][\w-]*)(?:@\S+)?(?:\s+([\s\S]+))?$/i) : null;
     const plug = pc && this.deps.chatCommands!.find((c) => c.name === pc[1]!.toLowerCase());
+    if (plug?.operatorsOnly && msg.trusted && fromComputer) { await reply(`/${plug.name} is for an operator of the main daemon, not from a computer.`); return; }
     if (plug && msg.trusted) {
       await reply(await plug.run(pc![2]?.trim() ?? "", { channelKey: sessionKey }).catch((e) => `⚠️ ${e instanceof Error ? e.message : String(e)}`));
       return;
