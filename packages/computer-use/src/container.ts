@@ -237,9 +237,12 @@ export class DesktopContainer {
     const secs = Math.max(1, Math.floor(o.timeoutMs / 1000));
     const from = Math.floor(Date.now() / 1000);
     const mark = `/tmp/exec-${crypto.randomUUID()}.pid`;
+    // Stopped before it began (the session may still be starting): "$1.stop" tells it not to. Its own number is written
+    // before the last look, so whoever stops it finds either no command yet or one to end.
+    const unless = '[ -e "$1.stop" ] && { rm -f "$1" "$1.stop"; exit 130; }';
     const inner = o.background
-      ? ["bash", "-c", 'l=$(mktemp /tmp/exec-XXXXXX.log); setsid -f bash -lc "$1" >"$l" 2>&1 </dev/null; echo "Started. Its output goes to $l in the desktop."', "_", cmd]
-      : ["bash", "-c", 'echo $$ >"$1"; shift; exec timeout -k 5 "$@"', "_", mark, String(secs), "bash", "-lc", cmd];
+      ? ["bash", "-c", `${unless}; shift; `+'l=$(mktemp /tmp/exec-XXXXXX.log); setsid -f bash -lc "$1" >"$l" 2>&1 </dev/null; echo "Started. Its output goes to $l in the desktop."', "_", mark, cmd]
+      : ["bash", "-c", `echo $$ >"$1"; ${unless}; shift; exec timeout -k 5 "$@"`, "_", mark, String(secs), "bash", "-lc", cmd];
     const p = Bun.spawn([...await this.exec(o.cwd ?? this.home), ...inner], { env: process.env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     const out = clipped(p.stdout), err = clipped(p.stderr);
     let cut!: () => void;
@@ -249,7 +252,7 @@ export class DesktopContainer {
     const ended = await Promise.race([p.exited.then(() => true), Bun.sleep(secs * 1000 + 8000).then(() => false), aborted]);
     o.signal?.removeEventListener("abort", cut);
     // `timeout` leads a process group of its own: the command and what it started.
-    void this.run(["exec", this.name, "bash", "-c", `${ended ? "" : 'kill -KILL -- "-$(cat "$1")"; '}rm -f "$1"`, "_", mark]).catch(() => undefined);
+    void this.run(["exec", this.name, "bash", "-c", ended ? 'rm -f "$1"' : 'touch "$1.stop"; p=$(cat "$1" 2>/dev/null) && { kill -KILL -- "-$p" || kill -KILL "$p"; rm -f "$1" "$1.stop"; }', "_", mark]).catch(() => undefined);
     if (!ended) p.kill();
     await Promise.race([Promise.all([out.done, err.done]), Bun.sleep(1000)]);
     let text = [out.text().trim(), err.text().trim()].filter(Boolean).join("\n");

@@ -46,6 +46,15 @@ async function setup(script: Script, answer: (r: PermissionRequest) => Permissio
 const right: Script = (s) => (s.current_step === "Save" ? (s.screen.text.includes("Order saved") ? { done: 0.97 } : { use: '"Save"' })
   : s.screen.fields.some((f) => f.value === "ana@example.com") ? { done: 0.95, use: '"Save"' } : { use: '"Mail"', value: "mail" });
 
+test("the screen can't be read after an action: it is reported as sent, and nothing invites a second time", async () => {
+  const { run, acts } = await setup(() => ({ use: '"Freeze"' }));
+  const { json } = await run();
+  expect(json).toMatchObject({ status: "stuck", why: expect.stringContaining("check what it did"), actions: [expect.stringMatching(/"Freeze".*wasn't seen/)] });
+  expect(json.best_candidates).toBeUndefined();
+  expect(json.screen).toBeUndefined();
+  expect(acts()).toHaveLength(1);
+}, 20_000);
+
 test("an answer that comes when the time is over starts nothing", async () => {
   const { run, acts } = await setup(() => ({ use: '"Save"', ms: 5100 }));
   expect((await run({ max_seconds: 5 })).json).toMatchObject({ status: "limit", actions: [] });
