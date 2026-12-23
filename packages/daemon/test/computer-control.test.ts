@@ -17,7 +17,7 @@ beforeAll(() => {
   const sh = (name: string, body: string) => { writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`); chmodSync(join(bin, name), 0o755); };
   sh("podman", `exec '${process.execPath}' '${join(CU, "fake-engine.ts")}' podman '${join(bin, "fake")}' "$@"`);
   sh("agent-desktop", `FAKE_LOG='${join(bin, "calls.jsonl")}' exec '${process.execPath}' '${join(CU, "fake-driver.ts")}' "$@"`);
-  sh("socat", `printf 'RFB 003.008\\n'; exec cat >>'${join(bin, "rfb-in")}'`);
+  sh("socat", `exec '${process.execPath}' '${join(CU, "fake-rfb.ts")}' '${join(bin, "rfb-in")}'`);
   process.env.PATH = `${bin}:${oldPath}`;
 });
 afterAll(() => { process.env.PATH = oldPath; rmSync(bin, { recursive: true, force: true }); });
@@ -154,11 +154,13 @@ test("pictures of a desktop: the agent's own, a driver's only when that is on; o
   expect((await api("/api/computer")).j.live).toEqual([]);
   expect((await frame("agent-desktop")).status).toBe(404);
   expect((await frame("nope")).status).toBe(404);
-  const log = join(bin, "calls.jsonl"), shots = () => (existsSync(log) ? readFileSync(log, "utf8") : "").split("desktop_screenshot").length - 1, before = shots();
+  const asked = () => sent().toString("latin1").split("RFB 003").length - 1, before = asked();
   const [a, b] = await Promise.all([frame("container-desktop"), frame("container-desktop")]);
-  expect([a.status, a.headers.get("content-type"), a.headers.get("cache-control"), await a.text()]).toEqual([200, "image/png", "no-store", "hi"]);
-  expect(await b.text()).toBe("hi");
-  expect(shots() - before).toBe(1);
+  expect([a.status, a.headers.get("content-type"), a.headers.get("cache-control")]).toEqual([200, "image/png", "no-store"]);
+  const png = Buffer.from(await a.arrayBuffer());
+  expect([png.subarray(1, 4).toString(), png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual(["PNG", 3, 2]);
+  expect(Buffer.from(await b.arrayBuffer()).equals(png)).toBe(true);
+  expect(asked() - before).toBe(1);
 
   const on = await daemon({}, { settings: { computers: { drivers: { "agent-desktop": { command: ["agent-desktop"], liveView: true } } } } });
   expect((await on.api("/api/computer")).j.live).toEqual(["agent-desktop"]);

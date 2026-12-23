@@ -77,7 +77,7 @@ async function run(tool: string, a: A): Promise<A> {
 const s = (props: Record<string, string>, required: string[] = []) => ({ type: "object" as const, additionalProperties: false, properties: Object.fromEntries(Object.entries(props).map(([k, type]) => [k, { type }])), required });
 const TOOLS = {
   desktop_snapshot: s({ app: "string", interactive_only: "boolean", window_id: "string", max_depth: "integer", surface: "string" }), desktop_click: s({ ref_id: "string", timeout_ms: "integer" }, ["ref_id"]), desktop_type: s({ ref_id: "string", text: "string" }, ["ref_id", "text"]),
-  desktop_mouse_click: s({ xy: "string" }), desktop_screenshot: s({ app: "string", output_path: "string" }), desktop_batch: s({ commands_json: "string", stop_on_error: "boolean", timeout_ms: "integer" }, ["commands_json"]),
+  desktop_mouse_click: s({ xy: "string" }), desktop_screenshot: s({ app: "string", screen: "integer", output_path: "string" }), desktop_batch: s({ commands_json: "string", stop_on_error: "boolean", timeout_ms: "integer" }, ["commands_json"]),
   ...(process.env.FAKE_ORDER ? { desktop_list_windows: s({ app: "string" }), desktop_list_surfaces: s({ app: "string" }), desktop_set_value: s({ ref_id: "string", value: "string" }, ["ref_id"]), desktop_press: s({ combo: "string", app: "string" }, ["combo"]) } : {}),
   desktop_sandbox_exec: s({ name: "string" }),
 };

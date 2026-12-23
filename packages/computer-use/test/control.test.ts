@@ -142,3 +142,18 @@ test("old pictures go, then the oldest until the rest fits", () => {
   new ShotStore(join(dir, "s"), { keepMs: 100_000, maxBytes: 25 });
   expect(readdirSync(join(dir, "s")).sort()).toEqual(["c-0-before.png", "d-0-before.png", "keep.txt"]);
 });
+
+test("a desktop that gives its own picture: used around actions and when the agent asks for the whole screen", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "uq-shots-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const shots = new ShotStore(join(dir, "shots"));
+  const { g, call, records, until, calls } = await setup({ shots, picture: async () => Buffer.from("own") });
+  await call("desktop_click", { ref_id: "@s1:ok" });
+  await until(() => !!shots.read(`${records[0]!.id}-after.png`));
+  expect(Buffer.from(shots.read(`${records[0]!.id}-before.png`)!).toString()).toBe("own");
+  expect((await g.call("tg:1", "desktop_screenshot", { screen: 0 })).content).toEqual([{ type: "image", mimeType: "image/png", data: Buffer.from("own").toString("base64") }]);
+  expect(calls()).toEqual(["desktop_click"]);
+  // One window is still the driver's.
+  await g.call("tg:1", "desktop_screenshot", { app: "Forms" });
+  expect(calls()).toEqual(["desktop_click", "desktop_screenshot"]);
+});
