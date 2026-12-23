@@ -287,6 +287,10 @@ export const settingsSchema = z.object({
         env: z.record(z.string(), z.string()).default({}),
       }).optional(),
     }).strict().prefault({}),
+    /** A key combination that stops all computer use from anywhere on this desktop, e.g. "CTRL+ALT+Escape". Linux with
+     *  the GlobalShortcuts portal; the system asks you first and may give another one (the log says which). Elsewhere:
+     *  a shortcut in the system's keyboard settings that runs `uniqlaw desktop halt`. Not set: none. */
+    stopHotkey: z.string().regex(/^((CTRL|ALT|SHIFT|NUM|LOGO)\+)+[A-Za-z0-9_]+$/, "like CTRL+ALT+Escape (CTRL, ALT, SHIFT, NUM, LOGO, then a key)").optional(),
     /** Task runner (docs §18.5a): gives agents `desktop_task`, which hands several steps in one app to a decision model
      *  (TypeSafe Jev, or a server speaking its protocol) that picks each click. It costs about a third of the agent
      *  doing them itself. Off unless set: on every step the text in the app's window goes to that service. Works with

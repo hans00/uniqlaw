@@ -24,6 +24,7 @@ import { MAIN_CREDENTIAL_PREFIX, MODEL_APIS, localProxyToken, mainModelProxy, no
 import { type Decider, agentDesktop, DESKTOP_NAME, DesktopContainer, DRIVERS, Guard, screenLocked, Turnstile } from "@uniqlaw/computer-use";
 import { ComputerUse } from "./computer.ts";
 import { ActivityNotice } from "./computer-notify.ts";
+import { StopHotkey } from "./computer-hotkey.ts";
 import { WorkerDesktops, type DeskOwner } from "./worker-desktops.ts";
 import { hostname } from "node:os";
 
@@ -38,6 +39,7 @@ export * from "./node-links.ts";
 export * from "./node-notify.ts";
 export * from "./computer.ts";
 export * from "./computer-notify.ts";
+export * from "./computer-hotkey.ts";
 export * from "./worker-desktops.ts";
 export * from "./model-proxy.ts";
 export * from "./node-pair.ts";
@@ -396,6 +398,11 @@ const ds = settings.computers.desktop!;
     if (Object.values(settings.computers.drivers).some(Boolean) && opts.notices !== false && (opts.notices || process.env.NODE_ENV !== "test")) {
       const notice = ActivityNotice.start({ computer, log: log.child("notify"), ...(opts.notices ? { address: opts.notices.address } : {}) });
       cleanups.push(async () => (await notice)?.close());
+    }
+    if (settings.computers.stopHotkey && opts.notices !== false && (opts.notices || process.env.NODE_ENV !== "test")) {
+      // Not waited for: a person may have to answer first.
+      const stop = new AbortController(), key = StopHotkey.start({ computer, log: log.child("hotkey"), keys: settings.computers.stopHotkey, ...(opts.notices ? { address: opts.notices.address } : {}) }, stop.signal);
+      cleanups.push(async () => { stop.abort(); (await key)?.close(); });
     }
     if (guards.length) {
       cleanups.push(async () => { await Promise.all(guards.map((g) => g.close())); });
