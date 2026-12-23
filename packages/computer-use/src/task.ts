@@ -144,6 +144,7 @@ export async function runTask(t: Task, h: TaskHost): Promise<TaskResult> {
     for (const k of Object.keys(ms) as (keyof typeof ms)[]) ms[k] = Math.round(ms[k]);
     return { status, ...(why ? { why } : {}), step: Math.min(step + 1, t.steps.length), steps: t.steps.length, ...(unverified.length ? { unverified } : {}), actions: history, ...(best.length ? { candidates: best } : {}), ...(screen ? { screen } : {}), decisions, ms };
   };
+  const over = () => performance.now() - start - ms.permission > t.seconds * 1000;
   /** The step is over; true: it was the last. */
   const next = () => { step++; inStep = 0; used = new Set(); failed = new Set(); seen = new Map([[key, 1]]); looked = false; return step >= t.steps.length; };
   const decide = async (s: Screen) => {
@@ -168,7 +169,7 @@ export async function runTask(t: Task, h: TaskHost): Promise<TaskResult> {
     for (;;) {
       if (h.signal.aborted) return end("stopped", "cancelled");
       if (!screen) return end("stuck", "the app's window can't be read any more (closed?)");
-      if (performance.now() - start - ms.permission > t.seconds * 1000) return end("limit", `${t.seconds} s are over`);
+      if (over()) return end("limit", `${t.seconds} s are over`);
       const s: Screen = screen;
       const a = last = await timed("decide", () => decide(s));
       decisions++;
@@ -184,6 +185,7 @@ export async function runTask(t: Task, h: TaskHost): Promise<TaskResult> {
         if (a.enough >= 0.8 && !failed.size) { unverified.push(step + 1); if (next()) return end("done"); continue; }
         if (a.done >= 0.5 && !looked) { looked = true; await Bun.sleep(400); await settle(undefined, LOOK_MS); continue; }
       }
+      if (over()) return end("limit", `${t.seconds} s are over`); // the answer can take a while
       if (acts >= t.actions) return end("limit", `${t.actions} actions are used up`);
       if (a.blocked >= 0.6) return end("stuck", "an error or an unexpected dialog seems to be on the screen");
       if (unclear) return end("stuck", "no control on the screen clearly helps with this step");
