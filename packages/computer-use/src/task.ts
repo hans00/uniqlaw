@@ -121,7 +121,9 @@ export async function runTask(t: Task, h: TaskHost): Promise<TaskResult> {
   let used = new Set<string>(), failed = new Set<string>(), seen = new Map<string, number>();
   /** An action was sent and what it did hasn't been seen. */
   let unread = false;
-  let screen: Screen | undefined, key = "", last: Answers | undefined;
+  let screen: Screen | undefined, key = "";
+  /** The last answers, and the screen they are about. */
+  let last: Answers | undefined, lastKey = "";
   const doneAt = h.decider.doneAt ?? 0.8, start = performance.now();
   const timed = async <T>(k: "read" | "decide" | "act", f: () => Promise<T>) => { const t0 = performance.now(); try { return await f(); } finally { ms[k] += performance.now() - t0; } };
 
@@ -141,7 +143,7 @@ export async function runTask(t: Task, h: TaskHost): Promise<TaskResult> {
     }
   });
   const end = (status: TaskResult["status"], why?: string): TaskResult => {
-    const best = status === "stuck" && last && screen ? Object.entries(last.probs).filter(([, p]) => p >= 0.05).sort((a, b) => b[1] - a[1]).slice(0, 4)
+    const best = status === "stuck" && last && screen && key === lastKey ? Object.entries(last.probs).filter(([, p]) => p >= 0.05).sort((a, b) => b[1] - a[1]).slice(0, 4)
       .flatMap(([k, p]) => { const c = screen!.controls[Number(k.slice(1))]; return c && k !== "none" ? [{ action: c.text, p: Math.round(p * 100) / 100 }] : []; }) : [];
     for (const k of Object.keys(ms) as (keyof typeof ms)[]) ms[k] = Math.round(ms[k]);
     return { status, ...(why ? { why } : {}), step: Math.min(step + 1, t.steps.length), steps: t.steps.length, ...(unverified.length ? { unverified } : {}), actions: history, ...(best.length ? { candidates: best } : {}), ...(screen ? { screen } : {}), decisions, ms };
@@ -174,6 +176,7 @@ export async function runTask(t: Task, h: TaskHost): Promise<TaskResult> {
       if (over()) return end("limit", `${t.seconds} s are over`);
       const s: Screen = screen;
       const a = last = await timed("decide", () => decide(s));
+      lastKey = key;
       decisions++;
       if (a.done >= doneAt && (inStep || a.done >= 0.95)) { if (next()) return end("done"); continue; }
       const i = a.choice === "none" ? -1 : Number(a.choice.slice(1));
