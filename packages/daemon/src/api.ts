@@ -14,6 +14,7 @@ import { avatarImage, loadIdentity, type IdentityFields } from "./identity.ts";
 import { HUB_HEADER, VIA_ID_HEADER, VIA_NAME_HEADER, isHubSecret } from "./hub.ts";
 import type { ServerWebSocket } from "bun";
 import type { ComputerUse, ScreenSocketData } from "./computer.ts";
+import type { NodeScreenData, RemoteViewerData } from "./remote-screens.ts";
 import type { NodeHub, NodeSocketData } from "./nodes.ts";
 import type { NodeLinks } from "./node-links.ts";
 import type { ChatReply, NodeLinkConfig } from "./node-uplink.ts";
@@ -282,14 +283,17 @@ export function startApi(o: ApiOptions) {
     });
   };
 
+  const socketOf = (d: NodeSocketData | ScreenSocketData | RemoteViewerData | NodeScreenData) =>
+    d.kind === "screen" ? o.computer?.screen : d.kind === "remote-viewer" ? o.nodes?.screens.viewer : d.kind === "node-screen" ? o.nodes?.screens.node : o.nodes?.websocket;
+
   try {
-    server = Bun.serve<NodeSocketData | ScreenSocketData>({
+    server = Bun.serve<NodeSocketData | ScreenSocketData | RemoteViewerData | NodeScreenData>({
       hostname: o.host, port: o.port, idleTimeout: 0,
       // Computer nodes (docs §18.1) and viewers of the agent's desktop (§18.6); a socket exists only after the checks below.
       websocket: { idleTimeout: 120, sendPings: true, maxPayloadLength: 8 * 1024 * 1024,
-        open: (ws) => { if (ws.data.kind === "screen") o.computer?.screen.open(ws as ServerWebSocket<ScreenSocketData>); else o.nodes?.websocket.open(ws as ServerWebSocket<NodeSocketData>); },
-        message: (ws, m) => { if (ws.data.kind === "screen") o.computer?.screen.message(ws as ServerWebSocket<ScreenSocketData>, m); else o.nodes?.websocket.message(ws as ServerWebSocket<NodeSocketData>, m); },
-        close: (ws) => { if (ws.data.kind === "screen") o.computer?.screen.close(ws as ServerWebSocket<ScreenSocketData>); else o.nodes?.websocket.close(ws as ServerWebSocket<NodeSocketData>); } },
+        open: (ws) => socketOf(ws.data)?.open(ws as never),
+        message: (ws, m) => socketOf(ws.data)?.message(ws as never, m),
+        close: (ws) => socketOf(ws.data)?.close(ws as never) },
       async fetch(req) {
         const url = new URL(req.url);
         const path = url.pathname;
@@ -320,15 +324,17 @@ export function startApi(o: ApiOptions) {
             if (!dev) return json({ type: "error", error: { type: "authentication_error", message: "unknown computer: pair it again (`uniqlaw node pair <url>`)" } }, 401);
             return o.modelProxy(req, path.slice("/api/nodes/model/".length), dev.id);
           }
-          if (path.startsWith("/api/nodes/") && (path === "/api/nodes/link" || path.startsWith("/api/nodes/pair"))) {
+          if (path.startsWith("/api/nodes/") && (path === "/api/nodes/link" || path.startsWith("/api/nodes/screen/") || path.startsWith("/api/nodes/pair"))) {
             if (!o.nodes) return json({ ok: false, error: "computer nodes are not available in this daemon" }, 404);
             if (fromBrowser(req)) return json({ ok: false, error: "computers pair with `uniqlaw node pair`, not from a browser" }, 403);
             const ip = peerOf(req);
-            if (path === "/api/nodes/link") {
+            if (path === "/api/nodes/link" || path.startsWith("/api/nodes/screen/")) {
               const h = req.headers.get("authorization");
               const dev = h?.startsWith("Bearer ") ? o.nodes.verify(h.slice(7).trim(), ip) : undefined;
               if (!dev) return json({ ok: false, error: "unauthorized: pair this computer again (`uniqlaw node pair <url>`)" }, 401);
-              if (server.upgrade(req, { data: { kind: "node", deviceId: dev.id } })) return undefined as unknown as Response;
+              const stream = path.slice("/api/nodes/screen/".length);
+              if (path !== "/api/nodes/link" && !o.nodes.screens.awaits(stream, dev.id)) return json({ ok: false, error: "nobody is watching this computer" }, 404);
+              if (server.upgrade(req, { data: path === "/api/nodes/link" ? { kind: "node", deviceId: dev.id } : { kind: "node-screen", stream } })) return undefined as unknown as Response;
               return json({ ok: false, error: "expected a WebSocket upgrade" }, 426);
             }
             if (req.method === "POST" && path === "/api/nodes/pair") {
@@ -406,10 +412,32 @@ export function startApi(o: ApiOptions) {
           }
           // ── computer use (docs §18.6): the stop switch, the agent's own desktop, what was done ──
           if (path === "/api/computer" || path.startsWith("/api/computer/")) {
-            const c = o.computer;
-            if (!c) return json({ ok: false, error: "computer use is not available in this daemon" }, 404);
             const viewer = url.searchParams.get("viewer") ?? undefined;
             if (viewer !== undefined && !VIEWER_ID.test(viewer)) return json({ ok: false, error: "invalid viewer id" }, 400);
+            const name = who.kind === "device" ? who.device.name : who.kind === "hub" ? who.via.name : who.kind;
+            // A paired computer's: asked over its link (docs §18.6j). Its log and pictures stay there.
+            const there = url.searchParams.get("computer");
+            if (there !== null) {
+              const l = o.nodes?.linkOf(there);
+              if (!l) return json({ ok: false, error: `no paired computer "${there}"` }, 404);
+              try {
+                if (req.method === "GET" && path === "/api/computer") return json({ ok: true, ...await l.computerState(viewer) });
+                if (req.method === "GET" && path === "/api/computer/screen") {
+                  if (!viewer) return json({ ok: false, error: "viewer is required" }, 400);
+                  if (server.upgrade(req, { data: o.nodes!.screens.viewerData(there, viewer, name) })) return undefined as unknown as Response;
+                  return json({ ok: false, error: "expected a WebSocket upgrade" }, 426);
+                }
+                if (req.method === "POST" && path === "/api/computer/control") {
+                  const b = (await req.json().catch(() => ({}))) as { action?: string; viewer?: string; fromLabel?: string };
+                  const s = await l.computerControl(b.action ?? "", { by: who.kind === "local" && b.fromLabel ? requesterOf(who, { fromLabel: b.fromLabel }) : name, ...(typeof b.viewer === "string" && VIEWER_ID.test(b.viewer) ? { viewer: b.viewer } : {}) });
+                  log.info("computer use: control", { computer: there, action: b.action, by: approver(who) });
+                  return json({ ok: true, ...s });
+                }
+              } catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 409); }
+              return json({ ok: false, error: "not available for a paired computer" }, 404);
+            }
+            const c = o.computer;
+            if (!c) return json({ ok: false, error: "computer use is not available in this daemon" }, 404);
             if (req.method === "GET" && path === "/api/computer") return json({ ok: true, ...await c.state(viewer) });
             if (req.method === "GET" && path === "/api/computer/actions") return json({ ok: true, actions: c.recent(Math.min(Math.max(Number(url.searchParams.get("limit")) || 20, 1), 200)) });
             const shot = path.match(/^\/api\/computer\/shots\/([\w.-]{1,100})$/);
@@ -418,7 +446,6 @@ export function startApi(o: ApiOptions) {
               if (!png) return json({ ok: false, error: "no such screenshot (they are kept for a week)" }, 404);
               return new Response(png as Uint8Array<ArrayBuffer>, { headers: { "content-type": "image/png", "cache-control": "private, max-age=3600", "x-content-type-options": "nosniff" } });
             }
-            const name = who.kind === "device" ? who.device.name : who.kind === "hub" ? who.via.name : who.kind;
             if (req.method === "GET" && path === "/api/computer/screen") {
               if (!viewer) return json({ ok: false, error: "viewer is required" }, 400);
               if (!c.hasScreen) return json({ ok: false, error: "no desktop to show (computers.desktop is not set)" }, 404);

@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { silentLogger, type RuntimeEvent } from "@uniqlaw/core";
-import { ActivityNotice, ComputerUse, DBus, startDaemon, startHubServer } from "../src/index.ts";
+import { ActivityNotice, ComputerUse, DBus, startDaemon, startHubServer, writeNodeConfig } from "../src/index.ts";
 
 const FIX = join(import.meta.dir, "fixtures"), CU = join(import.meta.dir, "../../computer-use/test");
 const cleanups: (() => unknown)[] = [];
@@ -25,12 +25,13 @@ afterAll(() => { process.env.PATH = oldPath; rmSync(bin, { recursive: true, forc
 const until = async (f: () => boolean | Promise<boolean>, what: string) => { for (let i = 0; i < 500; i++) { if (await f()) return; await Bun.sleep(10); } throw new Error(`timed out: ${what}`); };
 const V1 = "a".repeat(32), V2 = "b".repeat(32);
 
-async function daemon(web: Record<string, unknown> = {}) {
+async function daemon(web: Record<string, unknown> = {}, o: { settings?: Record<string, unknown>; link?: Record<string, unknown> } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "uq-proj-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, ".uniqlaw"));
   writeFileSync(join(dir, ".uniqlaw", "settings.json"), JSON.stringify({ profiles: { main: { provider: "fake" } }, computers: { desktop: {} }, web: { enabled: true, port: 0, ...web },
-    plugins: { fake: { module: join(FIX, "fake-provider.ts") } } }));
+    plugins: { fake: { module: join(FIX, "fake-provider.ts") } }, ...o.settings }));
+  if (o.link) writeNodeConfig(join(dir, ".uniqlaw"), o.link as never);
   rmSync(join(bin, "fake", "podman.json"), { force: true });
   const d = await startDaemon(dir);
   cleanups.push(() => d.stop());
@@ -92,6 +93,58 @@ test("watch, take over, give back; stop and resume; also through the hub", async
   await viewer(at, { authorization: `Bearer ${token}` });
   const taken = await (await fetch(`${hub.url}/i/${id}/api/computer/control`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify({ action: "take", viewer: V2 }) })).json() as any;
   expect(taken.desktop.hold).toMatchObject({ by: "Hub (local)", mine: true });
+}, 30_000);
+
+test("a paired computer's desktop in the main daemon's console, directly and through the hub", async () => {
+  rmSync(join(bin, "rfb-in"), { force: true });
+  const main = await daemon({}, { settings: { computers: {} } });
+  const stateDir = mkdtempSync(join(tmpdir(), "uq-hub-"));
+  cleanups.push(() => rmSync(stateDir, { recursive: true, force: true }));
+  const hub = await startHubServer({ port: 0, version: "t", log: silentLogger, stateDir });
+  cleanups.push(() => hub.stop());
+  const id = (await main.api("/api/console/me")).j.instanceId as string;
+  const req = (await main.api("/api/nodes/pair", { name: "Laptop" })).j;
+  main.d.manager.nodeDevices.approve(req.code, "test");
+  const { token, computer } = (await main.api("/api/nodes/pair/poll", { requestId: req.requestId, pollToken: req.pollToken })).j;
+  // The computer is linked through the hub: its second socket has to get through there too.
+  const node = await daemon({}, { link: { main: `${hub.url}/i/${id}`, token, computer } });
+  const at = `computer=${computer}`;
+  await until(async () => (await main.api(`/api/computer?${at}`)).j.desktop?.state === "running", "its desktop runs");
+  expect((await main.api("/api/computer?computer=nope")).status).toBe(404);
+  expect((await main.api(`/api/computer/actions?${at}`)).status).toBe(404);
+  expect((await main.api("/api/computer")).j.desktop).toBeNull(); // this one has none itself
+
+  // Nobody watches: no socket for the computer; and none for another token.
+  const screen = `${main.base}/api/nodes/screen/${crypto.randomUUID()}`;
+  expect((await fetch(screen, { headers: { authorization: `Bearer ${token}` } })).status).toBe(404);
+  expect((await fetch(screen, { headers: { authorization: "Bearer uqn_x" } })).status).toBe(401);
+
+  const act = (action: string, viewer = V1) => main.api(`/api/computer/control?${at}`, { action, viewer, fromLabel: "Ann" });
+  expect((await act("take")).status).toBe(409);
+  const ws = await viewer(`${main.base}/api/computer/screen?${at}&viewer=${V1}`);
+  await until(() => sent().length === 14, "the handshake arrives");
+  ws.send(key(1)); // only watching: dropped, on the computer
+  expect((await act("take")).j.desktop.hold).toMatchObject({ mine: true, by: expect.stringMatching(/^Ann \(127\.0\.0\.1:\d+\)$/) });
+  expect((await node.api(`/api/computer?viewer=${V1}`)).j.desktop.hold).toMatchObject({ mine: false }); // the same id there is someone else
+  ws.send(key(1));
+  await until(() => sent().length === 22, "the key arrives");
+
+  // Stopped from the main daemon: either side resumes. Stopped at the computer: only there.
+  expect((await act("halt")).j.halted.elsewhere).toBeUndefined();
+  expect((await act("resume")).j.halted).toBeNull();
+  await act("halt");
+  await node.api("/api/computer/control", { action: "halt" });
+  expect((await main.api(`/api/computer?${at}`)).j.halted.elsewhere).toBe(true);
+  expect((await act("resume")).j.error).toContain("only there");
+  await node.api("/api/computer/control", { action: "resume" });
+
+  // Disconnected at the computer: the viewer is gone at once, with what it held.
+  const closed = new Promise<void>((r) => { ws.onclose = () => r(); });
+  expect((await node.api("/api/node", { action: "disconnect" })).status).toBe(200);
+  await closed;
+  await until(() => sent().length === 30, "the key is let go");
+  expect((await node.api("/api/computer")).j.desktop).toMatchObject({ hold: null, viewers: 0 });
+  expect((await act("take")).j.error).toContain("disconnected");
 }, 30_000);
 
 test("the screen needs the console's sign-in, and no page of another site gets it", async () => {

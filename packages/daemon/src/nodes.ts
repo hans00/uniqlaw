@@ -10,6 +10,10 @@ import { join } from "node:path";
 import {
   CHAT_EVENTS, CHAT_FILES_MAX, CHAT_OPS, LINK_FILE_CHUNK, LINK_FILE_TIMEOUT_MS, COMPUTER_CHAT_PREFIX, COMPUTER_NAME, DISCONNECTED, NODE_PROTOCOL, parseFrame, type RuntimeEvent, type ChannelManager, type ComputerLink, type ConsoleDevice, type Logger, type NodeFrame, type NodeOp, type RemoteWorkerInfo, type StateStore, type ComputerProfile, type NodeAccess, type MainIdentity,
 } from "@uniqlaw/core";
+import { RemoteScreens } from "./remote-screens.ts";
+
+/** What a computer answers about its desktops (its ComputerUse.remoteState), passed on to the console as it is. */
+export type RemoteComputerState = Record<string, unknown>;
 
 export interface NodeSocketData { kind: "node"; deviceId: string }
 
@@ -425,6 +429,16 @@ class NodeLink implements ComputerLink {
     }
   }
   taskState(mainTaskId: string) { return this.request<{ state: "unknown" | "working" | "completed" | "failed"; text?: string }>("task.get", { mainTaskId }); }
+  /** People's side of computer use there (docs §18.6j). */
+  private async desk<T>(op: "computer.state" | "computer.control" | "computer.screen", args: Record<string, unknown>): Promise<T> {
+    if (this.accessState === "disconnected") throw new Error(`the user disconnected computer "${this.name}"`);
+    try { return await this.request<T>(op, args); } catch (e) {
+      throw e instanceof Error && e.message.includes(`unknown request "${op}"`) ? new Error(`computer "${this.name}" can't show its desktop yet (its UniQlaw is too old; update it)`) : e;
+    }
+  }
+  computerState(viewer?: string) { return this.desk<RemoteComputerState>("computer.state", viewer ? { viewer } : {}); }
+  computerControl(action: string, o: { by: string; viewer?: string }) { return this.desk<RemoteComputerState>("computer.control", { action, ...o }); }
+  async openScreen(o: { stream: string; viewer: string; by: string }) { await this.desk("computer.screen", o); }
   private async refreshWorkers() {
     try { this.list = (await this.request<{ workers: RemoteWorkerInfo[] }>("workers.list", {})).workers; this.hub.emitState(); } catch { /* offline */ }
   }
@@ -447,6 +461,7 @@ export class NodeHub {
 
   constructor(readonly manager: ChannelManager, readonly log: Logger, readonly store: StateStore, o: { linkDownNoticeMs?: number; identity?: () => Promise<MainIdentity>; attachmentsDir?: string } = {}) {
     this.linkDownNoticeMs = o.linkDownNoticeMs ?? 60_000;
+    this.screens = new RemoteScreens((computer) => this.linkOf(computer), log.child("screens"));
     this.attachmentsDir = o.attachmentsDir ?? join(tmpdir(), "uniqlaw-attachments");
     if (o.identity) this.identity = o.identity;
     manager.events.on("event", this.onEvent);
@@ -479,6 +494,9 @@ export class NodeHub {
     return token.startsWith("uqn_") ? this.manager.nodeDevices.verify(token, ip ? { ip } : undefined) : undefined;
   }
 
+  /** Paired computers' desktops, watched in this daemon's console. */
+  readonly screens: RemoteScreens;
+
   closed = false;
   private readonly onEvent = (ev: RuntimeEvent) => {
     // Everything live about a computer's chat session (transcript rows, turns, tools, replies, prompts).
@@ -487,7 +505,7 @@ export class NodeHub {
     this.linkOf(key.slice(COMPUTER_CHAT_PREFIX.length))?.forwardChat(ev as unknown as Record<string, unknown>);
   };
   /** The daemon is stopping (its store closes next): drop pending timers. */
-  close() { this.closed = true; this.manager.events.off("event", this.onEvent); for (const l of this.links.values()) l.shutdown(); }
+  close() { this.closed = true; this.screens.drop(); this.manager.events.off("event", this.onEvent); for (const l of this.links.values()) l.shutdown(); }
 
   /** The link of a computer by name (tests: drive the protocol directly, past the manager's own checks). */
   linkOf(computer: string) { return [...this.links.values()].find((l) => l.name === computer); }
@@ -495,7 +513,7 @@ export class NodeHub {
   revoke(id: string): boolean {
     const ok = this.manager.nodeDevices.revoke(id);
     const l = this.links.get(id);
-    if (l) { l.kick("pairing revoked"); this.links.delete(id); this.manager.removeComputer(l.name); }
+    if (l) { l.kick("pairing revoked"); this.screens.drop(id); this.links.delete(id); this.manager.removeComputer(l.name); }
     // The name stays reserved (an old `worker:x@<name>` must never reach a newly paired computer).
     return ok;
   }

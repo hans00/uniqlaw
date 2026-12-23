@@ -6,6 +6,7 @@
 import { MAIN_AGENT_PREFIX, UPLINK_PLATFORM, WORKER_PREFIX,
   type ChannelManager, type ChoiceRequest, type ComputerProfile, type Logger, type MsgRef, type NodeAccess, type PlatformAdapter,
   type PlatformCapabilities, type StateStore, type Target, type ToolRelay } from "@uniqlaw/core";
+import type { ComputerUse } from "./computer.ts";
 import { LINK_RECORD, NodeUplink, chatLink, linkOwner, ownerLink, purgeLinkState, rootOwner, sameMain, type ApprovalEvent, type NodeLinkConfig } from "./node-uplink.ts";
 
 export interface NodeLinksOptions {
@@ -13,6 +14,7 @@ export interface NodeLinksOptions {
   /** This computer's name when a main daemon has not named it (the host name). */
   hostname: string;
   profiles?: ComputerProfile[]; heartbeatMs?: number;
+  /** Computer use here, for the main daemons' consoles. */ computer?: ComputerUse;
   /** Test hook: WebSocket constructor. */ WebSocketImpl?: typeof WebSocket;
 }
 
@@ -38,6 +40,7 @@ export class NodeLinks {
     const u = new NodeUplink({ manager: this.o.manager, store: this.o.store, log: this.o.log.child(cfg.id ? `link:${cfg.id}` : "link"), config: cfg,
       version: this.o.version, name: cfg.computer ?? this.o.hostname, onAgents: () => this.agentsChanged(), sole: () => this.links.size <= 1,
       ...(this.o.profiles ? { profiles: this.o.profiles } : {}), ...(this.o.heartbeatMs ? { heartbeatMs: this.o.heartbeatMs } : {}),
+      ...(this.o.computer ? { computer: this.o.computer } : {}),
       ...(this.o.WebSocketImpl ? { WebSocketImpl: this.o.WebSocketImpl } : {}) });
     u.onApproval((e) => { for (const f of this.approvalListeners) { try { f(e); } catch { /* a listener's problem */ } } });
     this.links.set(cfg.id, u);

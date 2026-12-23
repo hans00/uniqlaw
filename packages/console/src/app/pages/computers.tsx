@@ -39,6 +39,7 @@ export function Computers() {
     <div class="stack">
       {err && <p class="error">{err}</p>}
       <AgentDesktop />
+      {data?.computers.filter((c) => c.online && c.access !== "disconnected").map((c) => <AgentDesktop key={c.id} computer={c.computer} />)}
       <section class="card pad">
         <h2>{t("Connect a computer")}</h2>
         <p class="muted small">{t("A computer paired with {name} lets its agents run workers there. On that computer, enter this address in the UniQlaw desktop app, or run the command:", { name })}</p>

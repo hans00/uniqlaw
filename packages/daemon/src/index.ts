@@ -414,7 +414,7 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     let nodeLive = false;
     const nodeLinks = () => {
       if (links) return links;
-      const l = links = new NodeLinks({ manager, store, log: log.child("uplink"), version: VERSION, hostname: hostname(),
+      const l = links = new NodeLinks({ manager, store, log: log.child("uplink"), version: VERSION, hostname: hostname(), computer,
         ...(opts.node?.heartbeatMs ? { heartbeatMs: opts.node.heartbeatMs } : {}),
         profiles: Object.entries(settings.profiles).filter(([n]) => !settings.workers.profiles.length || settings.workers.profiles.includes(n))
           .map(([name, p]) => ({ name, provider: p.provider, ...(p.model ? { model: p.model } : {}) })) });

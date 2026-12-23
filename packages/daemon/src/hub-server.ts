@@ -47,7 +47,7 @@ export interface HubServerOptions {
 interface LinkPipe { up: WebSocket; client?: ServerWebSocket<LinkPipe>; early: (string | ArrayBuffer)[]; upClosed?: { code: number; reason: string } }
 /** Paths a computer uses on its instance (docs §18): open here without the hub's sign-in, since the instance checks
  *  them (pairing needs its operator's approval; the link and model calls its `uqn_` token). */
-const NODE_PATH = /^\/api\/nodes\/(pair|pair\/poll|link|model\/.+)$/;
+const NODE_PATH = /^\/api\/nodes\/(pair|pair\/poll|link|screen\/[\w-]{32,64}|model\/.+)$/;
 /** close() accepts 1000 and 3000–4999 only; anything else (1001, 1006 …) goes on as a plain close. */
 const closeCode = (c: number) => (c === 1000 || (c >= 3000 && c <= 4999) ? c : 1000);
 const LINK_OPEN_MS = 10_000;
@@ -116,9 +116,9 @@ export async function startHubServer(o: HubServerOptions): Promise<{ port: numbe
 
     // A computer pairing with, linking to or calling models through an instance (docs §18): its own credentials.
     if (proxied && NODE_PATH.test(proxied[2]!)) {
-      if (proxied[2] === "/api/nodes/link") {
+      if (proxied[2] === "/api/nodes/link" || proxied[2]!.startsWith("/api/nodes/screen/")) {
         const ip = peerOf(req);
-        return linkThrough(req, proxied[1]!, () => ({ url: `${hub.nodeBase(proxied[1]!)}/api/nodes/link`, headers: { authorization: req.headers.get("authorization") ?? "", ...(ip ? { "x-forwarded-for": ip } : {}) } }),
+        return linkThrough(req, proxied[1]!, () => ({ url: `${hub.nodeBase(proxied[1]!)}${proxied[2]}`, headers: { authorization: req.headers.get("authorization") ?? "", ...(ip ? { "x-forwarded-for": ip } : {}) } }),
           "the link or can't be reached (pair this computer again if it keeps failing)");
       }
       return hub.nodeForward(req, proxied[1]!, `${proxied[2]}${url.search}`, peerOf(req));

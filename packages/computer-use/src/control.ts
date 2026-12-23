@@ -3,7 +3,8 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
-export interface By { by: string; at: number }
+/** `from`: the main daemon whose console it was done in, when not at this computer. */
+export interface By { by: string; at: number; from?: string }
 
 class Changes {
   private on = new Set<() => void>();
@@ -23,8 +24,14 @@ export class HaltSwitch extends Changes {
     try { const v = JSON.parse(text) as { halted?: By }; if (v.halted) this.value = v.halted; } catch { this.value = { by: "unknown", at: Date.now() }; }
   }
   get state(): By | undefined { return this.value; }
-  halt(by: string) { if (this.value) return; this.value = { by, at: Date.now() }; this.changed(); this.save(); }
-  resume() { if (!this.value) return; this.value = undefined; this.save(); this.changed(); }
+  /** A stop at this computer takes the place of one from a main daemon, so that daemon can't undo it. */
+  halt(by: string, from?: string) { if (this.value && !(this.value.from && !from)) return; this.value = { by, at: Date.now(), ...(from ? { from } : {}) }; this.changed(); this.save(); }
+  /** What was stopped at the computer (or by another main daemon) isn't a main daemon's to resume. */
+  resume(from?: string) {
+    if (!this.value) return;
+    if (from && this.value.from !== from) throw new Error(`stopped at the computer by ${this.value.by}: only there can agents be let act again`);
+    this.value = undefined; this.save(); this.changed();
+  }
   private save() {
     if (!this.file) return;
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
