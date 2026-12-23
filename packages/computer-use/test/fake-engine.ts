@@ -28,7 +28,11 @@ else if (a[0] === "container") {
 } else if (a[0] === "start") { s.box!.running = true; save(); } else if (a[0] === "stop") { s.box!.running = false; save(); } else if (a[0] === "rm") { delete s.box; save(); } else if (a[0] === "exec") {
   const i = a.indexOf(s.box!.name);
   const cmd = a.slice(i + 1);
-  if (cmd[0] === "uq-session") cmd.shift();
+  if (cmd[0] === "uq-session") {
+    cmd.shift();
+    // A session still starting: the command comes later, whatever happens to this process meanwhile (as in a container).
+    if (existsSync(join(dir, "slow-session"))) process.exit(await Bun.spawn(["setsid", "-w", "sh", "-c", 'sleep 1; exec "$@"', "_", ...cmd], { stdin: "inherit", stdout: "inherit", stderr: "inherit" }).exited);
+  }
   if (cmd[0] === "pkill") process.exit(0); // it would run on this machine, not in a container
   const w = a.indexOf("-w");
   process.exit(await Bun.spawn(cmd, { stdin: "inherit", stdout: "inherit", stderr: "inherit", ...(w > 0 && w < i ? { cwd: a[w + 1]! } : {}) }).exited);
