@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 const kind = process.argv[2]!, dir = process.argv[3]!, a = process.argv.slice(4);
 const file = join(dir, `${kind}.json`);
-interface State { images: string[]; box?: { name: string; running: boolean; labels: Record<string, string> } }
+interface State { images: string[]; saved?: Record<string, string>; box?: { name: string; running: boolean; labels: Record<string, string> } }
 const s: State = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { images: [] };
 const save = () => writeFileSync(file, JSON.stringify(s));
 appendFileSync(join(dir, "calls.jsonl"), JSON.stringify(a) + "\n");
@@ -15,7 +15,14 @@ if (a.some((x) => x.endsWith("fake-driver.ts"))) writeFileSync(join(dir, "driver
 if (a[0] === "info") {
   const f = join(dir, "docker-options");
   console.log(kind === "podman" ? String(!existsSync(join(dir, "rootful"))) : JSON.stringify(existsSync(f) ? readFileSync(f, "utf8").split(" ") : []));
-} else if (a[0] === "image") process.exit(s.images.includes(a.at(-1)!) ? 0 : 1);
+} else if (a[0] === "image") {
+  const base = s.saved?.[a.at(-1)!];
+  if (base) console.log(base);
+  process.exit(base || s.images.includes(a.at(-1)!) ? 0 : 1);
+} else if (a[0] === "commit") { (s.saved ??= {})[a[2]!] = s.box!.labels["uniqlaw.image"]!; save(); } else if (a[0] === "rmi") { delete s.saved![a[1]!]; save(); } else if (a[0] === "images") {
+  const of = a[2]!.replace("reference=", "") + ":";
+  for (const r of Object.keys(s.saved ?? {})) if (r.startsWith(of)) console.log(`${r.slice(of.length)}\t1 GB\t1 hour ago`);
+}
 else if (a[0] === "container") {
   if (s.box?.name !== a.at(-1)) die(`Error: no such container ${a.at(-1)}`);
   console.log(`${s.box!.running} ${s.box!.labels["uniqlaw.config"]} ${s.box!.labels["uniqlaw.image"]}`);

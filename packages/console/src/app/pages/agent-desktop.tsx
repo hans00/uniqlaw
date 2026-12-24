@@ -3,6 +3,7 @@
 // input reaches it.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { t } from "../i18n.ts";
+import { typeText } from "../remote-text.ts";
 import { api, fmtTime, hubMode, instance, routed, subscribe } from "../api.ts";
 
 interface State {
@@ -28,6 +29,13 @@ function Screen({ mine, computer, onGone }: { mine: boolean; computer?: string; 
   const box = useRef<HTMLDivElement>(null);
   const rfb = useRef<import("@novnc/novnc").default | null>(null);
   const [live, setLive] = useState(false);
+  const [text, setText] = useState("");
+  const [typing, setTyping] = useState(false);
+  /** What was last copied in the desktop. */
+  const [clip, setClip] = useState("");
+  const [copied, setCopied] = useState(false);
+  const mineNow = useRef(mine);
+  mineNow.current = mine;
   useEffect(() => {
     let gone = false;
     void import("@novnc/novnc").then(({ default: RFB }) => {
@@ -35,13 +43,25 @@ function Screen({ mine, computer, onGone }: { mine: boolean; computer?: string; 
       const r = new RFB(box.current, `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${at(`${routed("/api/computer/screen")}?viewer=${VIEWER}`, computer)}`);
       r.scaleViewport = true; r.viewOnly = true; r.focusOnClick = true;
       r.addEventListener("connect", () => setLive(true));
+      r.addEventListener("clipboard", (e) => { setClip((e as CustomEvent<{ text: string }>).detail.text); setCopied(false); });
       r.addEventListener("disconnect", () => { if (!gone) onGone(); });
       rfb.current = r;
     }, () => { if (!gone) onGone(); });
     return () => { gone = true; rfb.current?.disconnect(); rfb.current = null; };
   }, []);
   useEffect(() => { const r = rfb.current; if (!r) return; r.viewOnly = !mine; if (mine) r.focus(); }, [mine, live]);
-  return <div class={`screen${mine ? " mine" : ""}`} data-testid="screen">{!live && <p class="muted pad">{t("Connecting…")}</p>}<div class="screen-view" ref={box} /></div>;
+  const type = async () => {
+    setTyping(true);
+    try { await typeText((k) => rfb.current?.sendKey(k, null), text, () => mineNow.current && !!rfb.current); if (mineNow.current) setText(""); } finally { setTyping(false); }
+  };
+  // Without the clipboard (plain http): into the field, to copy from there.
+  const copy = async () => { try { await navigator.clipboard.writeText(clip); setCopied(true); } catch { setText(clip); } };
+  return <><div class={`screen${mine ? " mine" : ""}`} data-testid="screen">{!live && <p class="muted pad">{t("Connecting…")}</p>}<div class="screen-view" ref={box} /></div>
+    {mine && live && <div class="screen-text">
+      <textarea rows={2} value={text} disabled={typing} aria-label={t("Text for the desktop")} placeholder={t("Text for the desktop: write it here with any input method, or paste it")} onInput={(e) => setText(e.currentTarget.value)} />
+      <button disabled={!text || typing} onClick={() => void type()}>{typing ? t("Typing…") : t("Type it there")}</button>
+      <button disabled={!clip} title={clip.slice(0, 200)} onClick={() => void copy()}>{copied ? t("copied") : t("Copy what was copied there")}</button>
+    </div>}</>;
 }
 
 /** computer: a paired one (docs §18.6j); its log and pictures are only on it. */

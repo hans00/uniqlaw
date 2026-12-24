@@ -79,8 +79,12 @@ const USAGE = `uniqlaw <command> [options]
   computers [list|approve <code>|deny <code>|revoke <id>]  computers paired with this (main) daemon
   desktop  halt|resume                         stop every agent's computer use at once (this computer's desktop and
                                                their own one), until you resume it; /desktop halt in a chat too
-  desktop  view                                where to watch and take over the agent's own desktop (console)
-  desktop  [status|up|stop|reset [--home]]     the agent's own desktop in a container (computers.desktop, docs §18.3):
+  desktop  view [--control] [--computer C] [--url]   watch the agent's own desktop (or a paired computer's) in the
+                                               TigerVNC viewer, --control: take it over while the viewer is open;
+                                               without that viewer, or with --url: the console's address
+  desktop  snapshot [NAME] [--remove]          keep the desktop as it is now, installed programs included (not its
+                                               home); reset --from NAME makes it anew from there
+  desktop  [status|up|stop|reset [--home] [--from NAME]]     the agent's own desktop in a container (computers.desktop, docs §18.3):
                                                up builds and starts it; reset makes it anew from the image and the
                                                settings: programs installed in it are gone, its home (browser logins)
                                                stays unless --home
@@ -94,7 +98,7 @@ const USAGE = `uniqlaw <command> [options]
   mcp-shim                                     stdio⇄HTTP MCP bridge to the gateway (env UNIQLAW_MCP_URL, UNIQLAW_TOKEN)
 `;
 
-const BOOL_FLAGS = new Set(["help", "agent", "no-agent", "slack-no-agent", "allow-insecure", "no-credential", "now", "cancel", "graceful", "dry-run", "fix", "forget", "force", "json", "yes", "no-web", "heartbeat", "allow-empty", "telegram", "discord", "slack", "line", "a2a", "home"]);
+const BOOL_FLAGS = new Set(["help", "agent", "no-agent", "slack-no-agent", "allow-insecure", "no-credential", "now", "cancel", "graceful", "dry-run", "fix", "forget", "force", "json", "yes", "no-web", "heartbeat", "control", "url", "remove", "allow-empty", "telegram", "discord", "slack", "line", "a2a", "home"]);
 
 const INIT_HELP = `uniqlaw init [--project DIR] [--force]                       interactive setup wizard
 uniqlaw init --yes [options]                                   non-interactive (for scripts)
@@ -127,7 +131,7 @@ const COMMAND_FLAGS: Record<string, string[]> = {
   restart: ["reason", "now", "cancel", "from", "json", "in", "at", "graceful"],
   status: [], ls: [], send: [], trigger: [], pairing: [], console: [], workers: [],
   worker: ["profile", "cwd", "forget", "computer"], attach: [], release: [], profile: [], a2a: [], hub: ["host", "port", "public-url", "trusted-proxies", "a2a", "names", "default", "grpc-port", "grpc-public-host"], "mcp-shim": [],
-  node: ["name", "allow-insecure"], computers: [], desktop: ["home"],
+  node: ["name", "allow-insecure"], computers: [], desktop: ["home", "from", "control", "computer", "url", "remove"],
 };
 
 /** A command's lines from USAGE (with its continuation lines), or init's own longer help. */
@@ -166,13 +170,17 @@ function wantsHelp(args: string[]): boolean {
   return (dd < 0 ? args : args.slice(0, dd)).some((a) => a === "--help" || a === "-h");
 }
 
+async function apiAuth(projectDir: string): Promise<Record<string, string>> {
+  const ref = loadSettings(projectDir).web.token;
+  return ref ? { authorization: `Bearer ${await resolveSecret(ref as SecretRef)}` } : {};
+}
+
 async function api(projectDir: string, path: string, body?: unknown) {
   const rt = readRuntime(projectDir);
   if (!rt || !isAlive(rt.pid)) throw new Error(`daemon is not running for ${projectDir}`);
   if (!rt.webPort) throw new Error("daemon has the HTTP API disabled (web.enabled=false)");
   // web.token protects the API; the CLI must present it too.
-  const ref = loadSettings(projectDir).web.token;
-  const auth: Record<string, string> = ref ? { authorization: `Bearer ${await resolveSecret(ref as SecretRef)}` } : {};
+  const auth = await apiAuth(projectDir);
   const res = await fetch(`http://127.0.0.1:${rt.webPort}${path}`, body === undefined ? { headers: auth } : {
     method: "POST", headers: { "content-type": "application/json", ...auth }, body: JSON.stringify(body),
   });
@@ -659,7 +667,17 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
       if (pos[0] === "view") {
         const rt = readRuntime(projectDir);
         if (!rt || !isAlive(rt.pid) || !rt.webPort) throw new Error("daemon is not running (or web.enabled=false)");
-        console.log(`http://127.0.0.1:${rt.webPort}/#computers`);
+        const page = `http://127.0.0.1:${rt.webPort}/#computers`;
+        const { nativeViewer, viewDesktop } = await import("./desktop-view.ts");
+        const viewer = flags.url ? undefined : nativeViewer();
+        if (!viewer) {
+          if (flags.control) throw new Error(`--control needs the TigerVNC viewer and a screen here; in the console it is "Take over": ${page}`);
+          console.log(page);
+          return;
+        }
+        const there = typeof flags.computer === "string" ? `?computer=${encodeURIComponent(flags.computer)}` : "";
+        await viewDesktop({ viewer, control: !!flags.control, url: `ws://127.0.0.1:${rt.webPort}/api/computer/screen${there}`, headers: await apiAuth(projectDir),
+          act: (action, id) => api(projectDir, `/api/computer/control${there}`, { action, viewer: id, fromLabel: "cli" }) });
         return;
       }
       const settings = loadSettings(projectDir);
@@ -668,20 +686,27 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
       const say = (m: string, d?: unknown) => console.error(`${m}${d ? ` ${JSON.stringify(d)}` : ""}`);
       const log: Logger = { debug: () => undefined, info: say, warn: say, error: say, child: () => log };
       const box = new DesktopContainer({ settings: settings.computers.desktop, projectDir, stateDir: stateDirOf(projectDir), instanceId: deriveInstanceId(projectDir, settings.instance.id), log });
-      const [action = "status"] = pos;
-      if (flags.home && action !== "reset") throw new Error(usageFor("desktop"));
+      const [action = "status", name] = pos, from = typeof flags.from === "string" ? flags.from : undefined;
+      if (((flags.home || flags.from) && action !== "reset") || (flags.remove && action !== "snapshot") || flags.control || flags.computer || flags.url) throw new Error(usageFor("desktop"));
+      if (action === "snapshot") {
+        if (flags.remove) await box.unsave(name ?? "latest"); else await box.save(name ?? "latest");
+        for (const x of await box.saved()) console.log(`${x.name}  ${x.size}  ${x.created}`);
+        return;
+      }
       const up = () => box.ensure({ onText: (s) => process.stderr.write(s) });
       if (action === "up") await up();
       else if (action === "stop") await box.stop();
       else if (action === "reset") {
         // What it needs must be there before the old one goes.
         box.mounts();
-        if (!(await box.status()).image) await box.build({ onText: (s) => process.stderr.write(s) });
+        if (from) await box.hasSaved(from);
+        else if (!(await box.status()).image) await box.build({ onText: (s) => process.stderr.write(s) });
         await box.remove({ home: !!flags.home });
-        await up();
+        await box.ensure({ onText: (s) => process.stderr.write(s), ...(from ? { from } : {}) });
       } else if (action !== "status") throw new Error(usageFor("desktop"));
       const s = await box.status();
       console.log(`${s.state === "none" ? "not made yet" : s.state}  ${s.container} (${s.engine})${s.outdated ? `\n${s.outdated === "settings" ? "made with other settings than the current ones: not used until" : "made from an older image:"} \`uniqlaw desktop reset\`` : ""}`);
+      for (const x of await box.saved()) console.log(`snapshot ${x.name}  ${x.size}  ${x.created}`);
       return;
     }
     case "workers": {

@@ -2121,7 +2121,7 @@ First part of C3: the driver connection, the Guard's permission requests and act
 
   All three were run through the same check here (Docker 29.8): build, ownership, `sudo apt`, loopback closed, `.uniqlaw` covered, a form in Firefox, stop and start. Rootful podman is refused.
 - ⚠️ Not tried: arm64, SELinux, a computer node, Docker Desktop / podman machine on macOS. Not on Windows itself (WSL is Linux).
-- Not yet: `snapshot`, a container per worker.
+- Not yet: a container per worker. `snapshot`: §18.6k.
 
 ### 18.6g C3 progress (2026-12-24): stop, watch, take over, look back
 
@@ -2133,7 +2133,7 @@ What people do, not rules about agents: none of it judges an action (§10.5 does
 - **Pictures**: before and after each action (about 40 ms before it; after it, once the screen settled, without holding up the agent), `<state>/computer/shots/`, 0600, 7 days and 500 MB at most, shown with the action log on the Computers page. `computers.desktop.screenshots` (default on), `computers.drivers.agent-desktop.screenshots` (default off: it is the user's screen). When the driver can't take them they are off until the next start. Not for Cua Driver.
 - **Sign that an agent acts**: on the user's own desktop, a notification with a Stop button from the first action until 10 s without one (Linux, `org.freedesktop.Notifications`); on the Computers page, which session acts on which desktop. A border around the screen (§18.5) isn't drawn: GNOME on Wayland lets no ordinary program draw over the others.
 - The local API trusts programs of this machine as before (`web.localTrust`): an agent whose shell may run `uniqlaw` or `curl` freely could resume. Set `web.token`, or deny it in permissions.json.
-- Not yet: the user's own desktop as a live view, clipboard and input methods in the viewer (type CJK text there with an input method installed in the desktop), `desktop view` in a native VNC viewer (it prints the console's address), a global hotkey, screen state for the judge.
+- Not yet: the user's own desktop as a live view, a global hotkey. Clipboard, input methods and a native viewer: §18.6k.
 
 ### 18.6h C3 progress (2026-12-24): the task runner
 
@@ -2190,6 +2190,13 @@ The Computers page shows each paired computer that is connected: what acts there
 - **Stays on the computer**: the action log and its pictures, which can show the person's own screen, and the names of sessions that aren't this main daemon's.
 - Whoever takes the desktop over can use everything in it, its `mounts` included. That is what the main daemon's operator can allow its agents there anyway.
 - Checked with two daemons and a hub, with stand-ins for the engine and the VNC server.
+
+### 18.6k Using the desktop yourself (2026-12-24)
+
+- **Text**: under a desktop taken over there is a text field. What is written there (with any input method) or pasted is typed in the desktop, one key per character, so it also works where Ctrl+V doesn't (a terminal). The keys go 10 ms apart: the X server lends characters no keyboard has a spare key in turn, and sent at once nearly all of a Chinese and Japanese text came out as other characters. 5 ms apart it was exact in mousepad and GNOME Text Editor (GTK 3 and 4, 91 characters with emoji and rare ones), for 400 different Chinese characters in mousepad, and in Firefox as far as its title could show it (29 characters).
+- **Clipboard**: a button takes what was last copied in the desktop. Both ways go only for whoever holds it; the input gate already drops a watcher's.
+- **`uniqlaw desktop view [--control] [--computer C]`** opens the TigerVNC viewer (1.15 checked) on a unix socket in a private folder, never a port, which any user of the machine could connect to. `--control` takes the desktop over while the viewer is open. Other viewers, Windows, and no display: it prints the console's address, as `--url` does. Remmina and gvncviewer are not used: no such socket was checked for them.
+- **`uniqlaw desktop snapshot [NAME] [--remove]`** (`commit`) keeps the desktop with the programs installed in it, not its home or the shared folders; `reset --from NAME` makes it anew from there, also with changed settings (tried: another size and an installed file, with podman). Rootless podman rewrites the owner of every file at a snapshot's first use: some 2 minutes for 1.3 GB.
 
 ### 18.7 Milestones
 

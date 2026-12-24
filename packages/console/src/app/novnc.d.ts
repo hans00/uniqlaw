@@ -4,5 +4,7 @@ declare module "@novnc/novnc" {
     constructor(target: HTMLElement, url: string);
     viewOnly: boolean; scaleViewport: boolean; focusOnClick: boolean;
     disconnect(): void; focus(): void;
+    /** `down` left out: pressed and let go. */
+    sendKey(keysym: number, code: string | null, down?: boolean): void;
   }
 }
