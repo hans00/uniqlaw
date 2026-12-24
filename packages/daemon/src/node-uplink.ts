@@ -455,6 +455,25 @@ export class NodeUplink {
   }
 
   chatHistory(after = 0, limit = 200) { return this.request<{ key: string; entries: unknown[]; choices: unknown[] }>("chat.history", { after, limit }); }
+  // ── the main agents' own desktop, for the person here (docs §18.6p) ──
+  private async desktopOp<T>(op: "desktop.state" | "desktop.control" | "desktop.open", args: Record<string, unknown>): Promise<T> {
+    try { return await this.request<T>(op, args); }
+    catch (e) { throw e instanceof Error && e.message.includes(`unknown request "${op}"`) ? new Error("the main daemon is too old to show its desktop here: update it") : e; }
+  }
+  mainDesktop(viewer?: string) { return this.desktopOp<Record<string, unknown>>("desktop.state", viewer ? { viewer } : {}); }
+  mainDesktopControl(action: string, o: { viewer?: string; desktop?: string }) { return this.desktopOp<Record<string, unknown>>("desktop.control", { action, ...o }); }
+  /** Asked for over the link, then fetched over a socket of its own, so that pictures never hold up the link. */
+  private readonly mainScreens = new Set<WebSocket>();
+  async openMainScreen(viewer: string, desktop?: string): Promise<WebSocket> {
+    const { stream } = await this.desktopOp<{ stream: string }>("desktop.open", { viewer, ...(desktop ? { desktop } : {}) });
+    if (!/^[\w-]{32,64}$/.test(String(stream))) throw new Error("bad stream");
+    if (this.stopped) throw new Error("no longer paired with this main daemon");
+    const ws = new (this.o.WebSocketImpl ?? WebSocket)(linkUrl(this.o.config.main, this.o.config.allowInsecure, `/api/nodes/screen/${stream}`), { headers: { authorization: `Bearer ${this.o.config.token}` } } as unknown as string[]);
+    ws.binaryType = "arraybuffer";
+    this.mainScreens.add(ws);
+    ws.addEventListener("close", () => this.mainScreens.delete(ws));
+    return ws;
+  }
   chatChoice(id: string, index: number) { return this.request<{ ok: boolean }>("chat.choice", { id, index }); }
 
   status() {
@@ -543,6 +562,8 @@ export class NodeUplink {
 
   async stop() {
     this.stopped = true;
+    // Sockets of their own: nothing else ends them, and the desktop would stay taken over from here.
+    for (const ws of this.mainScreens) ws.close();
     clearTimeout(this.retryTimer);
     clearTimeout(this.workersTimer);
     clearInterval(this.heartbeat);

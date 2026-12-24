@@ -3,6 +3,7 @@
 use i_slint_backend_testing::ElementHandle;
 use serde_json::{json, Value};
 use std::cell::RefCell;
+use std::io::{Read, Write};
 use std::rc::Rc;
 use slint::Model;
 use uniqlaw_window::{shown_keys, wire, AppWindow, Ui};
@@ -318,5 +319,77 @@ fn window_protocol() {
     click(w, "Start");
     assert_eq!(take(), [json!({ "t": "start" })]);
 
+    // An agent's desktop: listed in the info column and one click from the chat; taken over, the pointer and the keys go there.
+    let desk = |extra: Value| {
+        let mut d = json!({ "id": "main|", "name": "The agent's desktop", "state": "running", "note": "Running" });
+        if let (Value::Object(b), Value::Object(m)) = (&mut d, extra) { for (k, v) in m { b.insert(k, v); } }
+        d
+    };
+    ui.command(&state(json!({ "desks": [desk(json!({}))] }))).unwrap();
+    if !exists(w, "message") { click(w, "Settings"); }
+    click(w, "The agent's desktop");
+    assert_eq!(take(), [json!({ "t": "openDesk", "id": "main|" })]);
+    ui.command(&state(json!({ "desks": [desk(json!({}))], "desk": desk(json!({ "state": "stopped" })) }))).unwrap();
+    assert!(!exists(w, "message") && !exists(w, "Take over"));
+    click(w, "Start the desktop");
+    assert_eq!(take(), [json!({ "t": "desk", "action": "start" })]);
+    let dir = std::env::temp_dir().join(format!("uq-ui-desk-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("s");
+    let srv = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let shown = |mine: bool| state(json!({ "desk": desk(json!({ "mine": mine, "socket": path.to_str().unwrap() })) }));
+    ui.command(&shown(false)).unwrap();
+    let (mut s, _) = srv.accept().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    s.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    s.write_all(b"RFB 003.008\n\x01\x01\0\0\0\0").unwrap();
+    s.write_all(&[&[0, 200, 0, 100][..], &[0; 20]].concat()).unwrap();
+    // (The version, the security type, "shared", the pixel format, six encodings, the first request.)
+    let mut skip = [0; 12 + 1 + 1 + 20 + 28 + 10];
+    s.read_exact(&mut skip).unwrap();
+    // The picture comes through the event loop, which this backend has none of.
+    w.set_desk_frame(slint::Image::from_rgba8(slint::SharedPixelBuffer::new(200, 100)));
+    w.set_desk_live(true);
+    assert!(exists(w, "The desktop's screen"));
+    let at = |x: f32, y: f32| {
+        let i = &controls(w, "The desktop's screen")[0];
+        let (p, z) = (i.absolute_position(), i.size());
+        assert!((z.width / z.height - 2.).abs() < 0.01, "drawn in its own shape");
+        (p.x + z.width * x / 200., p.y + z.height * y / 100.)
+    };
+    // Only looking: nothing goes there.
+    let (x, y) = at(50.5, 25.5);
+    mouse_click_at(w, x, y);
+    type_text(w, "a");
+    click(w, "Take over");
+    assert_eq!(take(), [json!({ "t": "desk", "action": "take" })]);
+    ui.command(&shown(true)).unwrap();
+    slint::platform::update_timers_and_animations();
+    let (x, y) = at(50.5, 25.5);
+    mouse_click_at(w, x, y);
+    // (Slint tells where the pointer is once more after a button went up.)
+    let mut got = [0; 24];
+    s.read_exact(&mut got).unwrap();
+    assert_eq!(got, [5, 0, 0, 50, 0, 25, 5, 1, 0, 50, 0, 25, 5, 0, 0, 50, 0, 25, 5, 0, 0, 50, 0, 25]);
+    type_text(w, "a");
+    let mut got = [0; 16];
+    s.read_exact(&mut got).unwrap();
+    assert_eq!(got, [4, 1, 0, 0, 0, 0, 0, 0x61, 4, 0, 0, 0, 0, 0, 0, 0x61]);
+    // The text field: whole words, here one no keyboard has.
+    controls(w, "Text for the desktop, with any input method")[0].set_accessible_value("好");
+    click(w, "Type it there");
+    s.read_exact(&mut got).unwrap();
+    assert_eq!(got[..8], [4, 1, 0, 0, 1, 0, 0x59, 0x7d]);
+    // Larger: the lists make room.
+    click(w, "Larger");
+    assert!(!exists(w, "Settings"));
+    click(w, "Larger");
+    assert!(exists(w, "Settings"));
+    click(w, "Give it back");
+    click(w, "Back to the chat");
+    assert_eq!(take(), [json!({ "t": "desk", "action": "release" }), json!({ "t": "closeDesk" })]);
+    ui.command(&state(json!({}))).unwrap();
+    assert!(exists(w, "message"));
+    assert_eq!(s.read(&mut got).unwrap(), 0);
     assert!(ui.command(r#"{"t":"nope"}"#).is_err());
 }

@@ -212,3 +212,42 @@ msgstr "{} · ダウンロード"
 
 msgid "Show the quoted message"
 msgstr "引用元のメッセージを表示"
+
+msgid "The agent's desktop"
+msgstr "エージェントのデスクトップ"
+
+msgid "You operate it; the agent waits."
+msgstr "あなたが操作中です。エージェントは待機します。"
+
+msgid "{} operates it."
+msgstr "{} が操作中です。"
+
+msgid "Give it back"
+msgstr "エージェントに返す"
+
+msgid "Take over"
+msgstr "操作を引き継ぐ"
+
+msgid "Starting… the first time takes some minutes."
+msgstr "起動中…初回は数分かかります。"
+
+msgid "The desktop isn't running"
+msgstr "デスクトップは動いていません"
+
+msgid "The screen can't be shown"
+msgstr "画面を表示できません"
+
+msgid "Connecting…"
+msgstr "接続中…"
+
+msgid "Show it again"
+msgstr "もう一度表示"
+
+msgid "Text for the desktop, with any input method"
+msgstr "デスクトップに入力する文字（IME 可）"
+
+msgid "Type it there"
+msgstr "デスクトップに入力"
+
+msgid "Copy what was copied there"
+msgstr "デスクトップでコピーした内容を取得"

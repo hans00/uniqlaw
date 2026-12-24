@@ -4,13 +4,14 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { CHAT_FILES_MAX } from "@uniqlaw/core";
-import type { NodeClient, NodeStatus } from "./client.ts";
+import type { DeskRef, Desks, DeskState, NodeClient, NodeStatus } from "./client.ts";
+import type { DeskScreen } from "./desk-screen.ts";
 import { EN, isLang, resolveLang, tr, type Lang, type T } from "./i18n.ts";
 import { isPicture, type ReceivedFiles } from "./received-files.ts";
 import { addEntries, applyEvent, emptyChat, updateEntries, linkLabel, rows, shownReplies, type ChatState, type RowReply } from "./model.ts";
 import { clampWidth, FONT_SIZES, INFO_WIDTH, SIDE_WIDTH, type Prefs } from "./prefs.ts";
 import { isImage } from "./sent-files.ts";
-import { buildView, currentOf, emptyView, linksOf, type ThemeSetting, type ViewState } from "./view.ts";
+import { buildView, currentOf, emptyView, linksOf, NO_DESK, type DeskV, type DeskViewV, type ThemeSetting, type ViewState } from "./view.ts";
 
 /** What the window reports (window/src/lib.rs `wire`). */
 export type Intent =
@@ -28,6 +29,8 @@ export type Intent =
   | { t: "jump"; key: string }
   /** A worker's session instead of the chat (read-only), and back. */
   | { t: "openWorker"; name: string } | { t: "closeWorker" }
+  /** An agent's desktop instead of the chat, and back; what to do with the one shown. */
+  | { t: "openDesk"; id: string } | { t: "closeDesk" } | { t: "desk"; action: "take" | "release" | "start" | "show" }
   /** A file the agent sent: download it (then open it), or open it again. */
   | { t: "file"; id: string }
   /** Column widths after a drag (kept). */
@@ -58,6 +61,8 @@ export interface ControllerDeps {
   send(c: Command): void;
   /** The desktop's file chooser (pick-files.ts): the paths chosen, none if cancelled. */
   pickFiles?(title: string): Promise<string[]>;
+  /** Brings a desktop's screen to the window (desk-screen.ts). */
+  openScreen?(o: { url: string; headers: Record<string, string>; onEnd(why: string): void }): Promise<DeskScreen>;
   /** Files the agent sent into a chat: saved to Downloads, pictures cached (received-files.ts). */
   received?: ReceivedFiles;
   /** Files sent from here, remembered to draw sent pictures (sent-files.ts). */
@@ -75,6 +80,11 @@ export interface ControllerDeps {
 }
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** A desktop of the open chat's: its main agent's, or one on this computer. */
+interface Desk extends DeskState { id: string; ref: DeskRef; worker?: string }
+/** How often desktops are asked for, unless one is shown. */
+const DESKS_MS = 10_000;
 
 /** A reply being written: what chatSend gets, and what the window shows above the box. */
 interface Replying { key: string; who: string; snippet: string; author: string; fromBot: boolean }
@@ -126,6 +136,16 @@ export class Controller {
   private workerGen = 0;
   private workerLoading = false;
   private workerAgain = false;
+  /** This app to the daemons whose desktops it shows. */
+  private readonly viewer = crypto.randomUUID().replaceAll("-", "");
+  private desks: Desk[] = [];
+  private deskHint = "";
+  /** The link the desktops are of, and when they are asked for next. */
+  private desksOf?: string;
+  private desksAt = 0;
+  private desksLoading = false;
+  /** The desktop shown: how it was last seen, its screen, or why there is none. */
+  private desk?: { seen: Desk; screen?: DeskScreen; opening?: boolean; error?: string };
   /** The system's UI font by language; the last one found (kept when a language has none). */
   private systemFonts = new Map<Lang, string>();
   private lastSystemFont = "";
@@ -176,6 +196,7 @@ export class Controller {
     clearInterval(this.timer);
     clearTimeout(this.jumpTimer);
     this.events?.abort();
+    this.desk?.screen?.close();
   }
 
   private async useClient(client: NodeClient) {
@@ -204,6 +225,7 @@ export class Controller {
       if (!this.status.workers.some((w) => w.name === this.worker!.name)) this.closeWorker();
       else void this.loadWorker();
     }
+    void this.loadDesks();
     for (const l of linksOf(this.status)) {
       if (!this.chats.has(l.id)) this.chats.set(l.id, emptyChat());
       // Back after the link was down: what happened meanwhile (events then were not sent here).
@@ -214,6 +236,89 @@ export class Controller {
       if (hash !== (this.avatarHash.get(l.id) ?? "")) void this.loadAvatar(l.id, hash);
     }
     this.render();
+  }
+
+  // ── the agents' own desktops (docs §18.6p) ──
+
+  private async loadDesks(now = false) {
+    const c = this.client, links = linksOf(this.status), link = this.currentId();
+    if (!c || !links.length) return;
+    if (this.desksOf !== link) { this.desksOf = link; this.desks = []; this.deskHint = ""; now = true; }
+    if (this.desksLoading || (!now && !this.desk && Date.now() < this.desksAt)) return;
+    this.desksLoading = true;
+    this.desksAt = Date.now() + DESKS_MS;
+    try {
+      const up = links.find((l) => l.id === link)?.linked;
+      const [main, here] = await Promise.all([up ? c.desks(this.viewer, link).catch((e: unknown) => ({ failed: msg(e) })) : undefined, c.desks(this.viewer).catch(() => undefined)]);
+      if (this.currentId() !== link) { this.desksAt = 0; return; }
+      // An older main daemon says so itself; other failures pass (the link is down, …).
+      this.deskHint = !main ? this.deskHint : "failed" in main ? (/too old/.test(main.failed) ? this.t("The main agent's UniQlaw is too old to show its desktop here.") : this.deskHint)
+        : main.allowed === false ? this.t("Not shown to this computer. On the main agent's side, set computers.desktop.fromComputers to true.") : "";
+      const was = (where: string) => this.desks.filter((d) => d.id.startsWith(where));
+      this.desks = [...(main && !("failed" in main) ? this.desksIn(main, link) : was("main|")), ...(here ? this.desksIn(here) : was("here|"))];
+      if (this.desk) {
+        const d = this.desks.find((x) => x.id === this.desk!.seen.id);
+        if (d) this.desk.seen = d;
+        else if (main && !("failed" in main)) this.closeDesk();
+        void this.showScreen();
+      }
+      this.render();
+    } finally { this.desksLoading = false; }
+  }
+  private desksIn(s: Desks, link?: string): Desk[] {
+    const one = (d: DeskState, desktop?: string, worker?: string): Desk => ({ ...d, id: `${link === undefined ? "here" : "main"}|${desktop ?? ""}`, ref: { ...(link === undefined ? {} : { link }), ...(desktop ? { desktop } : {}) }, ...(worker ? { worker } : {}) });
+    return [...(s.desktop ? [one(s.desktop)] : []), ...(s.workers ?? []).map((w) => one(w, w.desktop, w.worker))];
+  }
+  private deskRow(d: Desk): DeskV {
+    const t = this.t, name = d.worker ? t("Desktop of worker {name}", { name: d.worker }) : t("The agent's desktop");
+    return { id: d.id, state: d.state, name: d.ref.link === undefined ? t("{name} on this computer", { name }) : name,
+      note: d.hold ? (d.hold.mine ? t("You operate it") : t("{name} operates it", { name: d.hold.by })) : d.state === "running" ? t("Running") : d.state === "starting" ? t("Starting…") : d.state === "error" ? d.error ?? "" : t("Not running") };
+  }
+  private deskView(): DeskViewV {
+    const k = this.desk;
+    if (!k) return NO_DESK;
+    const d = k.seen;
+    return { ...this.deskRow(d), error: k.error ?? d.error ?? "", mine: !!d.hold?.mine, held: d.hold && !d.hold.mine ? d.hold.by : "", socket: k.screen?.socket ?? "" };
+  }
+  /** The screen of the desktop shown, once it runs; after it ended by itself, only when asked again. */
+  private async showScreen() {
+    const k = this.desk, c = this.client;
+    if (!k || !c || !this.d.openScreen || k.screen || k.opening || k.error !== undefined || k.seen.state !== "running") return;
+    k.opening = true;
+    try {
+      const s = await this.d.openScreen({ ...c.deskScreen(this.viewer, k.seen.ref), onEnd: (why) => { delete k.screen; k.error = why || this.t("The connection to the desktop ended."); this.render(); } });
+      if (this.desk === k && !this.stopped) k.screen = s; else s.close();
+    } catch (e) { k.error = msg(e); } finally { k.opening = false; }
+    this.render();
+  }
+  private closeDesk() {
+    const k = this.desk;
+    if (!k) return;
+    this.desk = undefined;
+    // Given back at once, not when the daemon notices that the viewer is gone.
+    const back = k.seen.hold?.mine ? this.client?.controlDesk("release", this.viewer, k.seen.ref) : undefined;
+    void Promise.resolve(back).catch(() => undefined).then(() => k.screen?.close());
+  }
+  private async deskAct(action: "take" | "release" | "start" | "show") {
+    const k = this.desk, c = this.client;
+    if (!k || !c) return;
+    delete k.error;
+    if (action !== "show") {
+      try {
+        const s = await c.controlDesk(action, this.viewer, k.seen.ref);
+        const d = this.desksIn(s, k.seen.ref.link).find((x) => x.id === k.seen.id);
+        // Closed while it was being taken over: nobody is there to operate it.
+        if (this.desk !== k) { if (d?.hold?.mine) await c.controlDesk("release", this.viewer, k.seen.ref).catch(() => undefined); return; }
+        if (d) { k.seen = d; this.desks = this.desks.map((x) => (x.id === d.id ? d : x)); }
+      } catch (e) { this.problemOf(k, msg(e)); }
+    }
+    this.render();
+    await this.showScreen();
+  }
+  /** With the screen still there, an error passes; without it, it says why. */
+  private problemOf(k: NonNullable<Controller["desk"]>, why: string) {
+    k.error = why;
+    if (k.screen) setTimeout(() => { if (k.screen && k.error === why) { delete k.error; this.render(); } }, 6000);
   }
 
   private async loadAvatar(link: string, hash: string) {
@@ -302,7 +407,7 @@ export class Controller {
     const c = this.client;
     switch (i.t) {
       case "select": {
-        this.picked = i.id; this.unread.delete(i.id); this.closeWorker(); this.render();
+        this.picked = i.id; this.unread.delete(i.id); this.closeWorker(); this.closeDesk(); this.render(); void this.loadDesks();
         const text = this.unsent.get(i.id);
         if (text !== undefined) { this.unsent.delete(i.id); this.d.send({ t: "unsent", text }); }
         return;
@@ -324,13 +429,25 @@ export class Controller {
       case "quote": this.startReply(i.key, i.text); return;
       case "cancelReply": this.replying.delete(this.currentId()); this.render(); return;
       case "openWorker": {
-        if (this.worker?.name === i.name) return;
+        this.closeDesk();
+        if (this.worker?.name === i.name) { this.render(); return; }
         this.worker = { name: i.name, chat: emptyChat() };
         this.workerGen++;
         this.render();
         await this.loadWorker();
         return;
       }
+      case "openDesk": {
+        const d = this.desks.find((x) => x.id === i.id);
+        if (!d || this.desk?.seen.id === i.id) return;
+        this.closeDesk();
+        this.desk = { seen: d };
+        this.render();
+        await this.showScreen();
+        return;
+      }
+      case "closeDesk": this.closeDesk(); this.render(); return;
+      case "desk": await this.deskAct(i.action); return;
       case "closeWorker": this.closeWorker(); this.render(); return;
       case "file": await this.openFile(i.id); return;
       case "send": {
@@ -472,6 +589,7 @@ export class Controller {
     return { ...page, theme: p.theme === "system" ? this.system ?? "dark" : p.theme, themeSetting: p.theme, showInternal: p.showInternal,
       attachments: app ? (this.attached.get(page.current) ?? []).map((path) => ({ name: basename(path), path, image: isImage(path) })) : [],
       replying: r ? { key: r.key, who: r.who, text: r.snippet } : { key: "", who: "", text: "" }, jump: { ...this.jump },
+      ...(app ? { desks: this.desks.map((d) => this.deskRow(d)), deskHint: this.deskHint, desk: this.deskView() } : {}),
       lang: this.lang(), langSetting: isLang(p.lang) ? p.lang : "system", fontFamily: p.font || system, fontSetting: p.font, fonts,
       fontSize: p.fontSize, sideWidth: p.sideWidth, infoWidth: p.infoWidth };
   }

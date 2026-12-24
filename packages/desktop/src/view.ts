@@ -32,6 +32,10 @@ export interface FileV { id: string; name: string; size: string; state: "" | "lo
 export interface AskV { id: string; kind: "approval" | "choice"; title: string; body: string; options: string[] }
 export interface WorkerV { name: string; detail: string; state: string }
 export interface LinkV { id: string; name: string; address: string; computer: string; state: string }
+/** An agent's desktop in the info column. */
+export interface DeskV { id: string; name: string; state: string; note: string }
+/** The one shown instead of the chat. mine: taken over here; held: by whom else; socket: where its screen comes from. */
+export interface DeskViewV extends DeskV { error: string; mine: boolean; held: string; socket: string }
 export interface AttachmentV { name: string; path: string; image: boolean }
 
 export interface ViewState {
@@ -70,6 +74,10 @@ export interface ViewState {
   jump: { key: string; index: number; tick: number };
   /** A worker's session shown instead of the chat (empty name: none); read-only. */
   workerView: { name: string; state: string; detail: string };
+  desks: DeskV[];
+  /** Why the main agent's desktop can't be seen here. */
+  deskHint: string;
+  desk: DeskViewV;
   /** The language to draw in ("system" resolved), and the setting. */
   lang: Lang;
   langSetting: LangSetting;
@@ -83,11 +91,13 @@ export interface ViewState {
   infoWidth: number;
 }
 
+export const NO_DESK: DeskViewV = { id: "", name: "", state: "", note: "", error: "", mine: false, held: "", socket: "" };
+
 export const emptyView = (): ViewState => ({
   view: "app", computer: "", error: "", busy: false, chats: [], current: "", linked: false, access: "connected", headerStatus: "",
   messages: [], asks: [], workers: [], working: false, blocked: "", links: [], atLogin: false, atLoginError: "", pairingCode: "",
   pairingError: "", pairReset: 0, setupDir: "", setupAgents: "", unavailableMessage: "", theme: "dark", themeSetting: "system", showInternal: false, attachments: [],
-  replying: { key: "", who: "", text: "" }, jump: { key: "", index: -1, tick: 0 }, workerView: { name: "", state: "", detail: "" }, lang: "en", langSetting: "system",
+  replying: { key: "", who: "", text: "" }, jump: { key: "", index: -1, tick: 0 }, workerView: { name: "", state: "", detail: "" }, desks: [], deskHint: "", desk: NO_DESK, lang: "en", langSetting: "system",
   fontFamily: "", fontSetting: "", fonts: [], fontSize: 14, sideWidth: 300, infoWidth: 300,
 });
 

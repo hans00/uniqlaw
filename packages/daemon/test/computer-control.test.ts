@@ -150,6 +150,70 @@ test("a paired computer's desktop in the main daemon's console, directly and thr
   expect((await act("take")).j.error).toContain("disconnected");
 }, 30_000);
 
+test("the main daemon's desktop at a paired computer: only when allowed, also through a hub, gone with the pairing", async () => {
+  for (const fromComputers of [false, ["laptop"]]) {
+    rmSync(join(bin, "rfb-in"), { force: true });
+    const main = await daemon({}, { settings: { computers: { desktop: { fromComputers } } } });
+    const stateDir = mkdtempSync(join(tmpdir(), "uq-hub-"));
+    cleanups.push(() => rmSync(stateDir, { recursive: true, force: true }));
+    const hub = await startHubServer({ port: 0, version: "t", log: silentLogger, stateDir });
+    cleanups.push(() => hub.stop());
+    const id = (await main.api("/api/console/me")).j.instanceId as string;
+    const req = (await main.api("/api/nodes/pair", { name: "Laptop" })).j;
+    main.d.manager.nodeDevices.approve(req.code, "test");
+    const { token, computer } = (await main.api("/api/nodes/pair/poll", { requestId: req.requestId, pollToken: req.pollToken })).j;
+    expect(computer).toBe("laptop");
+    const node = await daemon({}, { settings: { computers: {} }, link: { main: `${hub.url}/i/${id}`, token, computer } });
+    await until(() => !!main.d.nodes.linkOf(computer)?.online(), "the link is up");
+    const act = (action: string, v = V1) => node.api("/api/node/desktop", { action, viewer: v });
+    const screen = `${node.base}/api/node/desktop/screen?viewer=${V1}`;
+    if (!fromComputers) {
+      expect((await node.api("/api/node/desktop")).j).toMatchObject({ ok: true, allowed: false, desktop: null });
+      expect((await act("start")).j.error).toContain("fromComputers");
+      const ws = new WebSocket(screen.replace("http", "ws"));
+      expect(await new Promise((r) => { ws.onclose = (e) => r(e.reason); })).toContain("doesn't show its desktop");
+      continue;
+    }
+    // Looking at an agent's desktop is the person's own doing: also while no agent may act here.
+    await node.api("/api/node", { action: "disconnect" });
+    expect((await node.api("/api/node/desktop")).j).toMatchObject({ allowed: true, desktop: { state: expect.any(String) } });
+    expect((await act("start")).status).toBe(200);
+    await until(async () => (await node.api("/api/node/desktop")).j.desktop?.state === "running", "the desktop runs");
+    expect((await act("halt")).status).toBe(409); // the main daemon's to decide
+    expect((await act("take")).status).toBe(409); // not watching
+    const ws = await viewer(screen);
+    await until(() => sent().length === 14, "the handshake arrives");
+    ws.send(key(1)); // only watching: dropped, on the main daemon
+    expect((await act("take")).j.desktop.hold).toMatchObject({ mine: true, by: "laptop" });
+    expect((await main.api(`/api/computer?viewer=${V1}`)).j.desktop.hold).toMatchObject({ mine: false, by: "laptop" });
+    ws.send(key(1));
+    await until(() => sent().length === 22, "the key arrives");
+    const closed = new Promise<void>((r) => { ws.onclose = () => r(); });
+    expect(main.d.nodes.revoke(main.d.manager.nodeDevices.list()[0]!.id)).toBe(true);
+    await closed;
+    await until(() => sent().length === 30, "the key is let go");
+    expect((await main.api("/api/computer")).j.desktop).toMatchObject({ hold: null, viewers: 0 });
+  }
+}, 30_000);
+
+test("the main daemon's desktop at a paired computer: unpaired there, its screen closes", async () => {
+  const main = await daemon({}, { settings: { computers: { desktop: { fromComputers: true } } } });
+  const req = (await main.api("/api/nodes/pair", { name: "Laptop" })).j;
+  main.d.manager.nodeDevices.approve(req.code, "test");
+  const { token, computer } = (await main.api("/api/nodes/pair/poll", { requestId: req.requestId, pollToken: req.pollToken })).j;
+  const node = await daemon({}, { settings: { computers: {} }, link: { main: main.base, token, computer } });
+  await until(() => !!main.d.nodes.linkOf(computer)?.online(), "the link is up");
+  await node.api("/api/node/desktop", { action: "start", viewer: V1 });
+  await until(async () => (await node.api("/api/node/desktop")).j.desktop?.state === "running", "the desktop runs");
+  const ws = await viewer(`${node.base}/api/node/desktop/screen?viewer=${V1}`);
+  const closed = new Promise<void>((r) => { ws.onclose = () => r(); });
+  await until(async () => (await node.api("/api/node/desktop", { action: "take", viewer: V1 })).status === 200, "taken over");
+  expect((await node.api("/api/node", { action: "unpair", link: main.base })).status).toBe(200);
+  await closed;
+  // Nobody watches any more, so what was held goes back after the usual 30 s (a viewer may come back until then).
+  await until(async () => (await main.api("/api/computer")).j.desktop.viewers === 0, "the viewer is gone on the main daemon");
+}, 30_000);
+
 test("pictures of a desktop: the agent's own, a driver's only when that is on; one serves everyone who asks", async () => {
   const { api, base } = await daemon({}, { settings: { computers: { desktop: {}, drivers: { "agent-desktop": { command: ["agent-desktop"] } } } } });
   const frame = (desktop: string) => fetch(`${base}/api/computer/frame?desktop=${desktop}`);

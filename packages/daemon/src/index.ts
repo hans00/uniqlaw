@@ -434,6 +434,7 @@ const ds = settings.computers.desktop!;
     // (`.uniqlaw/node.json`, written by `uniqlaw node pair`), this instance dials out to its main daemon.
     const nodes = new NodeHub(manager, log.child("nodes"), store, { ...(opts.node?.linkDownNoticeMs !== undefined ? { linkDownNoticeMs: opts.node.linkDownNoticeMs } : {}),
       attachmentsDir: join(stateDir, "attachments"),
+      ...(box ? { desktop: { computer, allowed: (name: string) => { const v = settings.computers.desktop?.fromComputers; return Array.isArray(v) ? v.includes(name) : v === true; } } } : {}),
       identity: async () => {
         const id = identityFrom(projectDir, stateDir);
         const img = id.avatar ? await avatarImage(projectDir, id.avatar) : undefined;

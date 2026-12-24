@@ -10,6 +10,7 @@ import { join } from "node:path";
 import {
   CHAT_EVENTS, CHAT_FILES_MAX, CHAT_OPS, LINK_FILE_CHUNK, LINK_FILE_TIMEOUT_MS, COMPUTER_CHAT_PREFIX, COMPUTER_NAME, DISCONNECTED, NODE_PROTOCOL, parseFrame, type RuntimeEvent, type ChannelManager, type ComputerLink, type ConsoleDevice, type Logger, type NodeFrame, type NodeOp, type RemoteWorkerInfo, type StateStore, type ComputerProfile, type NodeAccess, type MainIdentity,
 } from "@uniqlaw/core";
+import type { ComputerUse, ScreenSocketData } from "./computer.ts";
 import { RemoteScreens } from "./remote-screens.ts";
 
 /** What a computer answers about its desktops (its ComputerUse.remoteState), passed on to the console as it is. */
@@ -304,6 +305,7 @@ class NodeLink implements ComputerLink {
       return { key: chatKey, entries: this.hub.manager.transcript?.list(chatKey, limit, Number(args.after) || 0) ?? [],
         choices: this.hub.manager.console.openChoices(chatKey) };
     }
+    if (op === "desktop.state" || op === "desktop.control" || op === "desktop.open") return this.hub.desktopFor(this, op, args);
     if (op === "identity") return this.hub.identity ? await this.hub.identity() : { name: "UniQlaw" };
     if (op === "chat.choice") {
       // Only prompts of this computer's own chat.
@@ -448,6 +450,9 @@ class NodeLink implements ComputerLink {
   kick(reason: string) { try { (this.ws ?? this.pendingSocket)?.close(4003, reason); } catch { /* gone */ } }
 }
 
+/** This daemon's desktops, and which paired computers' people may see and use them (by name). */
+export interface DesktopForComputers { computer: ComputerUse; allowed(computer: string): boolean }
+
 /** The main daemon's paired computers. */
 export class NodeHub {
   private readonly links = new Map<string, NodeLink>();
@@ -459,7 +464,8 @@ export class NodeHub {
   /** Where files sent from the computers' chats are kept (`<state>/attachments`, like the chat platforms'). */
   readonly attachmentsDir: string;
 
-  constructor(readonly manager: ChannelManager, readonly log: Logger, readonly store: StateStore, o: { linkDownNoticeMs?: number; identity?: () => Promise<MainIdentity>; attachmentsDir?: string } = {}) {
+  constructor(readonly manager: ChannelManager, readonly log: Logger, readonly store: StateStore, o: { linkDownNoticeMs?: number; identity?: () => Promise<MainIdentity>; attachmentsDir?: string; desktop?: DesktopForComputers } = {}) {
+    this.desktop = o.desktop;
     this.linkDownNoticeMs = o.linkDownNoticeMs ?? 60_000;
     this.screens = new RemoteScreens((computer) => this.linkOf(computer), log.child("screens"));
     this.attachmentsDir = o.attachmentsDir ?? join(tmpdir(), "uniqlaw-attachments");
@@ -489,6 +495,39 @@ export class NodeHub {
   /** A paired computer's name, by device id (while it has a link object here). */
   nameOf(deviceId: string): string | undefined { return this.links.get(deviceId)?.name; }
 
+  // ── this daemon's desktops for the people at paired computers (docs §18.6p) ──
+  private readonly desktop: DesktopForComputers | undefined;
+  /** Screens a computer was told it may fetch: once, and soon. */
+  private readonly offered = new Map<string, { deviceId: string; data: ScreenSocketData; timer: ReturnType<typeof setTimeout> }>();
+  async desktopFor(l: { deviceId: string; name: string }, op: "desktop.state" | "desktop.control" | "desktop.open", a: Record<string, unknown>): Promise<unknown> {
+    const d = this.desktop;
+    if (!d) return { desktop: null, workers: [], allowed: true };
+    if (!d.allowed(l.name)) {
+      if (op === "desktop.state") return { desktop: null, workers: [], allowed: false };
+      throw new Error(`the main daemon doesn't show its desktop to this computer (computers.desktop.fromComputers there: true, or a list with "${l.name}")`);
+    }
+    const viewer = a.viewer === undefined ? undefined : String(a.viewer), desktop = typeof a.desktop === "string" ? a.desktop : undefined;
+    if (viewer !== undefined && !/^[\w-]{16,64}$/.test(viewer)) throw new Error("bad viewer id");
+    if (op === "desktop.open") {
+      if (!viewer) throw new Error("viewer is required");
+      if ([...this.offered.values()].filter((x) => x.deviceId === l.deviceId).length >= 8) throw new Error("too many screens asked for at once");
+      const stream = crypto.randomUUID();
+      this.offered.set(stream, { deviceId: l.deviceId, data: d.computer.screenForComputer(l.deviceId, viewer, l.name, desktop), timer: setTimeout(() => this.offered.delete(stream), 20_000) });
+      return { stream };
+    }
+    if (op === "desktop.control") {
+      d.computer.controlFromComputer(l.deviceId, String(a.action), { by: l.name, ...(viewer ? { viewer } : {}), ...(desktop ? { desktop } : {}) });
+      this.log.info("computer use: control from a paired computer", { computer: l.name, action: String(a.action) });
+    }
+    return { ...await d.computer.stateForComputer(l.deviceId, viewer), allowed: true };
+  }
+  /** What a computer's screen socket is for: a desktop here it was told it may fetch, or its own that is waited for. */
+  screenSocket(stream: string, deviceId: string): ScreenSocketData | { kind: "node-screen"; stream: string } | undefined {
+    const o = this.offered.get(stream);
+    if (o?.deviceId === deviceId) { clearTimeout(o.timer); this.offered.delete(stream); return o.data; }
+    return this.screens.awaits(stream, deviceId) ? { kind: "node-screen", stream } : undefined;
+  }
+
   /** The device behind a `uqn_` token, or undefined (checked before the WebSocket upgrade). */
   verify(token: string, ip?: string): ConsoleDevice | undefined {
     return token.startsWith("uqn_") ? this.manager.nodeDevices.verify(token, ip ? { ip } : undefined) : undefined;
@@ -505,7 +544,7 @@ export class NodeHub {
     this.linkOf(key.slice(COMPUTER_CHAT_PREFIX.length))?.forwardChat(ev as unknown as Record<string, unknown>);
   };
   /** The daemon is stopping (its store closes next): drop pending timers. */
-  close() { this.closed = true; this.screens.drop(); this.manager.events.off("event", this.onEvent); for (const l of this.links.values()) l.shutdown(); }
+  close() { this.closed = true; this.screens.drop(); for (const x of this.offered.values()) clearTimeout(x.timer); this.offered.clear(); this.manager.events.off("event", this.onEvent); for (const l of this.links.values()) l.shutdown(); }
 
   /** The link of a computer by name (tests: drive the protocol directly, past the manager's own checks). */
   linkOf(computer: string) { return [...this.links.values()].find((l) => l.name === computer); }
@@ -513,6 +552,8 @@ export class NodeHub {
   revoke(id: string): boolean {
     const ok = this.manager.nodeDevices.revoke(id);
     const l = this.links.get(id);
+    for (const [s, x] of this.offered) if (x.deviceId === id) { clearTimeout(x.timer); this.offered.delete(s); }
+    this.desktop?.computer.dropComputer(id);
     if (l) { l.kick("pairing revoked"); this.screens.drop(id); this.links.delete(id); this.manager.removeComputer(l.name); }
     // The name stays reserved (an old `worker:x@<name>` must never reach a newly paired computer).
     return ok;

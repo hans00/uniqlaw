@@ -69,3 +69,30 @@ export class RemoteScreens {
     close: (ws: ServerWebSocket<NodeScreenData>) => { if (this.pipes.get(ws.data.stream)?.node === ws) this.end(ws.data.stream, "the desktop's screen is gone"); },
   };
 }
+
+/** The other way round, on a computer: a main daemon's desktop for the person here (docs §18.6p). The viewer is this
+ *  computer's own app; the screen comes from the main daemon over a socket this computer opens to it. */
+export interface MainScreenData { kind: "main-screen"; link: { openMainScreen(viewer: string, desktop?: string): Promise<WebSocket> }; viewer: string; desktop?: string; up?: WebSocket; early: (string | Buffer)[]; closed?: boolean }
+
+export const mainScreen = {
+  open: (ws: ServerWebSocket<MainScreenData>) => {
+    const d = ws.data;
+    d.link.openMainScreen(d.viewer, d.desktop).then((up) => {
+      if (d.closed) { up.close(); return; }
+      d.up = up;
+      const timer = setTimeout(() => ws.close(1000, "the main daemon did not bring its screen"), OPEN_MS);
+      up.onopen = () => { clearTimeout(timer); for (const m of d.early.splice(0)) up.send(m as Uint8Array<ArrayBuffer>); };
+      // 0: dropped, and a dropped piece would garble everything after it.
+      up.onmessage = (e) => { if (typeof e.data === "string" || ws.sendBinary(new Uint8Array(e.data as ArrayBuffer)) === 0) ws.close(1000, "the connection is too slow"); };
+      up.onclose = (e) => { clearTimeout(timer); ws.close(1000, reason(e.reason || "the desktop's screen is gone")); };
+      up.onerror = () => { /* onclose follows */ };
+    }).catch((e: unknown) => ws.close(1000, reason(e)));
+  },
+  message: (ws: ServerWebSocket<MainScreenData>, m: string | Buffer) => {
+    const { up, early } = ws.data;
+    if (up?.readyState === WebSocket.OPEN) up.send(m as Uint8Array<ArrayBuffer>);
+    else if (early.length < 32) early.push(m);
+    else ws.close(1000, "too much before the screen is there");
+  },
+  close: (ws: ServerWebSocket<MainScreenData>) => { ws.data.closed = true; ws.data.up?.close(); },
+};
