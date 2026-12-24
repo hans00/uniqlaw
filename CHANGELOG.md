@@ -4,6 +4,7 @@
 
 First public version.
 
+- The agent's own desktop has a wallpaper, a bar with its programs, open windows and a clock, and a terminal; it was an empty grey screen. An existing desktop gets this with `uniqlaw desktop reset` (programs installed in it are lost, its home is kept).
 - Workers' desktops (docs §18.6m): `computers.desktop.workersFrom` makes them from a snapshot of the shared desktop, so that programs are installed once for all of them. `uniqlaw desktop view --worker NAME` opens one in the viewer.
 - `desktop_task` no longer presses a further button, such as "Apply", after a checkbox whose state the driver doesn't tell (Cua Driver on Linux). The step is reported as unverified.
 - `desktop_task` scrolls (docs §18.6h): with agent-desktop and the agent's own desktop it finds what is out of view, in forms, dialogs and long lists. Each scroll asks like any other action.
