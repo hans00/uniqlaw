@@ -4,7 +4,7 @@ import { obj, str, textOf, type Send } from "./descriptor.ts";
 import { list, windowInWords, type Calls, type Node, type Screen, type TaskSupport } from "./screen.ts";
 
 const ROLES: Record<string, string> = { textbox: "textfield", entry: "textfield", text: "textfield", edit: "textfield", textarea: "textfield", passwordtext: "passwordfield", securetextfield: "passwordfield", spinbutton: "incrementor", spinner: "incrementor",
-  pushbutton: "button", label: "statictext", popupbutton: "combobox", checkmenuitem: "menuitem", radiomenuitem: "menuitem", menubaritem: "menuitem", listitem: "option", tabpanel: "group", application: "window", frame: "window" };
+  pushbutton: "button", label: "statictext", list: "listbox", popupbutton: "combobox", checkmenuitem: "menuitem", radiomenuitem: "menuitem", menubaritem: "menuitem", listitem: "option", tabpanel: "group", application: "window", frame: "window" };
 const role = (r: unknown) => { const k = (str(r) ?? "").replace(/^AX/, "").replace(/[\s_-]/g, "").toLowerCase(); return ROLES[k] ?? k; };
 const FRAMES = ["window", "dialog", "group", "generic", "panel", "pane"];
 const SETTABLE = ["textfield", "passwordfield", "incrementor"];
@@ -39,6 +39,8 @@ async function data(read: Send, tool: string, args: Record<string, unknown>): Pr
 
 const ROWS = 1000;
 
+// No scrolling (0.85.0, Linux): elements out of view can be used as they are, and in the background it only moves the bar
+// a little (GTK 4: 1 px a unit). Turning the wheel takes the focus, which is not the runner's to decide.
 export const cuaTask: TaskSupport = {
   reads: ["list_windows", "get_window_state"],
   apps: async (read) => list((await data(read, "list_windows", { on_screen_only: true })).windows).flatMap((w) => str(w.app_name) ?? []),

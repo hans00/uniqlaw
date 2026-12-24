@@ -14,12 +14,12 @@ interface State { current_step: string; step_is_done_when: string; actions_alrea
 /** What the model would say: the control to use by a part of its text (undefined: none), and whether the step is done. */
 type Script = (s: State) => { use?: string; p?: number; done?: number; enough?: number; blocked?: number; value?: string; /** Takes this long to say so. */ ms?: number };
 
-async function setup(script: Script, answer: (r: PermissionRequest) => PermissionAnswer | Promise<PermissionAnswer> = () => ({ behavior: "allow" })) {
+async function setup(script: Script, answer: (r: PermissionRequest) => PermissionAnswer | Promise<PermissionAnswer> = () => ({ behavior: "allow" }), env: Record<string, string> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "uq-task-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "calls.jsonl"), halt = new HaltSwitch(join(dir, "control.json"));
   const asked: PermissionRequest[] = [], records: ActionRecord[] = [], sent: State[] = [];
-  const g = new Guard({ descriptor: agentDesktop, log: silentLogger, halt, settings: { command: [process.execPath, join(import.meta.dir, "fake-driver.ts")], env: { FAKE_LOG: file, FAKE_ORDER: "1" } },
+  const g = new Guard({ descriptor: agentDesktop, log: silentLogger, halt, settings: { command: [process.execPath, join(import.meta.dir, "fake-driver.ts")], env: { FAKE_LOG: file, FAKE_ORDER: "1", ...env } },
     ask: async (_c, r) => { asked.push(r); return answer(r); }, record: (r) => records.push(r),
     decider: { name: "Jev", ask: async (state, questions) => {
       const s = state as State, r = script(s);
@@ -33,7 +33,7 @@ async function setup(script: Script, answer: (r: PermissionRequest) => Permissio
     } } });
   cleanups.push(() => g.close());
   await g.start(() => undefined);
-  const acts = () => (existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { tool: string; args: Record<string, unknown> }) : []).filter((c) => /click|set_value|press/.test(c.tool));
+  const acts = () => (existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { tool: string; args: Record<string, unknown> }) : []).filter((c) => /click|set_value|press|scroll/.test(c.tool));
   const run = async (args: Record<string, unknown> = {}) => {
     const r = await g.call("tg:1", "desktop_task", { goal: "Send the order", app: "order", steps: [{ do: "Enter the mail address", done: "Mail shows it" }, { do: "Save", done: "It says that the order is saved" }], values: { mail: "ana@example.com" }, ...args }, { exposed: "mcp__uniqlaw__agent-desktop__desktop_task" });
     const text = (r.content[0] as { text: string }).text;
@@ -181,6 +181,49 @@ test("a window in words: twins, lists, switches, menus", () => {
     'fill in the text field without a name (now "a b")', "press Enter (confirms the focused or highlighted item)", "press Escape (closes a menu or dialog)"]);
   expect(s.controls[0]!.handle).toEndWith("-2");
   expect(s.text).toEqual(["Title"]);
+});
+
+const choose = (row: number): Script => (s) => (s.screen.text.includes(`Chosen: row${row}`) ? { done: 0.97 } : s.controls_on_screen.some((c) => c.includes(`"Row ${row}"`)) ? { use: `"Row ${row}"` } : { use: s.controls_on_screen.some((c) => c.startsWith("scroll down")) ? "scroll down" : undefined });
+const one = (what: string) => ({ app: "long", values: {}, steps: [{ do: what, done: "It says so" }] });
+
+test("a long list is scrolled until the row is there; every scroll is asked for", async () => {
+  const { run, acts, asked, g } = await setup(choose(13));
+  expect(g.tools.find((t) => t.name === "desktop_task")!.description).toContain("and scroll");
+  expect((await run(one("Choose row 13"))).json).toMatchObject({ status: "done" });
+  expect(acts().map((c) => c.tool)).toEqual(["desktop_scroll", "desktop_scroll", "desktop_scroll", "desktop_click"]);
+  expect(asked.filter((a) => a.tool.endsWith("desktop_scroll"))).toHaveLength(3);
+});
+
+test("rows that read the same after scrolling aren't taken for the end of the list", async () => {
+  const { run, acts } = await setup(choose(13), undefined, { FAKE_SAME_ROWS: "1" });
+  expect((await run(one("Choose row 13"))).json).toMatchObject({ status: "done" });
+  expect(acts().map((c) => c.tool)).toEqual(["desktop_scroll", "desktop_scroll", "desktop_scroll", "desktop_click"]);
+});
+
+test("at the end of a list scrolling isn't offered again, and having only scrolled is not the step", async () => {
+  const { run, acts, sent } = await setup((s) => ({ ...choose(99)(s), done: 0.85, enough: 0.9 }));
+  const { json } = await run(one("Choose row 99"));
+  expect(json).toMatchObject({ status: "stuck", why: expect.stringContaining("no control") });
+  expect(json.unverified_steps).toBeUndefined();
+  expect(acts()).toHaveLength(9); // eight move it, the ninth shows that it is the end
+  expect(sent.at(-1)!.controls_on_screen.filter((c) => c.startsWith("scroll "))).toEqual(['scroll to the button "Finish", which is out of view', "scroll up to look for something that isn't listed here"]);
+}, 20_000);
+
+test("what is known to be out of view is brought into it at once, also where the wheel is refused", async () => {
+  const finish: Script = (s) => (s.screen.text.includes("Chosen: finish") ? { done: 0.97 } : { use: s.controls_on_screen.some((c) => c.startsWith("scroll down")) ? "scroll down" : '"Finish"' });
+  const { run, acts, sent } = await setup(finish, undefined, { FAKE_NO_WHEEL: "1" });
+  expect((await run(one("Finish"))).json).toMatchObject({ status: "done", actions: [expect.stringContaining("failed"), expect.stringMatching(/^scroll to the button "Finish"/), 'click the button "Finish"'] });
+  expect(acts().map((c) => c.tool)).toEqual(["desktop_scroll", "desktop_scroll_to", "desktop_click"]);
+  // Refused once, it isn't offered again in the step, though the screen has changed since.
+  expect(sent.at(-2)!.controls_on_screen.some((c) => c.startsWith("scroll down"))).toBe(false);
+});
+
+test("a closed list out of view is offered to scroll to, its entries are not", () => {
+  const call = (tool: string) => (ref_id: string) => ({ tool, args: { ref_id } });
+  const s = windowInWords({ role: "window", children: [{ role: "scrollarea", ref_id: "area", children: [{ role: "button", ref_id: "b", name: "Top" },
+    { role: "combobox", ref_id: "c", name: "Country", value: "", states: ["offscreen"], children: [{ role: "menuitem", ref_id: "m", name: "Peru", states: ["offscreen"] }] }] }] },
+    { window: "W", menu: false, calls: { click: call("click"), set: call("set"), press: () => ({ tool: "press", args: {} }), show: call("show") } });
+  expect(s.controls.filter((c) => c.op === "scroll").map((c) => [c.text, c.call])).toEqual([['scroll to the combobox "Country", which is out of view', { tool: "show", args: { ref_id: "c" } }]]);
 });
 
 test("Cua Driver's rows: frames aren't controls, an unknown state isn't called off, an open popup is read", async () => {

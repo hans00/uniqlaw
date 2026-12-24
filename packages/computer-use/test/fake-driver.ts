@@ -36,6 +36,26 @@ function orderTree(): A {
     { role: "button", ref_id: r("save"), name: "Save" }, { role: "button", ref_id: r("noop"), name: "Idle" }, { role: "button", ref_id: r("panel"), name: "Panel" }, { role: "button", ref_id: r("vague"), name: "Vague" }, { role: "button", ref_id: r("broken"), name: "Broken" }, { role: "button", ref_id: r("freeze"), name: "Freeze" }, { role: "button", ref_id: r("hang"), name: "Hang" }, { role: "checkbox", ref_id: r("urgent"), name: "Urgent", states: order.urgent ? ["checked"] : [] }, { role: "button", ref_id: r("off"), name: "Gone", states: ["disabled"] },
     ...(order.saved ? [{ role: "statictext", name: "Order saved" }] : []), ...(order.panel ? [{ role: "statictext", name: "Panel is open" }] : [])] };
 }
+// The app "Long": a list that has only the rows in view (six of thirty) and, in the same scrollable part, a button below it
+// that is out of view until scrolled to. FAKE_NO_WHEEL: the wheel is refused, as in a dialog over the window.
+// FAKE_SAME_ROWS: all rows but 13 read the same.
+const long = { at: 0, shown: false, chosen: "", n: 0 };
+function longRun(tool: string, a: A): A | undefined {
+  if (tool === "desktop_list_windows" && a.app === "long") return { command: "list-windows", ok: true, data: [{ id: "w-long", app_name: "Long", title: "Long", is_focused: true }] };
+  const r = (x: string) => `@l${long.n}:${x}`;
+  if (tool === "desktop_snapshot" && a.window_id === "w-long") {
+    long.n++;
+    const rows = Array.from({ length: 6 }, (_, i) => ({ role: "option", ref_id: r(`row${long.at + i}`), children: [{ role: "statictext", name: process.env.FAKE_SAME_ROWS && long.at + i !== 13 ? "Row" : `Row ${long.at + i}` }] }));
+    return { command: "snapshot", ok: true, data: { app: "Long", snapshot_id: `l${long.n}`, window: { id: "w-long", title: "Long" }, tree: { role: "window", name: "Long", children: [{ role: "statictext", name: `Chosen: ${long.chosen}` },
+      { role: "scrollarea", ref_id: r("area"), children: [{ role: "listbox", ref_id: r("list"), children: rows }, { role: "button", ref_id: r("finish"), name: "Finish", states: long.shown ? [] : ["offscreen"] }, { role: "scrollbar", ref_id: r("bar"), value: long.at }] }] } } };
+  }
+  const ref = /^@l\d+:(.+)$/.exec(String(a.ref_id))?.[1];
+  if (!ref) return undefined;
+  if (tool === "desktop_scroll") { if (process.env.FAKE_NO_WHEEL) return failed("scroll", "ACTION_FAILED", { kind: "hit_test_unproven", physical_delivery_started: false }, "not_delivered"); long.at = Math.max(0, Math.min(24, long.at + (a.direction === "up" ? -3 : 3))); }
+  else if (tool === "desktop_scroll_to") long.shown = true;
+  else if (tool === "desktop_click") long.chosen = ref;
+  return good(tool.slice("desktop_".length));
+}
 function orderRun(tool: string, a: A): A | undefined {
   if (tool === "desktop_list_windows") return { command: "list-windows", ok: true, data: !a.app || a.app === "order" ? [{ id: "w-order", app_name: "Order", title: "Order", is_focused: true }] : [] };
   if (tool === "desktop_list_surfaces") return { command: "list-surfaces", ok: true, data: { surfaces: [{ type: "window" }] } };
@@ -55,7 +75,7 @@ function orderRun(tool: string, a: A): A | undefined {
 async function run(tool: string, a: A): Promise<A> {
   if (String(a.ref_id).endsWith("die")) process.exit(1);
   if (String(a.ref_id).endsWith("hang")) await new Promise(() => undefined);
-  const o = orderRun(tool, a);
+  const o = longRun(tool, a) ?? orderRun(tool, a);
   if (o) return o;
   if (tool === "desktop_click") return click(a);
   if (tool === "desktop_get") return good("get", { value: { x: 10, y: 5, width: 100, height: 40 } });
@@ -76,7 +96,7 @@ async function run(tool: string, a: A): Promise<A> {
 
 const s = (props: Record<string, string>, required: string[] = []) => ({ type: "object" as const, additionalProperties: false, properties: Object.fromEntries(Object.entries(props).map(([k, type]) => [k, { type }])), required });
 const TOOLS = {
-  desktop_snapshot: s({ app: "string", interactive_only: "boolean", window_id: "string", max_depth: "integer", surface: "string" }), desktop_click: s({ ref_id: "string", timeout_ms: "integer" }, ["ref_id"]), desktop_type: s({ ref_id: "string", text: "string" }, ["ref_id", "text"]),
+  desktop_snapshot: s({ app: "string", interactive_only: "boolean", window_id: "string", max_depth: "integer", surface: "string" }), desktop_click: s({ ref_id: "string", timeout_ms: "integer" }, ["ref_id"]), desktop_scroll: s({ ref_id: "string", direction: "string", amount: "integer" }, ["ref_id"]), desktop_scroll_to: s({ ref_id: "string" }, ["ref_id"]), desktop_type: s({ ref_id: "string", text: "string" }, ["ref_id", "text"]),
   desktop_mouse_click: s({ xy: "string" }), desktop_screenshot: s({ app: "string", screen: "integer", output_path: "string" }), desktop_batch: s({ commands_json: "string", stop_on_error: "boolean", timeout_ms: "integer" }, ["commands_json"]),
   ...(process.env.FAKE_ORDER ? { desktop_list_windows: s({ app: "string" }), desktop_list_surfaces: s({ app: "string" }), desktop_set_value: s({ ref_id: "string", value: "string" }, ["ref_id"]), desktop_press: s({ combo: "string", app: "string" }, ["combo"]) } : {}),
   desktop_sandbox_exec: s({ name: "string" }),
