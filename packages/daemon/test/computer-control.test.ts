@@ -196,6 +196,24 @@ test("the main daemon's desktop at a paired computer: only when allowed, also th
   }
 }, 30_000);
 
+test("the main daemon's desktop at a paired computer: unpaired there, its screen closes", async () => {
+  const main = await daemon({}, { settings: { computers: { desktop: { fromComputers: true } } } });
+  const req = (await main.api("/api/nodes/pair", { name: "Laptop" })).j;
+  main.d.manager.nodeDevices.approve(req.code, "test");
+  const { token, computer } = (await main.api("/api/nodes/pair/poll", { requestId: req.requestId, pollToken: req.pollToken })).j;
+  const node = await daemon({}, { settings: { computers: {} }, link: { main: main.base, token, computer } });
+  await until(() => !!main.d.nodes.linkOf(computer)?.online(), "the link is up");
+  await node.api("/api/node/desktop", { action: "start", viewer: V1 });
+  await until(async () => (await node.api("/api/node/desktop")).j.desktop?.state === "running", "the desktop runs");
+  const ws = await viewer(`${node.base}/api/node/desktop/screen?viewer=${V1}`);
+  const closed = new Promise<void>((r) => { ws.onclose = () => r(); });
+  await until(async () => (await node.api("/api/node/desktop", { action: "take", viewer: V1 })).status === 200, "taken over");
+  expect((await node.api("/api/node", { action: "unpair", link: main.base })).status).toBe(200);
+  await closed;
+  // Nobody watches any more, so what was held goes back after the usual 30 s (a viewer may come back until then).
+  await until(async () => (await main.api("/api/computer")).j.desktop.viewers === 0, "the viewer is gone on the main daemon");
+}, 30_000);
+
 test("pictures of a desktop: the agent's own, a driver's only when that is on; one serves everyone who asks", async () => {
   const { api, base } = await daemon({}, { settings: { computers: { desktop: {}, drivers: { "agent-desktop": { command: ["agent-desktop"] } } } } });
   const frame = (desktop: string) => fetch(`${base}/api/computer/frame?desktop=${desktop}`);
