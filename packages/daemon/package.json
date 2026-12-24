@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@uniqlaw/core": "workspace:*",
+    "@uniqlaw/computer-use": "workspace:*",
     "@uniqlaw/platform-telegram": "workspace:*",
     "@uniqlaw/provider-claude-tmux": "workspace:*",
     "@uniqlaw/scheduler": "workspace:*",

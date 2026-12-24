@@ -1,0 +1,213 @@
+// The Guard over a stand-in driver process: permission before anything is sent, one open connection, no action twice.
+import { afterEach, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { silentLogger } from "@uniqlaw/core";
+import { agentDesktop, Guard, type ActionRecord, type PermissionAnswer, type PermissionRequest } from "../src/index.ts";
+
+const cleanups: (() => void | Promise<void>)[] = [];
+afterEach(async () => { for (const c of cleanups.splice(0).reverse()) await c(); });
+
+async function setup(o: { headed?: boolean; answer?: (r: PermissionRequest) => PermissionAnswer | Promise<PermissionAnswer>; idleMs?: number; callMs?: number; askMs?: number } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "uq-guard-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "calls.jsonl");
+  const asked: PermissionRequest[] = [], records: ActionRecord[] = [];
+  const g = new Guard({ descriptor: agentDesktop, log: silentLogger, settings: { command: [process.execPath, join(import.meta.dir, "fake-driver.ts")], env: { FAKE_LOG: file }, ...(o.headed ? { headed: true } : {}) },
+    ask: async (_c, r) => { asked.push(r); return await o.answer?.(r) ?? { behavior: "allow" }; }, record: (r) => records.push(r),
+    ...(o.idleMs ? { idleMs: o.idleMs } : {}), ...(o.callMs ? { callMs: o.callMs } : {}), ...(o.askMs ? { askMs: o.askMs } : {}) });
+  cleanups.push(() => g.close());
+  await g.start(() => undefined);
+  const calls = () => (existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { pid: number; headed: boolean; tool: string; args: Record<string, unknown> }) : []);
+  const call = async (tool: string, args: Record<string, unknown> = {}, signal?: AbortSignal) => {
+    const r = await g.call("tg:1", tool, args, signal ? { signal } : {});
+    const text = (r.content[0] as { text: string }).text;
+    let json: any; try { json = JSON.parse(text); } catch { /* a plain message */ }
+    return { r, text, json };
+  };
+  return { g, asked, records, calls, call };
+}
+const batch = (...e: [string, string][]) => ({ commands_json: JSON.stringify(e.map(([command, ref_id]) => ({ command, args: { ref_id } }))) });
+
+test("only known tools are listed, without the arguments that write files", async () => {
+  const { g, call, calls } = await setup();
+  expect(g.tools.map((t) => t.name)).toEqual(["desktop_snapshot", "desktop_click", "desktop_type", "desktop_mouse_click", "desktop_screenshot", "desktop_batch"]);
+  expect(Object.keys(g.tools.find((t) => t.name === "desktop_screenshot")!.inputSchema.properties!)).toEqual(["app"]);
+  expect((await call("desktop_screenshot", { output_path: "/home/u/.bashrc" })).text).toContain("no argument output_path");
+  expect((await call("desktop_batch", { commands_json: JSON.stringify([{ command: "screenshot", args: { "output-path": "/x" } }]) })).text).toContain("no argument output-path");
+  expect((await call("desktop_batch", { commands_json: JSON.stringify([{ command: "sandbox-exec", args: {} }]) })).text).toContain("not available");
+  expect((await call("desktop_sandbox_exec")).text).toContain("not available");
+  expect(calls()).toEqual([]);
+});
+
+test("one process serves every call; images pass, the second copy of the data doesn't", async () => {
+  const { call, calls } = await setup();
+  await call("desktop_snapshot", { app: "Forms" });
+  const shot = await call("desktop_screenshot");
+  expect(shot.r.content[1]).toEqual({ type: "image", data: "aGk=", mimeType: "image/png" });
+  expect((await call("desktop_click", { ref_id: "@s1:ok" })).r.structuredContent).toBeUndefined();
+  expect(new Set(calls().map((c) => c.pid)).size).toBe(1);
+});
+
+test("the permission request says what the element is, in one line; the log has no typed text", async () => {
+  const { call, asked, records } = await setup();
+  await call("desktop_snapshot", { app: "Forms" });
+  await call("desktop_click", { ref_id: "@s1:popover" });
+  await call("desktop_type", { ref_id: "@s1:text", text: "hunter2" });
+  await call("desktop_mouse_click", { xy: "10,20" });
+  await call("desktop_click", { ref_id: "@s9:ok" });
+  expect(asked[1]).toMatchObject({ tool: "mcp__agent-desktop__desktop_click", input: { kind: "input", target: { role: "menuitem", element: "Delete all", app: "Forms", window: "Form" }, args: { ref_id: "@s1:popover" } } });
+  expect(asked[2]!.input).toMatchObject({ args: { text: "hunter2" } }); // the person deciding sees it
+  expect(asked[3]!.input).toMatchObject({ target: { element: "none: input at a bare point", point: "10,20" } });
+  expect((asked[4]!.input.target as { element: string }).element).toStartWith("unknown (@s9:ok");
+  expect(records[2]!.steps).toEqual([{ tool: "desktop_type", kind: "input", role: "textfield", element: "Mail", app: "Forms", window: "Form", chars: 7 }]);
+  expect(JSON.stringify(records)).not.toContain("hunter2");
+  expect(records[2]!.outcome).toEqual({ ok: true, delivery: "delivered_verified" });
+});
+
+test("a denied call sends nothing; in a batch every step is asked first, and one refusal stops all of it", async () => {
+  const { call, calls, asked, records } = await setup({ answer: (r) => ((r.input.args as { ref_id?: string }).ref_id === "@s1:popover" ? { behavior: "deny", message: "denied by operator" } : { behavior: "allow" }) });
+  expect((await call("desktop_click", { ref_id: "@s1:popover" })).text).toBe("denied by operator. Nothing was done.");
+  const r = await call("desktop_batch", batch(["click", "@s1:ok"], ["click", "@s1:popover"], ["click", "@s1:ok"]));
+  expect(r.text).toBe("Step 2 (desktop_click): denied by operator. Nothing was done.");
+  expect(asked.slice(1).map((a) => [a.tool, a.input.step])).toEqual([["mcp__agent-desktop__desktop_click", "1 of 3"], ["mcp__agent-desktop__desktop_click", "2 of 3"]]);
+  expect(calls()).toEqual([]);
+  expect(records.map((x) => [x.decision, x.deniedStep])).toEqual([["deny", undefined], ["deny", 2]]);
+});
+
+test("headed: a click the pointer can't be proven to hit is sent once more, as an accessibility action", async () => {
+  const { call, calls, asked, records } = await setup({ headed: true });
+  const r = await call("desktop_click", { ref_id: "@s1:popover" });
+  expect(r.json.data.via).toBe("semantic");
+  expect(calls().map((c) => [c.headed, c.args.timeout_ms])).toEqual([[true, 500], [false, undefined]]);
+  expect(asked).toHaveLength(1);
+  expect(records[0]!.fallbacks).toBe(1);
+});
+
+test("headed: no other failure is sent again as a click of another kind", async () => {
+  const { call, calls } = await setup({ headed: true });
+  for (const [ref, code] of [["gone", "STALE_REF"], ["covered", "ACTION_FAILED"], ["unsure", "TIMEOUT"]] as const) expect((await call("desktop_click", { ref_id: `@s1:${ref}` })).json.error.code).toBe(code);
+  expect(calls().map((c) => c.headed)).toEqual([true, true, true]);
+  // Not ready in 500 ms: the wait the tool normally has, by the pointer.
+  expect((await call("desktop_click", { ref_id: "@s1:slow" })).json.data.via).toBe("pointer");
+  expect(calls().slice(3).map((c) => [c.headed, c.args.timeout_ms])).toEqual([[true, 500], [true, 5000]]);
+});
+
+test("without headed there is no second attempt", async () => {
+  const { call, calls } = await setup();
+  await call("desktop_click", { ref_id: "@s1:gone" });
+  expect(calls()).toHaveLength(1);
+});
+
+test("headed batch: the fallback happens in place and the rest goes on; done steps aren't repeated", async () => {
+  const { call, calls, records } = await setup({ headed: true });
+  const r = await call("desktop_batch", batch(["click", "@s1:ok"], ["click", "@s1:popover"], ["click", "@s2:ok"]));
+  expect(r.json.data).toMatchObject({ total_entries: 3, completed_entries: 3, not_started_entries: 0 });
+  expect(r.json.data.results.map((x: any) => [x.index, x.ok, x.data.ref, x.data.via])).toEqual([[0, true, "@s1:ok", "pointer"], [1, true, "@s1:popover", "semantic"], [2, true, "@s2:ok", "pointer"]]);
+  expect(records[0]).toMatchObject({ fallbacks: 1, outcome: { ok: true } });
+  const sent = calls().filter((c) => c.tool === "desktop_batch").map((c) => (JSON.parse(String(c.args.commands_json)) as { args: { ref_id: string } }[]).map((e) => e.args.ref_id));
+  expect(sent).toEqual([["@s1:ok", "@s1:popover", "@s2:ok"], ["@s2:ok"]]);
+});
+
+test("a batch whose time runs out during the fallback is not a success", async () => {
+  const answer = (o: Record<string, unknown>) => ({ content: [{ type: "text" as const, text: JSON.stringify(o) }] });
+  const refused = { command: "click", ok: false, error: { code: "TIMEOUT", disposition: { delivery: "not_delivered" }, details: { kind: "hit_test_unproven", physical_delivery_started: false } } };
+  const sent: string[] = [];
+  const { result } = await agentDesktop.run!("desktop_batch", { ...batch(["click", "@s1:popover"], ["click", "@s2:ok"]), timeout_ms: 200 },
+    async (tool) => { sent.push(tool); return answer(tool === "desktop_batch" ? { command: "batch", ok: true, data: { results: [refused], stopped: { index: 0 } } } : refused); },
+    async () => { await Bun.sleep(250); return answer({ command: "click", ok: true }); });
+  expect(result.isError).toBe(true);
+  expect(JSON.parse((result.content[0] as { text: string }).text)).toMatchObject({ ok: false, data: { completed_entries: 1, not_started_entries: 1, stopped_by: { code: "TIMEOUT" } } });
+  expect(agentDesktop.outcome(result).ok).toBe(false);
+  expect(sent).toEqual(["desktop_batch", "desktop_click"]);
+});
+
+test("a click refused after the batch's time is over is not tried again", async () => {
+  const answer = (x: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(x) }] });
+  const refused = { command: "click", ok: false, error: { code: "TIMEOUT", disposition: { delivery: "not_delivered" }, details: { kind: "hit_test_unproven", physical_delivery_started: false } } };
+  const run = async (batchMs: number, clickMs: number) => {
+    const sent: [string, unknown][] = [];
+    const { result } = await agentDesktop.run!("desktop_batch", { ...batch(["click", "@s1:popover"]), timeout_ms: 100 },
+      async (tool, a) => { sent.push([tool, a.timeout_ms]); await Bun.sleep(tool === "desktop_batch" ? batchMs : clickMs); return answer(tool === "desktop_batch" ? { command: "batch", ok: true, data: { results: [refused], stopped: { index: 0 } } } : refused); },
+      async () => { sent.push(["semantic", 0]); return answer({ command: "click", ok: true }); });
+    return { sent, ok: agentDesktop.outcome(result).ok };
+  };
+  const late = await run(150, 0);
+  expect([late.sent.map(([t]) => t), late.ok]).toEqual([["desktop_batch"], false]);
+  const mid = await run(0, 150);
+  expect([mid.sent.map(([t]) => t), mid.ok]).toEqual([["desktop_batch", "desktop_click"], false]);
+  expect(mid.sent[1]![1] as number).toBeLessThanOrEqual(100);
+});
+
+test("a batch stops at a real failure, whatever stop_on_error says", async () => {
+  for (const headed of [true, false]) {
+    const { call, records } = await setup({ headed });
+    const r = await call("desktop_batch", { ...batch(["click", "@s1:ok"], ["click", "@s1:gone"], ["click", "@s1:ok"]), stop_on_error: false });
+    expect(r.json.data.results).toHaveLength(2);
+    expect(records[0]!.outcome).toMatchObject({ ok: false, code: "STALE_REF" });
+  }
+});
+
+test("a driver that dies in an action: unknown outcome, not repeated; the next call starts it again", async () => {
+  const { call, calls, records } = await setup();
+  const r = await call("desktop_click", { ref_id: "@s1:die" });
+  expect(r.r.isError).toBe(true);
+  expect(r.text).toContain("may or may not have happened");
+  expect(records[0]!.outcome).toEqual({ ok: false, code: "outcome_unknown" });
+  expect((await call("desktop_click", { ref_id: "@s1:ok" })).json.ok).toBe(true);
+  expect(calls().map((c) => c.args.ref_id)).toEqual(["@s1:die", "@s1:ok"]);
+  expect(new Set(calls().map((c) => c.pid)).size).toBe(2);
+});
+
+test("a driver that never answers is given up, and the next call doesn't go to it", async () => {
+  const { call, calls } = await setup({ callMs: 1500, askMs: 200 });
+  expect((await call("desktop_click", { ref_id: "@s1:hang" })).text).toContain("did not answer");
+  expect((await call("desktop_click", { ref_id: "@s1:ok" })).json.ok).toBe(true);
+  expect(new Set(calls().map((c) => c.pid)).size).toBe(2);
+});
+
+test("closed when idle, started again on demand", async () => {
+  const { call, calls } = await setup({ idleMs: 100 });
+  await call("desktop_click", { ref_id: "@s1:ok" });
+  const pid = calls()[0]!.pid;
+  const gone = () => { try { process.kill(pid, 0); return false; } catch { return true; } };
+  for (let i = 0; i < 50 && !gone(); i++) await Bun.sleep(100);
+  expect(gone()).toBe(true);
+  expect((await call("desktop_click", { ref_id: "@s1:ok" })).json.ok).toBe(true);
+});
+
+test("the caller gave up while permission was asked: nothing is sent", async () => {
+  const ac = new AbortController();
+  const { call, calls, records } = await setup({ answer: () => { ac.abort(); return { behavior: "allow" }; } });
+  expect((await call("desktop_click", { ref_id: "@s1:ok" }, ac.signal)).text).toContain("Nothing was done");
+  expect(calls()).toEqual([]);
+  expect(records[0]!.decision).toBe("cancelled");
+});
+
+test("permission for all steps of a batch has one time limit; then nothing is sent", async () => {
+  const { call, calls, records } = await setup({ askMs: 150, answer: async () => { await Bun.sleep(100); return { behavior: "allow" }; } });
+  expect((await call("desktop_batch", batch(["click", "@s1:ok"], ["click", "@s1:ok"], ["click", "@s1:ok"]))).text).toContain("No one answered");
+  expect(calls()).toEqual([]);
+  expect(records[0]!.decision).toBe("timeout");
+});
+
+test("calls go to the desktop one at a time", async () => {
+  const { call, records } = await setup();
+  await Promise.all([call("desktop_click", { ref_id: "@s1:ok" }), call("desktop_click", { ref_id: "@s1:ok" }), call("desktop_click", { ref_id: "@s1:ok" })]);
+  expect(records.map((r) => r.outcome?.ok)).toEqual([true, true, true]);
+});
+
+test("a driver that can't start: no tools, and an error that says why", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "uq-guard-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "fail"), "");
+  const warned: string[] = [];
+  const g = new Guard({ descriptor: agentDesktop, settings: { command: [process.execPath, join(import.meta.dir, "fake-driver.ts")], env: { FAKE_FAIL: join(dir, "fail"), FAKE_LOG: join(dir, "l") } },
+    log: { ...silentLogger, warn: (_m, d) => { warned.push(JSON.stringify(d)); } }, ask: async () => ({ behavior: "allow" }) });
+  cleanups.push(() => g.close());
+  let told = false;
+  await g.start(() => { told = true; });
+  expect([told, g.tools.length]).toEqual([false, 0]);
+  expect(warned.join()).toContain("no display");
+});

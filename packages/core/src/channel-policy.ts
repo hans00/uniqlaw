@@ -75,10 +75,18 @@ export function resolveToolStatus(settings: Pick<Settings, "channels" | "output"
   return g === true ? "auto" : g === false ? "off" : g;
 }
 
+/** A GUI driver's tool as the gateway names it, `<driver>__<tool>` (docs §18.5): no tool of UniQlaw's own has a `__`.
+ *  Rules and policies treat it as a tool of the MCP server `<driver>`. */
+export function splitDriverTool(name: string): { driver: string; tool: string } | undefined {
+  const m = /^(.+?)__(.+)$/.exec(name);
+  return m ? { driver: m[1]!, tool: m[2]! } : undefined;
+}
+
 /** May a session with this policy call this UniQlaw MCP tool? Unrestricted: yes. Allow mode: only tools a granted
  *  group names (plugin tools no group names are off). Deny mode: anything a denied group does not name. */
 export function mcpToolAllowed(policy: ToolPolicy | undefined, tool: string): boolean {
   if (!policy) return true;
+  if (splitDriverTool(tool)) return !!policy.mcp;
   const inGroups = policy.groups.some((g) => TOOL_GROUPS[g].mcp.includes(tool));
   return policy.mode === "allow" ? inGroups : !inGroups;
 }
