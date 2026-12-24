@@ -7,7 +7,7 @@ import { typeText } from "../remote-text.ts";
 import { api, fmtTime, hubMode, instance, routed, subscribe } from "../api.ts";
 
 interface State {
-  halted: { by: string; at: number; /** A paired computer's, stopped there: only there can it be undone. */ elsewhere?: boolean } | null; drivers: string[]; active: { desktop: string; caller: string }[];
+  halted: { by: string; at: number; /** A paired computer's, stopped there: only there can it be undone. */ elsewhere?: boolean } | null; drivers: string[]; /** Drivers whose desktop may be watched here. */ live?: string[]; active: { desktop: string; caller: string }[];
   desktop: { state: "none" | "running" | "stopped" | "starting" | "error"; error?: string; outdated?: string; hold: { by: string; mine: boolean } | null; viewers: number } | null;
 }
 interface Action { id: string; ts: string; driver: string; caller: string; tool: string; decision: string; task?: string; shots?: boolean; steps: { tool: string; element?: string; app?: string; chars?: number; command?: string }[]; outcome?: { ok: boolean; code?: string } }
@@ -64,6 +64,22 @@ function Screen({ mine, computer, onGone }: { mine: boolean; computer?: string; 
     </div>}</>;
 }
 
+/** A driver's desktop, a picture at a time: the next once this one is there. */
+function Live({ driver }: { driver: string }) {
+  const [show, setShow] = useState(false);
+  const [n, setN] = useState(0);
+  const [bad, setBad] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>();
+  useEffect(() => () => clearTimeout(timer.current), [show]);
+  const next = (ok: boolean) => { setBad(!ok); clearTimeout(timer.current); timer.current = setTimeout(function again() { if (document.hidden) timer.current = setTimeout(again, 1000); else setN((x) => x + 1); }, ok ? 1000 : 3000); };
+  return <>
+    <h3>{t("This computer's screen ({driver})", { driver })}</h3>
+    <p class="actions"><button onClick={() => { setShow(!show); setBad(false); }}>{show ? t("Hide the screen") : t("Show the screen")}</button>
+      {show && <span class="muted small">{bad ? t("No picture right now.") : t("About a picture a second. To act on it, use the computer itself.")}</span>}</p>
+    {show && <div class="screen"><img class="screen-live" src={routed(`/api/computer/frame?desktop=${encodeURIComponent(driver)}&n=${n}`)} alt="" onLoad={() => next(true)} onError={() => next(false)} /></div>}
+  </>;
+}
+
 /** computer: a paired one (docs §18.6j); its log and pictures are only on it. */
 export function AgentDesktop({ computer }: { computer?: string }) {
   const [s, setS] = useState<State | null>(null);
@@ -92,6 +108,7 @@ export function AgentDesktop({ computer }: { computer?: string }) {
         ? <p class="notice warn">{t("Stopped by {name}: agents can look at a screen but not act on it.", { name: s.halted.by })} {s.halted.elsewhere ? t("Only there can they be let act again.") : <button onClick={() => act("resume")}>{t("Let agents act again")}</button>}</p>
         : <p class="actions"><button class="danger" onClick={() => act("halt")}>{t("Stop all computer use")}</button>
           <span class="muted small">{s.active.length ? s.active.map((a) => t("{name} is acting on {desktop}", { name: a.caller || t("Another session"), desktop: a.desktop })).join(" · ") : t("No agent is acting right now.")}</span></p>}
+      {s.live?.map((x) => <Live key={x} driver={x} />)}
       {d && <>
         <h3>{t("The agent's own desktop")}</h3>
         {d.error && <p class="error">{d.error}</p>}

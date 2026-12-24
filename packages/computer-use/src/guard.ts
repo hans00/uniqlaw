@@ -306,6 +306,12 @@ export class Guard {
     return this.turnstile.run(async () => (this.closed || performance.now() > late || this.barred(["read"]) ? undefined : look()));
   }
 
+  /** The screen as it is now, for a person. Undefined: the driver is busy or the desktop taken over. A desktop's own
+   *  picture doesn't go through the driver, so it waits for neither. */
+  async look(): Promise<Buffer | undefined> {
+    return this.o.picture ? this.o.picture() : this.aside(PICTURE_MS, () => this.wholeScreen(ASIDE_CALL_MS));
+  }
+
   /** What is known about the screen, for a request no rule has decided. */
   private screen(s: Step, local: boolean): ScreenRequest {
     const facts = async (): Promise<ScreenFacts> => {
@@ -326,7 +332,7 @@ export class Guard {
         ...(secure ? { passwordField: true as const } : {}), ...(locked !== undefined ? { locked } : {}),
         ...(now?.app || now?.window ? { front: { ...(now.app ? { app: oneLine(now.app) } : {}), ...(now.window ? { window: oneLine([now.window, focus?.name].filter(Boolean).join(" › ")) } : {}) } } : {}) };
     };
-    return { facts, ...(this.o.askWithPicture && this.canPicture && !local ? { picture: () => this.aside(PICTURE_MS, () => this.wholeScreen(ASIDE_CALL_MS)) } : {}) };
+    return { facts, ...(this.o.askWithPicture && this.canPicture && !local ? { picture: () => this.look() } : {}) };
   }
 
   async call(caller: string, tool: string, args: Args, o: CallOptions = {}): Promise<CallToolResult> {

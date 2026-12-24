@@ -439,6 +439,12 @@ export function startApi(o: ApiOptions) {
             const c = o.computer;
             if (!c) return json({ ok: false, error: "computer use is not available in this daemon" }, 404);
             if (req.method === "GET" && path === "/api/computer") return json({ ok: true, ...await c.state(viewer) });
+            if (req.method === "GET" && path === "/api/computer/frame") {
+              let png: Buffer | undefined;
+              try { png = await c.frame(url.searchParams.get("desktop") ?? ""); } catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 404); }
+              if (!png) return json({ ok: false, error: "no picture right now" }, 503);
+              return new Response(png as Uint8Array<ArrayBuffer>, { headers: { "content-type": "image/png", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
+            }
             if (req.method === "GET" && path === "/api/computer/actions") return json({ ok: true, actions: c.recent(Math.min(Math.max(Number(url.searchParams.get("limit")) || 20, 1), 200)) });
             const shot = path.match(/^\/api\/computer\/shots\/([\w.-]{1,100})$/);
             if (req.method === "GET" && shot) {

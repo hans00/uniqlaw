@@ -147,6 +147,26 @@ test("a paired computer's desktop in the main daemon's console, directly and thr
   expect((await act("take")).j.error).toContain("disconnected");
 }, 30_000);
 
+test("pictures of a desktop: the agent's own, a driver's only when that is on; one serves everyone who asks", async () => {
+  const { api, base } = await daemon({}, { settings: { computers: { desktop: {}, drivers: { "agent-desktop": { command: ["agent-desktop"] } } } } });
+  const frame = (desktop: string) => fetch(`${base}/api/computer/frame?desktop=${desktop}`);
+  await until(async () => (await api("/api/computer")).j.desktop?.state === "running", "the desktop runs");
+  expect((await api("/api/computer")).j.live).toEqual([]);
+  expect((await frame("agent-desktop")).status).toBe(404);
+  expect((await frame("nope")).status).toBe(404);
+  const asked = () => sent().toString("latin1").split("RFB 003").length - 1, before = asked();
+  const [a, b] = await Promise.all([frame("container-desktop"), frame("container-desktop")]);
+  expect([a.status, a.headers.get("content-type"), a.headers.get("cache-control")]).toEqual([200, "image/png", "no-store"]);
+  const png = Buffer.from(await a.arrayBuffer());
+  expect([png.subarray(1, 4).toString(), png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual(["PNG", 3, 2]);
+  expect(Buffer.from(await b.arrayBuffer()).equals(png)).toBe(true);
+  expect(asked() - before).toBe(1);
+
+  const on = await daemon({}, { settings: { computers: { drivers: { "agent-desktop": { command: ["agent-desktop"], liveView: true } } } } });
+  expect((await on.api("/api/computer")).j.live).toEqual(["agent-desktop"]);
+  expect(await (await fetch(`${on.base}/api/computer/frame?desktop=agent-desktop`)).text()).toBe("hi");
+}, 20_000);
+
 test("the screen needs the console's sign-in, and no page of another site gets it", async () => {
   process.env.UQ_TEST_SCREEN_TOKEN = "sekrit";
   cleanups.push(() => { delete process.env.UQ_TEST_SCREEN_TOKEN; });
@@ -227,3 +247,25 @@ test("a notification with a Stop button while an agent uses this computer's desk
   await until(() => !!c.halt.state, "stopped from the notification");
   await until(() => closed.length === 2, "withdrawn after the stop");
 }, 20_000);
+
+test("one picture for all who ask at the same time, also while the desktop's state is still being asked", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "uq-cu-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  let taken = 0;
+  const c = new ComputerUse({ dir, log: silentLogger, drivers: [], emit: () => undefined, box: { status: async () => { await Bun.sleep(20); return { state: "running", container: "x", image: true, engine: "podman" }; } } as never });
+  cleanups.push(() => c.close());
+  c.canLook("container-desktop", async () => { taken++; await Bun.sleep(20); return Buffer.from("png"); });
+  const all = await Promise.all([1, 2, 3].map(() => c.frame("container-desktop")));
+  expect([all.map(String), taken]).toEqual([["png", "png", "png"], 1]);
+
+  // A driver busy with a long action: who asks isn't kept waiting for it, and asks don't pile up.
+  let give!: (b: Buffer) => void, asked = 0;
+  c.canLook("agent-desktop", () => { asked++; return new Promise((r) => { give = r; }); });
+  const t = performance.now();
+  expect(await c.frame("agent-desktop")).toBeUndefined();
+  expect(performance.now() - t).toBeLessThan(4500);
+  const later = c.frame("agent-desktop");
+  give(Buffer.from("now"));
+  expect(String(await later)).toBe("now");
+  expect(asked).toBe(1);
+}, 15_000);

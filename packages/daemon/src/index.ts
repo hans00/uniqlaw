@@ -334,6 +334,11 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
         local: [box.tool()], picture: () => box.picture(), before: (signal) => box.ensure({ signal }), log: log.child("computer"), ask: (caller, req, signal) => manager.requestPermission(caller, req, signal), askWithPicture: settings.computers.desktop!.askWithScreenshot, ...computer.guard(DESKTOP_NAME, { screenshots: settings.computers.desktop!.screenshots }) }));
     }
 
+    for (const g of guards) {
+      const s = settings.computers.drivers[g.name as keyof typeof settings.computers.drivers];
+      if (g.name === DESKTOP_NAME || s?.liveView) computer.canLook(g.name, () => g.look());
+    }
+
     const transcript = new TranscriptStore(store);
     const engine = settings.transcription.engine;
     const transcriber = engine === "none" ? undefined : transcribers.get(engine);
