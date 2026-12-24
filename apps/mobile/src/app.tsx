@@ -14,11 +14,12 @@ import { ThemeContext, colorsOf, useColors } from "./theme.ts";
 import { AgentFace, Button, Note, errorText } from "./ui.tsx";
 import { ChatScreen } from "./screens/chat.tsx";
 import { ConsoleScreen } from "./screens/console.tsx";
+import { DesktopsScreen } from "./screens/desktops.tsx";
 import { HomeScreen } from "./screens/home.tsx";
 import { PairScreen } from "./screens/pair.tsx";
 import { SettingsScreen, askNotifications } from "./screens/settings.tsx";
 
-export type Screens = { Home: undefined; Chat: { instance: string; session: string; title: string }; Settings: undefined; Console: { page: string; title: string } };
+export type Screens = { Home: undefined; Chat: { instance: string; session: string; title: string }; Settings: undefined; Desktops: undefined; Console: { page: string; title: string; /** Default: the picked one. */ instance?: string } };
 export type ScreenProps<K extends keyof Screens> = NativeStackScreenProps<Screens, K>;
 const Stack = createNativeStackNavigator<Screens>();
 const nav = createNavigationContainerRef<Screens>();
@@ -135,6 +136,7 @@ function SignedIn({ server, onTheme, onOut }: { server: Server; onTheme: (t: Par
           })} />
           <Stack.Screen name="Chat" component={ChatScreen} getId={({ params }) => `${params.instance}\n${params.session}`} />
           <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: t("Settings") }} />
+          <Stack.Screen name="Desktops" component={DesktopsScreen} options={{ title: t("Agents' desktops") }} />
           <Stack.Screen name="Console" component={ConsoleScreen} options={({ route }) => ({ title: route.params.title })} />
         </Stack.Navigator>
       </NavigationContainer>

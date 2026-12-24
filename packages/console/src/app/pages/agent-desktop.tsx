@@ -6,8 +6,8 @@ import { t } from "../i18n.ts";
 import { typeText } from "../remote-text.ts";
 import { api, fmtTime, hubMode, instance, routed, subscribe } from "../api.ts";
 
-interface DeskState { state: "none" | "running" | "stopped" | "starting" | "error"; error?: string; outdated?: string; hold: { by: string; mine: boolean } | null; viewers: number }
-interface State {
+export interface DeskState { state: "none" | "running" | "stopped" | "starting" | "error"; error?: string; outdated?: string; hold: { by: string; mine: boolean } | null; viewers: number }
+export interface State {
   halted: { by: string; at: number; /** A paired computer's, stopped there: only there can it be undone. */ elsewhere?: boolean } | null; drivers: string[]; /** Drivers whose desktop may be watched here. */ live?: string[]; active: { desktop: string; caller: string }[];
   desktop: DeskState | null;
   /** Workers' own desktops. */
@@ -16,7 +16,7 @@ interface State {
 interface Action { id: string; ts: string; driver: string; caller: string; tool: string; decision: string; task?: string; shots?: boolean; steps: { tool: string; element?: string; app?: string; chars?: number; command?: string }[]; outcome?: { ok: boolean; code?: string } }
 
 /** Known to this page only: what it takes over, only it can give back. (No randomUUID on plain http.) */
-const VIEWER = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+export const VIEWER = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
 
 export function actionText(a: Action): string {
   const s = a.steps[0];
@@ -26,7 +26,9 @@ export function actionText(a: Action): string {
 }
 
 /** `path` for a paired computer's desktop, or this machine's own. */
-const at = (path: string, computer?: string) => (computer ? `${path}${path.includes("?") ? "&" : "?"}computer=${encodeURIComponent(computer)}` : path);
+export const at = (path: string, computer?: string) => (computer ? `${path}${path.includes("?") ? "&" : "?"}computer=${encodeURIComponent(computer)}` : path);
+/** The WebSocket with a desktop's VNC stream. */
+export const screenUrl = (computer?: string, desktop?: string) => `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${at(`${routed("/api/computer/screen")}?viewer=${VIEWER}${desktop ? `&desktop=${encodeURIComponent(desktop)}` : ""}`, computer)}`;
 
 function Screen({ mine, computer, desktop, onGone }: { mine: boolean; computer?: string; desktop?: string; onGone: () => void }) {
   const box = useRef<HTMLDivElement>(null);
@@ -43,7 +45,7 @@ function Screen({ mine, computer, desktop, onGone }: { mine: boolean; computer?:
     let gone = false;
     void import("@novnc/novnc").then(({ default: RFB }) => {
       if (gone || !box.current) return;
-      const r = new RFB(box.current, `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${at(`${routed("/api/computer/screen")}?viewer=${VIEWER}${desktop ? `&desktop=${encodeURIComponent(desktop)}` : ""}`, computer)}`);
+      const r = new RFB(box.current, screenUrl(computer, desktop));
       r.scaleViewport = true; r.viewOnly = true; r.focusOnClick = true;
       r.addEventListener("connect", () => setLive(true));
       r.addEventListener("clipboard", (e) => { setClip((e as CustomEvent<{ text: string }>).detail.text); setCopied(false); });

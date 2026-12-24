@@ -434,5 +434,25 @@ textarea.f-json.bad { border-color: var(--danger); }
 .screen-view { height: min(70vh, 800px); }
 .screen-text { display: flex; gap: 8px; align-items: flex-start; flex-wrap: wrap; margin: 8px 0; }
 .screen-text textarea { flex: 1 1 260px; min-width: 0; font: inherit; }
+
+/* one desktop on a phone (docs §22) */
+.fs { position: fixed; inset: 0; display: flex; flex-direction: column; background: var(--bg); overscroll-behavior: none; }
+.fs-view { position: relative; flex: 1; min-height: 0; overflow: hidden; background: #000; touch-action: none; user-select: none; -webkit-user-select: none; }
+.fs-view.center { display: flex; align-items: center; justify-content: center; padding: 24px; min-height: 0; text-align: center; background: var(--bg); }
+.fs-inner { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+.fs-inner img { width: 100%; height: 100%; object-fit: contain; }
+.fs-bar { margin: 0; padding: 8px 12px; border-top: 1px solid var(--line); background: var(--card); }
+.fs-bar.warn { color: var(--warn); }
+.fs-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.fs button { min-height: 44px; padding: 5px 14px; }
+.fs-keys { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--line); background: var(--card); }
+.fs-keys textarea { flex: 1 1 200px; min-width: 0; font-size: 16px; resize: none; }
+.fs-keys div { flex: 1 0 100%; display: flex; gap: 6px; overflow-x: auto; }
+.fs-keys div button { flex: 1 0 auto; min-width: 42px; padding: 5px 6px; }
+
+/* inside the phone app, which has a title and settings of its own */
+html[data-embed] header.top :is(.brand, .spacer, .lang-pick, .theme-picker, .pill, .small, button.ghost) { display: none; }
+html[data-embed="page"] header.top { display: none; }
+html[data-embed] main { padding: 10px; }
 .shots { display: flex; gap: 4px; }
 .shots img { width: 72px; height: 45px; object-fit: cover; border: 1px solid var(--line); border-radius: 3px; display: block; }

@@ -27,7 +27,7 @@ function draw(b: Block, key: number, c: Colors, color: string): ReactNode {
     case "heading": return <Text key={key} selectable accessibilityRole="header" style={[text, { fontWeight: "700", fontSize: HEADING[b.level - 1] ?? 16, lineHeight: (HEADING[b.level - 1] ?? 16) * 1.35 }]}>{spans(b.children, c)}</Text>;
     case "hr": return <View key={key} style={{ height: StyleSheet.hairlineWidth, backgroundColor: c.muted, marginVertical: 6 }} />;
     case "code": return (
-      <ScrollView key={key} horizontal style={[s.code, { backgroundColor: c.chip, borderColor: c.line }]} contentContainerStyle={{ padding: 10 }}>
+      <ScrollView key={key} horizontal scrollsChildToFocus={false} style={[s.code, { backgroundColor: c.chip, borderColor: c.line }]} contentContainerStyle={{ padding: 10 }}>
         <Text selectable style={{ fontFamily: MONO, fontSize: 13, lineHeight: 19, color: c.fg }}>{b.text}</Text>
       </ScrollView>
     );
@@ -36,7 +36,8 @@ function draw(b: Block, key: number, c: Colors, color: string): ReactNode {
       <View key={key} style={{ gap: 4 }}>{b.items.map((it, i) => (
         <View key={i} style={{ flexDirection: "row", gap: 6 }}>
           <Text style={[text, { minWidth: 16 }]}>{it.task !== undefined ? (it.task ? "☑" : "☐") : b.ordered ? `${b.start + i}.` : "•"}</Text>
-          <View style={{ flex: 1, gap: 4 }}>{it.children.map((x, k) => draw(x, k, c, color))}</View>
+          {/* Not flex: 1. A bubble is as wide as its content, and that would count as no width: the text then wraps to more lines than there is room for. */}
+          <View style={{ flexShrink: 1, gap: 4 }}>{it.children.map((x, k) => draw(x, k, c, color))}</View>
         </View>
       ))}</View>
     );
@@ -46,7 +47,7 @@ function draw(b: Block, key: number, c: Colors, color: string): ReactNode {
           {cells.map((cell, i) => <Text key={i} selectable style={[text, s.cell, { textAlign: b.align[i] ?? "left", fontWeight: head ? "700" : "400" }]}>{spans(cell, c)}</Text>)}
         </View>
       );
-      return <ScrollView key={key} horizontal><View style={{ borderWidth: StyleSheet.hairlineWidth, borderColor: c.line, borderRadius: 8 }}>{row(b.head, true, -1)}{b.rows.map((r, i) => row(r, false, i))}</View></ScrollView>;
+      return <ScrollView key={key} horizontal scrollsChildToFocus={false}><View style={{ borderWidth: StyleSheet.hairlineWidth, borderColor: c.line, borderRadius: 8 }}>{row(b.head, true, -1)}{b.rows.map((r, i) => row(r, false, i))}</View></ScrollView>;
     }
   }
 }

@@ -507,4 +507,7 @@ export default {
   "Before / after": "操作前／后",
   "Before": "操作前",
   "After": "操作后",
+  "This desktop is not there any more.": "这个桌面已经不在了。",
+  "Keyboard": "键盘",
+  "Stop agents": "停止 agent",
 } satisfies Record<string, string> as Record<string, string>;

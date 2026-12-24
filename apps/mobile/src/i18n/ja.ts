@@ -58,4 +58,9 @@ export default {
   "Phone": "スマートフォン",
   "Worker of {name}": "{name} のワーカー",
   "This agent is no longer on the server.": "このエージェントはもうサーバーにありません。",
+  "No agent has a desktop. Turn one on with \"computers.desktop\" in the instance's settings.": "デスクトップを持つエージェントはいません。インスタンスの設定の \"computers.desktop\" で有効にできます。",
+  "running": "実行中",
+  "not started": "未起動",
+  "starting": "起動中",
+  "not working": "使用できません",
 } as Record<string, string>;

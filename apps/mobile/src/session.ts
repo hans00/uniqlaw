@@ -16,6 +16,12 @@ export async function forgetServer() {
   await SecureStore.deleteItemAsync(KEY);
 }
 
+/** Which sessions besides the chats the start page lists; none unless picked, as in the web console. */
+export type Extra = "worker" | "job" | "a2a";
+const SHOWN = "uniqlaw.show";
+export async function loadShown(): Promise<Extra[]> { try { return JSON.parse(await SecureStore.getItemAsync(SHOWN) ?? "[]") as Extra[]; } catch { return []; } }
+export const saveShown = (l: Extra[]) => SecureStore.setItemAsync(SHOWN, JSON.stringify(l)).catch(() => {});
+
 export const phoneName = () => (Platform.OS === "android" ? String((Platform.constants as { Model?: string }).Model ?? "Android") : "iPhone");
 
 // What is on screen needs no notification. The next screen's effect may run before the last one's cleanup.

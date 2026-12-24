@@ -4,6 +4,7 @@
 
 First public version.
 
+- Phone app: the agents' desktops open as a screen of their own, for fingers (pinch to zoom, tap to click, text field and special keys once taken over), no longer the console's Computers page. Needs the daemon, and the hub if used, to be updated too. The start page lists chats only; workers, scheduled jobs and A2A sessions show when picked. Fixed: a list in another person's message could be drawn over the messages below it, and touching a message could scroll the chat.
 - Phone app (docs §22): `apps/mobile`, for Android. Pair it with a daemon or a hub like a browser, then chat with your agent, send and get files, read the other sessions, answer questions (in the app or on their notification) and open the console with the agents' desktops. A phone is an operator's target like a chat: with no chat platform set up, approvals and `notify` go to it. Notifications come over the phone's own connection, or through Firebase with `web.push.fcm`.
 - The agent's own desktop: clicks on menu entries ("Save As...") no longer fail with a timeout after 500 ms. When the driver can't tell whether a click was sent, it isn't repeated, `desktop_task` hands back, and the agent is told to read the screen again.
 - Desktop app: watch the main agent's desktop, take it over and give it back (docs §18.6p), with mouse, keyboard, input methods and its clipboard. The main daemon has to allow it: `computers.desktop.fromComputers`, `true` or a list of computer names (off by default, as whoever takes it over can reach the folders shared with it).

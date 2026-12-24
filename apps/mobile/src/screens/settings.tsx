@@ -40,7 +40,7 @@ export function SettingsScreen({ navigation }: ScreenProps<"Settings">) {
       </View>
       <View style={s.group}>
         <Text accessibilityRole="header" style={[s.head, { color: c.fg }]}>{t("Console")}</Text>
-        <Button title={t("Agents' desktops")} onPress={() => navigation.navigate("Console", { page: "computers", title: t("Agents' desktops") })} />
+        <Button title={t("Agents' desktops")} onPress={() => navigation.navigate("Desktops")} />
         <Button title={t("Scheduled jobs")} onPress={() => navigation.navigate("Console", { page: "jobs", title: t("Scheduled jobs") })} />
         <Button title={t("Whole console")} onPress={() => navigation.navigate("Console", { page: "sessions", title: t("Console") })} />
       </View>
