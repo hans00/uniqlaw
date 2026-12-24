@@ -141,13 +141,14 @@ export function ScreenPage({ params }: { params: URLSearchParams }) {
         <button class="primary" disabled={!text || typing} onClick={() => void type()}>{typing ? t("Typing…") : t("Type it there")}</button>
         <div>{KEYS.map(([label, k]) => <button key={label} onClick={() => rfb.current?.sendKey(k, null)}>{label}</button>)}</div>
       </div>}
-      {!driver && running && <div class="fs-bar fs-actions">
-        {!live ? <span class="muted">{t("Connecting…")}</span>
+      {s && ((running && !driver) || !s.halted) && <div class="fs-bar fs-actions">
+        {driver || !running ? null : !live ? <span class="muted">{t("Connecting…")}</span>
           : mine ? <><button class="primary" onClick={() => act("release")}>{t("Give it back to the agent")}</button><button aria-pressed={keys} onClick={() => setKeys(!keys)}>⌨ {t("Keyboard")}</button></>
           : <button class="primary" disabled={!!d?.hold} onClick={() => act("take")}>{t("Take over")}</button>}
-        {!mine && d?.hold && <span class="muted">{t("{name} operates it.", { name: d.hold.by })}</span>}
+        {!driver && !mine && d?.hold && <span class="muted">{t("{name} operates it.", { name: d.hold.by })}</span>}
         <span class="spacer" />
-        {!s?.halted && <button class="danger" title={t("Stop all computer use")} aria-label={t("Stop all computer use")} onClick={() => act("halt")}>{t("Stop agents")}</button>}
+        {/* Whatever is shown: agents may be acting on it, or elsewhere. */}
+        {!s.halted && <button class="danger" title={t("Stop all computer use")} aria-label={t("Stop all computer use")} onClick={() => act("halt")}>{t("Stop agents")}</button>}
       </div>}
     </div>
   );
