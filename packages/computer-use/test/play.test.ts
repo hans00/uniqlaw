@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { silentLogger } from "@uniqlaw/core";
-import { agentDesktop, Guard, HaltSwitch, Hold, playTool, type ActionRecord, type PermissionRequest, type Watcher } from "../src/index.ts";
+import { agentDesktop, Guard, HaltSwitch, Hold, parsePlay, play, playTool, type ActionRecord, type PermissionRequest, type Watcher } from "../src/index.ts";
 
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => { for (const c of cleanups.splice(0).reverse()) await c(); });
@@ -100,6 +100,19 @@ test("tap: pressed once, then again after a while", async () => {
   expect(downs).toBeGreaterThan(5);
   expect(downs).toBeLessThanOrEqual(10);
   expect(s.keys().at(-1)).toBe("-ff51");
+}, 20_000);
+
+test("no time left in the call: nothing is pressed, also when the start of the desktop took it", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "uq-play-")), file = join(dir, "sent");
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const p = parsePlay({ question: "Which?", choices: CHOICES, start: ["enter"] }), watcher: Watcher = { name: "Jev", see: async () => answer("go_left") };
+  const command = [process.execPath, join(import.meta.dir, "fake-rfb.ts"), file];
+  let connected = 0;
+  await expect(play(p, { watcher, connect: async () => { connected++; return command; } }, { timeoutMs: 0 })).rejects.toThrow("no time left");
+  expect(connected).toBe(0);
+  await expect(play(p, { watcher, connect: async () => { await Bun.sleep(600); return command; } }, { timeoutMs: 8500 })).rejects.toThrow("No key was pressed");
+  await Bun.sleep(100);
+  expect(readFileSync(file).includes(Buffer.from([4, 1, 0, 0, 0, 0, 0xff, 0x0d]))).toBe(false);
 }, 20_000);
 
 test("a refused question, a denial and wrong arguments press nothing", async () => {
