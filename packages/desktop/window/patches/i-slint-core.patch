@@ -1,0 +1,52 @@
+--- a/textlayout/sharedparley/draw.rs
++++ b/textlayout/sharedparley/draw.rs
+@@ -345,6 +345,10 @@
+         // Capsules only under lines that are drawn: lines past the visible-extent cut
+         // (`overflow: elide` height limit or `max-lines`) don't render their glyphs either.
+         for line in self.layout.lines().take(last_drawn + 1) {
++            // UniQlaw: one capsule for each piece of code on a line. Its text can be several runs (another script or
++            // a fallback font starts a new one; a space or "~/" after Chinese counts as Chinese), which upstream
++            // gives a capsule each. (code range, left, right, top, bottom)
++            let mut capsules = alloc::vec::Vec::<(usize, f32, f32, f32, f32)>::new();
+             for item in line.items() {
+                 let parley::PositionedLayoutItem::GlyphRun(glyph_run) = item else {
+                     continue;
+@@ -357,13 +361,13 @@
+                 // `Style::Code` pushes its own FontFamily + FontSize, which forces a
+                 // run boundary, so a code run is always fully contained in one of the
+                 // recorded ranges — a single containment check is enough.
+-                let is_code = self
++                let Some(code) = self
+                     .code_ranges
+                     .iter()
+-                    .any(|cr| cr.start <= run_range.start && run_range.end <= cr.end);
+-                if !is_code {
++                    .position(|cr| cr.start <= run_range.start && run_range.end <= cr.end)
++                else {
+                     continue;
+-                }
++                };
+ 
+                 let metrics = run.font_metrics();
+                 let ascent = metrics.ascent;
+@@ -392,7 +396,19 @@
+                     continue;
+                 }
+                 let bg_left = glyph_run.offset();
+-
++                let (right, bottom) = (bg_left + bg_width, bg_top + bg_height);
++                // Right-to-left text can put other words between two runs of one piece: then they stay apart.
++                match capsules.last_mut() {
++                    Some(c) if c.0 == code && (bg_left - c.2).abs() < 1.0 => {
++                        c.2 = right;
++                        c.3 = c.3.min(bg_top);
++                        c.4 = c.4.max(bottom);
++                    }
++                    _ => capsules.push((code, bg_left, right, bg_top, bottom)),
++                }
++            }
++            for (_, bg_left, right, bg_top, bottom) in capsules {
++                let (bg_width, bg_height) = (right - bg_left, bottom - bg_top);
+                 let bg_rect = PhysicalRect::new(
+                     PhysicalPoint::from_lengths(
+                         PhysicalLength::new(bg_left),
