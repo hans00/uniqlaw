@@ -117,6 +117,55 @@ test("on the agents' own screen: the accessibility action first, then the pointe
   expect(records.at(-1)!.outcome).toMatchObject({ ok: false, code: "STALE_REF" });
 });
 
+/** What a click on the agents' own screen sends, when the driver's pointer click ends with these answers in turn ("ok" after them). */
+async function ownClicks(role: string, pointer: { delivery: string; kind?: string }[], args: Record<string, unknown> = {}, tool = "desktop_click") {
+  const sent: string[] = [], turns = [...pointer];
+  const answer = (x: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(x) }] });
+  const failed = (code: string, delivery: string, details = {}) => ({ command: "click", ok: false, error: { code, message: code, suggestion: "retry once", recovery: { retryable: true }, details, disposition: { delivery } } });
+  const { result } = await agentDesktop.run!(tool, tool === "desktop_batch" ? batch(["click", "@s1:e9"], ["click", "@s1:e10"]) : { ref_id: "@s1:e9", ...args },
+    async (t, a) => {
+      sent.push(`pointer ${t.slice(8)}${a.timeout_ms === undefined ? "" : ` ${a.timeout_ms}`}`);
+      if (t === "desktop_get") return answer({ ok: true, data: { value: { x: 0, y: 0, width: 10, height: 10 } } });
+      const turn = turns.shift();
+      return answer(turn ? failed("TIMEOUT", turn.delivery, { kind: turn.kind ?? "deadline", timeout_ms: a.timeout_ms, ...(turn.kind ? { physical_delivery_started: false } : {}) }) : { command: "click", ok: true, data: {} });
+    },
+    async (_t, a) => { sent.push(`semantic ${a.timeout_ms}`); return answer(role === "option" ? failed("POLICY_DENIED", "not_delivered") : { command: "click", ok: true, data: {} }); },
+    { own: true, role: () => role });
+  return { sent, json: JSON.parse((result.content[0] as { text: string }).text) };
+}
+
+test("on the agents' own screen a menu entry gets the time a click there takes at once", async () => {
+  for (const role of ["menu", "menuitem", "menubar"]) expect((await ownClicks(role, [])).sent).toEqual(["pointer click 2000"]);
+  expect((await ownClicks("menuitem", [], { timeout_ms: 1000 })).sent).toEqual(["pointer click 1000"]);
+  // Nothing sent in that time: the wait the tool normally has. Refused: the accessibility action.
+  expect((await ownClicks("menuitem", [{ delivery: "not_delivered" }])).sent).toEqual(["pointer click 2000", "pointer click 5000"]);
+  expect((await ownClicks("menuitem", [{ delivery: "not_delivered", kind: "hit_test_unproven" }])).sent).toEqual(["pointer click 2000", "semantic undefined"]);
+});
+
+test("on the agents' own screen the pointer after a refused accessibility action isn't given up after 500 ms", async () => {
+  const slow = await ownClicks("option", [{ delivery: "not_delivered" }]);
+  expect([slow.json.ok, slow.sent]).toEqual([true, ["semantic 5000", "pointer click 500", "pointer click 5000"]]);
+  expect((await ownClicks("option", [{ delivery: "not_delivered" }], { timeout_ms: 800 })).sent).toEqual(["semantic 800", "pointer click 500", "pointer click 800"]);
+  expect((await ownClicks("option", [{ delivery: "not_delivered" }, { delivery: "not_delivered", kind: "hit_test_unproven" }])).sent).toEqual(["semantic 5000", "pointer click 500", "pointer click 5000", "pointer get", "pointer mouse_click"]);
+});
+
+test("a click that may have been sent is not repeated, and the agent is told to read the screen", async () => {
+  for (const delivery of ["unknown", "delivery_uncertain"]) {
+    for (const [role, sent] of [["menuitem", ["pointer click 2000"]], ["option", ["semantic 5000", "pointer click 500"]]] as const) {
+      const r = await ownClicks(role, [{ delivery }]);
+      expect(r.sent).toEqual([...sent]);
+      expect(r.json.error).toMatchObject({ code: "TIMEOUT", disposition: { delivery }, suggestion: expect.stringMatching(/not known whether this click was sent.*read the screen again/) });
+      expect(r.json.error.recovery).toBeUndefined();
+    }
+    // In a batch: it ends there.
+    const b = await ownClicks("menuitem", [{ delivery }], {}, "desktop_batch");
+    expect(b.sent).toHaveLength(1);
+    expect(b.json.data).toMatchObject({ not_started_entries: 1, results: [{ ok: false, error: { suggestion: expect.stringContaining("not known") } }] });
+  }
+  // Known not to be sent: the driver's own words.
+  expect((await ownClicks("menuitem", [{ delivery: "not_delivered" }, { delivery: "not_delivered" }])).json.error.suggestion).toBe("retry once");
+});
+
 test("headed: no other failure is sent again as a click of another kind", async () => {
   const { call, calls } = await setup({ headed: true });
   for (const [ref, code] of [["gone", "STALE_REF"], ["unsure", "TIMEOUT"]] as const) expect((await call("desktop_click", { ref_id: `@s1:${ref}` })).json.error.code).toBe(code);

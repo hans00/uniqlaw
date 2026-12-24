@@ -16,6 +16,9 @@ for (const t of INPUT) TOOLS[`desktop_${t}`] = "input";
 /** How long the first, physical attempt at a click waits. Refusals of the kind below don't go away by waiting (the
  *  driver's own default is 5 s). */
 const QUICK_MS = 500;
+/** The same for menus on the agents' own screen: an ordinary click on a GTK 3 menu entry takes 0.7 to 0.85 s, and one cut
+ *  off shortly before it is sent comes back as "unknown", which can't be repeated. */
+const MENU_MS = 2000;
 const CLICK_MS = 5000;
 const BATCH_MS = 60_000;
 
@@ -36,15 +39,21 @@ function pointerRefused(e: Record<string, unknown> | undefined): boolean {
 }
 const timedOut = (e: Record<string, unknown> | undefined) => obj(e?.error)?.code === "TIMEOUT" && notDelivered(e);
 
+/** A click with the pointer: a first attempt of `first` ms, then, where it wasn't ready yet (disabled, still loading), the
+ *  wait the agent asked for. Only when nothing was sent, so this is no repeat. */
+async function pointerClick(args: Args, send: Send, first: number, budget: number, left: () => number): Promise<CallToolResult> {
+  const result = await send("desktop_click", { ...args, timeout_ms: Math.min(first, budget, left()) });
+  const e = envelope(result);
+  if (budget <= first || left() <= 0 || !timedOut(e) || pointerRefused(e)) return result;
+  return send("desktop_click", { ...args, timeout_ms: Math.min(budget, left()) });
+}
+
 /** `until`: when the batch it is in is over; nothing more is sent after that. */
-async function click(args: Args, send: Send, semantic: Send, until = Infinity): Promise<RunResult> {
+async function click(args: Args, send: Send, semantic: Send, until = Infinity, first = QUICK_MS): Promise<RunResult> {
   const left = () => until - Date.now();
   const budget = Math.min(typeof args.timeout_ms === "number" ? args.timeout_ms : CLICK_MS, left());
-  let result = await send("desktop_click", { ...args, timeout_ms: Math.min(QUICK_MS, budget) });
-  let e = envelope(result);
-  // Not ready yet (disabled, still loading): the wait the agent asked for. Nothing was sent, so this is no repeat.
-  if (budget > QUICK_MS && left() > 0 && timedOut(e) && !pointerRefused(e)) { result = await send("desktop_click", { ...args, timeout_ms: Math.min(budget, left()) }); e = envelope(result); }
-  if (!pointerRefused(e) || left() <= 0) return { result };
+  const result = await pointerClick(args, send, first, budget, left);
+  if (!pointerRefused(envelope(result)) || left() <= 0) return { result };
   const second = await semantic("desktop_click", until === Infinity ? args : { ...args, timeout_ms: Math.min(budget, left()) });
   // Refused as well: what the agent needs to know is why the real click didn't happen, not what headless mode forbids.
   return { result: notDelivered(envelope(second)) ? result : second, fallbacks: 1 };
@@ -57,17 +66,34 @@ async function click(args: Args, send: Send, semantic: Send, until = Infinity): 
  * the pointer first: GTK 3 hangs or leaves the menu open when they are used through the accessibility tree.
  */
 async function ownClick(args: Args, send: Send, semantic: Send, role: Role, until = Infinity): Promise<RunResult> {
-  if (["menu", "menuitem", "menubar"].includes(role?.(String(args.ref_id)) ?? "")) return click(args, send, semantic, until);
+  if (["menu", "menuitem", "menubar"].includes(role?.(String(args.ref_id)) ?? "")) return click(args, send, semantic, until, MENU_MS);
   const left = () => until - Date.now();
   const limit = Math.min(typeof args.timeout_ms === "number" ? args.timeout_ms : CLICK_MS, left());
   const first = await semantic("desktop_click", { ...args, timeout_ms: limit });
   const e = envelope(first);
   if (obj(e?.error)?.code !== "POLICY_DENIED" || !notDelivered(e) || left() <= 0) return { result: first };
-  const second = await send("desktop_click", { ...args, timeout_ms: Math.min(QUICK_MS, left()) });
+  const second = await pointerClick(args, send, QUICK_MS, limit, left);
   if (!pointerRefused(envelope(second)) || left() <= 0) return { result: second, fallbacks: 1 };
   const b = obj(obj(envelope(await send("desktop_get", { ref_id: args.ref_id, property: "bounds" }))?.data)?.value);
   if (typeof b?.x !== "number" || typeof b.y !== "number" || !(Number(b.width) > 0) || !(Number(b.height) > 0) || left() <= 0) return { result: second, fallbacks: 1 };
   return { result: await send("desktop_mouse_click", { xy: `${Math.round(b.x + Number(b.width) / 2)},${Math.round(b.y + Number(b.height) / 2)}` }), fallbacks: 2 };
+}
+
+const UNSURE = "It is not known whether this click was sent. It was not repeated: read the screen again and see whether it had an effect before you click again.";
+
+/** The driver's own advice for a timeout is to try again, also where it doesn't know whether it had clicked. */
+function unsureClicks(r: CallToolResult): CallToolResult {
+  const e = envelope(r);
+  const list = obj(e?.data)?.results;
+  let any = false;
+  for (const x of [e, ...(Array.isArray(list) ? list.map(obj) : [])]) {
+    const error = obj(x?.error);
+    if (!error || !/click$/.test(String(x!.command)) || !/unknown|uncertain/.test(str(obj(error.disposition)?.delivery) ?? "")) continue;
+    error.suggestion = UNSURE;
+    delete error.recovery;
+    any = true;
+  }
+  return any ? { ...r, content: [{ type: "text", text: JSON.stringify(e) }] } : r;
 }
 
 type Role = ((handle: string) => string | undefined) | undefined;
@@ -234,9 +260,10 @@ export const agentDesktop: DriverDescriptor = {
     return { ok: e.ok === true && !failed, ...(code ? { code } : {}), ...(delivery ? { delivery } : {}) };
   },
   async run(tool, args, send, semantic, o) {
-    if (semantic && tool === "desktop_click") return o?.own ? ownClick(args, send, semantic, o.role) : click(args, send, semantic);
-    if (tool !== "desktop_batch") return { result: await send(tool, args) };
-    if (semantic && o?.own) return ownBatch(args, send, semantic, o.role);
-    return semantic ? batch(args, send, semantic) : { result: await send(tool, { ...args, stop_on_error: true }) };
+    const once = async (a: Args): Promise<RunResult> => ({ result: await send(tool, a) });
+    if (!["desktop_batch", "desktop_click", "desktop_double_click", "desktop_right_click", "desktop_mouse_click"].includes(tool)) return once(args);
+    const r = await (tool === "desktop_batch" ? (!semantic ? once({ ...args, stop_on_error: true }) : o?.own ? ownBatch(args, send, semantic, o.role) : batch(args, send, semantic))
+      : semantic && tool === "desktop_click" ? (o?.own ? ownClick(args, send, semantic, o.role) : click(args, send, semantic)) : once(args));
+    return { ...r, result: unsureClicks(r.result) };
   },
 };
