@@ -11,7 +11,7 @@ afterEach(async () => { for (const c of cleanups.splice(0).reverse()) await c();
 const answer = (choice: string, over = 0) => ({ key: { type: "choice", choice, probabilities: { [choice]: 0.9 } }, over: { type: "noul", noul: over } });
 const CHOICES = [{ name: "go_left", when: "the gap is left", keys: ["left"] }, { name: "jump_right", when: "a pit", keys: ["right", "space"] }, { name: "stay", when: "else", keys: [] }];
 
-function setup(see: (n: number, signal: AbortSignal, x: { images: Record<string, Uint8Array>; questions: any }) => Promise<Record<string, unknown>>, allow = true) {
+function setup(see: (n: number, signal: AbortSignal, x: { images: Record<string, Uint8Array>; questions: any }) => Promise<Record<string, unknown>>, allow = true, mode = "") {
   const dir = mkdtempSync(join(tmpdir(), "uq-play-")), file = join(dir, "sent");
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   let n = 0;
@@ -19,7 +19,7 @@ function setup(see: (n: number, signal: AbortSignal, x: { images: Record<string,
   const watcher: Watcher = { name: "Jev", see: (images, questions, signal) => see(n++, signal, { images, questions }) };
   const g = new Guard({ descriptor: agentDesktop, name: "container-desktop", settings: { command: [process.execPath, join(import.meta.dir, "fake-driver.ts")], own: true }, log: silentLogger, halt, hold, record: (r) => records.push(r),
     onActive: (_c, _t, a) => active.push(a), ask: async (_c, r) => { asked.push(r); return allow ? { behavior: "allow" } : { behavior: "deny", message: "no" }; },
-    local: [playTool({ watcher, connect: async () => [process.execPath, join(import.meta.dir, "fake-rfb.ts"), file] })] });
+    local: [playTool({ watcher, connect: async () => [process.execPath, join(import.meta.dir, "fake-rfb.ts"), file, mode] })] });
   cleanups.push(() => g.close());
   /** Key events the screen got: +ff51 down, -ff51 up. */
   const keys = () => {
@@ -91,6 +91,23 @@ test("when the answers stop coming, the keys are not held on", async () => {
   await until(() => s.keys().length > 1);
   expect(s.keys()).toEqual(["+ff51", "-ff51"]);
   await run;
+}, 20_000);
+
+test("a screen that stops answering lets go of the keys; one where nothing changes doesn't", async () => {
+  const see = async () => { await Bun.sleep(20); return answer("go_left"); };
+  const stalled = setup(see, true, "stall"), still = setup(see, true, "still");
+  const runs = [stalled.run({ seconds: 3 }), still.run({ seconds: 3 })];
+  await until(() => stalled.keys().length > 0);
+  const t = performance.now();
+  await until(() => stalled.keys().length > 1);
+  expect(performance.now() - t).toBeLessThan(1500);
+  await until(() => still.keys().length > 0);
+  await Bun.sleep(1000);
+  expect(still.keys()).toEqual(["+ff51"]);
+  const [a, b] = await Promise.all(runs);
+  expect(stalled.keys()).toEqual(["+ff51", "-ff51"]);
+  expect(a!.json().unused).toBeGreaterThan(20);
+  expect(b!.json().unused).toBeLessThan(b!.json().answers);
 }, 20_000);
 
 test("tap: pressed once, then again after a while", async () => {
