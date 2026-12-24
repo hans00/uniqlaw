@@ -102,6 +102,41 @@ test("through the hub: each phone is itself, and signing out there ends it at th
   await until(() => d.manager.phones.list().length === 0);
 });
 
+/** What an alert stream has sent so far. */
+async function listen(url: string, token: string): Promise<() => string> {
+  const ctl = new AbortController();
+  cleanups.push(() => ctl.abort());
+  const res = await fetch(url, { headers: { authorization: `Bearer ${token}` }, signal: ctl.signal });
+  let got = "";
+  void (async () => { try { for await (const c of res.body as unknown as AsyncIterable<Uint8Array>) got += new TextDecoder().decode(c); } catch { /* closed */ } })();
+  return () => got;
+}
+
+test("two phones: each stream gets its own messages only, on the daemon and through the hub", async () => {
+  const { d, base } = await daemon();
+  const id = (await (await fetch(`${base}/api/console/me`)).json() as Json).instanceId as string;
+  const stateDir = mkdtempSync(join(tmpdir(), "uq-hubd-"));
+  const hub = await startHubServer({ port: 0, version: "t", log: silentLogger, stateDir, list: () => [{ pid: process.pid, instanceId: id, projectDir: "/x/kiki", startedAt: 0, webPort: d.webPort, webHost: "127.0.0.1", version: "t" } as never] });
+  cleanups.push(() => rmSync(stateDir, { recursive: true, force: true }), () => hub.stop());
+  const cli = caller(hub.url, (JSON.parse(readFileSync(join(stateDir, "runtime.json"), "utf8")) as { token: string }).token);
+  for (const o of [
+    { at: base, prefix: "", stream: `${base}/api/events?only=alert`, ready: "event: hello", approve: (c: string) => d.manager.consoleDevices.approve(c, "test") },
+    { at: hub.url, prefix: `/i/${id}`, stream: `${hub.url}/api/hub/events?ids=${id}&only=alert`, ready: '"live":true', approve: (code: string) => cli("/api/console/devices", { action: "approve", code }) },
+  ]) {
+    const [ta, tb] = [await pair(o.at, o.approve), await pair(o.at, o.approve)];
+    const a = await caller(o.at, ta)(`${o.prefix}/api/phone`, { os: "android" }, "PUT");
+    await caller(o.at, tb)(`${o.prefix}/api/phone`, { os: "android" }, "PUT");
+    const [ga, gb] = [await listen(o.stream, ta), await listen(o.stream, tb)];
+    await until(() => ga().includes(o.ready) && gb().includes(o.ready));
+    await caller(o.at, ta)(`${o.prefix}/api/sessions/${encodeURIComponent(a.chat)}/send`, { text: "private" });
+    await until(() => ga().includes("private"));
+    // A question is for both; it comes after the message, so the message would have been there.
+    void d.manager.console.askChoice({ platform: "console", chatId: "phones", threadId: "tg:1" }, { title: "Both", options: ["Allow", "Deny"], approverIds: [], timeoutMs: 0 });
+    await until(() => ga().includes("Both") && gb().includes("Both"));
+    expect(gb()).not.toContain("private");
+  }
+});
+
 // ── push ──
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
 const services = JSON.stringify({ project_info: { project_id: "proj", project_number: "42" }, client: [{ client_info: { mobilesdk_app_id: "1:42:android:ab", android_client_info: { package_name: "me.hans00.uniqlaw" } }, api_key: [{ current_key: "K" }] }] });

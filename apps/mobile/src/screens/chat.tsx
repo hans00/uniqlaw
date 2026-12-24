@@ -14,7 +14,7 @@ import { EMPTY, addEntries, lastId, onLive, type ChatState } from "../chat-state
 import { locale, t } from "../i18n.ts";
 import { fileSize, keyLabel, senderOf } from "../labels.ts";
 import { Md } from "../md.tsx";
-import { showing, useSession } from "../session.ts";
+import { SessionContext, showing, useSession, type Session } from "../session.ts";
 import { toChat, type Entry, type Item, type SentFile, type ToolCall } from "../shared.ts";
 import { useColors } from "../theme.ts";
 import { ChoiceCard, Note, errorText } from "../ui.tsx";
@@ -25,7 +25,25 @@ const day = (ms: number) => new Date(ms).toLocaleDateString(locale, { month: "lo
 const MAX_FILES = 4;
 interface Picked { uri: string; name: string }
 
-export function ChatScreen({ navigation, route }: ScreenProps<"Chat">) {
+const noEvents = () => () => {};
+/** The chat of the instance it was opened for, whichever one is picked now: a notification may have put a chat of
+ *  another instance on top of this one. Coming back to it picks its instance again, which brings its live events. */
+export function ChatScreen(props: ScreenProps<"Chat">) {
+  const app = useSession(), { pick } = app;
+  const target = app.instances.find((i) => i.id === props.route.params.instance);
+  const id = target?.id;
+  useFocusEffect(useCallback(() => { if (id) pick(id); }, [id, pick]));
+  const value = useMemo((): Session | undefined => {
+    if (!target) return undefined;
+    if (target.id === app.instance.id) return app;
+    const { phone: _, ...rest } = app, phone = app.phones[target.id];
+    return { ...rest, instance: target, identity: { name: target.name || "UniQlaw" }, live: false, onEvent: noEvents, ...(phone ? { phone } : {}) };
+  }, [app, target]);
+  if (!value) return <View style={s.empty}><Note tone="warn">{t("This agent is no longer on the server.")}</Note></View>;
+  return <SessionContext.Provider value={value}><Chat {...props} /></SessionContext.Provider>;
+}
+
+function Chat({ navigation, route }: ScreenProps<"Chat">) {
   const { session } = route.params;
   const { server, instance, identity, phone, live, onEvent } = useSession();
   // Opened from a notification, only the session is known.

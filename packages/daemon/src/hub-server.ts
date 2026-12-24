@@ -150,9 +150,9 @@ export async function startHubServer(o: HubServerOptions): Promise<{ port: numbe
 
     const who = identify(req);
     if (!who) return json({ ok: false, error: "unauthorized", pair: true, hub: true }, 401);
+    const via = who.kind === "device" ? { id: who.device.id, name: who.device.name } : { id: "cli", name: "Hub (local)" };
 
     if (proxied) {
-      const via = who.kind === "device" ? { id: who.device.id, name: who.device.name } : { id: "cli", name: "Hub (local)" };
       if (proxied[2] === "/api/computer/screen") return linkThrough(req, proxied[1]!, () => hub.socketTo(proxied[1]!, `${proxied[2]}${url.search}`, via), "to show the screen, or can't be reached");
       return hub.proxy(req, proxied[1]!, `${proxied[2]}${url.search}`, via);
     }
@@ -183,7 +183,7 @@ export async function startHubServer(o: HubServerOptions): Promise<{ port: numbe
       } catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 404); }
       return json({ ok: false, error: "action approve|deny (code) or revoke|rename (id[, name]) is required" }, 400);
     }
-    const h = await hubApi(req, url, hub, o.log, by(who));
+    const h = await hubApi(req, url, hub, o.log, by(who), via);
     if (h) return h;
     // The hub has no agent of its own: every other page talks to a picked instance (/i/<id>/api/…).
     return json({ ok: false, error: "this is the hub: pick an instance (/i/<id>/api/…)", hub: true }, 404);

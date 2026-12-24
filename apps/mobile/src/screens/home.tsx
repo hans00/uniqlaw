@@ -28,12 +28,15 @@ export function HomeScreen({ navigation }: ScreenProps<"Home">) {
   const [pulling, setPulling] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
+  const shown = useRef(instance.id);
+  shown.current = instance.id;
   const load = useCallback(async () => {
     try {
       const [a, q] = await Promise.all([call<{ agents: Agent[] }>(server, `${instance.prefix}/api/agents`), call<{ choices: Choice[] }>(server, `${instance.prefix}/api/console/choices`)]);
+      if (shown.current !== instance.id) return; // another one was picked meanwhile
       setAgents(a.agents.filter((x) => x.role !== "remote")); setChoices(q.choices); setErr("");
     } catch (e) { setErr(errorText(e)); }
-  }, [server, instance.prefix]);
+  }, [server, instance.id, instance.prefix]);
   useEffect(() => { setAgents([]); setChoices([]); }, [instance.id]);
   // Also when the connection is back: events were missed.
   useFocusEffect(useCallback(() => {

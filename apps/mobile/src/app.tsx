@@ -58,7 +58,7 @@ function SignedIn({ server, onTheme, onOut }: { server: Server; onTheme: (t: Par
   const [instances, setInstances] = useState<Instance[]>([]);
   const [picked, setPicked] = useState("");
   const [phones, setPhones] = useState<Record<string, PhoneState & { via: Delivery }>>({});
-  const [identity, setIdentity] = useState<Identity>({ name: "UniQlaw" });
+  const [identity, setIdentity] = useState<{ of: string; is: Identity }>();
   const [live, setLive] = useState(false);
   const [err, setErr] = useState("");
   const [active, setActive] = useState(AppState.currentState !== "background");
@@ -86,7 +86,7 @@ function SignedIn({ server, onTheme, onOut }: { server: Server; onTheme: (t: Par
   }, [server, instance?.id, active]);
   useEffect(() => {
     if (!instance) return;
-    void call<{ identity: Identity }>(server, `${instance.prefix}/api/identity`).then((r) => setIdentity(r.identity)).catch(() => {});
+    void call<{ identity: Identity }>(server, `${instance.prefix}/api/identity`).then((r) => setIdentity({ of: instance.id, is: r.identity })).catch(() => {});
     void call<{ theme?: Theme }>(server, `${instance.prefix}/api/console/me`).then((r) => onTheme(r.theme)).catch(() => {});
   }, [server, instance?.id, live]);
 
@@ -122,14 +122,15 @@ function SignedIn({ server, onTheme, onOut }: { server: Server; onTheme: (t: Par
     );
   }
   const phone = phones[instance.id];
-  const value: Session = { server, instances, instance, pick: setPicked, identity, live, onEvent, refresh, signOut, ...(phone ? { phone } : {}) };
+  const who = identity?.of === instance.id ? identity.is : { name: instance.name || "UniQlaw" };
+  const value: Session = { server, instances, instance, pick: setPicked, identity: who, phones, live, onEvent, refresh, signOut, ...(phone ? { phone } : {}) };
   const base = colors.dark ? DarkTheme : DefaultTheme;
   return (
     <SessionContext.Provider value={value}>
       <NavigationContainer ref={nav} onReady={go} theme={{ ...base, colors: { ...base.colors, primary: colors.accent, background: colors.bg, card: colors.card, text: colors.fg, border: colors.line } }}>
         <Stack.Navigator>
           <Stack.Screen name="Home" component={HomeScreen} options={({ navigation }) => ({
-            headerTitle: () => <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}><AgentFace size={30} /><Text numberOfLines={1} style={{ color: colors.fg, fontSize: 19, fontWeight: "700" }}>{identity.name}</Text></View>,
+            headerTitle: () => <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}><AgentFace size={30} /><Text numberOfLines={1} style={{ color: colors.fg, fontSize: 19, fontWeight: "700" }}>{who.name}</Text></View>,
             headerRight: () => <Pressable accessibilityRole="button" accessibilityLabel={t("Settings")} hitSlop={12} onPress={() => navigation.navigate("Settings")} style={{ padding: 6 }}><Ionicons name="settings-outline" size={22} color={colors.fg} /></Pressable>,
           })} />
           <Stack.Screen name="Chat" component={ChatScreen} getId={({ params }) => `${params.instance}\n${params.session}`} />

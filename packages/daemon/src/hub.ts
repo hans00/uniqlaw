@@ -267,8 +267,8 @@ class UnknownInstance extends Error {}
 const enc = new TextEncoder();
 const json = (v: unknown, status = 200) => Response.json(v, { status });
 
-/** `/api/hub/*` for a signed-in hub user (`by`: who, for the log). Undefined: not a hub route. */
-export async function hubApi(req: Request, url: URL, hub: Hub, log: Logger, by: string): Promise<Response | undefined> {
+/** `/api/hub/*` for a signed-in hub user (`by`: who, for the log; `via`: who, for the instances). Undefined: not a hub route. */
+export async function hubApi(req: Request, url: URL, hub: Hub, log: Logger, by: string, via: { id: string; name: string }): Promise<Response | undefined> {
   const path = url.pathname;
   if (!path.startsWith("/api/hub/")) return undefined;
   if (req.method === "GET" && path === "/api/hub/instances") return json({ ok: true, instances: await hub.instances() });
@@ -286,7 +286,7 @@ export async function hubApi(req: Request, url: URL, hub: Hub, log: Logger, by: 
     const relay = async (id: string) => {
       while (!abort.signal.aborted) {
         try {
-          const up = await hub.forward(id, `/api/events${only}`, { method: "GET", headers: { accept: "text/event-stream" }, signal: abort.signal });
+          const up = await hub.forward(id, `/api/events${only}`, { method: "GET", headers: { accept: "text/event-stream", [VIA_ID_HEADER]: via.id, [VIA_NAME_HEADER]: encodeURIComponent(via.name) }, signal: abort.signal });
           if (!up.ok || !up.body) throw new Error(`HTTP ${up.status}`);
           send("link", { instance: id, live: true });
           const reader = up.body.pipeThrough(new TextDecoderStream()).getReader();

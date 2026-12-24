@@ -66,6 +66,8 @@ export interface Session {
   pick(id: string): void;
   identity: Identity;
   phone?: PhoneState & { via: Delivery };
+  /** This phone on every instance, by its id. */
+  phones: Record<string, PhoneState & { via: Delivery }>;
   /** Live events of the picked instance. */
   live: boolean;
   onEvent(fn: (ev: import("./api.ts").LiveEvent) => void): () => void;

@@ -57,4 +57,5 @@ export default {
   "Something is waiting for you, but the server can't be reached from here.": "有事情在等你處理，但目前連不上伺服器。",
   "Phone": "手機",
   "Worker of {name}": "{name} 的 Worker",
+  "This agent is no longer on the server.": "伺服器上已經沒有這個 agent。",
 } as Record<string, string>;

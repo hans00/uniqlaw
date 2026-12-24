@@ -57,4 +57,5 @@ export default {
   "Something is waiting for you, but the server can't be reached from here.": "確認が必要なことがありますが、ここからサーバーに接続できません。",
   "Phone": "スマートフォン",
   "Worker of {name}": "{name} のワーカー",
+  "This agent is no longer on the server.": "このエージェントはもうサーバーにありません。",
 } as Record<string, string>;

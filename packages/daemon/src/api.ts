@@ -264,17 +264,17 @@ export function startApi(o: ApiOptions) {
     return { id: `${who.device.id}.${via}`, name: `${name} (via hub)`, device: who.device.id };
   };
 
-  /** Open event streams → "alert": only a phone's alerts, and few pings (each one wakes its radio). */
-  const sseClients = new Map<ReadableStreamDefaultController<Uint8Array>, "all" | "alert">();
+  /** Open event streams → `alertsOf`: only the alerts for this phone, and few pings (each one wakes its radio). */
+  const sseClients = new Map<ReadableStreamDefaultController<Uint8Array>, { alertsOf?: string }>();
   const enc = new TextEncoder();
   const pictures = new Map<string, { at: number; img: { body: Uint8Array; type: string } | null }>();
   const onEvent = (ev: RuntimeEvent) => {
     const frame = enc.encode(`event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`);
-    for (const [c, want] of sseClients) { if (want === "alert" && ev.type !== "alert") continue; try { c.enqueue(frame); } catch { sseClients.delete(c); } }
+    for (const [c, { alertsOf }] of sseClients) { if (alertsOf !== undefined && (ev.type !== "alert" || (ev.phone && ev.phone !== alertsOf))) continue; try { c.enqueue(frame); } catch { sseClients.delete(c); } }
   };
   manager.events.on("event", onEvent);
   let pings = 0;
-  const keepAlive = setInterval(() => { const slow = ++pings % ALERT_PING_EVERY === 0; for (const [c, want] of sseClients) { if (want === "alert" && !slow) continue; try { c.enqueue(enc.encode(": ping\n\n")); } catch { sseClients.delete(c); } } }, 20_000);
+  const keepAlive = setInterval(() => { const slow = ++pings % ALERT_PING_EVERY === 0; for (const [c, { alertsOf }] of sseClients) { if (alertsOf !== undefined && !slow) continue; try { c.enqueue(enc.encode(": ping\n\n")); } catch { sseClients.delete(c); } } }, 20_000);
 
   /** Who asked for a restart. Naming a session (it gets the notice turn, routed to its chat) needs proof: web.token
    *  was presented, or the session's own gateway token (0600 in .uniqlaw/gateway.json, which the CLI reads). Any
@@ -579,7 +579,7 @@ export function startApi(o: ApiOptions) {
           if (req.method === "GET" && path === "/api/events") {
             let ctl!: ReadableStreamDefaultController<Uint8Array>;
             const stream = new ReadableStream<Uint8Array>({
-              start(c) { ctl = c; sseClients.set(c, url.searchParams.get("only") === "alert" ? "alert" : "all"); c.enqueue(enc.encode(`event: hello\ndata: ${JSON.stringify({ at: Date.now() })}\n\n`)); },
+              start(c) { ctl = c; sseClients.set(c, url.searchParams.get("only") === "alert" ? { alertsOf: callerOf(who, req).id } : {}); c.enqueue(enc.encode(`event: hello\ndata: ${JSON.stringify({ at: Date.now() })}\n\n`)); },
               cancel() { sseClients.delete(ctl); },
             });
             req.signal.addEventListener("abort", () => { sseClients.delete(ctl); try { ctl.close(); } catch {} });
