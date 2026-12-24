@@ -4,7 +4,7 @@
 const DRIVER_URL = "https://registry.npmjs.org/agent-desktop/-/agent-desktop-1.4.1.tgz";
 const DRIVER_SHA256 = "27ea031124b5f7eacb687644f122ffc1545dd967837e783085539f37465449c9";
 
-const APT = ["tigervnc-standalone-server", "openbox", "dbus", "dbus-x11", "at-spi2-core", "dconf-gsettings-backend", "libglib2.0-bin", "sudo", "ca-certificates", "curl", "procps", "socat", "tzdata", "xdg-utils", "x11-utils",
+const APT = ["tigervnc-standalone-server", "openbox", "xcompmgr", "dbus", "dbus-x11", "at-spi2-core", "dconf-gsettings-backend", "libglib2.0-bin", "sudo", "ca-certificates", "curl", "procps", "socat", "tzdata", "xdg-utils", "x11-utils",
   "adwaita-icon-theme", "fonts-dejavu-core", "fonts-noto-cjk", "fonts-noto-color-emoji", "firefox-esr", "mousepad", "pcmanfm"];
 
 /** Who the desktop runs as: the host's user (`sudo` needs the name to exist, and docker gives a new
@@ -47,6 +47,8 @@ exec dbus-run-session -- bash -c '
   /usr/libexec/at-spi-bus-launcher --launch-immediately >/run/uq/atspi.log 2>&1 &
   gsettings set org.gnome.desktop.interface toolkit-accessibility true || true
   openbox >/run/uq/openbox.log 2>&1 &
+  # Without a compositor GTK 4 reports its elements further from where they are: clicks on small ones miss.
+  xcompmgr >/run/uq/xcompmgr.log 2>&1 &
   echo "$DBUS_SESSION_BUS_ADDRESS" >/run/uq/bus.tmp && mv /run/uq/bus.tmp /run/uq/bus
   exec sleep infinity'
 `;

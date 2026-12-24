@@ -270,6 +270,21 @@ export const settingsSchema = z.object({
         env: z.record(z.string(), z.string()).default({}),
       }).optional(),
     }).strict().prefault({}),
+    /** Task runner (docs §18.5a): gives agents `desktop_task`, which hands several steps in one app to a decision model
+     *  (TypeSafe Jev, or a server speaking its protocol) that picks each click. It costs about a third of the agent
+     *  doing them itself. Off unless set: on every step the text in the app's window goes to that service. Works with
+     *  agent-desktop, Cua Driver and the container desktop. */
+    decider: z.object({
+      provider: z.enum(["typesafe-jev", "typesafe-compatible"]),
+      /** Pinned: the thresholds were measured with it. */
+      model: z.string().default("jev-1.16.0"),
+      /** The API key: {env} | {file} | {command}. */
+      credential: secretRefSchema.optional(),
+      /** As permissions.json `judge.options`: baseUrl, authHeader, authScheme, headers, name. */
+      options: z.record(z.string(), z.unknown()).default({}),
+      /** From this probability a step counts as done; below, it looks again or hands back to the agent. */
+      doneAt: z.number().min(0.5).max(1).default(0.8),
+    }).optional(),
     /** A desktop of the agent's own, in a container on this machine (docs §18.3; needs podman (rootless) or docker). `{}`
      *  turns it on; the first start builds its image (minutes, about 1.5 GB). Rules for it are
      *  `Mcp(container-desktop/<tool>)`. After a change here: `uniqlaw desktop reset`. */

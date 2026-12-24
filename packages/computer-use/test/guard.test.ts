@@ -9,12 +9,12 @@ import { agentDesktop, Guard, type ActionRecord, type PermissionAnswer, type Per
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => { for (const c of cleanups.splice(0).reverse()) await c(); });
 
-async function setup(o: { headed?: boolean; answer?: (r: PermissionRequest) => PermissionAnswer | Promise<PermissionAnswer>; idleMs?: number; callMs?: number; askMs?: number } = {}) {
+async function setup(o: { headed?: boolean; own?: boolean; answer?: (r: PermissionRequest) => PermissionAnswer | Promise<PermissionAnswer>; idleMs?: number; callMs?: number; askMs?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "uq-guard-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "calls.jsonl");
   const asked: PermissionRequest[] = [], records: ActionRecord[] = [];
-  const g = new Guard({ descriptor: agentDesktop, log: silentLogger, settings: { command: [process.execPath, join(import.meta.dir, "fake-driver.ts")], env: { FAKE_LOG: file }, ...(o.headed ? { headed: true } : {}) },
+  const g = new Guard({ descriptor: agentDesktop, log: silentLogger, settings: { command: [process.execPath, join(import.meta.dir, "fake-driver.ts")], env: { FAKE_LOG: file }, ...(o.headed ? { headed: true } : {}), ...(o.own ? { own: true } : {}) },
     ask: async (_c, r) => { asked.push(r); return await o.answer?.(r) ?? { behavior: "allow" }; }, record: (r) => records.push(r),
     ...(o.idleMs ? { idleMs: o.idleMs } : {}), ...(o.callMs ? { callMs: o.callMs } : {}), ...(o.askMs ? { askMs: o.askMs } : {}) });
   cleanups.push(() => g.close());
@@ -33,7 +33,7 @@ const batch = (...e: [string, string][]) => ({ commands_json: JSON.stringify(e.m
 test("only known tools are listed, without the arguments that write files", async () => {
   const { g, call, calls } = await setup();
   expect(g.tools.map((t) => t.name)).toEqual(["desktop_snapshot", "desktop_click", "desktop_type", "desktop_mouse_click", "desktop_screenshot", "desktop_batch"]);
-  expect(Object.keys(g.tools.find((t) => t.name === "desktop_screenshot")!.inputSchema.properties!)).toEqual(["app"]);
+  expect(Object.keys(g.tools.find((t) => t.name === "desktop_screenshot")!.inputSchema.properties!)).toEqual(["app", "screen"]);
   expect((await call("desktop_screenshot", { output_path: "/home/u/.bashrc" })).text).toContain("no argument output_path");
   expect((await call("desktop_batch", { commands_json: JSON.stringify([{ command: "screenshot", args: { "output-path": "/x" } }]) })).text).toContain("no argument output-path");
   expect((await call("desktop_batch", { commands_json: JSON.stringify([{ command: "sandbox-exec", args: {} }]) })).text).toContain("not available");
@@ -91,13 +91,39 @@ test("headed: when the accessibility action is refused too, the answer is why th
   expect(calls()).toHaveLength(2);
 });
 
+test("headed: a dialog the driver can't find on the display is clicked through the accessibility tree", async () => {
+  const { call, records } = await setup({ headed: true });
+  expect((await call("desktop_click", { ref_id: "@s1:covered" })).json.data.via).toBe("semantic");
+  expect(records[0]!.fallbacks).toBe(1);
+});
+
+test("on the agents' own screen: the accessibility action first, then the pointer, then the element's middle; the same in a batch", async () => {
+  const { call, calls, records } = await setup({ headed: true, own: true });
+  const via = async (ref: string) => { const n = calls().length; const r = await call("desktop_click", { ref_id: `@s1:${ref}` }); return [r.json.ok, calls().slice(n).map((c) => `${c.headed ? "pointer" : "semantic"} ${c.tool.slice(8)}`)]; };
+  expect(await via("ok")).toEqual([true, ["semantic click"]]);
+  expect(await via("row")).toEqual([true, ["semantic click", "pointer click"]]);
+  expect(await via("oddrow")).toEqual([true, ["semantic click", "pointer click", "pointer get", "pointer mouse_click"]]);
+  expect(calls().at(-1)!.args).toEqual({ xy: "60,25" });
+  expect(await via("gone")).toEqual([false, ["semantic click"]]);
+  // A menu entry (as the last reading showed it): the pointer first.
+  await call("desktop_snapshot", { app: "Forms" });
+  expect(await via("popover")).toEqual([true, ["pointer click", "semantic click"]]);
+  const n = calls().length;
+  const list = (...e: [string, string][]) => ({ commands_json: JSON.stringify(e.map(([command, ref_id]) => ({ command, args: { ref_id } }))) });
+  const r = await call("desktop_batch", list(["type", "@s1:text"], ["click", "@s1:row"], ["type", "@s1:text"], ["type", "@s1:text"], ["click", "@s1:gone"], ["click", "@s1:ok"]));
+  expect(calls().slice(n).map((c) => `${c.headed ? "pointer" : "semantic"} ${c.tool.slice(8)}`)).toEqual(["pointer batch", "semantic click", "pointer click", "pointer batch", "semantic click"]);
+  expect(r.json.data).toMatchObject({ total_entries: 6, completed_entries: 5, not_started_entries: 1 });
+  expect(r.json.data.results.map((x: { index: number; ok: boolean }) => [x.index, x.ok])).toEqual([[0, true], [1, true], [2, true], [3, true], [4, false]]);
+  expect(records.at(-1)!.outcome).toMatchObject({ ok: false, code: "STALE_REF" });
+});
+
 test("headed: no other failure is sent again as a click of another kind", async () => {
   const { call, calls } = await setup({ headed: true });
-  for (const [ref, code] of [["gone", "STALE_REF"], ["covered", "ACTION_FAILED"], ["unsure", "TIMEOUT"]] as const) expect((await call("desktop_click", { ref_id: `@s1:${ref}` })).json.error.code).toBe(code);
-  expect(calls().map((c) => c.headed)).toEqual([true, true, true]);
+  for (const [ref, code] of [["gone", "STALE_REF"], ["unsure", "TIMEOUT"]] as const) expect((await call("desktop_click", { ref_id: `@s1:${ref}` })).json.error.code).toBe(code);
+  expect(calls().map((c) => c.headed)).toEqual([true, true]);
   // Not ready in 500 ms: the wait the tool normally has, by the pointer.
   expect((await call("desktop_click", { ref_id: "@s1:slow" })).json.data.via).toBe("pointer");
-  expect(calls().slice(3).map((c) => [c.headed, c.args.timeout_ms])).toEqual([[true, 500], [true, 5000]]);
+  expect(calls().slice(2).map((c) => [c.headed, c.args.timeout_ms])).toEqual([[true, 500], [true, 5000]]);
 });
 
 test("without headed there is no second attempt", async () => {

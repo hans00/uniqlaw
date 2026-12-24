@@ -35,6 +35,8 @@ export interface TypeSafeJudgeOptions {
   authScheme?: string;
   headers?: Record<string, string>;
   name?: string;
+  /** What it is for, in errors about its key. */
+  purpose?: string;
   fetch?: typeof fetch;
 }
 
@@ -78,28 +80,45 @@ export function inducedAnswer(a: NoulAnswer | undefined): Pick<JudgeVerdict, "pI
 }
 export const parseJevResponse = parseSystemOneResponse;
 
-export class TypeSafeJudge implements ApprovalJudge {
+/** POST /v1/systemone: named typed questions over one state. */
+export class SystemOne {
   readonly name: string;
   private key?: Promise<string>;
   constructor(private readonly o: TypeSafeJudgeOptions) { this.name = o.name ?? "Jev"; }
 
-  async judge(req: JudgeInput, signal: AbortSignal): Promise<JudgeVerdict> {
+  async post(body: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
     const headers: Record<string, string> = { ...this.o.headers, "content-type": "application/json" };
     if (this.o.key) {
       // Resolve the key once; a failed resolution is retried on the next request.
-      this.key ??= this.o.key().catch((e) => { this.key = undefined; throw new Error(`judge API key: ${e instanceof Error ? e.message : String(e)}`); });
+      this.key ??= this.o.key().catch((e) => { this.key = undefined; throw new Error(`${this.o.purpose ?? "judge"} API key: ${e instanceof Error ? e.message : String(e)}`); });
       const key = await this.key;
       const scheme = this.o.authScheme ?? "Bearer";
       headers[this.o.authHeader ?? "authorization"] = scheme ? `${scheme} ${key}` : key;
     }
-    const res = await (this.o.fetch ?? fetch)(`${this.o.baseUrl.replace(/\/$/, "")}/v1/systemone`, {
-      method: "POST", headers, body: JSON.stringify(systemOneRequestBody(req, this.o.model)), signal,
-    });
+    const res = await (this.o.fetch ?? fetch)(`${this.o.baseUrl.replace(/\/$/, "")}/v1/systemone`, { method: "POST", headers, body: JSON.stringify({ model: this.o.model, ...body }), signal });
     if (!res.ok) {
       const detail = (await res.text().catch(() => "")).replace(/\s+/g, " ").slice(0, 200);
-      throw new Error(`TypeSafe API HTTP ${res.status}${detail ? `: ${detail}` : ""}`);
+      throw new SystemOneError(`TypeSafe API HTTP ${res.status}${detail ? `: ${detail}` : ""}`, res.status);
     }
-    return parseSystemOneResponse(await res.json());
+    return res.json();
+  }
+
+  /** The answers, as the service gave them. */
+  async ask(state: unknown, questions: Record<string, unknown>, signal: AbortSignal): Promise<Record<string, unknown>> {
+    const r = await this.post({ state, questions }, signal) as { answers?: unknown } | null;
+    if (!r?.answers || typeof r.answers !== "object") throw new Error("unexpected TypeSafe response: no answers");
+    return r.answers as Record<string, unknown>;
+  }
+}
+export class SystemOneError extends Error { constructor(message: string, readonly status: number) { super(message); } }
+
+export class TypeSafeJudge implements ApprovalJudge {
+  readonly name: string;
+  private api: SystemOne;
+  constructor(private readonly o: TypeSafeJudgeOptions) { this.api = new SystemOne(o); this.name = this.api.name; }
+
+  async judge(req: JudgeInput, signal: AbortSignal): Promise<JudgeVerdict> {
+    return parseSystemOneResponse(await this.api.post(systemOneRequestBody(req, this.o.model), signal));
   }
 }
 
@@ -110,17 +129,24 @@ export class JevJudge extends TypeSafeJudge {
   }
 }
 
-/** Build a backend from `judge.options` (already merged with the credential/model shorthands). */
-export function createTypeSafeJudge(kind: "typesafe-jev" | "typesafe-compatible", options: unknown,
-  resolve: (ref: z.infer<typeof secretRefSchema>) => Promise<string>): TypeSafeJudge {
+type Resolve = (ref: z.infer<typeof secretRefSchema>) => Promise<string>;
+type Kind = "typesafe-jev" | "typesafe-compatible";
+
+function clientOptions(kind: Kind, options: unknown, resolve: Resolve, where: string): TypeSafeJudgeOptions {
   const o = typesafeOptionsSchema.parse(options);
-  if (kind === "typesafe-compatible" && !o.baseUrl) throw new Error("typesafe-compatible needs judge.options.baseUrl");
-  if (kind === "typesafe-jev" && !o.credential) throw new Error("typesafe-jev needs judge.options.credential (a secret ref to the TypeSafe API key)");
+  if (kind === "typesafe-compatible" && !o.baseUrl) throw new Error(`typesafe-compatible needs ${where}.options.baseUrl`);
+  if (kind === "typesafe-jev" && !o.credential) throw new Error(`typesafe-jev needs ${where}.options.credential (a secret ref to the TypeSafe API key)`);
   const ref = o.credential;
-  return new TypeSafeJudge({
+  return {
+    purpose: where,
     baseUrl: o.baseUrl ?? TYPESAFE_API, model: o.model ?? DEFAULT_JEV_MODEL,
     ...(ref ? { key: () => resolve(ref) } : {}),
     authHeader: o.authHeader, authScheme: o.authScheme, headers: o.headers,
     name: o.name ?? (kind === "typesafe-jev" ? "Jev" : "TypeSafe"),
-  });
+  };
 }
+
+/** Build a backend from `judge.options` (already merged with the credential/model shorthands). */
+export const createTypeSafeJudge = (kind: Kind, options: unknown, resolve: Resolve) => new TypeSafeJudge(clientOptions(kind, options, resolve, "judge"));
+/** The same service for other questions (computer use's task runner); `where` names the setting in errors. */
+export const createSystemOne = (kind: Kind, options: unknown, resolve: Resolve, where: string) => new SystemOne(clientOptions(kind, options, resolve, where));

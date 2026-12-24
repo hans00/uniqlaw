@@ -7,6 +7,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { Logger } from "@uniqlaw/core";
 import { imageFiles, type ImageUser } from "./image.ts";
+import { rfbPicture } from "./rfb-picture.ts";
 
 export interface DesktopSettings {
   /** Folders shared with the desktop, at the same path. */
@@ -122,7 +123,7 @@ export class DesktopContainer {
    *  environment (DOCKER_HOST, DOCKER_CONTEXT, CONTAINER_HOST, …) to reach the same engine as everything else here; none
    *  of it goes on into the container. */
   driver(...command: string[]) {
-    return { command: async () => [...await this.exec(), ...command], headed: true, env: { ...process.env } as Record<string, string> };
+    return { command: async () => [...await this.exec(), ...command], headed: true, own: true, env: { ...process.env } as Record<string, string> };
   }
   private async inside(cwd?: string): Promise<string[]> { return [...(await this.find()).cmd, "exec", "-i", ...(cwd ? ["-w", cwd] : []), this.name]; }
 
@@ -268,6 +269,8 @@ export class DesktopContainer {
 
   /** A pipe to the desktop's screen (RFB, no password: only this container's user can open the socket). */
   async screen(): Promise<string[]> { return [...await this.inside(), "socat", "-", "UNIX-CONNECT:/run/uq/rfb.sock"]; }
+  /** The whole screen as a PNG. Not through the driver: it takes none while a compositor runs, and one does. */
+  async picture(): Promise<Buffer> { return rfbPicture(await this.screen()); }
 
   /** Files a `sudo` left in the shared folders belong to nobody the user knows on the host. */
   private async foreignFiles(from: number): Promise<string> {

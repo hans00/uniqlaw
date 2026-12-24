@@ -8,6 +8,7 @@ import type { Logger } from "@uniqlaw/core";
 import { DriverConnection, NotSent, OutcomeUnknown } from "./connection.ts";
 import type { HaltSwitch, Hold } from "./control.ts";
 import type { ShotStore } from "./shots.ts";
+import { parseTask, runTask, taskReport, taskTool, TASK_TOOL, type Decider } from "./task.ts";
 import { obj, SeenElements, type Args, type DriverDescriptor, type Outcome, type Send, type Step, type StepKind } from "./descriptor.ts";
 
 export interface DriverSettings {
@@ -15,6 +16,8 @@ export interface DriverSettings {
   command?: string[] | (() => Promise<string[]>);
   /** agent-desktop: move the real pointer and take the focus. */
   headed?: boolean;
+  /** The screen is the agents' own (the container desktop). */
+  own?: boolean;
   env?: Record<string, string>;
 }
 
@@ -31,6 +34,8 @@ export interface ActionRecord {
   id: string; shots?: boolean;
   ts: string; driver: string; caller: string; tool: string; steps: ActionStep[];
   decision: "allow" | "deny" | "cancelled" | "timeout" | "stopped"; deniedStep?: number;
+  /** The `desktop_task` it was part of. */
+  task?: string;
   outcome?: Outcome | { ok: false; code: "outcome_unknown" | "error" }; fallbacks?: number;
   /** Milliseconds: waiting for permission, for the desktop to be free, and for the driver. */
   ms: { permission: number; queue?: number; driver?: number };
@@ -101,6 +106,10 @@ export interface GuardOptions {
   halt?: HaltSwitch;
   hold?: Hold;
   shots?: ShotStore;
+  /** The whole screen as a PNG, where the desktop gives it better than the driver does. */
+  picture?: () => Promise<Buffer>;
+  /** Turns on `desktop_task`, for drivers that support it. */
+  decider?: Decider;
   /** Ends the driver where killing the process here doesn't (inside a container). */
   onInterrupt?: () => void;
   /** An action is sent (true), or is over (false). */
@@ -109,6 +118,18 @@ export interface GuardOptions {
   callMs?: number;
   askMs?: number;
 }
+
+const newRecord = (driver: string, caller: string, tool: string): Omit<ActionRecord, "steps"> => ({ id: `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`, ts: new Date().toISOString(), driver, caller, tool, decision: "allow", ms: { permission: 0 } });
+
+interface CallOptions {
+  /** The tool's name as the provider knows it. */
+  exposed?: string;
+  signal?: AbortSignal;
+}
+/** One action of a task. */
+interface PartOf { id: string; call: PermissionRequest["call"]; ms: number; onRecord: (r: ActionRecord) => void }
+
+const TASK_PROMPT = " Several plain steps in one app (forms, settings, dialogs): hand them over together with `desktop_task`; it costs far less than doing each click yourself. Check what it reports.";
 
 export class Guard {
   private main: DriverConnection;
@@ -170,14 +191,25 @@ export class Guard {
     return undefined;
   }
 
-  private async picture(id: string, when: "before" | "after") {
+  private get canPicture() { return !!(this.o.picture ?? this.o.descriptor.screenshot); }
+  private async wholeScreen(timeoutMs: number): Promise<Buffer> {
+    if (this.o.picture) return this.o.picture();
+    const s = this.o.descriptor.screenshot!;
+    const r = await this.main.call(s.tool, s.args, timeoutMs);
+    const img = r.content.find((c) => c.type === "image");
+    if (img?.type !== "image") throw new Error(r.content.find((c) => c.type === "text")?.text?.slice(0, 200) ?? "no image");
+    return Buffer.from(img.data, "base64");
+  }
+  /** The agent asks for the whole screen, and the desktop gives that itself. */
+  private ownPicture(tool: string, args: Args) {
     const s = this.o.descriptor.screenshot;
-    if (!s || !this.o.shots || this.noShots) return false;
+    return this.o.picture && s?.tool === tool && Object.keys(s.args).every((k) => args[k] !== undefined) ? this.o.picture : undefined;
+  }
+
+  private async picture(id: string, when: "before" | "after") {
+    if (!this.canPicture || !this.o.shots || this.noShots) return false;
     try {
-      const r = await this.main.call(s.tool, s.args, 8000);
-      const img = r.content.find((c) => c.type === "image");
-      if (img?.type !== "image") throw new Error(r.content.find((c) => c.type === "text")?.text?.slice(0, 200) ?? "no image");
-      const png = Buffer.from(img.data, "base64");
+      const png = await this.wholeScreen(8000);
       this.o.shots.put(id, when, png);
       // How the last action left the screen is how this one found it.
       if (when === "before" && this.noAfter) this.o.shots.put(this.noAfter, "after", png);
@@ -193,7 +225,8 @@ export class Guard {
   }
 
   get name() { return this.o.name ?? this.o.descriptor.name; }
-  get prompt() { return this.o.prompt?.() ?? this.o.descriptor.prompt; }
+  get prompt() { return (this.o.prompt?.() ?? this.o.descriptor.prompt) + (this.hasTasks ? TASK_PROMPT : ""); }
+  private get hasTasks() { return this.list.some((t) => t.name === TASK_TOOL); }
   private local(tool: string) { return this.o.local?.find((l) => l.tool.name === tool); }
   /** The driver's tools the agent gets, with the driver's own names; empty until it could be started. */
   get tools(): Tool[] { return this.list; }
@@ -211,6 +244,8 @@ export class Guard {
         return { name: t.name, description: t.description ?? "", inputSchema: { ...t.inputSchema, properties } };
       });
       if (!this.list.length) throw new Error(`${d.name} has none of the tools UniQlaw knows (another version?)`);
+      const { decider } = this.o;
+      if (decider && d.task?.reads.every((r) => this.list.some((t) => t.name === r))) this.list.push(taskTool(decider.name));
       this.list.push(...(this.o.local ?? []).map((l) => l.tool));
       this.o.log.info("driver ready", { driver: this.name, tools: this.list.length });
       onTools();
@@ -248,8 +283,73 @@ export class Guard {
     return { kind: s.kind, ...(n > 1 ? { step: `${i + 1} of ${n}` } : {}), ...(Object.keys(target).length ? { target } : {}), args: s.args };
   }
 
-  /** `exposed`: the tool's name as the provider knows it. */
-  async call(caller: string, tool: string, args: Args, o: { exposed?: string; signal?: AbortSignal } = {}): Promise<CallToolResult> {
+  async call(caller: string, tool: string, args: Args, o: CallOptions = {}): Promise<CallToolResult> {
+    return tool === TASK_TOOL && this.hasTasks ? this.task(caller, args, o) : this.single(caller, tool, args, o);
+  }
+
+  /** `desktop_task`: asked for its reading once; each action it takes is a call of its own. */
+  private async task(caller: string, args: Args, o: CallOptions): Promise<CallToolResult> {
+    const { task: support } = this.o.descriptor, decider = this.o.decider!;
+    let t: ReturnType<typeof parseTask>;
+    try { t = parseTask(args); } catch (e) { return refusal(`${(e as Error).message}. Nothing was done.`); }
+    const t0 = performance.now(), app = oneLine(t.app), call = { tool: o.exposed ?? TASK_TOOL, input: args };
+    const rec: ActionRecord = { ...newRecord(this.name, caller, TASK_TOOL), steps: [{ tool: TASK_TOOL, kind: "read", app }] };
+    const done = (text: string, isError: boolean): CallToolResult => {
+      try { this.o.record?.(rec); } catch (e) { this.o.log.warn("action log failed", { e: String(e) }); }
+      return { content: [{ type: "text", text }], ...(isError ? { isError: true } : {}) };
+    };
+    const no = this.barred(["input"]);
+    if (no) { rec.decision = "stopped"; return done(`${no}. Nothing was done.`, true); }
+    const cut = this.cut.signal, callMs = this.o.callMs ?? CALL_MS, late = AbortSignal.timeout(Math.max(1, callMs - 5000));
+    const signal = AbortSignal.any([cut, late, ...(o.signal ? [o.signal] : [])]);
+    // What it reads again and again is asked once; a rule against one of the reading tools holds here too.
+    const asks = [{ tool: TASK_TOOL, args: { goal: t.goal, steps: t.steps, values: t.values, sends_window_text_to: decider.name, actions: "each is asked for separately" } as Args }, ...support!.reads.map((tool) => ({ tool, args: { app: t.app } as Args }))];
+    for (const a of asks) {
+      const r = signal.aborted ? undefined : await this.o.ask(caller, { tool: `mcp__${this.name}__${a.tool}`, input: { kind: "read", target: { app }, args: a.args }, call }, signal);
+      rec.ms.permission = Math.round(performance.now() - t0);
+      if (cut.aborted) { rec.decision = "stopped"; return done(`${this.barred(["input"]) ?? "The user stopped this"}. Nothing was done.`, true); }
+      if (!r || signal.aborted) { rec.decision = late.aborted ? "timeout" : "cancelled"; return done(`${late.aborted ? "No one answered the permission request in time" : "Cancelled while waiting for permission"}. Nothing was done.`, true); }
+      if (r.behavior === "deny") { rec.decision = "deny"; return done(`${a.tool}: ${r.message ?? "denied"}. Nothing was done.`, true); }
+    }
+    const left = () => Math.max(1, callMs - (performance.now() - t0));
+    const read: Send = (tool, a) => this.turnstile.run(async () => {
+      if (signal.aborted) throw new Error("stopped");
+      this.running++;
+      try {
+        const r = await this.main.call(tool, a, Math.min(15_000, left()), signal);
+        if (!r.isError) this.learned(tool, a, r);
+        return r;
+      } finally { this.running--; }
+    });
+    const result = await runTask(t, {
+      decider, signal, screen: () => support!.screen(t.app, read), apps: () => support!.apps(read),
+      act: async (tool, a) => {
+        let sub: ActionRecord | undefined;
+        const r = await this.single(caller, tool, a, { ...o, signal }, { id: rec.id, call, ms: left(), onRecord: (x) => { sub = x; } });
+        const text = r.content[0]?.type === "text" ? r.content[0].text : "";
+        const askedMs = sub?.ms.permission ?? 0;
+        if (sub?.decision === "deny" || sub?.decision === "timeout") return { ok: false, denied: text, askedMs };
+        if (sub?.decision === "stopped" || sub?.decision === "cancelled") return { ok: false, stopped: text, askedMs };
+        const outcome = sub?.outcome, code = outcome?.code;
+        return { ok: outcome?.ok === true, ...(outcome ? { outcome } : {}), note: code && code !== "error" && code !== "outcome_unknown" ? code : text.slice(0, 300), askedMs };
+      },
+    });
+    if (cut.aborted) { result.status = "stopped"; result.why = this.barred(["input"]) ?? "The user stopped this"; }
+    else if (late.aborted && result.status === "stopped") { result.status = "limit"; result.why = "a single call can't take longer than this"; }
+    rec.ms.permission += result.ms.permission;
+    rec.ms.driver = Math.round(performance.now() - t0) - rec.ms.permission;
+    rec.outcome = { ok: result.status === "done", code: result.status };
+    return done(JSON.stringify(taskReport(result)), false);
+  }
+
+  /** What a reading showed; element handles from before a person used the screen come back only with it. */
+  private learned(tool: string, args: Args, r: CallToolResult) {
+    try { this.o.descriptor.learn(tool, args, r, this.seen); } catch (e) { this.o.log.warn("driver result not understood", { driver: this.o.descriptor.name, tool, e: String(e) }); }
+    // Emptied when they gave it back: something in it means the elements were read again.
+    if (!this.seen.empty) this.changedHands = false;
+  }
+
+  private async single(caller: string, tool: string, args: Args, o: CallOptions = {}, part?: PartOf): Promise<CallToolResult> {
     const d = this.o.descriptor;
     const local = this.local(tool);
     let steps: Step[];
@@ -265,22 +365,22 @@ export class Guard {
     } catch (e) { return refusal(`${(e as Error).message}. Nothing was done.`); }
 
     const t0 = performance.now();
-    const rec: ActionRecord = { id: `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`, ts: new Date().toISOString(), driver: this.name, caller, tool, decision: "allow", ms: { permission: 0 },
+    const rec: ActionRecord = { ...newRecord(this.name, caller, tool), ...(part ? { task: part.id } : {}),
       steps: steps.map((s) => { const { known: _, ...x } = this.describe(s); const typed = TEXT_ARGS.map((k) => s.args[k]).find((v) => typeof v === "string") as string | undefined;
         return { tool: s.tool, kind: s.kind, ...x, ...(local && typeof s.args.cmd === "string" ? { command: s.args.cmd.slice(0, 1000) } : {}), ...(typed !== undefined && s.kind === "input" ? { chars: typed.length } : {}) }; }) };
     const since = (t: number) => Math.round(performance.now() - t);
-    const done = (r: CallToolResult) => { try { this.o.record?.(rec); } catch (e) { this.o.log.warn("action log failed", { e: String(e) }); } return r; };
+    const done = (r: CallToolResult) => { part?.onRecord(rec); try { this.o.record?.(rec); } catch (e) { this.o.log.warn("action log failed", { e: String(e) }); } return r; };
     const kinds = steps.map((s) => s.kind);
     const stopped = (why: string, what = "Nothing was done.") => { if (rec.decision === "allow" && what === "Nothing was done.") rec.decision = "stopped"; return done(refusal(`${why}. ${what}`)); };
     const no = this.barred(kinds);
     if (no) return stopped(no);
     if (this.changedHands && steps.some((s) => s.kind === "input" && s.handle && !this.seen.get(s.handle))) return stopped("A person used this desktop since you read it, so this element may not be what it was. Read the screen again");
     const cut = this.cut.signal, kill = this.kill.signal;
-    const callMs = this.o.callMs ?? CALL_MS, askMs = Math.min(this.o.askMs ?? ASK_MS, callMs);
+    const callMs = part?.ms ?? this.o.callMs ?? CALL_MS, askMs = Math.min(this.o.askMs ?? ASK_MS, callMs);
     const late = AbortSignal.timeout(askMs);
     const signal = AbortSignal.any([late, cut, ...(o.signal ? [o.signal] : [])]);
     for (const [i, s] of steps.entries()) {
-      const a = signal.aborted ? undefined : await this.o.ask(caller, { tool: `mcp__${this.name}__${s.tool}`, input: this.input(s, i, steps.length), call: { tool: o.exposed ?? tool, input: args } }, signal);
+      const a = signal.aborted ? undefined : await this.o.ask(caller, { tool: `mcp__${this.name}__${s.tool}`, input: this.input(s, i, steps.length), call: part?.call ?? { tool: o.exposed ?? tool, input: args } }, signal);
       rec.ms.permission = since(t0);
       if (cut.aborted) return stopped(this.barred(kinds) ?? "The user stopped this");
       if (late.aborted && !o.signal?.aborted) { rec.decision = "timeout"; return done(refusal("No one answered the permission request in time. Nothing was done.")); }
@@ -322,15 +422,18 @@ export class Guard {
         if (acts && await this.picture(rec.id, "before")) rec.shots = true;
         if (cut.aborted) return stopped(this.barred(kinds) ?? "The user stopped this");
         t2 = performance.now();
-        const to = (c: DriverConnection): Send => async (n, a) => { const r = await c.call(n, a, Math.max(1, left()), cut); sent = true; return r; };
+        const to = (c: DriverConnection): Send => async (n, a) => {
+          const own = this.ownPicture(n, a);
+          const r: CallToolResult = own ? { content: [{ type: "image", mimeType: "image/png", data: (await own()).toString("base64") }] } : await c.call(n, a, Math.max(1, left()), cut);
+          sent = true;
+          return r;
+        };
         const send = to(this.main);
-        const r = d.run ? await d.run(tool, args, send, this.semantic && to(this.semantic)) : { result: await send(tool, args) };
+        const r = d.run ? await d.run(tool, args, send, this.semantic && to(this.semantic), { own: !!this.o.settings.own, role: (h) => this.seen.get(h)?.role }) : { result: await send(tool, args) };
         rec.ms.driver = since(t2);
         rec.outcome = d.outcome(r.result);
         if (r.fallbacks) rec.fallbacks = r.fallbacks;
-        try { d.learn(tool, args, r.result, this.seen); } catch (e) { this.o.log.warn("driver result not understood", { driver: d.name, tool, e: String(e) }); }
-        // Emptied when they gave it back: something in it means the elements were read again.
-        if (!this.seen.empty) this.changedHands = false;
+        this.learned(tool, args, r.result);
         // Both drivers send the same data twice, as text and as structuredContent: the model needs it once.
         const content = r.result.content.length || !obj(r.result.structuredContent) ? r.result.content : [{ type: "text" as const, text: JSON.stringify(r.result.structuredContent) }];
         return done({ content, ...(r.result.isError ? { isError: true } : {}) });
