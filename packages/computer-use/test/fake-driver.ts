@@ -65,7 +65,7 @@ function orderRun(tool: string, a: A): A | undefined {
   if (tool === "desktop_set_value") order.mail = String(a.value);
   else if (ref === "save") order.saved = true;
   else if (ref === "panel") order.panel = !order.panel;
-  else if (ref === "vague") return failed("click", "TIMEOUT", {}, "unknown");
+  else if (ref === "vague") return failed("click", "TIMEOUT", {}, process.env.FAKE_DELIVERY ?? "unknown");
   else if (ref === "broken") return failed("click", "ACTION_FAILED", {});
   else if (ref === "freeze") order.frozen = true;
   else if (ref === "urgent") order.urgent = !order.urgent;

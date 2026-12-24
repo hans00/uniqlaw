@@ -110,9 +110,11 @@ test("it hands back rather than guess: nothing fits, no value given, nothing cha
   expect(round.json.why).toStartWith("it goes round in circles");
   expect(round.json.actions).toHaveLength(4);
   // The driver can't say whether it clicked: not a second time.
-  const vague = await setup(() => ({ use: '"Vague"', enough: 0.9 }));
-  expect((await vague.run(one)).json).toMatchObject({ status: "stuck", why: expect.stringContaining("not known whether the last action happened"), actions: [expect.any(String)] });
-  expect(vague.acts()).toHaveLength(1);
+  for (const delivery of ["unknown", "delivery_uncertain"]) {
+    const vague = await setup(() => ({ use: '"Vague"', enough: 0.9 }), undefined, { FAKE_DELIVERY: delivery });
+    expect((await vague.run(one)).json).toMatchObject({ status: "stuck", why: expect.stringContaining("not known whether the last action happened"), actions: [expect.any(String)] });
+    expect(vague.acts()).toHaveLength(1);
+  }
   // An action that failed doesn't complete a step, however sure the model is of what it would have done.
   expect((await (await setup((s) => (s.actions_already_taken[0] === "none" ? { use: '"Broken"' } : { enough: 0.95 }))).run(one)).json).toMatchObject({ status: "stuck" });
   // A box it has set isn't offered again in the same step.

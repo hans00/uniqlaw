@@ -236,7 +236,7 @@ export async function runTask(t: Task, h: TaskHost): Promise<TaskResult> {
       if (r.ok && !changed) what += c.unseen ? " (the screen doesn't show whether it is on now)" : " (nothing changed)";
       history[at] = what;
       // Whether it was delivered isn't known: going on could do it a second time.
-      if (!r.ok && (r.outcome?.code === "outcome_unknown" || /unknown/.test((r.outcome as { delivery?: string } | undefined)?.delivery ?? ""))) return end("stuck", `it is not known whether the last action happened${r.note ? ` (${r.note})` : ""}; check before doing it again`);
+      if (!r.ok && (r.outcome?.code === "outcome_unknown" || /unknown|uncertain/.test((r.outcome as { delivery?: string } | undefined)?.delivery ?? ""))) return end("stuck", `it is not known whether the last action happened${r.note ? ` (${r.note})` : ""}; check before doing it again`);
       const did = `${c.op}\n${c.name}`;
       if (looking) { if (changed) ends = new Map([...ends].filter(([, broken]) => broken)); else ends.set(did, !r.ok); }
       else { ends = new Map([...ends].filter(([, broken]) => broken)); if (r.ok) failed.delete(did); else failed.add(did); }
