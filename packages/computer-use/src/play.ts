@@ -146,7 +146,11 @@ export interface PlayResult {
 
 export async function play(p: Play, h: PlayHost, o: { timeoutMs: number; signal?: AbortSignal }): Promise<PlayResult> {
   const ended = new AbortController(), signal = o.signal ? AbortSignal.any([o.signal, ended.signal]) : ended.signal;
-  const command = await h.connect(o.signal), limit = performance.now() + o.timeoutMs - 5000;
+  // Waiting for permission, for the desktop and for its start count too.
+  const limit = performance.now() + o.timeoutMs - 5000;
+  const inTime = () => { if (limit - performance.now() < 3000) throw new Error("There is no time left in this call: waiting for permission or for the desktop took it. No key was pressed; try again"); };
+  inTime();
+  const command = await h.connect(o.signal);
   let kill = () => {};
   const early = setTimeout(() => kill(), 8000), cut = () => kill();
   o.signal?.addEventListener("abort", cut, { once: true });
@@ -180,6 +184,7 @@ export async function play(p: Play, h: PlayHost, o: { timeoutMs: number; signal?
   try {
     // A question the service refuses fails here, before a key is pressed.
     if (!signal.aborted) await ask(await screen.jpeg(SIDE)).catch((e) => { if (!signal.aborted) throw new Error(`${h.watcher.name} doesn't take the question: ${e instanceof Error ? e.message : String(e)}. No key was pressed`); });
+    if (!signal.aborted) inTime();
     for (const k of p.start) if (!signal.aborted) { await screen.tap([k]); await Bun.sleep(100); }
     t0 = answered = performance.now();
     const until = Math.min(t0 + p.seconds * 1000, limit);
