@@ -1,6 +1,6 @@
 // `uniqlaw desktop view`: a native viewer (a stand-in) gets the daemon's screen over a unix socket.
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { nativeViewer, viewDesktop } from "../src/desktop-view.ts";
@@ -61,3 +61,26 @@ test("only a TigerVNC viewer, and only with a screen", () => {
     expect(nativeViewer({ PATH: other, DISPLAY: ":9" })).toBeUndefined();
   }
 });
+
+test("--worker: what is shown and what is taken over is that worker's desktop, here and on a paired computer", async () => {
+  const s = setup(TALK), project = join(s.dir, "project"), calls: { path: string; q: Record<string, string>; body?: Record<string, unknown> }[] = [];
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (req, srv) => {
+    const u = new URL(req.url), { viewer: _, ...q } = Object.fromEntries(u.searchParams), post = req.method === "POST";
+    calls.push({ path: u.pathname, q, ...(post ? { body: await req.json() as Record<string, unknown> } : {}) });
+    return post ? Response.json({ ok: true }) : srv.upgrade(req) ? undefined : new Response("no", { status: 400 });
+  }, websocket: { open: (ws) => { ws.sendBinary(Buffer.from("RFB 003.008\n")); }, message: () => {} } });
+  cleanups.push(() => server.stop(true));
+  mkdirSync(join(project, ".uniqlaw"), { recursive: true });
+  writeFileSync(join(project, ".uniqlaw", "settings.json"), JSON.stringify({ profiles: { main: { provider: "claude-code" } } }));
+  writeFileSync(join(project, ".uniqlaw", "runtime.json"), JSON.stringify({ pid: process.pid, webPort: server.port }));
+  const view = async (...extra: string[]) => {
+    calls.length = 0;
+    const p = Bun.spawn([process.execPath, join(import.meta.dir, "../src/main.ts"), "desktop", "view", "--control", "--worker", "fix", ...extra, "--project", project], { env: { ...process.env, HOME: s.dir, PATH: `${s.dir}:${process.env.PATH}`, DISPLAY: ":9" }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    expect([await p.exited, await new Response(p.stderr).text()]).toEqual([0, ""]);
+    return calls.map(({ path, q, body }) => [path, q, ...(body ? [{ action: body.action, desktop: body.desktop }] : [])]);
+  };
+  const desktop = "container-desktop/fix";
+  const expected = (q: object) => [["/api/computer/screen", q], ["/api/computer/control", q, { action: "take", desktop }], ["/api/computer/control", q, { action: "release", desktop }]];
+  expect(await view()).toEqual(expected({ desktop }) as never);
+  expect(await view("--computer", "studio")).toEqual(expected({ computer: "studio", desktop }) as never);
+}, 20_000);

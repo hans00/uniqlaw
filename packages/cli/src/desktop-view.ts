@@ -17,6 +17,13 @@ export function nativeViewer(env: Record<string, string | undefined> = process.e
   return undefined;
 }
 
+/** Which desktop, as the daemon's API takes it: the screen in the address, an action's `desktop` in its body. */
+export function whichDesktop(o: { computer?: string; worker?: string }) {
+  const body: Record<string, string> = o.worker ? { desktop: `container-desktop/${o.worker}` } : {};
+  const q = new URLSearchParams({ ...(o.computer ? { computer: o.computer } : {}), ...body });
+  return { query: q.size ? `?${q}` : "", body };
+}
+
 export interface ViewOptions {
   viewer: string;
   /** The desktop's screen at the daemon, without `viewer=`. */

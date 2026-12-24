@@ -669,7 +669,7 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
         const rt = readRuntime(projectDir);
         if (!rt || !isAlive(rt.pid) || !rt.webPort) throw new Error("daemon is not running (or web.enabled=false)");
         const page = `http://127.0.0.1:${rt.webPort}/#computers`;
-        const { nativeViewer, viewDesktop } = await import("./desktop-view.ts");
+        const { nativeViewer, viewDesktop, whichDesktop } = await import("./desktop-view.ts");
         const viewer = flags.url ? undefined : nativeViewer();
         if (!viewer) {
           if (flags.control) throw new Error(`--control needs the TigerVNC viewer and a screen here; in the console it is "Take over": ${page}`);
@@ -677,10 +677,9 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
           return;
         }
         if (flags.worker === true || flags.computer === true) throw new Error(usageFor("desktop"));
-        const q = new URLSearchParams({ ...(flags.computer ? { computer: String(flags.computer) } : {}), ...(flags.worker ? { desktop: `container-desktop/${String(flags.worker)}` } : {}) });
-        const there = q.size ? `?${q}` : "";
-        await viewDesktop({ viewer, control: !!flags.control, url: `ws://127.0.0.1:${rt.webPort}/api/computer/screen${there}`, headers: await apiAuth(projectDir),
-          act: (action, id) => api(projectDir, `/api/computer/control${there}`, { action, viewer: id, fromLabel: "cli" }) });
+        const { query, body } = whichDesktop({ ...(flags.computer ? { computer: flags.computer } : {}), ...(flags.worker ? { worker: flags.worker } : {}) });
+        await viewDesktop({ viewer, control: !!flags.control, url: `ws://127.0.0.1:${rt.webPort}/api/computer/screen${query}`, headers: await apiAuth(projectDir),
+          act: (action, id) => api(projectDir, `/api/computer/control${query}`, { ...body, action, viewer: id, fromLabel: "cli" }) });
         return;
       }
       const settings = loadSettings(projectDir);
