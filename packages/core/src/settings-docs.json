@@ -15,6 +15,7 @@
   "computers.desktop": "A desktop of the agent's own, in a container on this machine (docs §18.3; needs podman (rootless) or docker). `{}` turns it on; the first start builds its image (minutes, about 1.5 GB). Rules for it are `Mcp(container-desktop/<tool>)`. After a change here: `uniqlaw desktop reset`.",
   "computers.desktop.askWithScreenshot": "When a person is asked about an action, send a picture of this desktop along to that chat (Telegram, Slack, …), deleted there once it is answered where the platform allows.",
   "computers.desktop.engine": "auto: podman when it is there, else docker. With docker run by root, root in the desktop is root on the files in `mounts`.",
+  "computers.desktop.fromComputers": "Paired computers whose person may watch this desktop (workers' too) and take it over, in the desktop app there: true for every one, or their names. Whoever takes it over can use everything in it, `mounts` included.",
   "computers.desktop.mounts": "Folders shared with it, at the same path (`~` works; not the home directory itself). None by default.",
   "computers.desktop.network": "none: no network at all. internet: it also reaches the local network, but not services on this machine's loopback.",
   "computers.desktop.packages": "Debian packages to have in its image, e.g. [\"libreoffice\", \"gimp\"].",

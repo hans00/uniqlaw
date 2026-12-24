@@ -14,7 +14,7 @@ import { avatarImage, loadIdentity, type IdentityFields } from "./identity.ts";
 import { HUB_HEADER, VIA_ID_HEADER, VIA_NAME_HEADER, isHubSecret } from "./hub.ts";
 import type { ServerWebSocket } from "bun";
 import type { ComputerUse, ScreenSocketData } from "./computer.ts";
-import type { NodeScreenData, RemoteViewerData } from "./remote-screens.ts";
+import { mainScreen, type MainScreenData, type NodeScreenData, type RemoteViewerData } from "./remote-screens.ts";
 import type { NodeHub, NodeSocketData } from "./nodes.ts";
 import type { NodeLinks } from "./node-links.ts";
 import type { ChatReply, NodeLinkConfig } from "./node-uplink.ts";
@@ -283,11 +283,11 @@ export function startApi(o: ApiOptions) {
     });
   };
 
-  const socketOf = (d: NodeSocketData | ScreenSocketData | RemoteViewerData | NodeScreenData) =>
-    d.kind === "screen" ? o.computer?.screen : d.kind === "remote-viewer" ? o.nodes?.screens.viewer : d.kind === "node-screen" ? o.nodes?.screens.node : o.nodes?.websocket;
+  const socketOf = (d: NodeSocketData | ScreenSocketData | RemoteViewerData | NodeScreenData | MainScreenData) =>
+    d.kind === "screen" ? o.computer?.screen : d.kind === "remote-viewer" ? o.nodes?.screens.viewer : d.kind === "node-screen" ? o.nodes?.screens.node : d.kind === "main-screen" ? mainScreen : o.nodes?.websocket;
 
   try {
-    server = Bun.serve<NodeSocketData | ScreenSocketData | RemoteViewerData | NodeScreenData>({
+    server = Bun.serve<NodeSocketData | ScreenSocketData | RemoteViewerData | NodeScreenData | MainScreenData>({
       hostname: o.host, port: o.port, idleTimeout: 0,
       // Computer nodes (docs §18.1) and viewers of the agent's desktop (§18.6); a socket exists only after the checks below.
       websocket: { idleTimeout: 120, sendPings: true, maxPayloadLength: 8 * 1024 * 1024,
@@ -333,8 +333,9 @@ export function startApi(o: ApiOptions) {
               const dev = h?.startsWith("Bearer ") ? o.nodes.verify(h.slice(7).trim(), ip) : undefined;
               if (!dev) return json({ ok: false, error: "unauthorized: pair this computer again (`uniqlaw node pair <url>`)" }, 401);
               const stream = path.slice("/api/nodes/screen/".length);
-              if (path !== "/api/nodes/link" && !o.nodes.screens.awaits(stream, dev.id)) return json({ ok: false, error: "nobody is watching this computer" }, 404);
-              if (server.upgrade(req, { data: path === "/api/nodes/link" ? { kind: "node", deviceId: dev.id } : { kind: "node-screen", stream } })) return undefined as unknown as Response;
+              const screen = path === "/api/nodes/link" ? undefined : o.nodes.screenSocket(stream, dev.id);
+              if (path !== "/api/nodes/link" && !screen) return json({ ok: false, error: "nobody is watching this computer" }, 404);
+              if (server.upgrade(req, { data: path === "/api/nodes/link" ? { kind: "node", deviceId: dev.id } : screen! })) return undefined as unknown as Response;
               return json({ ok: false, error: "expected a WebSocket upgrade" }, 426);
             }
             if (req.method === "POST" && path === "/api/nodes/pair") {
@@ -736,6 +737,25 @@ export function startApi(o: ApiOptions) {
                 return json(await live.pick(b.link)!.chatChoice(b.id, b.index));
               }
             } catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 503); }
+          }
+          // ── the main agents' own desktop, for the person here (docs §18.6p) ──
+          if (path === "/api/node/desktop" || path === "/api/node/desktop/screen") {
+            if (!live) return json({ ok: false, error: "this computer is not paired" }, 404);
+            const id = (v: unknown) => { if (v === undefined || v === null) return undefined; if (typeof v !== "string" || !VIEWER_ID.test(v)) throw new Error("invalid viewer id"); return v; };
+            try {
+              if (req.method === "GET") {
+                const u = live.pick(url.searchParams.get("link"))!, viewer = id(url.searchParams.get("viewer")), desktop = url.searchParams.get("desktop") ?? undefined;
+                if (path === "/api/node/desktop") return json({ ok: true, link: u.id, ...await u.mainDesktop(viewer) });
+                if (!viewer) return json({ ok: false, error: "viewer is required" }, 400);
+                if (server.upgrade(req, { data: { kind: "main-screen", link: u, viewer, ...(desktop ? { desktop } : {}), early: [] } })) return undefined as unknown as Response;
+                return json({ ok: false, error: "expected a WebSocket upgrade" }, 426);
+              }
+              if (req.method === "POST" && path === "/api/node/desktop") {
+                const b = (await req.json().catch(() => ({}))) as { action?: string; viewer?: string; desktop?: string; link?: string };
+                const viewer = id(b.viewer), u = live.pick(b.link)!;
+                return json({ ok: true, link: u.id, ...await u.mainDesktopControl(String(b.action), { ...(viewer ? { viewer } : {}), ...(typeof b.desktop === "string" ? { desktop: b.desktop } : {}) }) });
+              }
+            } catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 409); }
           }
           if (path === "/api/node") {
             if (!live && !o.pairing) return json({ ok: false, error: "this instance is not a computer node (`uniqlaw node pair <main-url>`)" }, 404);

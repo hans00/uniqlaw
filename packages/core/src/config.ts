@@ -335,6 +335,9 @@ export const settingsSchema = z.object({
       /** With `perWorker`: a new worker's desktop is made from this snapshot of the shared one (`uniqlaw desktop snapshot
        *  NAME`), so that what is installed there is there for workers too. Not set: from the plain image. */
       workersFrom: z.string().regex(/^[a-z0-9][a-z0-9_.-]{0,40}$/, "a snapshot's name").optional(),
+      /** Paired computers whose person may watch this desktop (workers' too) and take it over, in the desktop app there:
+       *  true for every one, or their names. Whoever takes it over can use everything in it, `mounts` included. */
+      fromComputers: z.union([z.boolean(), z.array(z.string())]).default(false),
       /** none: no network at all. internet: it also reaches the local network, but not services on this machine's loopback. */
       network: z.enum(["internet", "none"]).default("internet"),
     }).optional(),

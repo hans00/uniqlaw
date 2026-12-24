@@ -186,6 +186,21 @@ export class ComputerUse {
     ws.onclose = () => { this.opening.delete(sock); this.screen.close(sock); };
     ws.onerror = () => { /* onclose follows */ };
   }
+  // ── and for the person at a paired computer, whose desktop app shows this daemon's desktops (docs §18.6p) ──
+  /** Workers' desktops are all shown; other sessions stay unnamed. */
+  private person(deviceId: string): RemoteSide { return { id: `computer:${deviceId}`, nameOf: (c) => (c.startsWith(WORKER_PREFIX) ? c.slice(WORKER_PREFIX.length) : undefined) }; }
+  stateForComputer(deviceId: string, viewer?: string) { return this.remoteState(this.person(deviceId), viewer); }
+  controlFromComputer(deviceId: string, action: string, o: { by: string; viewer?: string; desktop?: string }) {
+    if (action !== "take" && action !== "release" && action !== "start") throw new Error("action must be take, release or start");
+    this.remoteControl(this.person(deviceId), action, o);
+  }
+  screenForComputer(deviceId: string, viewer: string, by: string, desktop?: string): ScreenSocketData {
+    const r = this.person(deviceId), d = this.checked(r, desktop), v = this.remoteViewer(r.id, viewer);
+    return { ...this.socketData(v, by, d.name), gate: new RfbGate(() => d.hold.state?.viewer === v, { onRequestOnly: true }) };
+  }
+  /** Unpaired. */
+  dropComputer(deviceId: string) { this.dropRemote(this.person(deviceId).id); }
+
   /** That main daemon is cut off (disconnected, unpaired, link down): its viewers go, and what one held goes back. */
   dropRemote(id: string) {
     const its = (v: string) => v.startsWith(`${id}/`);
