@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { silentLogger, type RuntimeEvent } from "@uniqlaw/core";
-import { ActivityNotice, ComputerUse, DBus, startDaemon, startHubServer, writeNodeConfig } from "../src/index.ts";
+import { ActivityNotice, ComputerUse, DBus, StopHotkey, Variant, startDaemon, startHubServer, writeNodeConfig } from "../src/index.ts";
 import { lastSpecs } from "./fixtures/fake-provider.ts";
 
 const FIX = join(import.meta.dir, "fixtures"), CU = join(import.meta.dir, "../../computer-use/test");
@@ -218,17 +218,22 @@ test("disconnected while the screen's socket is still connecting: it never begin
   expect(began).toBe(2); // b before it, and the other main daemon's
 });
 
-test("a notification with a Stop button while an agent uses this computer's desktop", async () => {
-  if (!Bun.which("dbus-daemon")) return;
-  const dir = mkdtempSync(join(tmpdir(), "uq-bus-"));
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+/** A session bus of the test's own. */
+async function privateBus(dir: string): Promise<string> {
   writeFileSync(join(dir, "bus.conf"), `<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
 <busconfig><type>session</type><listen>unix:path=${join(dir, "bus")}</listen><auth>EXTERNAL</auth>
 <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>`);
   const p = Bun.spawn(["dbus-daemon", "--config-file", join(dir, "bus.conf"), "--nofork", "--nopidfile"], { stdout: "ignore", stderr: "ignore" });
   cleanups.push(() => p.kill());
   await until(() => existsSync(join(dir, "bus")), "the bus");
-  const address = `unix:path=${join(dir, "bus")}`, N = "org.freedesktop.Notifications", PATH = "/org/freedesktop/Notifications";
+  return `unix:path=${join(dir, "bus")}`;
+}
+
+test("a notification with a Stop button while an agent uses this computer's desktop", async () => {
+  if (!Bun.which("dbus-daemon")) return;
+  const dir = mkdtempSync(join(tmpdir(), "uq-bus-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const address = await privateBus(dir), N = "org.freedesktop.Notifications", PATH = "/org/freedesktop/Notifications";
   const service = await DBus.session(address);
   cleanups.push(() => service.close());
   await service.requestName(N);
@@ -272,6 +277,59 @@ test("one picture for all who ask at the same time, also while the desktop's sta
   expect(String(await later)).toBe("now");
   expect(asked).toBe(1);
 }, 15_000);
+
+test("a shortcut from the system's portal stops computer use; declined or without a portal there is none", async () => {
+  if (!Bun.which("dbus-daemon")) return;
+  const dir = mkdtempSync(join(tmpdir(), "uq-bus-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const address = await privateBus(dir), P = "/org/freedesktop/portal/desktop", G = "org.freedesktop.portal.GlobalShortcuts", SESSION = `${P}/session/x/y`;
+  const c = new ComputerUse({ dir: join(dir, "c"), log: silentLogger, drivers: ["agent-desktop"], emit: () => undefined });
+  cleanups.push(() => c.close());
+  const start = (signal?: AbortSignal) => StopHotkey.start({ computer: c, log: silentLogger, keys: "CTRL+ALT+Escape", address }, signal);
+  expect(await start()).toBeUndefined(); // no portal on this bus
+
+  const portal = await DBus.session(address);
+  cleanups.push(() => portal.close());
+  await portal.requestName("org.freedesktop.portal.Desktop");
+  let code = 0, quiet = false;
+  const asked: unknown[][] = [];
+  const answer = (options: unknown, results: unknown) => {
+    const token = String(new Map(options as [string, Variant][]).get("handle_token")!.value), at = `${P}/request/${client.replaceAll(".", "_")}/${token}`;
+    if (!quiet) setTimeout(() => portal.emit(at, "org.freedesktop.portal.Request", "Response", "ua{sv}", [code, results]), 5);
+    return at;
+  };
+  let client = "";
+  portal.onSignal((m) => { if (m.member === "NameOwnerChanged" && m.body[2]) client = String(m.body[0]).slice(1); });
+  await portal.call({ destination: "org.freedesktop.DBus", path: "/org/freedesktop/DBus", interface: "org.freedesktop.DBus", member: "AddMatch", signature: "s", body: ["type='signal',member='NameOwnerChanged'"] });
+  portal.export(P, G, { methods: {
+    CreateSession: { in: "a{sv}", out: "o", fn: (o) => answer(o, [["session_handle", new Variant("s", SESSION)]]) },
+    BindShortcuts: { in: "oa(sa{sv})sa{sv}", out: "o", fn: (...a) => { asked.push(a); return answer(a[3], [["shortcuts", new Variant("a(sa{sv})", [["stop-computer-use", [["trigger_description", new Variant("s", "Ctrl+Alt+Esc")]]]])]]); } } } });
+  const h = await start();
+  expect(h?.trigger).toBe("Ctrl+Alt+Esc");
+  expect(asked[0]![0]).toBe(SESSION);
+  expect(new Map((asked[0]![1] as [string, [string, Variant][]][])[0]![1]).get("preferred_trigger")!.value).toBe("CTRL+ALT+Escape");
+  const press = (session: string, id: string) => portal.emit(P, G, "Activated", "osta{sv}", [session, id, 1, []]);
+  press(`${P}/session/other`, "stop-computer-use"); press(SESSION, "other");
+  await Bun.sleep(50);
+  expect(c.halt.state).toBeUndefined();
+  press(SESSION, "stop-computer-use");
+  await until(() => c.halt.state?.by === "the shortcut at this computer", "stopped by the shortcut");
+  // Stopped by a paired main daemon before: pressed here, that one can't let agents act again.
+  c.control("resume", { by: "ana" });
+  c.control("halt", { by: "main", from: "m1" });
+  press(SESSION, "stop-computer-use");
+  await until(() => c.halt.state?.by === "the shortcut at this computer", "made a stop of this computer");
+  expect(() => c.control("resume", { by: "main", from: "m1" })).toThrow("stopped at the computer");
+  h!.close();
+
+  code = 1;
+  expect(await start()).toBeUndefined();
+  // UniQlaw stops while the question is still open.
+  quiet = true;
+  const stop = new AbortController(), waiting = start(stop.signal);
+  setTimeout(() => stop.abort(), 100);
+  expect(await waiting).toBeUndefined();
+}, 20_000);
 
 test("a worker's own desktop works while the shared one waits for a reset", async () => {
   const dir = mkdtempSync(join(tmpdir(), "uq-proj-"));

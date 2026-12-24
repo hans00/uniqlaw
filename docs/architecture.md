@@ -2134,7 +2134,7 @@ What people do, not rules about agents: none of it judges an action (§10.5 does
 - **Pictures**: before and after each action (about 40 ms before it; after it, once the screen settled, without holding up the agent), `<state>/computer/shots/`, 0600, 7 days and 500 MB at most, shown with the action log on the Computers page. `computers.desktop.screenshots` (default on), `computers.drivers.agent-desktop.screenshots` (default off: it is the user's screen). When the driver can't take them they are off until the next start. Cua Driver: §18.6l. The container desktop's come from its VNC server, not the driver, which takes none while a compositor runs.
 - **Sign that an agent acts**: on the user's own desktop, a notification with a Stop button from the first action until 10 s without one (Linux, `org.freedesktop.Notifications`); on the Computers page, which session acts on which desktop. A border around the screen (§18.5) isn't drawn: GNOME on Wayland lets no ordinary program draw over the others.
 - The local API trusts programs of this machine as before (`web.localTrust`): an agent whose shell may run `uniqlaw` or `curl` freely could resume. Set `web.token`, or deny it in permissions.json.
-- Not yet: a global hotkey. Clipboard, input methods and a native viewer: §18.6k. The user's own desktop: §18.6l.
+- A global hotkey: §18.6n. Clipboard, input methods and a native viewer: §18.6k. The user's own desktop: §18.6l.
 
 ### 18.6h C3 progress (2026-12-24): the task runner
 
@@ -2217,6 +2217,14 @@ The Computers page shows each paired computer that is connected: what acts there
 - **People**: the Computers page lists each with its own screen and take-over, which holds up only that worker; also for a paired computer, where a main daemon sees only its own workers'. The stop switch is for all. The office shows a worker's own screen. `uniqlaw desktop status` names them.
 - **Cost**: about 90 MB of memory each with an editor open; `workers.max` limits how many run.
 - Tried with podman: two workers at once, stop, start, removal. Not tried: docker. Not yet: snapshots of them, `desktop view` for one.
+
+### 18.6n A shortcut that stops computer use (2026-12-24)
+
+`computers.stopHotkey: "CTRL+ALT+Escape"` (default: none). Pressed anywhere on the desktop the daemon runs in, it is the stop switch of §18.6g; it only stops, so a slip never lets agents act again.
+
+- Through the GlobalShortcuts portal, by the daemon, with the desktop app open or not. The system asks the person first and may give another combination; the log names the one it gave. We register as `uniqlaw-desktop`, the entry the desktop app installs, because a program without a name may be refused.
+- Without the portal (macOS, Windows, some Linux desktops), or when it was declined: a shortcut in the system's keyboard settings that runs `uniqlaw desktop halt`. The log says so.
+- ⚠️ Tested against a stand-in portal only. Not tried on a real desktop: whether GNOME and KDE take the wished combination, whether they ask again at each start, and a portal restarted while UniQlaw runs (the shortcut is then gone until UniQlaw's next start).
 
 ### 18.7 Milestones
 
