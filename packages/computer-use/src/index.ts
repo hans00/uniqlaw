@@ -8,6 +8,7 @@ export * from "./container.ts";
 export * from "./control.ts";
 export * from "./descriptor.ts";
 export * from "./guard.ts";
+export * from "./play.ts";
 export * from "./rfb.ts";
 export * from "./rfb-picture.ts";
 export * from "./screen.ts";

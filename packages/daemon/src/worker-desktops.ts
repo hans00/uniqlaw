@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import { WORKER_PREFIX, type Logger } from "@uniqlaw/core";
-import { TASK_TOOL, type DesktopContainer, type Guard } from "@uniqlaw/computer-use";
+import type { DesktopContainer, Guard } from "@uniqlaw/computer-use";
 import { workerDesktop, type ComputerUse } from "./computer.ts";
 
 /** A worker there is: `name` without its prefix. */
@@ -113,8 +113,9 @@ export class WorkerDesktops {
 /** The desktop's tools as last read from its driver. Each worker's own Guard checks calls against what its driver has. */
 export class KnownTools {
   constructor(private readonly file: string) {}
-  read(withTasks: boolean): Tool[] {
-    try { return (JSON.parse(readFileSync(this.file, "utf8")) as Tool[]).filter((t) => typeof t.name === "string" && t.inputSchema?.type === "object" && (withTasks || t.name !== TASK_TOOL)); } catch { return []; }
+  /** `without`: tools that are turned off now. */
+  read(without: string[]): Tool[] {
+    try { return (JSON.parse(readFileSync(this.file, "utf8")) as Tool[]).filter((t) => typeof t.name === "string" && t.inputSchema?.type === "object" && !without.includes(t.name)); } catch { return []; }
   }
   write(tools: Tool[]) { try { mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 }); writeFileSync(this.file, JSON.stringify(tools), { mode: 0o600 }); } catch { /* read from the driver again next time */ } }
 }

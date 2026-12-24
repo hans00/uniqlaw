@@ -1,7 +1,7 @@
 // Jev client against a fake fetch (no network). Request/response shapes follow https://docs.typesafe.ai/api.md.
 import { expect, test } from "bun:test";
 import type { JudgeInput } from "@uniqlaw/core";
-import { JevJudge, parseJevResponse } from "../src/index.ts";
+import { JevJudge, parseJevResponse, SystemOne } from "../src/index.ts";
 
 const INPUT: JudgeInput = { tool: "Bash", input: { command: "ls" }, inputTrust: "untrusted", structured: true, cwd: "/w", scope: ["/w"], level: "moderate", sessionKind: "chat", channelPolicy: "unrestricted", humanRequest: "list files" };
 const KEY = "test-key-not-a-secret";
@@ -146,4 +146,14 @@ test("the induced answer fails closed: missing, refused or malformed → induced
   expect(parse({ type: "noul", noul: "0.9" })).toMatchObject({ inducedError: "malformed answer to the induced question" });
   expect(parse({ type: "noul", noul: 1.5 })).toMatchObject({ inducedError: "malformed answer to the induced question" });
   expect(parse({ type: "noul", noul: 0.3 })).toEqual({ pSafe: 0.95, pInduced: 0.3 });
+});
+
+test("questions about pictures: an asset per picture, its reference in the state, the opt-in header", async () => {
+  const { f, calls } = fakeFetch(() => Response.json({ answers: { key: { type: "choice", choice: "left" } } }));
+  const api = new SystemOne({ baseUrl: "https://x.test", model: "jev-1.16.0", key: async () => KEY, headers: { "x-a": "b" }, fetch: f });
+  const q = { key: { type: "choice", instructions: "Which way in `screen`?", criteria: { left: "l", right: "r" } } };
+  expect(await api.see({ screen: new Uint8Array([255, 216, 1]) }, q, new AbortController().signal)).toEqual({ key: { type: "choice", choice: "left" } });
+  const { init, body } = calls[0]!, [ref] = Object.keys(body.assets);
+  expect(body).toEqual({ model: "jev-1.16.0", state: { screen: ref }, questions: q, assets: { [ref!]: { type: "image", format: "jpg", data_base64: "/9gB" } } });
+  expect(init.headers as Record<string, string>).toMatchObject({ "TypeSafe-Danger-Zone-Images": "true", "x-a": "b", authorization: `Bearer ${KEY}` });
 });

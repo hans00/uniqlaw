@@ -356,3 +356,13 @@ test("a worker's own desktop works while the shared one waits for a reset", asyn
   await d.manager.startWorker("api", { name: "fix", profile: "main", cwd: dir });
   expect(await click()).toContain("delivered");
 }, 20_000);
+
+test("desktop_play is there only when it is turned on", async () => {
+  const tools = async (decider: object) => {
+    const { d, dir } = await daemon({}, { settings: { computers: { desktop: {}, decider: { provider: "typesafe-compatible", options: { baseUrl: "http://127.0.0.1:1" }, ...decider } } } });
+    await d.manager.startWorker("api", { name: "fix", profile: "main", cwd: dir });
+    return (lastSpecs.at(-1) as { mcp: { toolNames: string[] } }).mcp.toolNames.filter((n) => /desktop_play$/.test(n));
+  };
+  expect(await tools({})).toEqual([]);
+  expect(await tools({ play: true })).toEqual(["container-desktop__desktop_play"]);
+}, 20_000);

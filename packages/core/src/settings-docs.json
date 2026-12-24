@@ -11,6 +11,7 @@
   "computers.decider.doneAt": "From this probability a step counts as done; below, it looks again or hands back to the agent.",
   "computers.decider.model": "Pinned: the thresholds were measured with it.",
   "computers.decider.options": "As permissions.json `judge.options`: baseUrl, authHeader, authScheme, headers, name.",
+  "computers.decider.play": "Real-time mode on the container desktop: gives agents `desktop_play`, for simple games and other screens that don't wait. The service answers one question about the screen some 16 times a second and keys follow. Off unless set: while it runs, pictures of that desktop go to the service (about $0.05 a minute at Jev's list price in 2026). Pictures are a feature the service doesn't call ready for production yet.",
   "computers.desktop": "A desktop of the agent's own, in a container on this machine (docs §18.3; needs podman (rootless) or docker). `{}` turns it on; the first start builds its image (minutes, about 1.5 GB). Rules for it are `Mcp(container-desktop/<tool>)`. After a change here: `uniqlaw desktop reset`.",
   "computers.desktop.askWithScreenshot": "When a person is asked about an action, send a picture of this desktop along to that chat (Telegram, Slack, …), deleted there once it is answered where the platform allows.",
   "computers.desktop.engine": "auto: podman when it is there, else docker. With docker run by root, root in the desktop is root on the files in `mounts`.",

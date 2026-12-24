@@ -305,6 +305,11 @@ export const settingsSchema = z.object({
       options: z.record(z.string(), z.unknown()).default({}),
       /** From this probability a step counts as done; below, it looks again or hands back to the agent. */
       doneAt: z.number().min(0.5).max(1).default(0.8),
+      /** Real-time mode on the container desktop: gives agents `desktop_play`, for simple games and other screens that
+       *  don't wait. The service answers one question about the screen some 16 times a second and keys follow. Off unless
+       *  set: while it runs, pictures of that desktop go to the service (about $0.05 a minute at Jev's list price in
+       *  2026). Pictures are a feature the service doesn't call ready for production yet. */
+      play: z.boolean().default(false),
     }).optional(),
     /** A desktop of the agent's own, in a container on this machine (docs §18.3; needs podman (rootless) or docker). `{}`
      *  turns it on; the first start builds its image (minutes, about 1.5 GB). Rules for it are

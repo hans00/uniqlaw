@@ -86,8 +86,8 @@ export class SystemOne {
   private key?: Promise<string>;
   constructor(private readonly o: TypeSafeJudgeOptions) { this.name = o.name ?? "Jev"; }
 
-  async post(body: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
-    const headers: Record<string, string> = { ...this.o.headers, "content-type": "application/json" };
+  async post(body: Record<string, unknown>, signal: AbortSignal, extra: Record<string, string> = {}): Promise<unknown> {
+    const headers: Record<string, string> = { ...this.o.headers, ...extra, "content-type": "application/json" };
     if (this.o.key) {
       // Resolve the key once; a failed resolution is retried on the next request.
       this.key ??= this.o.key().catch((e) => { this.key = undefined; throw new Error(`${this.o.purpose ?? "judge"} API key: ${e instanceof Error ? e.message : String(e)}`); });
@@ -105,7 +105,22 @@ export class SystemOne {
 
   /** The answers, as the service gave them. */
   async ask(state: unknown, questions: Record<string, unknown>, signal: AbortSignal): Promise<Record<string, unknown>> {
-    const r = await this.post({ state, questions }, signal) as { answers?: unknown } | null;
+    return this.answers(this.post({ state, questions }, signal));
+  }
+
+  /** Questions about pictures (JPEG): the state is the pictures, by name. Images are an opt-in feature of the service
+   *  that may change (docs.typesafe.ai/images.md, checked 2026-12-24): each is an asset, named by a reference that must
+   *  not occur in the text by accident. */
+  async see(images: Record<string, Uint8Array>, questions: Record<string, unknown>, signal: AbortSignal): Promise<Record<string, unknown>> {
+    const refs = Object.entries(images).map(([name, jpeg]) => ({ name, ref: crypto.randomUUID(), jpeg }));
+    return this.answers(this.post({
+      state: Object.fromEntries(refs.map((x) => [x.name, x.ref])), questions,
+      assets: Object.fromEntries(refs.map((x) => [x.ref, { type: "image", format: "jpg", data_base64: Buffer.from(x.jpeg).toString("base64") }])),
+    }, signal, { "TypeSafe-Danger-Zone-Images": "true" }));
+  }
+
+  private async answers(sent: Promise<unknown>): Promise<Record<string, unknown>> {
+    const r = await sent as { answers?: unknown } | null;
     if (!r?.answers || typeof r.answers !== "object") throw new Error("unexpected TypeSafe response: no answers");
     return r.answers as Record<string, unknown>;
   }
