@@ -8,6 +8,8 @@ export interface Control {
   role: string;
   name: string;
   op: "click" | "set" | "select" | "press" | "scroll";
+  /** A switch or box whose state the driver doesn't tell: using it changes nothing that can be seen. */
+  unseen?: boolean;
   /** The driver's handle, for the agent to go on with. */
   handle?: string;
   call: { tool: string; args: Args };
@@ -161,12 +163,13 @@ export function windowInWords(tree: Node, o: { window: string; menu: boolean; ca
     else if (last.get(`${e.role}\n${e.name}`) !== e) continue;
     const s: string[] = [];
     // Only what the driver says: a wrong "off" would have it switched off.
-    if (!e.states.includes("state_unknown") && (["checkbox", "switch", "radiobutton"].includes(e.role) || e.states.includes("checked"))) s.push(e.states.includes("checked") ? "on" : "off");
+    const box = ["checkbox", "switch", "radiobutton"].includes(e.role), unseen = box && e.states.includes("state_unknown");
+    if (!e.states.includes("state_unknown") && (box || e.states.includes("checked"))) s.push(e.states.includes("checked") ? "on" : "off");
     if (e.states.includes("selected") && e.role !== "menu") s.push("selected");
     if (e.value && e.value !== e.name) s.push(`value ${clip(e.value, 80)}`);
     const parent = e.path.filter((p) => p !== e.name).at(-1);
     const where = parent && ["menuitem", "option", "cell"].includes(e.role) ? ` in "${parent}"` : "";
-    controls.push({ op: "click", role: e.role, name: e.name + t, handle: e.ref, text: `click the ${e.role} "${e.name}"${t}${where}${s.length ? ` (${s.join(", ")})` : ""}`, call: calls.click(e.ref) });
+    controls.push({ op: "click", role: e.role, name: e.name + t, handle: e.ref, text: `click the ${e.role} "${e.name}"${t}${where}${s.length ? ` (${s.join(", ")})` : ""}`, call: calls.click(e.ref), ...(unseen ? { unseen } : {}) });
   }
   const all = controls.length + beyond.length;
   const kept = [...controls, ...beyond].slice(0, MAX_CONTROLS);

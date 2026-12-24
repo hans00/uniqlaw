@@ -27,13 +27,13 @@ function click(a: A): A {
 const TREE = { role: "window", name: "Form", children: [ { role: "textfield", ref_id: "@s1:pw", name: "PIN", states: ["secure", "focused"] },{ role: "button", ref_id: "@s1:ok", name: "Save" }, { role: "menuitem", ref_id: "@s1:popover", name: "Delete\n  all" }, { role: "textfield", ref_id: "@s1:text", name: "Mail" }] };
 
 // The app "Order" (for desktop_task): a form that keeps what is entered, a Save button that then says so, a button that
-// does nothing, and one that opens and closes a panel.
+// does nothing, and one that opens and closes a panel. FAKE_UNSEEN: the box "Urgent" doesn't tell whether it is on.
 const order = { mail: "", saved: false, panel: false, urgent: false, frozen: false, n: 0 };
 function orderTree(): A {
   const r = (x: string) => `@o${order.n}:${x}`;
   return { role: "window", name: "Order", children: [
     { role: "group", name: "Contact", children: [{ role: "textfield", ref_id: r("mail"), name: "Mail", value: order.mail }, { role: "passwordfield", ref_id: r("pw"), name: "PIN", value: "4711" }] },
-    { role: "button", ref_id: r("save"), name: "Save" }, { role: "button", ref_id: r("noop"), name: "Idle" }, { role: "button", ref_id: r("panel"), name: "Panel" }, { role: "button", ref_id: r("vague"), name: "Vague" }, { role: "button", ref_id: r("broken"), name: "Broken" }, { role: "button", ref_id: r("freeze"), name: "Freeze" }, { role: "button", ref_id: r("hang"), name: "Hang" }, { role: "checkbox", ref_id: r("urgent"), name: "Urgent", states: order.urgent ? ["checked"] : [] }, { role: "button", ref_id: r("off"), name: "Gone", states: ["disabled"] },
+    { role: "button", ref_id: r("save"), name: "Save" }, { role: "button", ref_id: r("noop"), name: "Idle" }, { role: "button", ref_id: r("panel"), name: "Panel" }, { role: "button", ref_id: r("vague"), name: "Vague" }, { role: "button", ref_id: r("broken"), name: "Broken" }, { role: "button", ref_id: r("freeze"), name: "Freeze" }, { role: "button", ref_id: r("hang"), name: "Hang" }, { role: "checkbox", ref_id: r("urgent"), name: "Urgent", states: process.env.FAKE_UNSEEN ? ["state_unknown"] : order.urgent ? ["checked"] : [] }, { role: "button", ref_id: r("off"), name: "Gone", states: ["disabled"] },
     ...(order.saved ? [{ role: "statictext", name: "Order saved" }] : []), ...(order.panel ? [{ role: "statictext", name: "Panel is open" }] : [])] };
 }
 // The app "Long": a list that has only the rows in view (six of thirty) and, in the same scrollable part, a button below it
