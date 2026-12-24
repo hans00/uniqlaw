@@ -212,3 +212,42 @@ msgstr "{} · 下载"
 
 msgid "Show the quoted message"
 msgstr "显示被引用的消息"
+
+msgid "The agent's desktop"
+msgstr "Agent 的桌面"
+
+msgid "You operate it; the agent waits."
+msgstr "由你操作中，Agent 会等你。"
+
+msgid "{} operates it."
+msgstr "{} 操作中。"
+
+msgid "Give it back"
+msgstr "还给 Agent"
+
+msgid "Take over"
+msgstr "接管"
+
+msgid "Starting… the first time takes some minutes."
+msgstr "正在启动…第一次需要几分钟。"
+
+msgid "The desktop isn't running"
+msgstr "桌面没有运行"
+
+msgid "The screen can't be shown"
+msgstr "无法显示画面"
+
+msgid "Connecting…"
+msgstr "正在连接…"
+
+msgid "Show it again"
+msgstr "重新显示"
+
+msgid "Text for the desktop, with any input method"
+msgstr "要输入到桌面的文字（可用输入法）"
+
+msgid "Type it there"
+msgstr "输入到桌面"
+
+msgid "Copy what was copied there"
+msgstr "取回桌面上复制的内容"

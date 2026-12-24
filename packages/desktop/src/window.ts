@@ -10,6 +10,7 @@ import { autostartEnabled, setAutostart } from "./autostart.ts";
 import { locateNode, type NodeClient } from "./client.ts";
 import { Controller, type Command, type Intent } from "./controller.ts";
 import { emojiFontFile, fontFamilies, uiFamily } from "./fonts.ts";
+import { openDeskScreen } from "./desk-screen.ts";
 import { resolveLang, systemLang } from "./i18n.ts";
 import { pickFiles } from "./pick-files.ts";
 import { prefsFileOf, readPrefs, writePrefs } from "./prefs.ts";
@@ -86,6 +87,7 @@ const controller = new Controller({
   avatarDir: join(stateDirOf(projectDir), "avatars"),
   prefs: { get: () => readPrefs(prefsFile), set: (p) => writePrefs(prefsFile, p) },
   pickFiles: async (title) => pickFiles(await sessionBus, title),
+  openScreen: openDeskScreen,
   sentFiles: new SentFiles(join(stateDirOf(projectDir), "desktop-files.json")),
   received: new ReceivedFiles({ file: join(stateDirOf(projectDir), "desktop-received.json"), downloads: downloadsDir,
     cache: join(stateDirOf(projectDir), "received-pictures"), open: openDownloaded }),

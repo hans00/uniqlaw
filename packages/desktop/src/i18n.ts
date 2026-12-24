@@ -76,6 +76,15 @@ const zhTW: Record<string, string> = {
   "Quit": "結束",
   "Send files": "傳送檔案",
   "Couldn't download {name}: {error}": "無法下載 {name}：{error}",
+  "Desktop of worker {name}": "worker {name} 的桌面",
+  "The agent's desktop": "Agent 的桌面",
+  "{name} on this computer": "{name}（這台電腦上）",
+  "You operate it": "由你操作中",
+  "{name} operates it": "{name} 操作中",
+  "Running": "執行中",
+  "The connection to the desktop ended.": "與桌面的連線已結束。",
+  "The main agent's UniQlaw is too old to show its desktop here.": "主 Agent 那邊的 UniQlaw 版本太舊，無法在這裡顯示它的桌面。",
+  "Not shown to this computer. On the main agent's side, set computers.desktop.fromComputers to true.": "尚未開放給這台電腦。請在主 Agent 那邊把 computers.desktop.fromComputers 設為 true。",
 };
 
 const zhCN: Record<string, string> = {
@@ -117,6 +126,15 @@ const zhCN: Record<string, string> = {
   "Quit": "退出",
   "Send files": "发送文件",
   "Couldn't download {name}: {error}": "无法下载 {name}：{error}",
+  "Desktop of worker {name}": "worker {name} 的桌面",
+  "The agent's desktop": "Agent 的桌面",
+  "{name} on this computer": "{name}（这台电脑上）",
+  "You operate it": "由你操作中",
+  "{name} operates it": "{name} 操作中",
+  "Running": "运行中",
+  "The connection to the desktop ended.": "与桌面的连接已结束。",
+  "The main agent's UniQlaw is too old to show its desktop here.": "主 Agent 那边的 UniQlaw 版本太旧，无法在这里显示它的桌面。",
+  "Not shown to this computer. On the main agent's side, set computers.desktop.fromComputers to true.": "尚未开放给这台电脑。请在主 Agent 那边把 computers.desktop.fromComputers 设为 true。",
 };
 
 const ja: Record<string, string> = {
@@ -158,6 +176,15 @@ const ja: Record<string, string> = {
   "Quit": "終了",
   "Send files": "ファイルを送信",
   "Couldn't download {name}: {error}": "{name} をダウンロードできませんでした：{error}",
+  "Desktop of worker {name}": "ワーカー {name} のデスクトップ",
+  "The agent's desktop": "エージェントのデスクトップ",
+  "{name} on this computer": "{name}（このコンピューター）",
+  "You operate it": "あなたが操作中",
+  "{name} operates it": "{name} が操作中",
+  "Running": "実行中",
+  "The connection to the desktop ended.": "デスクトップとの接続が終了しました。",
+  "The main agent's UniQlaw is too old to show its desktop here.": "メインエージェント側の UniQlaw が古いため、ここにデスクトップを表示できません。",
+  "Not shown to this computer. On the main agent's side, set computers.desktop.fromComputers to true.": "このコンピューターには公開されていません。メインエージェント側で computers.desktop.fromComputers を true にしてください。",
 };
 
 const DICTS: Record<Lang, Record<string, string>> = { en: {}, "zh-TW": zhTW, "zh-CN": zhCN, ja };

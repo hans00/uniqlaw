@@ -147,6 +147,9 @@ export struct Ask {
     options: [string],
 }
 
+export struct DeskRow { id: string, name: string, state: string, note: string }
+/// The desktop shown: mine: taken over here; held: by whom else.
+export struct DeskView { id: string, name: string, state: string, note: string, error: string, mine: bool, held: string }
 export struct WorkerRow {
     name: string,
     detail: string,
@@ -885,6 +888,139 @@ component Splitter inherits Rectangle {
     }
 }
 
+/// An agent's desktop in the list of them.
+component DeskItem inherits Rectangle {
+    in property <DeskRow> desk;
+    in property <bool> selected;
+    callback clicked();
+    height: dl.preferred-height;
+    border-radius: 10px;
+    background: selected ? Theme.sel : da.has-hover ? Theme.hover : Theme.hover.transparentize(100%);
+    animate background { duration: Theme.fast; }
+    accessible-role: button;
+    accessible-label: "Open desktop " + desk.name;
+    accessible-action-default => { root.clicked(); }
+    dl := HorizontalLayout {
+        padding: 8px;
+        spacing: 10px;
+        VerticalLayout { alignment: center; Icon { source: @image-url("icons/screen.svg"); tint: desk.state == "running" ? Theme.fg : Theme.faint; } }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 1px;
+            Text { text: desk.name; color: Theme.fg; font-size: Theme.m; font-weight: 600; overflow: elide; }
+            Text { text: desk.note; color: Theme.muted; font-size: Theme.xs; overflow: elide; }
+        }
+        VerticalLayout { alignment: center; Icon { source: @image-url("icons/chevron.svg"); tint: Theme.faint; width: 14px; height: 14px; } }
+    }
+    da := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+}
+
+/// An agent's desktop: its screen, and the pointer and keyboard for whoever has taken it over (docs §18.6p).
+component DeskPage inherits Rectangle {
+    in property <DeskView> desk;
+    in property <image> frame;
+    /// A picture is there.
+    in property <bool> live;
+    /// Text was copied in the desktop.
+    in property <bool> copied;
+    in-out property <bool> wide;
+    callback close();
+    callback act(string);
+    callback pointer(float, float, int, int);
+    callback wheel(float, float);
+    callback key(string, bool) -> bool;
+    callback let-go();
+    callback type(string);
+    callback copy-clip();
+    property <bool> on: desk.mine && live;
+    // Taken over: the keys go there without another click. Given back: nothing stays down.
+    changed on => { if on { keys.focus(); } else { root.let-go(); } }
+    background: Theme.chat-bg;
+    VerticalLayout {
+        Rectangle {
+            height: 56px;
+            background: Theme.side;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 10px;
+                VerticalLayout { alignment: center; IconButton { icon: @image-url("icons/back.svg"); label: "Back to the chat"; clicked => { root.close(); } } }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 1px;
+                    horizontal-stretch: 1;
+                    Text { text: desk.name; color: Theme.fg; font-size: Theme.l; font-weight: 600; overflow: elide; }
+                    Text {
+                        text: desk.mine ? @tr("You operate it; the agent waits.") : desk.held != "" ? @tr("{} operates it.", desk.held) : desk.note;
+                        color: desk.mine ? Theme.accent : Theme.muted;
+                        font-size: Theme.s;
+                        overflow: elide;
+                    }
+                }
+                if live && desk.mine: VerticalLayout { alignment: center; Btn { text: @tr("Give it back"); accessible-label: "Give it back"; primary: true; clicked => { root.act("release"); } } }
+                if live && !desk.mine: VerticalLayout { alignment: center; Btn { text: @tr("Take over"); accessible-label: "Take over"; primary: true; enabled: desk.held == ""; clicked => { root.act("take"); } } }
+                VerticalLayout { alignment: center; IconButton { icon: @image-url("icons/expand.svg"); label: "Larger"; tint: root.wide ? Theme.accent : Theme.muted; clicked => { root.wide = !root.wide; } } }
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+        }
+        if desk.error != "": Rectangle {
+            height: 34px;
+            background: Theme.error-bg;
+            clip: true;
+            Text { x: 16px; width: parent.width - 32px; text: desk.error; color: Theme.danger; font-size: Theme.s; overflow: elide; accessible-role: text; accessible-label: "desktop error"; }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            keys := FocusScope {
+                key-pressed(e) => { root.on && root.key(e.text, true) ? accept : reject }
+                key-released(e) => { root.on && root.key(e.text, false) ? accept : reject }
+                changed has-focus => { if !self.has-focus { root.let-go(); } }
+            }
+            if live: view := Rectangle {
+                property <float> scale: min(parent.width / 1px / max(1, root.frame.width), parent.height / 1px / max(1, root.frame.height));
+                width: root.frame.width * scale * 1px;
+                height: root.frame.height * scale * 1px;
+                Image { width: 100%; height: 100%; source: root.frame; image-fit: fill; image-rendering: smooth; accessible-role: image; accessible-label: "The desktop's screen"; }
+                TouchArea {
+                    enabled: root.on;
+                    pointer-event(e) => {
+                        let b = e.button == PointerEventButton.left ? 0 : e.button == PointerEventButton.middle ? 1 : e.button == PointerEventButton.right ? 2 : -1;
+                        if e.kind == PointerEventKind.down { keys.focus(); }
+                        root.pointer(self.mouse-x / 1px / view.scale, self.mouse-y / 1px / view.scale, b, e.kind == PointerEventKind.move ? 0 : e.kind == PointerEventKind.down ? 1 : 2);
+                    }
+                    scroll-event(e) => { root.wheel(e.delta-x / 1px, e.delta-y / 1px); accept }
+                }
+            }
+            if !live: VerticalLayout {
+                alignment: center;
+                spacing: 14px;
+                HorizontalLayout { alignment: center; Rectangle { width: 64px; height: 64px; border-radius: 32px; background: Theme.card; Icon { source: @image-url("icons/screen.svg"); tint: Theme.faint; width: 28px; height: 28px; } } }
+                Text {
+                    text: desk.state == "starting" ? @tr("Starting… the first time takes some minutes.") : desk.state != "running" ? @tr("The desktop isn't running") : desk.error != "" ? @tr("The screen can't be shown") : @tr("Connecting…");
+                    color: Theme.muted;
+                    font-size: Theme.l;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                if desk.state == "none" || desk.state == "stopped" || desk.state == "error": HorizontalLayout { alignment: center; Btn { text: @tr("Start"); accessible-label: "Start the desktop"; primary: true; clicked => { root.act("start"); } } }
+                if desk.state == "running" && desk.error != "": HorizontalLayout { alignment: center; Btn { text: @tr("Show it again"); accessible-label: "Show it again"; clicked => { root.act("show"); } } }
+            }
+        }
+        // Text from any input method, which the screen itself can't take.
+        if root.on: Rectangle {
+            background: Theme.side;
+            height: 56px;
+            HorizontalLayout {
+                padding: 10px;
+                spacing: 8px;
+                text := LineEdit { horizontal-stretch: 1; placeholder-text: @tr("Text for the desktop, with any input method"); accessible-label: "Text for the desktop, with any input method"; font-size: Theme.m; accepted(t) => { root.type(t + "\n"); self.text = ""; } }
+                Btn { text: @tr("Type it there"); accessible-label: "Type it there"; enabled: text.text != ""; clicked => { root.type(text.text); text.text = ""; } }
+                if root.copied: Btn { text: @tr("Copy what was copied there"); accessible-label: "Copy what was copied there"; clicked => { root.copy-clip(); } }
+            }
+        }
+    }
+}
+
 /// The info column of a chat (opened from "⋯" or the header): this main agent, whether it may act on this
 /// computer, and its workers here (each opens its session).
 component AgentPanel inherits Rectangle {
@@ -894,6 +1030,10 @@ component AgentPanel inherits Rectangle {
     in property <bool> linked;
     in property <[WorkerRow]> workers;
     in property <string> worker-open;
+    in property <[DeskRow]> desks;
+    in property <string> desk-hint;
+    in property <string> desk-open;
+    callback open-desk(string);
     callback set-access(bool);
     callback open-worker(string);
     callback close();
@@ -949,6 +1089,9 @@ component AgentPanel inherits Rectangle {
                         }
                     }
                 }
+                if desks.length > 0 || desk-hint != "": Section { text: @tr("The agent's desktop"); }
+                for d in desks: DeskItem { desk: d; selected: d.id == root.desk-open; clicked => { root.open-desk(d.id); } }
+                if desk-hint != "": Text { text: desk-hint; color: Theme.muted; font-size: Theme.xs; wrap: word-wrap; }
                 if workers.length > 0: Section { text: @tr("Workers ({})", workers.length); }
                 for w in workers: Rectangle {
                     height: wl.preferred-height;
@@ -1492,6 +1635,26 @@ export component AppWindow inherits Window {
     init => { Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light; }
     changed dark => { Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light; }
 
+    /// The agents' desktops, why there are none to see, and the one shown instead of the chat (no id: none).
+    in property <[DeskRow]> desks;
+    in property <string> desk-hint;
+    in property <DeskView> desk;
+    in property <image> desk-frame;
+    in property <bool> desk-live;
+    in property <string> desk-clip;
+    /// Which screen the picture is of (lib.rs).
+    in-out property <string> desk-socket;
+    in-out property <bool> desk-wide;
+    property <bool> wide: root.desk-wide && root.desk.id != "" && !root.settings-open;
+    callback open-desk(string);
+    callback close-desk();
+    callback desk-act(string);
+    callback desk-pointer(float, float, int, int);
+    callback desk-wheel(float, float);
+    callback desk-key(string, bool) -> bool;
+    callback desk-let-go();
+    callback desk-type(string);
+
     callback set-theme(string);
     callback set-show-internal(bool);
     callback set-lang(string);
@@ -1556,12 +1719,12 @@ export component AppWindow inherits Window {
     FocusScope { width: 100%; height: 100%; }
 
     // The info column opens and closes by sliding.
-    property <float> info-k: root.info-open && !root.settings-open && root.view == "app" ? 1 : 0;
+    property <float> info-k: root.info-open && !root.settings-open && !root.wide && root.view == "app" ? 1 : 0;
     animate info-k { duration: Theme.mid; easing: ease-in-out; }
 
     // The chats, the conversation and its info column.
     if root.view == "app": HorizontalLayout {
-        Rectangle {
+        if !root.wide: Rectangle {
             width: root.side-width;
             background: Theme.side;
             VerticalLayout {
@@ -1596,7 +1759,7 @@ export component AppWindow inherits Window {
                 }
             }
         }
-        Splitter { size <=> root.side-width; low: 220px; high: 480px; done => { root.layout(root.side-width, root.info-width); } }
+        if !root.wide: Splitter { size <=> root.side-width; low: 220px; high: 480px; done => { root.layout(root.side-width, root.info-width); } }
         Rectangle {
             horizontal-stretch: 1;
             background: Theme.chat-bg;
@@ -1627,7 +1790,22 @@ export component AppWindow inherits Window {
                 set-at-login(on) => { root.set-at-login(on); }
                 stop-all => { root.kill-open = true; }
             }
-            if !root.settings-open: VerticalLayout {
+            if !root.settings-open && root.desk.id != "": DeskPage {
+                desk: root.desk;
+                frame: root.desk-frame;
+                live: root.desk-live;
+                copied: root.desk-clip != "";
+                wide <=> root.desk-wide;
+                close => { root.close-desk(); }
+                act(a) => { root.desk-act(a); }
+                pointer(x, y, b, k) => { root.desk-pointer(x, y, b, k); }
+                wheel(x, y) => { root.desk-wheel(x, y); }
+                key(t, d) => { root.desk-key(t, d) }
+                let-go => { root.desk-let-go(); }
+                type(t) => { root.desk-type(t); }
+                copy-clip => { root.copy-text(root.desk-clip); }
+            }
+            if !root.settings-open && root.desk.id == "": VerticalLayout {
                 Rectangle {
                     height: 56px;
                     background: Theme.side;
@@ -1649,6 +1827,7 @@ export component AppWindow inherits Window {
                             }
                             if !root.working: Text { text: root.header-status; color: root.access == "disconnected" ? Theme.warn : Theme.muted; font-size: Theme.s; overflow: elide; }
                         }
+                        if root.desks.length > 0: VerticalLayout { alignment: center; IconButton { icon: @image-url("icons/screen.svg"); label: "The agent's desktop"; clicked => { root.open-desk(root.desks[0].id); } } }
                         VerticalLayout { alignment: center; IconButton { icon: @image-url("icons/dots.svg"); label: "Info"; tint: root.info-open ? Theme.accent : Theme.muted; clicked => { root.info-open = !root.info-open; } } }
                     }
                     if root.worker-open != "": HorizontalLayout {
@@ -1869,6 +2048,10 @@ export component AppWindow inherits Window {
                     linked: root.linked;
                     workers: root.workers;
                     worker-open: root.worker-open;
+                    desks: root.desks;
+                    desk-hint: root.desk-hint;
+                    desk-open: root.desk.id;
+                    open-desk(id) => { root.open-desk(id); }
                     set-access(on) => { root.set-access(root.current, on); }
                     open-worker(n) => { root.open-worker(n); }
                     close => { root.info-open = false; }

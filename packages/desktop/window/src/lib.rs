@@ -6,6 +6,9 @@
 //! - out (stdout): intents, see [`wire`].
 slint::include_modules!();
 
+pub mod screen;
+
+use screen::Screen;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, StyledText, VecModel};
@@ -66,6 +69,16 @@ pub struct ReplyingJ { pub key: String, pub who: String, pub text: String }
 #[serde(rename_all = "camelCase", default)]
 pub struct WorkerViewJ { pub name: String, pub state: String, pub detail: String }
 
+/// An agent's desktop in the list, or (with what follows `note`) the one shown.
+#[derive(Deserialize, Default, Debug, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeskJ {
+    pub id: String, pub name: String, pub state: String, pub note: String,
+    pub error: String, pub mine: bool, pub held: String,
+    /// The unix socket its screen comes over (empty: none now).
+    pub socket: String,
+}
+
 /// Everything the window shows (src/view.ts builds it).
 #[derive(Deserialize, Default, Debug, Clone)]
 #[serde(rename_all = "camelCase", default)]
@@ -102,6 +115,9 @@ pub struct State {
     #[serde(default)]
     pub jump: JumpJ,
     pub worker_view: WorkerViewJ,
+    pub desks: Vec<DeskJ>,
+    pub desk_hint: String,
+    pub desk: DeskJ,
     /// "en" | "zh-TW" | "zh-CN" | "ja" (resolved), and the setting ("system" | one of them).
     pub lang: String,
     pub lang_setting: String,
@@ -131,6 +147,8 @@ pub struct Ui {
     thumbs: RefCell<Thumbs>,
     expanded: RefCell<HashSet<String>>,
     last: RefCell<State>,
+    /// The desktop shown, by its socket.
+    screen: RefCell<(String, Option<Screen>)>,
     lang: RefCell<String>,
     /// The monospace family for code, for this (UI family, language).
     mono: RefCell<(String, String)>,
@@ -379,7 +397,7 @@ impl Ui {
         let messages = Rc::new(VecModel::<Msg>::default());
         window.set_messages(ModelRc::from(messages.clone()));
         Rc::new(Ui { window, messages, shown: RefCell::new((String::from("\u{0}"), vec![])), avatars: RefCell::new(HashMap::new()),
-            thumbs: RefCell::new(Thumbs::default()), expanded: RefCell::new(HashSet::new()), last: RefCell::new(State::default()),
+            thumbs: RefCell::new(Thumbs::default()), expanded: RefCell::new(HashSet::new()), last: RefCell::new(State::default()), screen: RefCell::new((String::new(), None)),
             lang: RefCell::new(String::from("\u{0}")), mono: RefCell::new((String::from("\u{0}"), String::new())), decoded: Arc::new(Mutex::new(Vec::new())) })
     }
 
@@ -461,6 +479,33 @@ impl Ui {
             preview: c.preview.as_str().into(), time: c.time.as_str().into(), unread: c.unread, state: c.state.as_str().into() }
     }
 
+    /// Connects to the screen the state names, or ends the one before.
+    fn show_screen(&self, path: &str) {
+        let mut s = self.screen.borrow_mut();
+        if s.0 == path { return; }
+        // (The old one's pictures must not come after this: they carry their path.)
+        *s = (path.to_string(), None);
+        let w = &self.window;
+        w.set_desk_live(false);
+        w.set_desk_frame(Image::default());
+        w.set_desk_clip("".into());
+        w.set_desk_socket(path.into());
+        if path.is_empty() { return; }
+        let (weak, mine) = (w.as_weak(), SharedString::from(path));
+        let on = move |e: screen::Event| {
+            let mine = mine.clone();
+            let _ = weak.upgrade_in_event_loop(move |w| {
+                if w.get_desk_socket() != mine { return; }
+                match e {
+                    screen::Event::Frame { picture, done } => { w.set_desk_frame(Image::from_rgba8(picture)); w.set_desk_live(true); drop(done); }
+                    screen::Event::Clip(t) => w.set_desk_clip(t.into()),
+                }
+            });
+        };
+        match Screen::open(path, on) { Ok(x) => s.1 = Some(x), Err(e) => eprintln!("uniqlaw-window: the desktop's screen: {e}") }
+    }
+    fn with_screen<T>(&self, f: impl FnOnce(&mut Screen) -> T) -> Option<T> { self.screen.borrow_mut().1.as_mut().map(f) }
+
     /// Draws a state.
     pub fn apply(self: &Rc<Self>, s: &State) {
         let w = &self.window;
@@ -524,6 +569,11 @@ impl Ui {
         w.set_worker_open(s.worker_view.name.as_str().into());
         w.set_worker_state(s.worker_view.state.as_str().into());
         w.set_worker_detail(s.worker_view.detail.as_str().into());
+        w.set_desks(model(s.desks.iter().map(|d| DeskRow { id: d.id.as_str().into(), name: d.name.as_str().into(), state: d.state.as_str().into(), note: d.note.as_str().into() }).collect()));
+        w.set_desk_hint(s.desk_hint.as_str().into());
+        self.show_screen(&s.desk.socket);
+        let d = &s.desk;
+        w.set_desk(DeskView { id: d.id.as_str().into(), name: d.name.as_str().into(), state: d.state.as_str().into(), note: d.note.as_str().into(), error: d.error.as_str().into(), mine: d.mine, held: d.held.as_str().into() });
         if s.side_width > 0. { w.set_side_width(s.side_width.clamp(220., 480.)); }
         if s.info_width > 0. { w.set_info_width(s.info_width.clamp(260., 480.)); }
         let chat_key = if s.worker_view.name.is_empty() { s.current.clone() } else { format!("worker:{}", s.worker_view.name) };
@@ -689,6 +739,22 @@ pub fn wire(ui: &Rc<Ui>, out: Rc<dyn Fn(Value)>) {
     w.on_close_worker(move || o(json!({ "t": "closeWorker" })));
     let o = out.clone();
     w.on_layout(move |side, info| o(json!({ "t": "layout", "side": side.round(), "info": info.round() })));
+    let o = out.clone();
+    w.on_open_desk(move |id| o(json!({ "t": "openDesk", "id": id.as_str() })));
+    let o = out.clone();
+    w.on_close_desk(move || o(json!({ "t": "closeDesk" })));
+    let o = out.clone();
+    w.on_desk_act(move |a| o(json!({ "t": "desk", "action": a.as_str() })));
+    let u = Rc::downgrade(ui);
+    w.on_desk_pointer(move |x, y, b, kind| { if let Some(u) = u.upgrade() { u.with_screen(|s| s.pointer(x, y, (kind != 0 && b >= 0).then_some((b as u8, kind == 1)))); } });
+    let u = Rc::downgrade(ui);
+    w.on_desk_wheel(move |x, y| { if let Some(u) = u.upgrade() { u.with_screen(|s| s.scroll(x, y)); } });
+    let u = Rc::downgrade(ui);
+    w.on_desk_key(move |t, down| u.upgrade().and_then(|u| u.with_screen(|s| s.key(&t, down))).unwrap_or(false));
+    let u = Rc::downgrade(ui);
+    w.on_desk_let_go(move || { if let Some(u) = u.upgrade() { u.with_screen(Screen::let_go); } });
+    let u = Rc::downgrade(ui);
+    w.on_desk_type(move |t| { if let Some(u) = u.upgrade() { u.with_screen(|s| s.type_text(&t)); } });
     let o = out;
     w.on_dismiss_error(move || o(json!({ "t": "dismissError" })));
     w.on_wrap(|text, anchor, cursor, mark| {

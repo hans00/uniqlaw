@@ -26,6 +26,12 @@ export interface NodeStatus {
 }
 export interface ChatEntry { id: number; kind: string; text: string; at: number; meta?: Record<string, unknown> }
 export interface ChatChoice { id: string; title: string; body?: string; options: string[]; expiresAt?: number }
+/** A desktop of an agent's own, as its daemon tells it (ComputerUse.state). */
+export interface DeskState { state: "none" | "stopped" | "running" | "starting" | "error"; error?: string; hold: { by: string; mine: boolean } | null }
+export interface Desks { desktop: DeskState | null; workers?: (DeskState & { worker: string; desktop: string })[]; /** false: the main daemon doesn't show it to this computer. */ allowed?: boolean }
+/** Whose: a main daemon's (by link), or this computer's own; `desktop`: a worker's, else the one they share. */
+export interface DeskRef { link?: string; desktop?: string }
+
 /** A live event from the node's /api/events (only the chat session's are used). */
 export type LiveEvent = { type: string; channelKey?: string; [k: string]: unknown };
 
@@ -58,6 +64,16 @@ export class NodeClient {
     return s && (s.drivers.length || s.desktop) ? (s.halted ? "halted" : "on") : undefined;
   }
   controlComputerUse(action: "halt" | "resume") { return this.call("/api/computer/control", { action, fromLabel: "desktop-app" }); }
+  // ── the agents' own desktops (docs §18.6p); `viewer` is this app, for as long as it runs ──
+  desks(viewer: string, link?: string) { return this.call<Desks>(link === undefined ? `/api/computer?viewer=${viewer}` : `/api/node/desktop?viewer=${viewer}&link=${encodeURIComponent(link)}`); }
+  controlDesk(action: "take" | "release" | "start", viewer: string, d: DeskRef) {
+    return this.call<Desks>(d.link === undefined ? "/api/computer/control" : "/api/node/desktop", { action, viewer, ...d, ...(d.link === undefined ? { fromLabel: "desktop-app" } : {}) });
+  }
+  /** The address of a desktop's screen (a WebSocket). */
+  deskScreen(viewer: string, d: DeskRef): { url: string; headers: Record<string, string> } {
+    const q = new URLSearchParams({ viewer, ...d });
+    return { url: `${this.base.replace(/^http/, "ws")}${d.link === undefined ? "/api/computer/screen" : "/api/node/desktop/screen"}?${q}`, headers: this.token ? { authorization: `Bearer ${this.token}` } : {} };
+  }
   answer(id: string, choice: number) { return this.call<{ ok: true }>("/api/node", { action: "answer", id, choice }); }
   /** The main agent's avatar, or undefined when it has none. */
   async avatar(link?: string): Promise<{ type: string; body: Uint8Array } | undefined> {

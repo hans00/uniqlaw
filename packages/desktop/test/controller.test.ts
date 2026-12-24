@@ -1,6 +1,6 @@
 // The window's logic against a stand-in node API: replying to a message, a worker's session, unread counts.
 import { expect, test } from "bun:test";
-import type { ChatEntry, LiveEvent, NodeClient, NodeStatus } from "../src/client.ts";
+import type { ChatEntry, DeskRef, Desks, LiveEvent, NodeClient, NodeStatus } from "../src/client.ts";
 import { Controller, type Command } from "../src/controller.ts";
 import { DEFAULT_PREFS, type Prefs } from "../src/prefs.ts";
 
@@ -24,6 +24,9 @@ function fakeNode() {
     transcripts: [] as string[],
     downloads: [] as string[],
     fail: false,
+    /** By link ("here": this computer's own); absent: it can't be asked. */
+    desks: {} as Record<string, Desks | string>,
+    deskCalls: [] as string[],
     on: undefined as ((e: LiveEvent) => void) | undefined,
   };
   const client = {
@@ -33,13 +36,24 @@ function fakeNode() {
     chatSend: async (...a: unknown[]) => { if (n.fail) throw new Error("link down"); n.sends.push(a); return { key: "" }; },
     chatFile: async (id: string) => { n.downloads.push(id); if (n.fail) throw new Error("link down"); return new TextEncoder().encode(`body of ${id}`); },
     sessionTranscript: async (key: string, after = 0) => { n.transcripts.push(`${key}@${after}`); return { key, entries: n.worker.filter((e) => e.id > after) }; },
+    desks: async (_v: string, link = "here") => { const d = n.desks[link]; if (d === undefined || typeof d === "string") throw new Error(d ?? "no route"); return d; },
+    controlDesk: async (action: string, _v: string, ref: DeskRef) => {
+      n.deskCalls.push(`${action} ${ref.link ?? "here"}|${ref.desktop ?? ""}`);
+      if (n.fail) throw new Error("someone else has it");
+      const d = n.desks[ref.link ?? "here"] as Desks;
+      d.desktop = action === "start" ? { state: "running", hold: null } : { ...d.desktop!, hold: action === "take" ? { by: "Desk", mine: true } : null };
+      return d;
+    },
+    deskScreen: (_v: string, ref: DeskRef) => ({ url: `ws://x/${ref.link ?? "here"}`, headers: {} }),
     events: async (on: (e: LiveEvent) => void) => { n.on = on; },
   } as unknown as NodeClient;
   return { n, client };
 }
 
-async function started(remembered: string[][] = [], received?: import("../src/received-files.ts").ReceivedFiles) {
+async function started(remembered: string[][] = [], received?: import("../src/received-files.ts").ReceivedFiles, setup?: (n: ReturnType<typeof fakeNode>["n"]) => void) {
   const { n, client } = fakeNode();
+  setup?.(n);
+  const screens: { url: string; closed: boolean; end(why: string): void }[] = [];
   let prefs: Prefs = { ...DEFAULT_PREFS };
   const cmds: Command[] = [];
   const c = new Controller({
@@ -47,10 +61,11 @@ async function started(remembered: string[][] = [], received?: import("../src/re
     setupInfo: () => ({ dir: "/x", agents: [] }), atLogin: { get: async () => false, set: async () => {} }, avatarDir: "/nowhere",
     send: (x) => { if (x.t !== "state") cmds.push(x); }, prefs: { get: () => prefs, set: (p) => { prefs = p; } }, pollMs: 60_000,
     sentFiles: { remember: (p) => remembered.push(p), imageOf: () => undefined }, ...(received ? { received } : {}),
+    openScreen: async (o) => { const x = { url: o.url, closed: false, end: o.onEnd }; screens.push(x); return { socket: `/s/${screens.length}`, close: () => { x.closed = true; } }; },
   });
   await c.start();
   await Bun.sleep(5);
-  return { c, n, cmds };
+  return { c, n, cmds, screens };
 }
 
 test("reply to a message, or quote part of it: sent with the message, cleared once sent, back when the send fails", async () => {
@@ -221,4 +236,50 @@ test("a file the agent sent: a click downloads it to Downloads and opens it; aga
   expect([file().file.state, c.view().error]).toEqual(["error", "Couldn't download r.pdf: link down"]);
   c.stop();
   rmSync(d, { recursive: true, force: true });
+});
+
+test("the agent's desktop: listed, shown while it runs, taken over and given back, gone with the view", async () => {
+  const { c, n, screens } = await started([], undefined, (n) => {
+    n.desks[""] = { desktop: { state: "stopped", hold: null }, workers: [{ worker: "build", desktop: "d2", state: "running", hold: { by: "Ann", mine: false } }], allowed: true };
+    n.desks.here = { desktop: null };
+  });
+  const v = () => c.view();
+  expect(v().desks.map((d) => [d.id, d.name, d.note])).toEqual([["main|", "The agent's desktop", "Not running"], ["main|d2", "Desktop of worker build", "Ann operates it"]]);
+  await c.handle({ t: "openDesk", id: "main|" });
+  expect([v().desk.id, v().desk.state, v().desk.socket, screens.length]).toEqual(["main|", "stopped", "", 0]);
+  await c.handle({ t: "desk", action: "start" });
+  expect([v().desk.state, v().desk.socket, screens[0]!.url]).toEqual(["running", "/s/1", "ws://x/"]);
+  await c.handle({ t: "desk", action: "take" });
+  expect([v().desk.mine, v().desk.held]).toEqual([true, ""]);
+  // It ended by itself: said why, and only shown again when asked.
+  screens[0]!.end("the desktop stopped");
+  expect([v().desk.socket, v().desk.error]).toEqual(["", "the desktop stopped"]);
+  await c.handle({ t: "desk", action: "show" });
+  expect([v().desk.socket, v().desk.error]).toEqual(["/s/2", ""]);
+  // A refusal is told; the screen stays.
+  n.fail = true;
+  await c.handle({ t: "desk", action: "release" });
+  expect([v().desk.error, v().desk.socket]).toEqual(["someone else has it", "/s/2"]);
+  n.fail = false;
+  // Leaving gives it back first.
+  await c.handle({ t: "closeDesk" });
+  await Bun.sleep(1);
+  expect([v().desk.id, n.deskCalls.at(-1), screens[1]!.closed]).toEqual(["", "release |", true]);
+  await c.handle({ t: "openDesk", id: "main|d2" });
+  expect([v().desk.held, v().desk.mine]).toEqual(["Ann", false]);
+  // Another chat: another main agent's desktops.
+  await c.handle({ t: "select", id: "k2" });
+  await Bun.sleep(5);
+  expect([v().desk.id, v().desks.length, screens[2]!.closed]).toEqual(["", 0, true]);
+  c.stop();
+});
+
+test("the agent's desktop: why it can't be seen here, and this computer's own", async () => {
+  const no = await started([], undefined, (n) => { n.desks[""] = { desktop: null, workers: [], allowed: false }; n.desks.here = { desktop: { state: "none", hold: null } }; });
+  expect(no.c.view().deskHint).toContain("computers.desktop.fromComputers");
+  expect(no.c.view().desks.map((d) => [d.id, d.name])).toEqual([["here|", "The agent's desktop on this computer"]]);
+  no.c.stop();
+  const old = await started([], undefined, (n) => { n.desks[""] = "the main daemon is too old to show its desktop here: update it"; });
+  expect(old.c.view().deskHint).toContain("too old");
+  old.c.stop();
 });
