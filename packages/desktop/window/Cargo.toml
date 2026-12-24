@@ -20,6 +20,10 @@ i-slint-backend-testing = "=1.19.1"
 [build-dependencies]
 slint-build = "=1.19.1"
 
+# Slint with a fix of ours (one box around a piece of inline code): ./patch-slint.sh makes it, before the first cargo.
+[patch.crates-io]
+i-slint-core = { path = "vendor/i-slint-core" }
+
 [profile.release]
 opt-level = "s"
 lto = true

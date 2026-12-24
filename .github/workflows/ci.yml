@@ -21,7 +21,7 @@ jobs:
       # The desktop app's window (Slint): its half of the protocol, without a screen.
       - run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev
       # In its folder: its rust-toolchain.toml picks the Rust it needs.
-      - run: cargo test --locked
+      - run: ./patch-slint.sh && cargo test --locked
         working-directory: packages/desktop/window
         env:
           SLINT_EMIT_DEBUG_INFO: "1"
