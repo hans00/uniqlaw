@@ -1,0 +1,5 @@
+<!-- The desktop app's tray icon: a tile with a "Q" cut out. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="64" android:viewportHeight="64">
+  <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+    android:pathData="M18,4h28a14,14 0 0 1 14,14v28a14,14 0 0 1 -14,14h-28a14,14 0 0 1 -14,-14v-28a14,14 0 0 1 14,-14z M31,14.5a15.5,15.5 0 1 0 8.6,28.4l5.2,5.2l4.3,-4.3l-5.2,-5.2a15.5,15.5 0 0 0 -12.9,-24.1z M31,20.5a9.5,9.5 0 1 1 0,19a9.5,9.5 0 1 1 0,-19z" />
+</vector>

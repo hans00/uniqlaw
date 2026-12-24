@@ -3,6 +3,7 @@
 // threadId:<session>}), so its reply, live edits and permission prompts come back to the console (as "console"
 // runtime events on the SSE stream) and never to the session's chat platform. It is not a platform agents can
 // address: parseTarget resolves nothing and it has no operator targets.
+import { randomBytes } from "node:crypto";
 import type { ChoiceRequest, MsgRef, OutboundFile, PlatformAdapter, PlatformCapabilities, Target } from "./platform.ts";
 import type { RuntimeEvent } from "./transcript.ts";
 
@@ -25,6 +26,8 @@ export class ConsolePlatform implements PlatformAdapter {
   readonly name = CONSOLE_PLATFORM;
   readonly capabilities: PlatformCapabilities = { edit: true, delete: true, reactions: false, buttons: true, typing: true, maxMessageLength: 100_000, editIntervalMs: 300 };
   private seq = 0;
+  /** Part of a question's id: one left on a phone from before a restart must not answer another question. */
+  private readonly run = randomBytes(4).toString("hex");
   private readonly choices = new Map<string, { choice: ConsoleChoice; resolve: (i: number | null) => void; timer?: ReturnType<typeof setTimeout> }>();
 
   constructor(private readonly emit: (ev: RuntimeEvent) => void) {}
@@ -52,7 +55,7 @@ export class ConsolePlatform implements PlatformAdapter {
   }
 
   askChoice(target: Target, req: ChoiceRequest): Promise<number | null> {
-    const id = `cc${++this.seq}`;
+    const id = `cc${this.run}-${++this.seq}`;
     const now = Date.now();
     const choice: ConsoleChoice = { id, deviceId: target.chatId, channelKey: target.threadId ?? "", title: req.title, options: req.options, createdAt: now,
       ...(req.body ? { body: req.body } : {}), ...(req.timeoutMs > 0 ? { expiresAt: now + req.timeoutMs } : {}) };

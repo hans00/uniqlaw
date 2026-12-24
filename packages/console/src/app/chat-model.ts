@@ -3,7 +3,7 @@
 // (`msgs`); older entries only have the composed prompt text, which is parsed back (time, source and "Message:"
 // prefixes removed).
 
-import { N } from "./i18n.ts";
+import { N } from "./mark.ts";
 
 export interface Entry { id: number; kind: string; text: string; at: number; meta?: Record<string, unknown> }
 

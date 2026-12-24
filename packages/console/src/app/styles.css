@@ -47,8 +47,9 @@ textarea:focus-visible, input:focus-visible, button:focus-visible, a:focus-visib
 header.top { display: flex; align-items: center; gap: 12px; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--card); position: sticky; top: 0; z-index: 2; flex-wrap: wrap; }
 .brand { font-size: 16px; }
 nav { display: flex; gap: 2px; margin-left: 8px; }
-nav a { padding: 5px 10px; border-radius: 6px; text-decoration: none; color: var(--muted); }
+nav a { white-space: nowrap; padding: 5px 10px; border-radius: 6px; text-decoration: none; color: var(--muted); }
 nav a.active { color: var(--fg); background: var(--chip); }
+@media (max-width: 760px) { header.top nav { order: 1; flex: 1 0 100%; margin-left: 0; overflow-x: auto; } }
 main { padding: 16px; max-width: 1400px; margin: 0 auto; }
 
 /* pairing */

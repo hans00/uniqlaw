@@ -1,0 +1,18 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'me.hans00.uniqlaw'
+version = '0.1.0'
+
+android {
+  namespace "me.hans00.uniqlaw.link"
+  defaultConfig { versionCode 1; versionName '0.1.0' }
+}
+
+dependencies {
+  implementation "androidx.core:core-ktx:1.16.0"
+  // Set up at run time with what the daemon sends (docs §22), so the app is built without a google-services.json.
+  implementation "com.google.firebase:firebase-messaging:26.0.3"
+}

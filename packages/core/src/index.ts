@@ -25,6 +25,7 @@ export * from "./memory-migrate.ts";
 export * from "./pairing.ts";
 export * from "./console-devices.ts";
 export * from "./console-platform.ts";
+export * from "./phones.ts";
 export * from "./computers.ts";
 export * from "./channel-policy.ts";
 export * from "./a2a-policy.ts";

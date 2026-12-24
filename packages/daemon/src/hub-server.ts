@@ -131,10 +131,10 @@ export async function startHubServer(o: HubServerOptions): Promise<{ port: numbe
 
     // Pairing a new browser: the only routes open without credentials.
     if (req.method === "POST" && path === "/api/console/pair") {
-      const b = (await req.json().catch(() => ({}))) as { name?: string };
+      const b = (await req.json().catch(() => ({}))) as { name?: string; phone?: boolean };
       const ip = peerOf(req);
       try {
-        const r = devices.request({ ...(typeof b.name === "string" ? { name: b.name } : {}), ...(ip ? { ip } : {}), ...(req.headers.get("user-agent") ? { userAgent: req.headers.get("user-agent")! } : {}) });
+        const r = devices.request({ ...(b.phone === true ? { phone: true } : {}), ...(typeof b.name === "string" ? { name: b.name } : {}), ...(ip ? { ip } : {}), ...(req.headers.get("user-agent") ? { userAgent: req.headers.get("user-agent")! } : {}) });
         o.log.info("hub: a browser asks to pair", { code: r.request.code, ip });
         return json({ ok: true, requestId: r.request.id, code: r.request.code, expiresAt: r.request.expiresAt, pollToken: r.pollToken });
       } catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 429); }
@@ -150,9 +150,9 @@ export async function startHubServer(o: HubServerOptions): Promise<{ port: numbe
 
     const who = identify(req);
     if (!who) return json({ ok: false, error: "unauthorized", pair: true, hub: true }, 401);
+    const via = who.kind === "device" ? { id: who.device.id, name: who.device.name } : { id: "cli", name: "Hub (local)" };
 
     if (proxied) {
-      const via = who.kind === "device" ? { id: who.device.id, name: who.device.name } : { id: "cli", name: "Hub (local)" };
       if (proxied[2] === "/api/computer/screen") return linkThrough(req, proxied[1]!, () => hub.socketTo(proxied[1]!, `${proxied[2]}${url.search}`, via), "to show the screen, or can't be reached");
       return hub.proxy(req, proxied[1]!, `${proxied[2]}${url.search}`, via);
     }
@@ -160,8 +160,13 @@ export async function startHubServer(o: HubServerOptions): Promise<{ port: numbe
       return json({ ok: true, auth: who.kind === "cli" ? "local" : who.kind, ...(who.kind === "device" ? { device: who.device } : {}), version: o.version, hub: true });
     }
     if (req.method === "POST" && path === "/api/console/logout") {
-      if (who.kind === "device") devices.revoke(who.device.id);
+      if (who.kind === "device") { devices.revoke(who.device.id); void hub.forgetPhone(who.device.id); }
       return new Response(JSON.stringify({ ok: true }), { headers: [["content-type", "application/json"], ["set-cookie", `${COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`]] });
+    }
+    if (req.method === "POST" && path === "/api/console/cookie") {
+      const token = req.headers.get("authorization")?.slice(7).trim();
+      if (who.kind !== "device" || !token?.startsWith("uqd_")) return json({ ok: false, error: "only a paired device, with its token" }, 403);
+      return json({ ok: true }, 200, { "set-cookie": `${COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${DEVICE_COOKIE_AGE}${isHttps(req) ? "; Secure" : ""}` });
     }
     if (req.method === "GET" && path === "/api/console/devices") {
       return json({ ok: true, pending: devices.pending(), devices: devices.list(), self: who.kind === "device" ? who.device.id : null });
@@ -172,13 +177,13 @@ export async function startHubServer(o: HubServerOptions): Promise<{ port: numbe
         switch (b.action) {
           case "approve": if (!b.code) break; { const d = devices.approve(b.code, by(who)); o.log.info("hub: browser paired", { id: d.id, by: by(who) }); return json({ ok: true, device: d }); }
           case "deny": if (!b.code) break; return json({ ok: true, request: devices.deny(b.code) });
-          case "revoke": if (!b.id) break; return json({ ok: devices.revoke(b.id) });
+          case "revoke": if (!b.id) break; void hub.forgetPhone(b.id); return json({ ok: devices.revoke(b.id) });
           case "rename": { if (!b.id || !b.name) break; const d = devices.rename(b.id, b.name); return d ? json({ ok: true, device: d }) : json({ ok: false, error: "unknown device" }, 404); }
         }
       } catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 404); }
       return json({ ok: false, error: "action approve|deny (code) or revoke|rename (id[, name]) is required" }, 400);
     }
-    const h = await hubApi(req, url, hub, o.log, by(who));
+    const h = await hubApi(req, url, hub, o.log, by(who), via);
     if (h) return h;
     // The hub has no agent of its own: every other page talks to a picked instance (/i/<id>/api/…).
     return json({ ok: false, error: "this is the hub: pick an instance (/i/<id>/api/…)", hub: true }, 404);

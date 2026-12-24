@@ -11,6 +11,7 @@ import { ChannelRuntime, type QueuedInput, type RuntimeHost } from "./runtime.ts
 import { PairingService } from "./pairing.ts";
 import { ConsoleDevices, prettyConsoleCode } from "./console-devices.ts";
 import { CONSOLE_PLATFORM, ConsolePlatform } from "./console-platform.ts";
+import { ALL_PHONES, PHONE_CHAT_PREFIX, Phones } from "./phones.ts";
 import { ATTACH_CHAT_PREFIX, COMPUTER_CHAT_PREFIX, MAIN_AGENT_PREFIX, COMPUTER_NAME, UPLINK_PLATFORM, splitComputerWorker, type ComputerLink } from "./computers.ts";
 import { byKeyPrefix, type ToolPolicy } from "./channel-policy.ts";
 import { decide, ruleRequest, toolPolicyOf, type ScopeKind } from "./rules.ts";
@@ -181,6 +182,8 @@ export class ChannelManager {
   readonly pairing: PairingService;
   /** Web console devices (browsers pair with a code an operator approves, docs §17). */
   readonly consoleDevices: ConsoleDevices;
+  /** Consoles that run the phone app (docs §22). */
+  readonly phones: Phones;
   /** Paired computers (docs §18): same flow as console devices, but their `uqn_` tokens only open the node link. */
   readonly nodeDevices: ConsoleDevices;
   /** The web console as a reply channel for messages sent from it (docs §17 M2). Not in deps.platforms: it is
@@ -198,7 +201,7 @@ export class ChannelManager {
       ...deps,
       beforeFirstTurn: (k) => this.healthMonitor?.beforeFirstTurn(k) ?? Promise.resolve(),
       platform: (n) => this.platformOf(n),
-      operatorTargets: () => this.operatorPlatforms().flatMap((p) => p.operatorTargets()),
+      operatorTargets: () => this.operatorTargets(),
       onTaskResult: (id, ok, text, opts) => this.completeTask(id, ok, text, opts?.mergedInto),
       onUsageLimit: (key, failed) => this.onUsageLimit(key, failed),
       usageLimitNotice: (profile, t) => {
@@ -230,6 +233,8 @@ export class ChannelManager {
         // A computer's chat: its background output (a worker's result coming in, say) is for the person at that
         // computer, so it goes back to that chat, not to the operators.
         if (k.startsWith(COMPUTER_CHAT_PREFIX)) return this.deps.settings.backgroundNotify.mode === "off" ? null : { platform: CONSOLE_PLATFORM, chatId: k, threadId: k };
+        // A phone's own chat (docs §22): the same, for the person with that phone.
+        if (k.startsWith(PHONE_CHAT_PREFIX)) return this.deps.settings.backgroundNotify.mode === "off" ? null : this.targetForChannel(k) ?? null;
         if (!k.startsWith(WORKER_PREFIX)) return undefined;
         // Workers have no chat: background output (e.g. a human typing in its terminal) goes to the
         // chat attached to it, else nowhere (it stays in the transcript).
@@ -241,6 +246,7 @@ export class ChannelManager {
     this.pairing = new PairingService({ store: deps.store, settings: deps.settings, platforms: deps.platforms, log: deps.log });
     this.console = new ConsolePlatform((ev) => this.events.emit("event", ev));
     this.consoleDevices = new ConsoleDevices({ store: deps.store, log: deps.log, notify: (t) => this.notifyOperators(t) });
+    this.phones = new Phones(deps.store, (id) => !!this.consoleDevices.get(id));
     this.nodeDevices = new ConsoleDevices({ kind: "node", store: deps.store, log: deps.log, notify: (t) => this.notifyOperators(t) });
   }
 
@@ -458,6 +464,12 @@ export class ChannelManager {
   /** Chat platforms plus, on a node, the uplink (its operators are the main daemon's). */
   private operatorPlatforms(): PlatformAdapter[] {
     return [...this.deps.platforms.values(), ...(this.uplink ? [this.uplink] : [])];
+  }
+
+  /** The operators' chats. Without any (no chat platform set up), the phones' own chats (docs §22). */
+  private operatorTargets(): Target[] {
+    const chats = this.operatorPlatforms().flatMap((p) => p.operatorTargets());
+    return chats.length ? chats : this.phones.list().map((p) => ({ platform: CONSOLE_PLATFORM, chatId: p.id, threadId: `${PHONE_CHAT_PREFIX}${p.id}` }));
   }
 
   /** On a node (docs §18): approvals and operator notices go to the main daemon through this platform. */
@@ -782,6 +794,14 @@ export class ChannelManager {
             ? this.askComputerChat(t, req, (tt, rr) => (v as PlatformAdapter["askChoice"])!.call(target, tt, rr))
             : (v as PlatformAdapter["askChoice"])!.call(target, t, req);
         }
+        // A question for the operators is asked on their phones too (docs §22). One for a particular person isn't.
+        if (key === "askChoice" && name !== UPLINK_PLATFORM && typeof v === "function") {
+          return (t: Target, req: ChoiceRequest) => {
+            const ask = (r: ChoiceRequest) => (v as PlatformAdapter["askChoice"])!.call(target, t, r);
+            if (req.approverIds.length || !this.phones.list().length) return ask(req);
+            return this.firstAnswer(req, [ask, (r) => this.console.askChoice({ platform: CONSOLE_PLATFORM, chatId: ALL_PHONES, threadId: p.channelKeyForTarget(t) }, r)]);
+          };
+        }
         if ((key === "send" || key === "sendFile") && typeof v === "function") {
           return async (t: Target, ...rest: unknown[]) => { const r = await (v as (...a: unknown[]) => Promise<unknown>).call(target, t, ...rest); if (r !== undefined) emit(t); return r; };
         }
@@ -798,19 +818,25 @@ export class ChannelManager {
    *  decides nothing. */
   private askComputerChat(t: Target, req: ChoiceRequest, atComputer: (t: Target, r: ChoiceRequest) => Promise<number | null>): Promise<number | null> {
     const op = this.host.operatorTargets()[0];
-    const opPlatform = op && this.platformOf(op.platform);
+    // The adapter itself, not platformOf(): phones already have this question, as every console choice.
+    const opPlatform = op && op.platform !== CONSOLE_PLATFORM ? (op.platform === UPLINK_PLATFORM ? this.uplink : this.deps.platforms.get(op.platform)) : undefined;
     if (!op || !opPlatform?.askChoice) return atComputer(t, req);
     const computer = t.chatId.slice(COMPUTER_CHAT_PREFIX.length);
-    const acs = [new AbortController(), new AbortController()];
+    return this.firstAnswer(req, [(r) => atComputer(t, r),
+      (r) => opPlatform.askChoice!(op, { ...r, body: `in the chat of computer **${computer}**\n${r.body ?? ""}` })]);
+  }
+
+  /** One question asked in several places: the first answer wins and the other copies are withdrawn. A place that
+   *  fails or runs out of time alone decides nothing. */
+  private firstAnswer(req: ChoiceRequest, places: ((r: ChoiceRequest) => Promise<number | null>)[]): Promise<number | null> {
+    const acs = places.map(() => new AbortController());
+    if (req.signal?.aborted) for (const a of acs) a.abort();
     req.signal?.addEventListener("abort", () => { for (const a of acs) a.abort(); }, { once: true });
-    const asks = [
-      atComputer(t, { ...req, signal: acs[0]!.signal }),
-      opPlatform.askChoice(op, { ...req, body: `in the chat of computer **${computer}**\n${req.body ?? ""}`, signal: acs[1]!.signal }),
-    ];
+    const asks = places.map(async (ask, i) => ask({ ...req, signal: acs[i]!.signal }));
     return new Promise((resolve) => {
       let open = asks.length;
       asks.forEach((p, i) => p.catch(() => null).then((choice) => {
-        if (choice !== null && open > 0) { open = 0; acs[1 - i]!.abort(); resolve(choice); return; }
+        if (choice !== null && open > 0) { open = 0; acs.forEach((a, k) => { if (k !== i) a.abort(); }); resolve(choice); return; }
         if (--open === 0) resolve(null);
       }));
     });
@@ -824,14 +850,16 @@ export class ChannelManager {
 
   /** A message typed in the web console (docs §17 M2): a trusted human message to `channelKey` whose reply, live
    *  output and permission prompts go back to the console only. */
-  async consoleSend(o: { channelKey: string; text: string; deviceId: string; deviceName: string }): Promise<void> {
-    if (!o.text.trim()) throw new Error("empty message");
+  async consoleSend(o: { channelKey: string; text: string; deviceId: string; deviceName: string; attachments?: Attachment[] }): Promise<void> {
+    if (!o.text.trim() && !o.attachments?.length) throw new Error("empty message");
     if (o.channelKey.startsWith(`${CONSOLE_PLATFORM}:`)) throw new Error("not a session");
-    if (!this.deps.store.getSession(o.channelKey) && !this.runtimes.has(o.channelKey)) throw new Error(`unknown session ${o.channelKey}`);
+    // A phone's own chat starts with its first message.
+    const phone = o.channelKey.startsWith(PHONE_CHAT_PREFIX) && !!this.targetForChannel(o.channelKey);
+    if (!phone && !this.deps.store.getSession(o.channelKey) && !this.runtimes.has(o.channelKey)) throw new Error(`unknown session ${o.channelKey}`);
     const replyTarget = { platform: CONSOLE_PLATFORM, chatId: o.deviceId, threadId: o.channelKey };
     await this.handleInbound({ platform: CONSOLE_PLATFORM, channelKey: o.channelKey, replyTarget,
       ref: { ...replyTarget, messageId: `in${Date.now().toString(36)}` }, sender: { id: o.deviceId, name: o.deviceName },
-      trusted: true, multiparty: false, text: o.text, attachments: [], receivedAt: Date.now() });
+      trusted: true, multiparty: false, text: o.text, attachments: o.attachments ?? [], receivedAt: Date.now() });
   }
 
   async handleInbound(msg: InboundMessage): Promise<void> {
@@ -1469,6 +1497,8 @@ export class ChannelManager {
 
   /** notify: post text to a chat target and echo it into the owning session's pending input. */
   async notify(from: string, targetStr: string, text: string): Promise<{ target: string; owner: string }> {
+    const phone = targetStr.startsWith(PHONE_CHAT_PREFIX) ? this.targetForChannel(targetStr) : undefined;
+    if (phone) return this.notifyPhone(from, targetStr, phone, text);
     const [platformName] = targetStr.split(":");
     const platform = platformName ? this.deps.platforms.get(platformName) : undefined;
     const target = platform?.parseTarget(targetStr);
@@ -1485,6 +1515,22 @@ export class ChannelManager {
     if (owner !== from) this.deps.store.pushPending(owner, "notify-echo", { label: `sent on your behalf by ${from}`, text });
     this.bus(from, owner, "notify");
     return { target: targetStr, owner };
+  }
+
+  /** A message to a phone's chat from outside its session: live as a console message, and kept in the chat's
+   *  transcript (consoles have no history of their own). */
+  private async postToPhone(target: Target, text: string) {
+    const key = target.threadId!, at = Date.now(), meta = { shown: true };
+    await this.console.send(target, text);
+    try { this.deps.transcript?.append(key, "assistant", text, meta); } catch { /* transcript is best effort */ }
+    this.events.emit("event", { type: "transcript", channelKey: key, entry: { channelKey: key, at, kind: "assistant", text, meta } } satisfies RuntimeEvent);
+  }
+
+  private async notifyPhone(from: string, key: string, target: Target, text: string): Promise<{ target: string; owner: string }> {
+    await this.postToPhone(target, text);
+    if (key !== from) this.deps.store.pushPending(key, "notify-echo", { label: `sent on your behalf by ${from}`, text });
+    this.bus(from, key, "notify");
+    return { target: key, owner: key };
   }
 
   /** send_file: post a local file to a chat (default: the caller's own chat) and echo it into the owning session. */
@@ -2239,7 +2285,9 @@ export class ChannelManager {
 
   /** Tell the operators something directly (their own chats), e.g. a restart that failed with no record to report on. */
   async notifyOperators(text: string) {
-    for (const p of this.operatorPlatforms()) for (const t of p.operatorTargets()) await p.send(t, text).catch(() => {});
+    let told = false;
+    for (const p of this.operatorPlatforms()) for (const t of p.operatorTargets()) { told = true; await p.send(t, text).catch(() => {}); }
+    if (!told) for (const t of this.operatorTargets()) await this.postToPhone(t, text).catch(() => {});
   }
 
   /** Tell the askers of tasks the restart killed (failUnarmedTasks), once platforms are up. */
@@ -2288,13 +2336,14 @@ export class ChannelManager {
   }
 
   parseTargetString(s: string): Target | undefined {
+    if (s.startsWith(PHONE_CHAT_PREFIX)) return this.targetForChannel(s);
     const [p] = s.split(":");
     return p ? this.deps.platforms.get(p)?.parseTarget(s) : undefined;
   }
 
   /** Session (channel key) that owns a target string like "telegram:<chatId>"; undefined if unresolvable. */
   channelKeyForTarget(s: string): string | undefined {
-    if (s.startsWith(COMPUTER_CHAT_PREFIX)) return s; // a computer's chat is its own channel key
+    if (s.startsWith(COMPUTER_CHAT_PREFIX) || s.startsWith(PHONE_CHAT_PREFIX)) return s; // a computer's or phone's chat is its own channel key
     const t = this.parseTargetString(s);
     return t ? this.deps.platforms.get(t.platform)?.channelKeyForTarget(t) : undefined;
   }
@@ -2302,6 +2351,10 @@ export class ChannelManager {
   private targetForChannel(key: string): Target | undefined {
     // A computer's chat (docs §18.6d): a chat whose channel is the console platform, delivered over the node link.
     if (key.startsWith(COMPUTER_CHAT_PREFIX) && this.computers.has(key.slice(COMPUTER_CHAT_PREFIX.length))) return { platform: CONSOLE_PLATFORM, chatId: key, threadId: key };
+    if (key.startsWith(PHONE_CHAT_PREFIX)) {
+      const id = key.slice(PHONE_CHAT_PREFIX.length);
+      return this.phones.get(id) ? { platform: CONSOLE_PLATFORM, chatId: id, threadId: key } : undefined;
+    }
     const [p] = key.split(":");
     return p ? this.deps.platforms.get(p)?.parseTarget(key) : undefined;
   }
