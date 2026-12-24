@@ -201,8 +201,8 @@ fn convert(s: &str, mut codes: Option<&mut Vec<String>>) -> String {
 }
 
 /// One line of markdown: a tag-looking `<x` outside code becomes text, and inline code gets a space of padding
-/// inside its box (Slint draws the box tight around the glyphs; a no-break space is in the monospace font, so the box
-/// stays one piece). With `codes`, the spans' code is collected there (the menu copies it).
+/// inside its box (Slint draws the box tight around the glyphs; that it stays one box after other scripts is our patch:
+/// patch-slint.sh). With `codes`, the spans' code is collected there (the menu copies it).
 fn inline(l: &str, mut codes: Option<&mut Vec<String>>) -> String {
     let b = l.as_bytes();
     let run = |i: usize| b[i..].iter().take_while(|&&c| c == b'`').count();

@@ -161,6 +161,7 @@ First public version.
 
 ### Fixes
 
+- Desktop app: inline code is in one box. After Chinese text, or with several scripts in it, it was cut into two or more. Building the window now needs `packages/desktop/window/patch-slint.sh` before the first cargo (`scripts/build.sh` runs it).
 - claude-tmux: a permission dialog that opened while the daemon was down (pane neither busy nor ready on reattach) was never forwarded, so the turn stalled for `turn.stallTimeoutSec`. It is now detected on the first poll and sent to the operator.
 - claude-tmux: a reattached claude whose launch flags no longer match the profile (permission mode, model, tools, …) is respawned with `--resume` once idle; the conversation is kept. The flags are fingerprinted per session at spawn.
 - A turn still running when the daemon stops or reloads now keeps its reply: the session is reopened on startup and the reply goes to the chat that asked. Also fixes `this.turn.toolBubble` errors when a turn ends while a tool status is being posted.
