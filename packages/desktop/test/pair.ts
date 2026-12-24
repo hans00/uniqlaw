@@ -5,13 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startDaemon, writeNodeConfig, type Daemon } from "@uniqlaw/daemon";
 import { instances } from "../../daemon/test/fixtures/fake-platform.ts";
+import { freePort } from "../../daemon/test/fixtures/free-port.ts";
 
 const FIX = join(import.meta.dir, "..", "..", "daemon", "test", "fixtures");
 export const cleanups: (() => unknown)[] = [];
 export async function cleanup() { for (const c of cleanups.splice(0).reverse()) await c(); }
 
-/** n distinct free ports (held together while picking, so the same port is not handed out twice). */
-const freePorts = (n: number) => { const ss = Array.from({ length: n }, () => Bun.serve({ port: 0, fetch: () => new Response() })); const ps = ss.map((s) => s.port!); for (const s of ss) s.stop(true); return ps; };
+const freePorts = (n: number) => Array.from({ length: n }, freePort);
 
 function project(extra: Record<string, unknown>, withPlatform: boolean) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "uq-desktop-")));
