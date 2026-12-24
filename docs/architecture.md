@@ -2122,7 +2122,7 @@ First part of C3: the driver connection, the Guard's permission requests and act
 
   All three were run through the same check here (Docker 29.8): build, ownership, `sudo apt`, loopback closed, `.uniqlaw` covered, a form in Firefox, stop and start. Rootful podman is refused.
 - ⚠️ Not tried: arm64, SELinux, a computer node, Docker Desktop / podman machine on macOS. Not on Windows itself (WSL is Linux).
-- Not yet: a container per worker. `snapshot`: §18.6k.
+- One for each worker: §18.6m. `snapshot`: §18.6k.
 
 ### 18.6g C3 progress (2026-12-24): stop, watch, take over, look back
 
@@ -2206,6 +2206,17 @@ The Computers page shows each paired computer that is connected: what acts there
 - **`GET /api/computer/frame?desktop=<name>`**: a PNG; one at most every 700 ms, shared by everyone who asks. 404: not to be shown; 503: none now (busy, taken over, or the container isn't running: looking doesn't start it).
 - **Cua Driver has pictures too** (`screenshots`, `askWithScreenshot`, `liveView`; all off by default). They are taken in a driver session of our own: in the agent's, a picture changed the scale of its next click (0.85.0: meant for 200,200, landed on 100,100).
 - Checked in Chrome with Cua Driver on a container's X11 screen. ⚠️ Not tried: a real desktop on Wayland, macOS or Windows; where the driver can't take the whole screen the page says that there is no picture.
+
+### 18.6m A desktop for each worker (2026-12-24)
+
+`computers.desktop.perWorker: true` (default off: everyone shares the instance's desktop, one action at a time).
+
+- **Whose**: a worker's calls to `container-desktop__…` go to its own container, `<the shared one>-w-<worker>-<hash>`; every other session keeps the shared one. Same settings, image, tools and rules (`Mcp(container-desktop/…)`); the action log says which worker it was.
+- **Life**: made at the worker's first call (2.7 s here, with the image there), stopped when the worker isn't open, started again with its next call (2.3 s), removed **with its home** when the worker is forgotten. A new worker with an old one's name starts afresh. Looked after once a minute, when a worker closes and at the start, so ones left by a crash go too. With the setting turned off, those of workers that still exist are stopped, not removed.
+- **Changed settings**: a worker's desktop is made anew at the next call; its home stays, programs installed in it are gone. (The shared one waits for `uniqlaw desktop reset`; workers go on meanwhile, with the tools it had when it last ran.)
+- **People**: the Computers page lists each with its own screen and take-over, which holds up only that worker; also for a paired computer, where a main daemon sees only its own workers'. The stop switch is for all. The office shows a worker's own screen. `uniqlaw desktop status` names them.
+- **Cost**: about 90 MB of memory each with an editor open; `workers.max` limits how many run.
+- Tried with podman: two workers at once, stop, start, removal. Not tried: docker. Not yet: snapshots of them, `desktop view` for one.
 
 ### 18.7 Milestones
 

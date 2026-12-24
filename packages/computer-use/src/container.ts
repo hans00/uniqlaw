@@ -35,11 +35,15 @@ export interface DesktopOptions {
   /** Tests: the program for an engine (default: its name). */
   programs?: Partial<Record<"podman" | "docker", string[]>>;
   home?: string;
+  /** One of the instance's workers' own desktop. `created` tells it from an earlier worker of that name. */
+  worker?: { name: string; created: number };
+  /** The instance's desktop, for a worker's: it uses the same engine, which is also where it is looked after. */
+  shared?: DesktopContainer;
 }
 
 export interface DesktopStatus { state: "none" | "stopped" | "running"; container: string; image: boolean; engine: "podman" | "docker"; /** Settings the container was made with are no longer the current ones. */ outdated?: "settings" | "image" }
 
-const LABEL_CONFIG = "uniqlaw.config", LABEL_IMAGE = "uniqlaw.image";
+const LABEL_OF = "uniqlaw.of", LABEL_CONFIG = "uniqlaw.config", LABEL_IMAGE = "uniqlaw.image";
 const hash = (v: unknown) => new Bun.CryptoHasher("sha256").update(JSON.stringify(v)).digest("hex").slice(0, 12);
 const inside = (p: string, dir: string) => p === dir || p.startsWith(dir.endsWith(sep) ? dir : dir + sep);
 
@@ -64,6 +68,8 @@ const real = (p: string) => { try { return realpathSync(p); } catch { return res
 export class DesktopContainer {
   readonly name: string;
   readonly volume: string;
+  /** The instance's desktop, which the workers' are named after. */
+  private readonly shared: string;
   private readonly home: string;
   private engine?: Engine;
   private finding?: Promise<Engine>;
@@ -71,7 +77,9 @@ export class DesktopContainer {
   constructor(private o: DesktopOptions) {
     this.home = o.home ?? homedir();
     const slug = o.instanceId.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30) || "main";
-    this.name = `uniqlaw-desktop-${slug}-${hash(resolve(o.stateDir)).slice(0, 6)}`;
+    this.shared = `uniqlaw-desktop-${slug}-${hash(resolve(o.stateDir)).slice(0, 6)}`;
+    const w = o.worker;
+    this.name = w ? `${this.shared}-w-${w.name.replace(/[^a-z0-9]+/g, "-").slice(0, 24)}-${hash([w.name, w.created]).slice(0, 8)}` : this.shared;
     this.volume = `${this.name}-home`;
   }
 
@@ -84,6 +92,7 @@ export class DesktopContainer {
 
   /** The engine to use, found once. */
   private async find(): Promise<Engine> {
+    if (this.o.shared) return this.o.shared.find();
     if (this.engine) return this.engine;
     return this.finding ??= this.choose().then((e) => (this.engine = e)).finally(() => { this.finding = undefined; });
   }
@@ -207,7 +216,9 @@ export class DesktopContainer {
    *  share folders that it shouldn't any more) and not replaced (it holds what was installed in it). */
   async ensure(o: { signal?: AbortSignal; onText?: (s: string) => void; /** A new one is made from this snapshot. */ from?: string } = {}): Promise<void> {
     const e = await this.find(), ref = this.image(e);
-    const s = await this.status(o.signal);
+    let s = await this.status(o.signal);
+    // A worker's is replaced: what it needs from then on it can install again, and nobody else has to tidy up after it.
+    if (s.outdated === "settings" && this.o.worker) { await this.remove(); s = { ...s, state: "none" }; delete s.outdated; }
     if (s.outdated === "settings") throw new Error("computers.desktop changed since the desktop was made; `uniqlaw desktop reset` makes it anew: its home stays, programs installed in it are gone, unless you keep them (`uniqlaw desktop snapshot`, then `reset --from latest`)");
     if (s.outdated) this.o.log.info("the desktop is from another image than the current one; `uniqlaw desktop reset` makes it anew", { container: this.name });
     if (s.state === "running") return;
@@ -222,7 +233,7 @@ export class DesktopContainer {
     const parents = [...new Set(this.mounts().map((m) => dirname(m)).filter((d) => inside(d, this.home)))];
     await this.must("preparing the desktop's home", ["run", "--rm", ...c.args.filter((a) => a.startsWith("--userns=")), "--user", "0:0", "--network=none", "-v", `${this.volume}:/h`, "--entrypoint", "sh", image, "-c",
       'o=$1; shift; chown "$o" /h; chmod 700 /h; for d; do sudo -u "#${o%:*}" -g "#${o#*:}" mkdir -p "/h/$d"; done', "_", `${u.uid}:${u.gid}`, ...parents.map((d) => d.slice(this.home.length + 1)).filter(Boolean)], sig);
-    await this.must("creating the desktop", ["run", "-d", "--name", this.name, "--label", `${LABEL_CONFIG}=${c.hash}`, "--label", `${LABEL_IMAGE}=${base}`, ...c.args, image], sig);
+    await this.must("creating the desktop", ["run", "-d", "--name", this.name, ...(this.o.worker ? ["--label", `${LABEL_OF}=${this.shared}`] : []), "--label", `${LABEL_CONFIG}=${c.hash}`, "--label", `${LABEL_IMAGE}=${base}`, ...c.args, image], sig);
     this.o.log.info("the agent's desktop is running", { container: this.name, engine: e.kind });
   }
 
@@ -256,6 +267,19 @@ export class DesktopContainer {
     if ((await this.status()).state !== "none") await this.must("removing the desktop", ["rm", "-f", this.name]);
     if (o.home) await this.must("removing the desktop's home", ["volume", "rm", "-f", this.volume]);
   }
+
+  /** The workers' desktops there are, by container name. */
+  async workers(): Promise<{ container: string; running: boolean }[]> {
+    const out = await this.must("listing the workers' desktops", ["ps", "-a", "--filter", `label=${LABEL_OF}=${this.shared}`, "--format", "{{.Names}}\t{{.State}}"]);
+    return out.split("\n").filter(Boolean).map((l) => { const [container = "", state = ""] = l.split("\t"); return { container, running: state === "running" }; });
+  }
+  async stopWorker(container: string): Promise<void> { await this.must("stopping a worker's desktop", ["stop", "-t", "5", this.workerName(container)]); }
+  /** With its home. */
+  async removeWorker(container: string): Promise<void> {
+    await this.must("removing a worker's desktop", ["rm", "-f", this.workerName(container)]);
+    await this.must("removing a worker's desktop's home", ["volume", "rm", "-f", `${container}-home`]);
+  }
+  private workerName(c: string) { if (!c.startsWith(`${this.shared}-w-`)) throw new Error(`${c} is no worker's desktop`); return c; }
 
   /** Run a shell command in the desktop. Its end is `timeoutMs` away at most, enforced in the container too: killing
    *  the `exec` alone leaves the command running. */

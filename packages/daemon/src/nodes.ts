@@ -437,8 +437,8 @@ class NodeLink implements ComputerLink {
     }
   }
   computerState(viewer?: string) { return this.desk<RemoteComputerState>("computer.state", viewer ? { viewer } : {}); }
-  computerControl(action: string, o: { by: string; viewer?: string }) { return this.desk<RemoteComputerState>("computer.control", { action, ...o }); }
-  async openScreen(o: { stream: string; viewer: string; by: string }) { await this.desk("computer.screen", o); }
+  computerControl(action: string, o: { by: string; viewer?: string; desktop?: string }) { return this.desk<RemoteComputerState>("computer.control", { action, ...o }); }
+  async openScreen(o: { stream: string; viewer: string; by: string; desktop?: string }) { await this.desk("computer.screen", o); }
   private async refreshWorkers() {
     try { this.list = (await this.request<{ workers: RemoteWorkerInfo[] }>("workers.list", {})).workers; this.hub.emitState(); } catch { /* offline */ }
   }

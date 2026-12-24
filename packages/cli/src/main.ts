@@ -707,6 +707,7 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
       const s = await box.status();
       console.log(`${s.state === "none" ? "not made yet" : s.state}  ${s.container} (${s.engine})${s.outdated ? `\n${s.outdated === "settings" ? "made with other settings than the current ones: not used until" : "made from an older image:"} \`uniqlaw desktop reset\`` : ""}`);
       for (const x of await box.saved()) console.log(`snapshot ${x.name}  ${x.size}  ${x.created}`);
+      for (const w of await box.workers()) console.log(`a worker's  ${w.running ? "running" : "stopped"}  ${w.container}`);
       return;
     }
     case "workers": {

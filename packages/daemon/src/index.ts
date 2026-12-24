@@ -9,7 +9,7 @@ import {
   ApprovalAudit, type ApprovalJudge, type ApprovalJudgeConfig, loadPermissionsFile, permissionsWarnings, resolvePermissions, type PermissionsFile, ChannelSupervisor, withDeadline, type SupervisorOptions,
   HealthMonitor, type HealthOptions,
   type AgentProvider, type Credential, type Logger, type PlatformAdapter, type PluginContext, type PluginDef,
-  type Profile, type Scheduler, type SecretRef, type Settings, type SessionContext, type SystemPromptParts, type Transcriber, type Transport,
+  type Profile, type Scheduler, type SecretRef, type Settings, type SessionContext, type SystemPromptParts, type Transcriber, type Transport, type RuntimeEvent, WORKER_PREFIX,
 } from "@uniqlaw/core";
 import { acquireLock, claim, deriveInstanceId, listInstances, registerInstance, stateDirOf, transportAddr, writeRuntime } from "./instance.ts";
 import { identityFrom, startApi } from "./api.ts";
@@ -24,6 +24,7 @@ import { MAIN_CREDENTIAL_PREFIX, MODEL_APIS, localProxyToken, mainModelProxy, no
 import { type Decider, agentDesktop, DESKTOP_NAME, DesktopContainer, DRIVERS, Guard, screenLocked, Turnstile } from "@uniqlaw/computer-use";
 import { ComputerUse } from "./computer.ts";
 import { ActivityNotice } from "./computer-notify.ts";
+import { KnownTools, WorkerDesktops, type DeskOwner } from "./worker-desktops.ts";
 import { hostname } from "node:os";
 
 export * from "./instance.ts";
@@ -37,6 +38,7 @@ export * from "./node-links.ts";
 export * from "./node-notify.ts";
 export * from "./computer.ts";
 export * from "./computer-notify.ts";
+export * from "./worker-desktops.ts";
 export * from "./model-proxy.ts";
 export * from "./node-pair.ts";
 export * from "./node-setup.ts";
@@ -326,12 +328,19 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     const dc = settings.computers.decider;
     const api = dc && (await import("@uniqlaw/judge-typesafe")).createSystemOne(dc.provider, { ...(dc.credential ? { credential: dc.credential } : {}), model: dc.model, ...dc.options }, (r) => resolveSecret(r), "computers.decider");
     const decider = api && { decider: { name: api.name, doneAt: dc.doneAt, ask: api.ask.bind(api) } satisfies Decider };
+    let workerDesktops: WorkerDesktops | undefined;
     const guards = Object.entries(settings.computers.drivers).filter(([, s]) => s).map(([name, s]) => new Guard({ descriptor: DRIVERS[name]!, settings: s!, turnstile, ...decider, log: log.child("computer"),
       ask: (caller, req, signal) => manager.requestPermission(caller, req, signal), ...("askWithScreenshot" in s! && s.askWithScreenshot ? { askWithPicture: true } : {}), locked: () => screenLocked(), ...computer.guard(name, { screenshots: "screenshots" in s! && s.screenshots }) }));
     if (box) {
       // Nobody else uses that screen: the driver may move the pointer and take the focus. It has its own turnstile.
-      guards.push(new Guard({ descriptor: agentDesktop, name: DESKTOP_NAME, ...decider, settings: box.driver("agent-desktop"), prompt: () => box.prompt(agentDesktop.prompt.replace("Desktop apps on this computer (driver agent-desktop): read", "Read")),
-        local: [box.tool()], picture: () => box.picture(), before: (signal) => box.ensure({ signal }), log: log.child("computer"), ask: (caller, req, signal) => manager.requestPermission(caller, req, signal), askWithPicture: settings.computers.desktop!.askWithScreenshot, ...computer.guard(DESKTOP_NAME, { screenshots: settings.computers.desktop!.screenshots }) }));
+const ds = settings.computers.desktop!;
+            const guardOf = (box: DesktopContainer, desktop: string) => new Guard({ descriptor: agentDesktop, name: DESKTOP_NAME, ...decider, settings: box.driver("agent-desktop"), prompt: () => box.prompt(agentDesktop.prompt.replace("Desktop apps on this computer (driver agent-desktop): read", "Read")),
+        local: [box.tool()], picture: () => box.picture(), before: (signal) => box.ensure({ signal }), log: log.child("computer"), ask: (caller, req, signal) => manager.requestPermission(caller, req, signal), askWithPicture: ds.askWithScreenshot, ...computer.guard(desktop, { screenshots: ds.screenshots }) });
+      guards.push(guardOf(box, DESKTOP_NAME));
+      const boxFor = (w: DeskOwner) => new DesktopContainer({ settings: ds, projectDir, stateDir, instanceId, log: log.child("desktop"), worker: { name: w.name, created: w.created }, shared: box });
+      const own = workerDesktops = new WorkerDesktops({ on: ds.perWorker, box, computer, log: log.child("desktop"), boxFor, guardFor: (_w, b, desktop) => guardOf(b, desktop),
+        workers: () => { const open = new Set(manager.listAgents().filter((a) => a.state !== "closed" || a.heldBy).map((a) => a.name)); return manager.listWorkers().map((w) => ({ name: w.key.slice(WORKER_PREFIX.length), created: w.createdAt, open: open.has(w.key) })); } });
+      cleanups.push(() => own.close());
     }
 
     for (const g of guards) {
@@ -390,11 +399,17 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     }
     if (guards.length) {
       cleanups.push(async () => { await Promise.all(guards.map((g) => g.close())); });
-      const up = Promise.all(guards.map((g) => g.start(() => gateway.setForwarded(g.name, g.tools.map((t) => {
+      const offer = (g: Guard, tools: Guard["tools"]) => gateway.setForwarded(g.name, tools.map((t) => {
         const name = `${g.name}__${t.name}`;
         return { name, description: t.description ?? "", jsonSchema: t.inputSchema,
-          handler: (args, caller, o) => g.call(caller, t.name, args, { exposed: `mcp__uniqlaw__${name}`, ...o }) };
-      })))));
+          handler: (args, caller, o) => (g.name === DESKTOP_NAME && workerDesktops?.has(caller) ? workerDesktops : g).call(caller, t.name, args, { exposed: `mcp__uniqlaw__${name}`, ...o }) };
+      }));
+      // Workers' desktops don't depend on the shared one: when that can't start (its settings changed, it waits for a
+      // reset), workers still get the tools it had.
+      const known = new KnownTools(join(stateDir, "computer", "desktop-tools.json"));
+      const shared = settings.computers.desktop?.perWorker ? guards.find((g) => g.name === DESKTOP_NAME) : undefined;
+      if (shared) { const t = known.read(!!decider); if (t.length) offer(shared, t); }
+      const up = Promise.all(guards.map((g) => g.start(() => { offer(g, g.tools); if (g.name === DESKTOP_NAME) known.write(g.tools); })));
       await Promise.race([up, Bun.sleep(DRIVER_WAIT_MS)]);
     }
     gateway.markReady();
@@ -402,6 +417,12 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
     restart.prepare();
     manager.start();
     cleanups.push(() => manager.stop());
+    if (workerDesktops) {
+      const own = workerDesktops, onEvent = (e: RuntimeEvent) => { if (e.type === "state" && e.state === "closed" && e.channelKey.startsWith(WORKER_PREFIX)) own.changed(); };
+      manager.events.on("event", onEvent);
+      cleanups.push(() => { manager.events.off("event", onEvent); });
+      void own.sweep();
+    }
     // Computers (docs §18): as the main daemon, paired computers dial in through the web API; as a node
     // (`.uniqlaw/node.json`, written by `uniqlaw node pair`), this instance dials out to its main daemon.
     const nodes = new NodeHub(manager, log.child("nodes"), store, { ...(opts.node?.linkDownNoticeMs !== undefined ? { linkDownNoticeMs: opts.node.linkDownNoticeMs } : {}),

@@ -3,8 +3,11 @@ import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { silentLogger, type RuntimeEvent } from "@uniqlaw/core";
 import { ActivityNotice, ComputerUse, DBus, startDaemon, startHubServer, writeNodeConfig } from "../src/index.ts";
+import { lastSpecs } from "./fixtures/fake-provider.ts";
 
 const FIX = join(import.meta.dir, "fixtures"), CU = join(import.meta.dir, "../../computer-use/test");
 const cleanups: (() => unknown)[] = [];
@@ -269,3 +272,29 @@ test("one picture for all who ask at the same time, also while the desktop's sta
   expect(String(await later)).toBe("now");
   expect(asked).toBe(1);
 }, 15_000);
+
+test("a worker's own desktop works while the shared one waits for a reset", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "uq-proj-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, ".uniqlaw"));
+  rmSync(join(bin, "fake", "podman.json"), { force: true });
+  writeFileSync(join(dir, ".uniqlaw", "permissions.json"), JSON.stringify({ rules: [{ rule: "Mcp(container-desktop)", action: "allow" }] }));
+  const start = async (size: string) => {
+    writeFileSync(join(dir, ".uniqlaw", "settings.json"), JSON.stringify({ profiles: { main: { provider: "fake" } }, computers: { desktop: { perWorker: true, size } }, web: { enabled: true, port: 0 }, plugins: { fake: { module: join(FIX, "fake-provider.ts") } } }));
+    const d = await startDaemon(dir);
+    cleanups.push(() => d.stop());
+    return d;
+  };
+  await (await start("1280x800")).stop();
+  const d = await start("1024x768");
+  expect(((await (await fetch(`http://127.0.0.1:${d.webPort}/api/computer`)).json()) as any).desktop.outdated).toBe("settings");
+  const click = async () => {
+    const spec = lastSpecs.at(-1) as { mcp: { url: string } };
+    const c = new Client({ name: "t", version: "1" });
+    await c.connect(new StreamableHTTPClientTransport(new URL(spec.mcp.url)));
+    cleanups.push(() => c.close());
+    return ((await c.callTool({ name: "container-desktop__desktop_click", arguments: { ref_id: "@s1:ok" } })).content as { text: string }[])[0]!.text;
+  };
+  await d.manager.startWorker("api", { name: "fix", profile: "main", cwd: dir });
+  expect(await click()).toContain("delivered");
+}, 20_000);

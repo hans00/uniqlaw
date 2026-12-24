@@ -730,16 +730,17 @@ export class NodeUplink {
         if (!c) throw new Error("computer use is not available on this computer");
         const viewer = a.viewer === undefined ? undefined : String(a.viewer);
         if (viewer !== undefined && !/^[\w-]{16,64}$/.test(viewer)) throw new Error("bad viewer id");
+        const desktop = typeof a.desktop === "string" ? a.desktop : undefined;
         if (op === "computer.screen") {
           const stream = String(a.stream);
           if (!viewer || !/^[\w-]{32,64}$/.test(stream)) throw new Error("bad stream");
-          if (!c.hasScreen) throw new Error("no desktop to show (computers.desktop is not set there)");
+          if (!c.hasScreen(desktop)) throw new Error("no desktop to show (computers.desktop is not set there)");
           const WS = this.o.WebSocketImpl ?? WebSocket;
-          c.remoteScreen(this.desk, new WS(linkUrl(this.o.config.main, this.o.config.allowInsecure, `/api/nodes/screen/${stream}`), { headers: { authorization: `Bearer ${this.o.config.token}` } } as unknown as string[]), viewer, this.person(a.by));
+          c.remoteScreen(this.desk, new WS(linkUrl(this.o.config.main, this.o.config.allowInsecure, `/api/nodes/screen/${stream}`), { headers: { authorization: `Bearer ${this.o.config.token}` } } as unknown as string[]), viewer, this.person(a.by), desktop);
           return {};
         }
         if (op === "computer.control") {
-          c.remoteControl(this.desk, String(a.action), { by: this.person(a.by), ...(viewer ? { viewer } : {}) });
+          c.remoteControl(this.desk, String(a.action), { by: this.person(a.by), ...(viewer ? { viewer } : {}), ...(desktop ? { desktop } : {}) });
           this.o.log.info("computer use: control from the main daemon", { action: String(a.action), by: this.person(a.by) });
         }
         return c.remoteState(this.desk, viewer);

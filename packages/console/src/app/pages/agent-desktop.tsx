@@ -6,9 +6,12 @@ import { t } from "../i18n.ts";
 import { typeText } from "../remote-text.ts";
 import { api, fmtTime, hubMode, instance, routed, subscribe } from "../api.ts";
 
+interface DeskState { state: "none" | "running" | "stopped" | "starting" | "error"; error?: string; outdated?: string; hold: { by: string; mine: boolean } | null; viewers: number }
 interface State {
   halted: { by: string; at: number; /** A paired computer's, stopped there: only there can it be undone. */ elsewhere?: boolean } | null; drivers: string[]; /** Drivers whose desktop may be watched here. */ live?: string[]; active: { desktop: string; caller: string }[];
-  desktop: { state: "none" | "running" | "stopped" | "starting" | "error"; error?: string; outdated?: string; hold: { by: string; mine: boolean } | null; viewers: number } | null;
+  desktop: DeskState | null;
+  /** Workers' own desktops. */
+  workers?: (DeskState & { worker: string; desktop: string })[];
 }
 interface Action { id: string; ts: string; driver: string; caller: string; tool: string; decision: string; task?: string; shots?: boolean; steps: { tool: string; element?: string; app?: string; chars?: number; command?: string }[]; outcome?: { ok: boolean; code?: string } }
 
@@ -25,7 +28,7 @@ export function actionText(a: Action): string {
 /** `path` for a paired computer's desktop, or this machine's own. */
 const at = (path: string, computer?: string) => (computer ? `${path}${path.includes("?") ? "&" : "?"}computer=${encodeURIComponent(computer)}` : path);
 
-function Screen({ mine, computer, onGone }: { mine: boolean; computer?: string; onGone: () => void }) {
+function Screen({ mine, computer, desktop, onGone }: { mine: boolean; computer?: string; desktop?: string; onGone: () => void }) {
   const box = useRef<HTMLDivElement>(null);
   const rfb = useRef<import("@novnc/novnc").default | null>(null);
   const [live, setLive] = useState(false);
@@ -40,7 +43,7 @@ function Screen({ mine, computer, onGone }: { mine: boolean; computer?: string; 
     let gone = false;
     void import("@novnc/novnc").then(({ default: RFB }) => {
       if (gone || !box.current) return;
-      const r = new RFB(box.current, `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${at(`${routed("/api/computer/screen")}?viewer=${VIEWER}`, computer)}`);
+      const r = new RFB(box.current, `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${at(`${routed("/api/computer/screen")}?viewer=${VIEWER}${desktop ? `&desktop=${encodeURIComponent(desktop)}` : ""}`, computer)}`);
       r.scaleViewport = true; r.viewOnly = true; r.focusOnClick = true;
       r.addEventListener("connect", () => setLive(true));
       r.addEventListener("clipboard", (e) => { setClip((e as CustomEvent<{ text: string }>).detail.text); setCopied(false); });
@@ -80,11 +83,30 @@ function Live({ driver }: { driver: string }) {
   </>;
 }
 
+/** A desktop of an agent's own: look at it, take it over. desktop: a worker's, not the one they share. */
+function Desk({ d, title, desktop, computer, act, reload }: { d: DeskState; title: string; desktop?: string; computer?: string; act: (action: string) => Promise<void>; reload: () => Promise<void> }) {
+  const [show, setShow] = useState(false);
+  const mine = !!d.hold?.mine;
+  return <>
+    <h3>{title}</h3>
+    {d.error && <p class="error">{d.error}</p>}
+    {d.outdated && !desktop && <p class="notice warn small">{t("Its settings or image changed. To use them, run:")} <code>uniqlaw desktop reset</code></p>}
+    <p class="actions">
+      {d.state === "starting" ? <span class="muted">{t("Starting… the first time takes some minutes.")}</span>
+        : d.state === "running" ? <button onClick={() => { if (show && mine) void act("release"); setShow(!show); }}>{show ? t("Hide the screen") : t("Show the screen")}</button>
+        : d.state !== "error" && <button onClick={() => act("start")}>{t("Start")}</button>}
+      {show && d.state === "running" && (mine ? <button class="primary" onClick={() => act("release")}>{t("Give it back to the agent")}</button>
+        : <button class="primary" disabled={!!d.hold} onClick={() => act("take")}>{t("Take over")}</button>)}
+      {mine ? <span class="small">{t("You operate it; the agent waits.")}</span> : d.hold && <span class="muted small">{t("{name} operates it.", { name: d.hold.by })}</span>}
+    </p>
+    {show && d.state === "running" && <Screen mine={mine} {...(computer ? { computer } : {})} {...(desktop ? { desktop } : {})} onGone={() => { setShow(false); void reload(); }} />}
+  </>;
+}
+
 /** computer: a paired one (docs §18.6j); its log and pictures are only on it. */
 export function AgentDesktop({ computer }: { computer?: string }) {
   const [s, setS] = useState<State | null>(null);
   const [actions, setActions] = useState<Action[]>([]);
-  const [show, setShow] = useState(false);
   const [err, setErr] = useState("");
   const load = async () => {
     try { setS(await api<State & Record<string, unknown>>(at(`/api/computer?viewer=${VIEWER}`, computer))); if (!computer) setActions((await api<{ actions: Action[] }>("/api/computer/actions?limit=15")).actions); } catch { setS(null); }
@@ -97,9 +119,8 @@ export function AgentDesktop({ computer }: { computer?: string }) {
     const i = setInterval(load, 5000);
     return () => { off(); clearInterval(i); clearTimeout(soon); };
   }, [hubMode.value, instance.value, computer]);
-  const act = async (action: string) => { setErr(""); try { setS(await api<State & Record<string, unknown>>(at("/api/computer/control", computer), { action, viewer: VIEWER })); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } };
+  const act = async (action: string, desktop?: string) => { setErr(""); try { setS(await api<State & Record<string, unknown>>(at("/api/computer/control", computer), { action, viewer: VIEWER, ...(desktop ? { desktop } : {}) })); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } };
   if (!s || (!s.desktop && !s.drivers.length)) return null;
-  const d = s.desktop, mine = !!d?.hold?.mine;
   return (
     <section class="card pad">
       <h2>{computer ? t("Computer use on {name}", { name: computer }) : t("Computer use")}</h2>
@@ -109,20 +130,8 @@ export function AgentDesktop({ computer }: { computer?: string }) {
         : <p class="actions"><button class="danger" onClick={() => act("halt")}>{t("Stop all computer use")}</button>
           <span class="muted small">{s.active.length ? s.active.map((a) => t("{name} is acting on {desktop}", { name: a.caller || t("Another session"), desktop: a.desktop })).join(" · ") : t("No agent is acting right now.")}</span></p>}
       {s.live?.map((x) => <Live key={x} driver={x} />)}
-      {d && <>
-        <h3>{t("The agent's own desktop")}</h3>
-        {d.error && <p class="error">{d.error}</p>}
-        {d.outdated && <p class="notice warn small">{t("Its settings or image changed. To use them, run:")} <code>uniqlaw desktop reset</code></p>}
-        <p class="actions">
-          {d.state === "starting" ? <span class="muted">{t("Starting… the first time takes some minutes.")}</span>
-            : d.state === "running" ? <button onClick={() => { if (show && mine) void act("release"); setShow(!show); }}>{show ? t("Hide the screen") : t("Show the screen")}</button>
-            : d.state !== "error" && <button onClick={() => act("start")}>{t("Start")}</button>}
-          {show && d.state === "running" && (mine ? <button class="primary" onClick={() => act("release")}>{t("Give it back to the agent")}</button>
-            : <button class="primary" disabled={!!d.hold} onClick={() => act("take")}>{t("Take over")}</button>)}
-          {mine ? <span class="small">{t("You operate it; the agent waits.")}</span> : d.hold && <span class="muted small">{t("{name} operates it.", { name: d.hold.by })}</span>}
-        </p>
-        {show && d.state === "running" && <Screen mine={mine} {...(computer ? { computer } : {})} onGone={() => { setShow(false); void load(); }} />}
-      </>}
+      {s.desktop && <Desk d={s.desktop} title={t("The agent's own desktop")} act={(a) => act(a)} reload={load} {...(computer ? { computer } : {})} />}
+      {s.workers?.map((w) => <Desk key={w.desktop} d={w} desktop={w.desktop} title={t("The desktop of worker {name}", { name: w.worker })} act={(a) => act(a, w.desktop)} reload={load} {...(computer ? { computer } : {})} />)}
       {actions.length > 0 && <details>
         <summary>{t("Recent actions")}</summary>
         <table>

@@ -319,6 +319,10 @@ export const settingsSchema = z.object({
        *  …), deleted there once it is answered where the platform allows. */
       askWithScreenshot: z.boolean().default(true),
       size: z.string().regex(/^[1-9]\d{2,3}x[1-9]\d{2,3}$/, "WIDTHxHEIGHT").default("1280x800"),
+      /** Each worker gets a desktop of its own (same settings, its own home and programs), so workers don't wait for each
+       *  other. Started when a worker first uses it, stopped with the worker, removed with it when it is forgotten. Each
+       *  takes about 90 MB of memory and what its apps need. Off: everyone shares one. */
+      perWorker: z.boolean().default(false),
       /** none: no network at all. internet: it also reaches the local network, but not services on this machine's loopback. */
       network: z.enum(["internet", "none"]).default("internet"),
     }).optional(),

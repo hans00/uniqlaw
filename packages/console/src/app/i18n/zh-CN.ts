@@ -490,6 +490,7 @@ export default {
   "This computer's screen ({driver})": "这台电脑的屏幕（{driver}）",
   "No picture right now.": "现在没有画面。",
   "About a picture a second. To act on it, use the computer itself.": "大约每秒一张。要操作请直接用这台电脑。",
+  "The desktop of worker {name}": "worker {name} 的桌面",
   "No agent is acting right now.": "目前没有 agent 在操作。",
   "The agent's own desktop": "Agent 自己的桌面",
   "Its settings or image changed. To use them, run:": "设置或镜像已变更。要应用请运行：",
