@@ -8,7 +8,7 @@ import { call, type Agent, type Choice } from "../api.ts";
 import { choiceOf } from "../chat-state.ts";
 import { locale, t } from "../i18n.ts";
 import { keyLabel, sessionLabel } from "../labels.ts";
-import { showing, useSession } from "../session.ts";
+import { loadShown, saveShown, showing, useSession, type Extra } from "../session.ts";
 import { useColors } from "../theme.ts";
 import { AgentFace, ChoiceCard, Note, errorText } from "../ui.tsx";
 
@@ -17,6 +17,7 @@ const when = (ms?: number) => {
   const d = new Date(ms), today = new Date().toDateString() === d.toDateString();
   return today ? d.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" }) : d.toLocaleDateString(locale, { month: "short", day: "numeric" });
 };
+const EXTRAS: { id: Extra; label: string }[] = [{ id: "worker", label: t("Workers") }, { id: "job", label: t("Cron & heartbeat") }, { id: "a2a", label: t("A2A") }];
 const RELOAD = new Set(["state", "turn_start", "turn_end", "message"]);
 
 export function HomeScreen({ navigation }: ScreenProps<"Home">) {
@@ -26,6 +27,9 @@ export function HomeScreen({ navigation }: ScreenProps<"Home">) {
   const [choices, setChoices] = useState<Choice[]>([]);
   const [err, setErr] = useState("");
   const [pulling, setPulling] = useState(false);
+  const [extras, setExtras] = useState<Extra[]>([]);
+  useEffect(() => { void loadShown().then(setExtras); }, []);
+  const toggle = (x: Extra) => { const next = extras.includes(x) ? extras.filter((y) => y !== x) : [...extras, x]; setExtras(next); void saveShown(next); };
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const shown = useRef(instance.id);
@@ -54,10 +58,10 @@ export function HomeScreen({ navigation }: ScreenProps<"Home">) {
   const rest = agents.filter((a) => a.name !== mine).sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0));
   const own = agents.find((a) => a.name === mine);
   const sections = [
-    { title: t("Chats"), data: rest.filter((a) => a.role === "channel" || a.role === "a2a") },
-    { title: t("Workers"), data: rest.filter((a) => a.role === "worker") },
-    { title: t("Scheduled"), data: rest.filter((a) => a.role === "job") },
+    { title: t("Chats"), data: rest.filter((a) => a.role === "channel") },
+    ...EXTRAS.filter((x) => extras.includes(x.id)).map((x) => ({ title: x.label, data: rest.filter((a) => a.role === x.id) })),
   ].filter((s) => s.data.length);
+  const chips = EXTRAS.map((x) => ({ ...x, on: extras.includes(x.id), n: rest.filter((a) => a.role === x.id).length })).filter((x) => x.on || x.n);
   const open = (session: string, title: string) => navigation.navigate("Chat", { instance: instance.id, session, title });
   const dot = (a?: Agent) => (a?.state === "running" || a?.state === "waiting" ? <View accessibilityLabel={t("working")} style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: a.state === "waiting" ? c.warn : c.accent }} /> : null);
 
@@ -89,6 +93,16 @@ export function HomeScreen({ navigation }: ScreenProps<"Home">) {
               {dot(own)}
             </Pressable>
           ) : null}
+          {chips.length ? (
+            <View accessibilityLabel={t("Also show")} style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+              {chips.map((x) => (
+                <Pressable key={x.id} accessibilityRole="switch" accessibilityState={{ checked: x.on }} hitSlop={4} onPress={() => toggle(x.id)}
+                  style={[s.extra, { borderColor: x.on ? c.accent : c.line, backgroundColor: x.on ? c.chip : "transparent" }]}>
+                  <Text style={{ color: x.on ? c.fg : c.muted, fontSize: 14 }}>{`${x.label} ${x.n}`}</Text>
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
         </View>
       }
       renderSectionHeader={({ section }) => <Text accessibilityRole="header" style={[s.section, { color: c.muted }]}>{section.title}</Text>}
@@ -111,6 +125,7 @@ const nameOf = (agents: Agent[], key: string) => { const a = agents.find((x) => 
 
 const s = StyleSheet.create({
   chip: { paddingHorizontal: 14, minHeight: 40, justifyContent: "center", borderRadius: 20 },
+  extra: { paddingHorizontal: 12, minHeight: 36, justifyContent: "center", borderRadius: 18, borderWidth: 1 },
   own: { flexDirection: "row", alignItems: "center", gap: 14, padding: 14, borderWidth: 1, borderRadius: 16, overflow: "hidden" },
   section: { fontSize: 13, fontWeight: "700", paddingHorizontal: 16, paddingTop: 14, paddingBottom: 4 },
   row: { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 16, paddingVertical: 11, minHeight: 60 },

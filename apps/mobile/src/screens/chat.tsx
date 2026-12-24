@@ -138,7 +138,8 @@ function Chat({ navigation, route }: ScreenProps<"Chat">) {
   return (
     <KeyboardAvoidingView behavior="padding" keyboardVerticalOffset={headerHeight} style={{ flex: 1, backgroundColor: c.bg }}>
       {!loaded ? <ActivityIndicator style={{ flex: 1 }} color={c.accent} /> : rows.length ? (
-        <FlatList inverted data={rows} keyExtractor={(r) => r.key} style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 14, paddingVertical: 12, gap: 10 }} keyboardShouldPersistTaps="handled" keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "none"}
+        // Selectable text takes the focus when touched; Android would scroll to it.
+        <FlatList inverted scrollsChildToFocus={false} data={rows} keyExtractor={(r) => r.key} style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 14, paddingVertical: 12, gap: 10 }} keyboardShouldPersistTaps="handled" keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "none"}
           renderItem={({ item: r }) => <View style={{ gap: 10 }}>{r.day ? <Text style={[s.day, { color: c.muted }]}>{r.day}</Text> : null}<Message item={r.item} me={phone?.id} working={state.working} /></View>} />
       ) : <View style={s.empty}><Note>{t("Write to {name}. The answer shows up here.", { name: identity.name })}</Note></View>}
       <View style={{ paddingHorizontal: 12, paddingBottom: insets.bottom + 8, gap: 8 }}>

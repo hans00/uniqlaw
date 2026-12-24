@@ -3,6 +3,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parseAddress } from "../src/address.ts";
 import { EMPTY, addEntries, onLive } from "../src/chat-state.ts";
+import { desktopsIn, desktopsOf } from "../src/desktops.ts";
 import { DICTS, pickLang } from "../src/i18n.ts";
 import zhTW from "../src/i18n/zh-TW.ts";
 import { pollPairing, startPairing } from "../src/pairing.ts";
@@ -83,4 +84,20 @@ describe("translations", () => {
   });
   test("no stale texts", () => { expect(Object.keys(zhTW).filter((k) => !used.has(k))).toEqual([]); });
   test("pickLang", () => { expect(["zh-Hant-TW", "zh-HK", "zh-CN", "ja-JP", "fr-FR"].map(pickLang)).toEqual(["zh-TW", "zh-TW", "zh-CN", "ja", "en"]); });
+});
+
+test("desktopsOf: paired computers too; one that doesn't answer takes nothing from the others", async () => {
+  const get = async (path: string): Promise<any> => {
+    if (path === "/i/a/api/nodes") return { computers: [{ computer: "pc", online: true }, { computer: "slow", online: true }, { computer: "off", online: false }] };
+    if (path.endsWith("computer=slow")) throw new Error("no answer");
+    return { desktop: { state: "stopped" } };
+  };
+  expect((await desktopsOf(get, { id: "a", name: "A", prefix: "/i/a", online: true })).map((d) => d.page)).toEqual(["screen?", "screen?computer=pc"]);
+});
+test("desktopsIn: what there is to watch, with the page that shows it", () => {
+  const i = { id: "a", name: "A", prefix: "", online: true };
+  const s = { live: ["cua"], desktop: { state: "running" }, workers: [{ worker: "fix", desktop: "agent-desktop/fix", state: "stopped" }] };
+  expect(desktopsIn(i, s).map((d) => [d.page, d.state])).toEqual([["screen?", "running"], ["screen?desktop=agent-desktop%2Ffix", "stopped"], ["screen?driver=cua", undefined]]);
+  expect(desktopsIn(i, s, "my pc").map((d) => d.page)).toEqual(["screen?computer=my%20pc", "screen?desktop=agent-desktop%2Ffix&computer=my%20pc"]);
+  expect(desktopsIn(i, { desktop: null })).toEqual([]);
 });

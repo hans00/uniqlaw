@@ -58,4 +58,9 @@ export default {
   "Phone": "手机",
   "Worker of {name}": "{name} 的 Worker",
   "This agent is no longer on the server.": "服务器上已经没有这个 agent。",
+  "No agent has a desktop. Turn one on with \"computers.desktop\" in the instance's settings.": "没有 agent 拥有桌面。可在该 instance 的设置中用 \"computers.desktop\" 开启。",
+  "running": "运行中",
+  "not started": "未启动",
+  "starting": "启动中",
+  "not working": "无法使用",
 } as Record<string, string>;
