@@ -354,7 +354,7 @@ export class DesktopContainer {
   /** For the system prompt of a session that has this desktop. */
   prompt(driver: string): string {
     const m = this.mounts();
-    return `You have a desktop of your own: a container with its own screen, home directory and programs (Firefox, app name \`firefox-esr\`, whose fields take \`desktop_type\` but not \`desktop_set_value\`; the text editor \`mousepad\`; the file manager \`pcmanfm\`). The user doesn't see it and it isn't their desktop. Its tools start with \`${DESKTOP_NAME}__\`. ${driver} Start apps with \`desktop_exec\` (\`background: true\`) or \`desktop_launch\`; software with a window is installed there too, with \`desktop_exec\`. Your own shell runs outside of it and can't open windows on it. ${m.length ? `These folders are shared, at the same path: ${m.join(", ")}. Don't use sudo on files in them.` : "No folder is shared with it."}`;
+    return `You have a desktop of your own: a container with its own screen, home directory and programs (Firefox, app name \`firefox-esr\`, whose fields take \`desktop_type\` but not \`desktop_set_value\`; the text editor \`mousepad\`; the file manager \`pcmanfm\`; the terminal \`xfce4-terminal\`), with a bar at the bottom that starts them and lists the open windows. The user doesn't see it and it isn't their desktop. Its tools start with \`${DESKTOP_NAME}__\`. ${driver} Start apps with \`desktop_exec\` (\`background: true\`) or \`desktop_launch\`; software with a window is installed there too, with \`desktop_exec\`. Your own shell runs outside of it and can't open windows on it. ${m.length ? `These folders are shared, at the same path: ${m.join(", ")}. Don't use sudo on files in them.` : "No folder is shared with it."}`;
   }
 }
 
