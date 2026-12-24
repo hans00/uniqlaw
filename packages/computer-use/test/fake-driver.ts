@@ -18,6 +18,7 @@ function click(a: A): A {
   if (ref.endsWith("covered")) return failed("click", "ACTION_FAILED", { cause: "window_not_mapped", physical_delivery_started: false });
   if (ref.endsWith("slow") && Number(a.timeout_ms ?? 5000) < 1000) return failed("click", "TIMEOUT", { kind: "actionability_timeout", last_report: { phase: "preflight", report: { actionable: false } } });
   if (ref.endsWith("unsure") && headed) return failed("click", "TIMEOUT", { kind: "actionability_timeout", last_report: { report: { kind: "hit_test_unproven", physical_delivery_started: true } } }, "delivery_unknown");
+  if (ref.endsWith("stuck")) return headed ? failed("click", "TIMEOUT", { kind: "actionability_timeout", last_report: { report: { kind: "hit_test_unproven", physical_delivery_started: false } } }) : failed("click", "POLICY_DENIED", {});
   if (ref.endsWith("popover") && headed) return failed("click", "TIMEOUT", { kind: "actionability_timeout", last_report: { phase: "preflight", report: { kind: "hit_test_unproven", physical_delivery_started: false, reason: "ancestry_unknown" } } });
   return good("click", { ref });
 }

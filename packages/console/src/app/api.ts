@@ -51,6 +51,7 @@ export type RuntimeEvent =
   | { type: "bus"; from: string; to: string; mode: "ask" | "trigger" | "notify" | "result" | "worker" | "a2a"; taskId?: string; ok?: boolean; at: number }
   | { type: "tool"; channelKey: string; op: "start" | "end"; id: string; name: string; label?: string; ok?: boolean; summary?: string; at: number }
   | { type: "permission"; channelKey: string; op: "ask" | "done"; id: string; tool: string; at: number }
+  | { type: "computer"; op: "start" | "end" | "control"; desktop?: string; channelKey?: string; at: number }
   | { type: "message"; dir: "in" | "out"; platform: string; chat: string; at: number };
 
 /** Live event stream; reconnects on its own (EventSource). Returns a close function. */
@@ -61,7 +62,7 @@ export function subscribe(on: (ev: RuntimeEvent) => void, onLive: (live: boolean
 export function subscribeAt(url: string, on: (ev: RuntimeEvent) => void, onLive: (live: boolean) => void = () => {}): () => void {
   const es = new EventSource(url);
   const handle = (m: MessageEvent) => { try { on(JSON.parse(m.data) as RuntimeEvent); } catch {} };
-  for (const t of ["state", "turn_start", "turn_end", "transcript", "console", "bus", "tool", "permission", "message"]) es.addEventListener(t, handle as EventListener);
+  for (const t of ["state", "turn_start", "turn_end", "transcript", "console", "bus", "tool", "permission", "message", "computer"]) es.addEventListener(t, handle as EventListener);
   es.addEventListener("hello", () => onLive(true));
   es.onerror = () => onLive(false);
   return () => es.close();

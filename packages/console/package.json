@@ -9,6 +9,7 @@
     "./chat-model": "./src/app/chat-model.ts"
   },
   "dependencies": {
+    "@novnc/novnc": "1.7.0",
     "@preact/signals": "^2.11.4",
     "d3-force": "^3.0.1",
     "preact": "^10.29.8"

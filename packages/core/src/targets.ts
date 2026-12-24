@@ -108,9 +108,11 @@ export class SessionLedger {
   }
 }
 
-/** Birth time after `t`. No birth time (filesystem or platform without it): false, never mtime (a false negative is fine). */
+/** Birth time after `t`. No birth time (filesystem or platform without it): false, never mtime (a false negative is fine).
+ *  File times come from the kernel's coarse clock, which runs up to a tick (10 ms at most) behind Date.now(). */
+const CLOCK_TICK_MS = 10;
 function bornAfter(p: string, t: number): boolean {
-  try { const s = statSync(p); return s.birthtimeMs > 0 && s.birthtimeMs >= t; } catch { return false; }
+  try { const s = statSync(p); return s.birthtimeMs > 0 && s.birthtimeMs >= t - CLOCK_TICK_MS; } catch { return false; }
 }
 
 /** Does the ref exist already: a local branch or tag, or a branch on any remote this repo knows (refs/remotes/<r>/<name>:

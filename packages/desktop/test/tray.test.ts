@@ -52,6 +52,8 @@ test("the menu follows the state", () => {
   expect(labels({ connection: "connected", computer: "desk", approvals: 0, workers: 2 })).toEqual(["desk: Connected (off)", "Disconnect", "Stop all (2 workers)", "Open window", "Quit"]);
   expect(labels({ connection: "disconnected", approvals: 1, workers: 0 })[1]).toBe("1 approval waiting");
   expect(labels({ connection: "disconnected", approvals: 0, workers: 0 })[1]).toBe("Connect");
+  expect(labels({ connection: "connected", approvals: 0, workers: 0, computerUse: "on" })).toContain("Stop computer use");
+  expect(labels({ connection: "unreachable", approvals: 0, workers: 0, computerUse: "halted" })).toContain("Resume computer use");
   expect(labels({ connection: "unreachable", approvals: 0, workers: 0 })).toContain("Disconnect (off)");
 });
 
@@ -63,7 +65,7 @@ test.skipIf(!haveDbus)("the tray registers with the watcher, and the desktop rea
   watcher.export("/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher", { methods: { RegisterStatusNotifierItem: { in: "s", fn: (s) => { registered.push(String(s)); } } } });
 
   const clicked: string[] = [];
-  const actions: TrayActions = { toggle: () => clicked.push("toggle"), stopAll: () => clicked.push("stopAll"), open: () => clicked.push("open"), quit: () => clicked.push("quit") };
+  const actions: TrayActions = { toggle: () => clicked.push("toggle"), stopAll: () => clicked.push("stopAll"), computerUse: () => clicked.push("computerUse"), open: () => clicked.push("open"), quit: () => clicked.push("quit") };
   const tray = (await Tray.start(actions, { address, iconBase: dir, env: { UNIQLAW_TRAY_TONE: "light" } }))!;
   expect(registered).toEqual([tray.name]);
   tray.update({ connection: "connected", computer: "desk", approvals: 0, workers: 1, agent: "Jev" });
@@ -151,9 +153,9 @@ test.skipIf(!haveDbus)("the panel tone: forced, GNOME (always a dark top bar), e
 
 test.skipIf(!haveDbus)("without a tray host the tray says so and the app goes on", async () => {
   const logs: string[] = [];
-  const tray = await Tray.start({ toggle() {}, stopAll() {}, open() {}, quit() {} }, { address, iconBase: dir, env: {}, log: (s) => logs.push(s) });
+  const tray = await Tray.start({ toggle() {}, stopAll() {}, computerUse() {}, open() {}, quit() {} }, { address, iconBase: dir, env: {}, log: (s) => logs.push(s) });
   expect(tray).toBeDefined();
   expect(logs.join()).toMatch(/no tray host/);
   tray!.close();
-  expect(await Tray.start({ toggle() {}, stopAll() {}, open() {}, quit() {} }, { address: "unix:path=/nonexistent/bus", log: (s) => logs.push(s) })).toBeUndefined();
+  expect(await Tray.start({ toggle() {}, stopAll() {}, computerUse() {}, open() {}, quit() {} }, { address: "unix:path=/nonexistent/bus", log: (s) => logs.push(s) })).toBeUndefined();
 });

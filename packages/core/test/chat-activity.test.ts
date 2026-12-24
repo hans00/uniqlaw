@@ -123,6 +123,15 @@ test("plugin chat commands: trusted senders only; the reply is the command's tex
   expect(seen.length).toBe(1);
 });
 
+test("an operators' command is not for the person at a paired computer, trusted as they are", async () => {
+  let runs = 0;
+  const { mgr } = setup(reply("model reply"), [{ name: "desktop", description: "stop", operatorsOnly: true, run: async () => { runs++; return "ok"; } }]);
+  await mgr.handleInbound({ ...dm("100", "/desktop resume"), channelKey: "computer:laptop" });
+  expect(runs).toBe(0);
+  await mgr.handleInbound(dm("100", "/desktop resume"));
+  expect(runs).toBe(1);
+});
+
 test("sessionInfo: kinds, a chat whose platform is gone, a worker that no longer exists, queued input", async () => {
   const { mgr } = setup(reply("ok"));
   expect(mgr.sessionInfo("tg:1")).toMatchObject({ kind: "chat", exists: true, queued: 0, held: false, ephemeral: false });

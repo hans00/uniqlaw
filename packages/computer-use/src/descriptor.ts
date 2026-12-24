@@ -31,6 +31,7 @@ export class SeenElements {
     this.snapshots.set(snapshot, new Map(elements));
     while (this.snapshots.size > this.keep) this.snapshots.delete(this.snapshots.keys().next().value!);
   }
+  get empty() { return this.snapshots.size === 0; }
   get(handle: string): ElementInfo | undefined {
     for (const m of this.snapshots.values()) { const e = m.get(handle); if (e) return e; }
     return undefined;
@@ -61,6 +62,8 @@ export interface DriverDescriptor {
   steps(tool: string, args: Args): Step[];
   learn(tool: string, args: Args, result: CallToolResult, seen: SeenElements): void;
   outcome(result: CallToolResult): Outcome;
+  /** The call that takes a picture of the whole screen. */
+  screenshot?: { tool: string; args: Args };
   /** Send the call. `semantic`: the same driver, acting through the accessibility tree only (headed drivers). */
   run?(tool: string, args: Args, send: Send, semantic: Send | undefined): Promise<RunResult>;
 }

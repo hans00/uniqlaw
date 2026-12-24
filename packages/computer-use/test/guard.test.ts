@@ -85,6 +85,12 @@ test("headed: a click the pointer can't be proven to hit is sent once more, as a
   expect(records[0]!.fallbacks).toBe(1);
 });
 
+test("headed: when the accessibility action is refused too, the answer is why the click was", async () => {
+  const { call, calls } = await setup({ headed: true });
+  expect((await call("desktop_click", { ref_id: "@s1:stuck" })).json.error.code).toBe("TIMEOUT");
+  expect(calls()).toHaveLength(2);
+});
+
 test("headed: no other failure is sent again as a click of another kind", async () => {
   const { call, calls } = await setup({ headed: true });
   for (const [ref, code] of [["gone", "STALE_REF"], ["covered", "ACTION_FAILED"], ["unsure", "TIMEOUT"]] as const) expect((await call("desktop_click", { ref_id: `@s1:${ref}` })).json.error.code).toBe(code);

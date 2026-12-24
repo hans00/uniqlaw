@@ -98,10 +98,18 @@ export class Resident {
       this.tray = await Tray.start({
         toggle: () => void this.client().then((c) => c?.status().then((s) => c.setAccess(s.access === "disconnected" ? "connect" : "disconnect"))).catch(() => {}),
         stopAll: () => this.openWindow(["--ask", "kill"]),
+        computerUse: () => void this.toggleComputerUse(),
         open: () => this.openWindow(),
         quit: () => void this.quit(),
       }, { log: (s) => this.log(s) });
     }
+  }
+
+  /** What the menu showed when it was clicked. */
+  private computerUse?: "on" | "halted";
+  private async toggleComputerUse() {
+    await (await this.client())?.controlComputerUse(this.computerUse === "halted" ? "resume" : "halt").catch((e) => this.log(`computer use: ${e instanceof Error ? e.message : e}`));
+    await this.syncTray();
   }
 
   private async client() { try { return await locateNode(this.o.projectDir); } catch { return undefined; } }
@@ -113,10 +121,11 @@ export class Resident {
     const c = await this.client();
     try {
       if (!c) throw new Error(existsSync(nodeSettingsPath(this.o.projectDir)) ? "not running" : "not set up");
-      const s = await c.status();
+      const [s, computerUse] = await Promise.all([c.status(), c.computerUse()]);
+      this.computerUse = computerUse;
       // Paired with several main agents: all their names (the icon stays the first one's).
       const agent = s.links && s.links.length > 1 ? s.links.map(linkLabel).join(" · ") : s.identity?.name;
-      this.tray.update({ lang, connection: connection(s), ...(s.computer ? { computer: s.computer } : {}), ...(agent ? { agent } : {}),
+      this.tray.update({ lang, connection: connection(s), ...(s.computer ? { computer: s.computer } : {}), ...(agent ? { agent } : {}), ...(computerUse ? { computerUse } : {}),
         approvals: s.approvals.length, workers: s.workers.length });
       // The main agent's avatar as the icon; fetched again only when it changed.
       const avatar = s.identity?.avatar ?? "";

@@ -258,6 +258,9 @@ export const settingsSchema = z.object({
         command: z.array(z.string()).min(1).optional(),
         /** Move the real pointer and take the focus. For a desktop nobody else uses; on your own, leave it off. */
         headed: z.boolean().default(false),
+        /** Keep a picture of the screen from before and after each action (.uniqlaw/computer/shots, 7 days), to look
+         *  back at on the console's Computers page. They show whatever is on the screen. */
+        screenshots: z.boolean().default(false),
         env: z.record(z.string(), z.string()).default({}),
       }).optional(),
       /** Cua Driver (must be installed). `{}` turns it on. */
@@ -267,6 +270,23 @@ export const settingsSchema = z.object({
         env: z.record(z.string(), z.string()).default({}),
       }).optional(),
     }).strict().prefault({}),
+    /** A desktop of the agent's own, in a container on this machine (docs §18.3; needs podman (rootless) or docker). `{}`
+     *  turns it on; the first start builds its image (minutes, about 1.5 GB). Rules for it are
+     *  `Mcp(container-desktop/<tool>)`. After a change here: `uniqlaw desktop reset`. */
+    desktop: z.object({
+      /** Folders shared with it, at the same path (`~` works; not the home directory itself). None by default. */
+      mounts: z.array(z.string()).default([]),
+      /** Debian packages to have in its image, e.g. ["libreoffice", "gimp"]. */
+      packages: z.array(z.string().regex(/^[a-z0-9][a-z0-9+.-]*$/, "not a Debian package name")).default([]),
+      /** auto: podman when it is there, else docker. With docker run by root, root in the desktop is root on the files in `mounts`. */
+      engine: z.enum(["auto", "podman", "docker"]).default("auto"),
+      /** Keep a picture of the screen from before and after each action (.uniqlaw/computer/shots, 7 days), to look
+       *  back at on the console's Computers page. They show whatever is on the screen. */
+      screenshots: z.boolean().default(true),
+      size: z.string().regex(/^[1-9]\d{2,3}x[1-9]\d{2,3}$/, "WIDTHxHEIGHT").default("1280x800"),
+      /** none: no network at all. internet: it also reaches the local network, but not services on this machine's loopback. */
+      network: z.enum(["internet", "none"]).default("internet"),
+    }).optional(),
   }).prefault({}),
   /** Switching a chat between profiles (/profile, usage-limit fallback): the conversation moves as raw transcript. */
   profileSwitch: z.object({

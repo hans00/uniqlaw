@@ -76,6 +76,9 @@ export type RuntimeEvent =
       /** end: an excerpt of what the tool returned (the console's chat shows it under the call). */
       summary?: string; at: number }
   /** A permission prompt put to a human (any platform, or the console) and its end, however it was decided. */
-  | { type: "permission"; channelKey: string; op: "ask" | "done"; id: string; tool: string; at: number };
+  | { type: "permission"; channelKey: string; op: "ask" | "done"; id: string; tool: string; at: number }
+  /** Computer use (docs §18.6): a session acts on a desktop (start, end), or a person stopped, resumed, took over or
+   *  gave back (control). */
+  | { type: "computer"; op: "start" | "end" | "control"; desktop?: string; channelKey?: string; at: number };
 
 export type BusMode = "ask" | "trigger" | "notify" | "result" | "worker" | "a2a";
