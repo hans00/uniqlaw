@@ -4,6 +4,7 @@
 
 First public version.
 
+- Paired computers' desktops in the main console (docs §18.6j): on the Computers page, watch the agent's desktop on a paired computer, take it over, and stop computer use there. Disconnecting at the computer ends it at once.
 - Computer use: approval questions say what is on the screen (docs §18.6i): the window in front when an action names no element, a password field, a locked screen. The judge gets these as facts, and the person asked gets a picture of the screen with the question, deleted once it is answered (`askWithScreenshot`: on for the agent's own desktop, off for yours). Text typed into a known password field is no longer in the request. Providers whose model can't see images in tool results get them as files.
 - Computer use: `desktop_task` (docs §18.6h), off unless `computers.decider` is set. The agent hands over several steps in one app and a decision model (TypeSafe Jev) picks each click, which cost about a third of the agent doing it in our comparison. Every action still asks for its own permission. The app's window text, the task and its values go to that service on each step. Works with agent-desktop, Cua Driver and the agent's own desktop.
 - Computer use: on the agent's own desktop, clicks work on GTK 4 list rows and small buttons (accessibility action first, then the pointer; a compositor in the image). An existing desktop needs `uniqlaw desktop reset` to get the new image; that removes what was installed in it.

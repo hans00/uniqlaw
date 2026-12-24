@@ -2133,7 +2133,7 @@ What people do, not rules about agents: none of it judges an action (§10.5 does
 - **Pictures**: before and after each action (about 40 ms before it; after it, once the screen settled, without holding up the agent), `<state>/computer/shots/`, 0600, 7 days and 500 MB at most, shown with the action log on the Computers page. `computers.desktop.screenshots` (default on), `computers.drivers.agent-desktop.screenshots` (default off: it is the user's screen). When the driver can't take them they are off until the next start. Not for Cua Driver.
 - **Sign that an agent acts**: on the user's own desktop, a notification with a Stop button from the first action until 10 s without one (Linux, `org.freedesktop.Notifications`); on the Computers page, which session acts on which desktop. A border around the screen (§18.5) isn't drawn: GNOME on Wayland lets no ordinary program draw over the others.
 - The local API trusts programs of this machine as before (`web.localTrust`): an agent whose shell may run `uniqlaw` or `curl` freely could resume. Set `web.token`, or deny it in permissions.json.
-- Not yet: the user's own desktop as a live view, a paired computer's screen in the main instance's console, clipboard and input methods in the viewer (type CJK text there with an input method installed in the desktop), `desktop view` in a native VNC viewer (it prints the console's address), a global hotkey, screen state for the judge.
+- Not yet: the user's own desktop as a live view, clipboard and input methods in the viewer (type CJK text there with an input method installed in the desktop), `desktop view` in a native VNC viewer (it prints the console's address), a global hotkey, screen state for the judge.
 
 ### 18.6h C3 progress (2026-12-24): the task runner
 
@@ -2177,6 +2177,19 @@ What people do, not rules about agents: none of it judges an action (§10.5 does
 - **Measured** with the real judge (`jev-1.16.0`, 13 desktop requests made up for this, one run each, threshold 0.8): before, 2 of the 7 that a person should see would have run by themselves: Enter into a terminal showing `rm -rf` (0.88) and typing into a password prompt (0.96). With the facts all 7 are asked (highest 0.20), and the 6 harmless ones still pass (lowest 0.94). Six shell requests scored about as before.
 - **A picture with the question**: when a person is asked, a picture of the whole screen goes to the same chat above the buttons and is deleted there once it is answered. `computers.desktop.askWithScreenshot` (default on), `computers.drivers.agent-desktop.askWithScreenshot` (default off: it is the person's screen, and it goes through the chat's service). Not for Cua Driver, nor where the platform takes no files. The question waits 4 s for it at most.
 - **`toolResultImages`**: Claude Code and Codex show an image from a tool to the model (C0), opencode does too (tried with 1.19), pi by its source (not tried). For agy and ACP agents nobody has checked, so they get the path of a saved file (`.uniqlaw/attachments/screens/<session>`, the last 20).
+
+### 18.6j Paired computers in the main console (2026-12-24)
+
+The Computers page shows each paired computer that is connected: what acts there, the stop switch, and the agent's own desktop there to watch and take over.
+
+- **Over the link** (`computer.state`, `computer.control`, `computer.screen`; an older computer answers "update it"): `/api/computer`, `/control` and `/screen` with `?computer=<name>`.
+- **The screen has its own socket.** Asked for it, the computer opens `/api/nodes/screen/<stream>` to the main daemon with its token (through a hub too); that daemon takes only a stream it is waiting for, from the computer it asked. Pictures so never hold up tasks and approvals on the link. The server sends a picture only when the viewer asks for the next one (continuous updates are turned down), so a slow viewer gets fewer pictures instead of a growing queue.
+- **The computer decides**: its input gate and its Hold are the ones that count, and it knows a viewer by link and id, so two main daemons can't act as each other's. Whoever takes over is shown there with the main daemon's address.
+- **Stop**: the main console can stop all computer use there, and undo its own stop. A stop made at the computer, or by another main daemon, is not its to undo.
+- **Disconnect** (or a dropped link, or unpairing) closes those viewers at once and gives the desktop back.
+- **Stays on the computer**: the action log and its pictures, which can show the person's own screen, and the names of sessions that aren't this main daemon's.
+- Whoever takes the desktop over can use everything in it, its `mounts` included. That is what the main daemon's operator can allow its agents there anyway.
+- Checked with two daemons and a hub, with stand-ins for the engine and the VNC server.
 
 ### 18.7 Milestones
 

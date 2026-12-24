@@ -2,6 +2,7 @@
 // main daemon's requests (start / ask / stop workers, task state). Workers run here as ordinary §8.6 workers; their
 // approvals go back over the link through a virtual "uplink" platform, so the human at the top of the main agent's
 // chain answers them. The node opens no port for this.
+import type { ComputerUse, RemoteSide } from "./computer.ts";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -97,14 +98,14 @@ export function findLink<T extends { id: string; main: string; computer?: string
 const isLoopbackHost = (h: string) => h === "localhost" || h === "::1" || h === "[::1]" || /^127\./.test(h);
 
 /** ws(s)://…/api/nodes/link for a main daemon URL; plain ws only to a loopback main (or when allowed explicitly). */
-export function linkUrl(main: string, allowInsecure = false): string {
+export function linkUrl(main: string, allowInsecure = false, path = "/api/nodes/link"): string {
   const u = new URL(main);
   if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error(`main daemon URL must be http(s): ${main}`);
   if (u.protocol === "http:" && !isLoopbackHost(u.hostname) && !allowInsecure) {
     throw new Error(`refusing plain http to ${u.hostname}: the node token would travel unencrypted. Put TLS in front of the main daemon (https://…), or set "allowInsecure": true in node.json for a trusted network`);
   }
   u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
-  u.pathname = u.pathname.replace(/\/+$/, "") + "/api/nodes/link";
+  u.pathname = u.pathname.replace(/\/+$/, "") + path;
   u.search = ""; u.hash = "";
   return u.toString();
 }
@@ -216,6 +217,7 @@ export class NodeUplink {
 
   constructor(private readonly o: { manager: ChannelManager; store: StateStore; log: Logger; config: NodeConfig & { id?: string }; version: string; name: string;
     /** Test hook: WebSocket constructor. */ WebSocketImpl?: typeof WebSocket;
+    /** Computer use here, for that main daemon's console (docs §18.6j). */ computer?: ComputerUse;
     /** The main daemon's agents changed (NodeLinks offers every link's as `main:<name>`); without it they are set here. */
     onAgents?: () => void;
     /** Whether this is the only link (workers no main daemon started are then its, as before several links). */
@@ -357,6 +359,13 @@ export class NodeUplink {
 
   /** This main daemon's access to this computer: each link has its own switch (link "" keeps the key of before). */
   access(): NodeAccess { return this.o.store.get(this.k(ACCESS_KEY)) === "disconnected" ? "disconnected" : "connected"; }
+  /** That main daemon's side of computer use here. */
+  private get desk(): RemoteSide {
+    return { id: this.owner, nameOf: (key) => (key.startsWith(WORKER_PREFIX) && this.owns(key) ? key.slice(WORKER_PREFIX.length) : undefined) };
+  }
+  /** A person there, as this computer shows them. */
+  private person(by: unknown) { return `${String(by ?? "").replace(/[\p{C}]/gu, "").slice(0, 60) || "someone"} (${new URL(this.o.config.main).host})`; }
+
   /** Linked and connected: the main daemon may act here. */
   private usable() { return this.ready && this.access() === "connected"; }
 
@@ -371,6 +380,7 @@ export class NodeUplink {
     // Copies of approvals open at the main daemon are withdrawn there (on the access frame); they stay open here.
     for (const a of this.approvals.values()) a.remote = undefined;
     for (const [id, p] of this.pending) { clearTimeout(p.timer); p.reject(new Error("disconnected")); this.pending.delete(id); }
+    this.o.computer?.dropRemote(this.owner);
   }
 
   connect() {
@@ -581,6 +591,7 @@ export class NodeUplink {
     clearInterval(this.heartbeat);
     clearInterval(this.agentsTimer);
     for (const [id, p] of this.pending) { clearTimeout(p.timer); p.reject(new Error("link to the main daemon is down")); this.pending.delete(id); }
+    this.o.computer?.dropRemote(this.owner);
   }
 
   private send(f: NodeFrame): boolean {
@@ -713,6 +724,25 @@ export class NodeUplink {
             typeof a.caption === "string" ? a.caption.slice(0, 4000) : undefined);
           return { path: r.path };
         } finally { this.dropPut(id); }
+      }
+      case "computer.state": case "computer.control": case "computer.screen": {
+        const c = this.o.computer;
+        if (!c) throw new Error("computer use is not available on this computer");
+        const viewer = a.viewer === undefined ? undefined : String(a.viewer);
+        if (viewer !== undefined && !/^[\w-]{16,64}$/.test(viewer)) throw new Error("bad viewer id");
+        if (op === "computer.screen") {
+          const stream = String(a.stream);
+          if (!viewer || !/^[\w-]{32,64}$/.test(stream)) throw new Error("bad stream");
+          if (!c.hasScreen) throw new Error("no desktop to show (computers.desktop is not set there)");
+          const WS = this.o.WebSocketImpl ?? WebSocket;
+          c.remoteScreen(this.desk, new WS(linkUrl(this.o.config.main, this.o.config.allowInsecure, `/api/nodes/screen/${stream}`), { headers: { authorization: `Bearer ${this.o.config.token}` } } as unknown as string[]), viewer, this.person(a.by));
+          return {};
+        }
+        if (op === "computer.control") {
+          c.remoteControl(this.desk, String(a.action), { by: this.person(a.by), ...(viewer ? { viewer } : {}) });
+          this.o.log.info("computer use: control from the main daemon", { action: String(a.action), by: this.person(a.by) });
+        }
+        return c.remoteState(this.desk, viewer);
       }
       default: throw new Error(`unknown request "${op}"`);
     }

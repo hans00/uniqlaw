@@ -26,7 +26,7 @@ test("a viewer that only watches: drawing passes, input of every kind doesn't", 
 test("in control, input passes; the power switch never; extended buttons are not negotiated", () => {
   const { g } = open(true);
   expect(g.feed(Buffer.concat([key(1, 97), pointer(1), cut("hi"), Buffer.from([250, 0, 1, 2])]))).toEqual(Buffer.concat([key(1, 97), pointer(1), cut("hi")]));
-  expect(g.feed(encodings(7, -316, 0))).toEqual(encodings(7, 0));
+  expect(g.feed(encodings(7, -316, -313, 0))).toEqual(encodings(7, -313, 0));
 });
 
 test("messages cut anywhere come out whole; control is asked for each", () => {

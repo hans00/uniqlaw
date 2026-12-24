@@ -6,7 +6,7 @@ import { t } from "../i18n.ts";
 import { api, fmtTime, hubMode, instance, routed, subscribe } from "../api.ts";
 
 interface State {
-  halted: { by: string; at: number } | null; drivers: string[]; active: { desktop: string; caller: string }[];
+  halted: { by: string; at: number; /** A paired computer's, stopped there: only there can it be undone. */ elsewhere?: boolean } | null; drivers: string[]; active: { desktop: string; caller: string }[];
   desktop: { state: "none" | "running" | "stopped" | "starting" | "error"; error?: string; outdated?: string; hold: { by: string; mine: boolean } | null; viewers: number } | null;
 }
 interface Action { id: string; ts: string; driver: string; caller: string; tool: string; decision: string; task?: string; shots?: boolean; steps: { tool: string; element?: string; app?: string; chars?: number; command?: string }[]; outcome?: { ok: boolean; code?: string } }
@@ -21,7 +21,10 @@ export function actionText(a: Action): string {
   return `${a.task ? "desktop_task › " : ""}${a.tool.replace(/^desktop_/, "")}${a.steps.length > 1 ? ` ×${a.steps.length}` : ""}${what ? `: ${what}` : ""}${s.chars !== undefined ? ` (${t("{n} characters", { n: s.chars })})` : ""}`;
 }
 
-function Screen({ mine, onGone }: { mine: boolean; onGone: () => void }) {
+/** `path` for a paired computer's desktop, or this machine's own. */
+const at = (path: string, computer?: string) => (computer ? `${path}${path.includes("?") ? "&" : "?"}computer=${encodeURIComponent(computer)}` : path);
+
+function Screen({ mine, computer, onGone }: { mine: boolean; computer?: string; onGone: () => void }) {
   const box = useRef<HTMLDivElement>(null);
   const rfb = useRef<import("@novnc/novnc").default | null>(null);
   const [live, setLive] = useState(false);
@@ -29,7 +32,7 @@ function Screen({ mine, onGone }: { mine: boolean; onGone: () => void }) {
     let gone = false;
     void import("@novnc/novnc").then(({ default: RFB }) => {
       if (gone || !box.current) return;
-      const r = new RFB(box.current, `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${routed("/api/computer/screen")}?viewer=${VIEWER}`);
+      const r = new RFB(box.current, `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${at(`${routed("/api/computer/screen")}?viewer=${VIEWER}`, computer)}`);
       r.scaleViewport = true; r.viewOnly = true; r.focusOnClick = true;
       r.addEventListener("connect", () => setLive(true));
       r.addEventListener("disconnect", () => { if (!gone) onGone(); });
@@ -41,13 +44,14 @@ function Screen({ mine, onGone }: { mine: boolean; onGone: () => void }) {
   return <div class={`screen${mine ? " mine" : ""}`} data-testid="screen">{!live && <p class="muted pad">{t("Connecting…")}</p>}<div class="screen-view" ref={box} /></div>;
 }
 
-export function AgentDesktop() {
+/** computer: a paired one (docs §18.6j); its log and pictures are only on it. */
+export function AgentDesktop({ computer }: { computer?: string }) {
   const [s, setS] = useState<State | null>(null);
   const [actions, setActions] = useState<Action[]>([]);
   const [show, setShow] = useState(false);
   const [err, setErr] = useState("");
   const load = async () => {
-    try { setS(await api<State & Record<string, unknown>>(`/api/computer?viewer=${VIEWER}`)); setActions((await api<{ actions: Action[] }>("/api/computer/actions?limit=15")).actions); } catch { setS(null); }
+    try { setS(await api<State & Record<string, unknown>>(at(`/api/computer?viewer=${VIEWER}`, computer))); if (!computer) setActions((await api<{ actions: Action[] }>("/api/computer/actions?limit=15")).actions); } catch { setS(null); }
   };
   useEffect(() => {
     void load();
@@ -56,18 +60,18 @@ export function AgentDesktop() {
     const off = subscribe((e) => { if (e.type === "computer") { clearTimeout(soon); soon = setTimeout(load, 200); } }, () => {});
     const i = setInterval(load, 5000);
     return () => { off(); clearInterval(i); clearTimeout(soon); };
-  }, [hubMode.value, instance.value]);
-  const act = async (action: string) => { setErr(""); try { setS(await api<State & Record<string, unknown>>("/api/computer/control", { action, viewer: VIEWER })); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } };
+  }, [hubMode.value, instance.value, computer]);
+  const act = async (action: string) => { setErr(""); try { setS(await api<State & Record<string, unknown>>(at("/api/computer/control", computer), { action, viewer: VIEWER })); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } };
   if (!s || (!s.desktop && !s.drivers.length)) return null;
   const d = s.desktop, mine = !!d?.hold?.mine;
   return (
     <section class="card pad">
-      <h2>{t("Computer use")}</h2>
+      <h2>{computer ? t("Computer use on {name}", { name: computer }) : t("Computer use")}</h2>
       {err && <p class="error">{err}</p>}
       {s.halted
-        ? <p class="notice warn">{t("Stopped by {name}: agents can look at a screen but not act on it.", { name: s.halted.by })} <button onClick={() => act("resume")}>{t("Let agents act again")}</button></p>
+        ? <p class="notice warn">{t("Stopped by {name}: agents can look at a screen but not act on it.", { name: s.halted.by })} {s.halted.elsewhere ? t("Only there can they be let act again.") : <button onClick={() => act("resume")}>{t("Let agents act again")}</button>}</p>
         : <p class="actions"><button class="danger" onClick={() => act("halt")}>{t("Stop all computer use")}</button>
-          <span class="muted small">{s.active.length ? s.active.map((a) => t("{name} is acting on {desktop}", { name: a.caller, desktop: a.desktop })).join(" · ") : t("No agent is acting right now.")}</span></p>}
+          <span class="muted small">{s.active.length ? s.active.map((a) => t("{name} is acting on {desktop}", { name: a.caller || t("Another session"), desktop: a.desktop })).join(" · ") : t("No agent is acting right now.")}</span></p>}
       {d && <>
         <h3>{t("The agent's own desktop")}</h3>
         {d.error && <p class="error">{d.error}</p>}
@@ -80,7 +84,7 @@ export function AgentDesktop() {
             : <button class="primary" disabled={!!d.hold} onClick={() => act("take")}>{t("Take over")}</button>)}
           {mine ? <span class="small">{t("You operate it; the agent waits.")}</span> : d.hold && <span class="muted small">{t("{name} operates it.", { name: d.hold.by })}</span>}
         </p>
-        {show && d.state === "running" && <Screen mine={mine} onGone={() => { setShow(false); void load(); }} />}
+        {show && d.state === "running" && <Screen mine={mine} {...(computer ? { computer } : {})} onGone={() => { setShow(false); void load(); }} />}
       </>}
       {actions.length > 0 && <details>
         <summary>{t("Recent actions")}</summary>

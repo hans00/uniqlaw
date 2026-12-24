@@ -39,6 +39,8 @@ export type NodeOp =
   | "ask.result"
   // main → node: send_file to a worker there: the file in pieces (file.put), then kept in its inbox (worker.file)
   | "file.put" | "worker.file"
+  // main → node: people's side of computer use there (docs §18.6j): what runs, stop / take over, bring the screen
+  | "computer.state" | "computer.control" | "computer.screen"
   // node → main
   | "approval.ask"
   // node → main: UniQlaw tools of the node's sessions that need the main daemon (docs §18.3); refused while disconnected

@@ -2,7 +2,7 @@
 // desktop's screen for viewers, taking it over, and what was done with its screenshots. What an agent may do is
 // decided elsewhere (permissions.json, judge, operator).
 import { join } from "node:path";
-import type { ServerWebSocket, Subprocess } from "bun";
+import type { Subprocess } from "bun";
 import type { ChatCommand, Logger, RuntimeEvent } from "@uniqlaw/core";
 import { ActionLog, DESKTOP_NAME, HaltSwitch, Hold, RfbGate, ShotStore, type DesktopContainer, type GuardOptions } from "@uniqlaw/computer-use";
 
@@ -14,6 +14,11 @@ export interface ScreenSocketData {
   proc?: Subprocess<"pipe", "pipe", "ignore">; early: Uint8Array[]; closed?: boolean;
 }
 
+/** What a viewer's socket is here: one this daemon accepted, or one it opened to a main daemon. */
+interface ScreenSocket { data: ScreenSocketData; sendBinary(b: Uint8Array): unknown; close(code?: number, reason?: string): void; getBufferedAmount(): number }
+/** A main daemon asking on behalf of its console's viewer: `id` names it among this computer's links. */
+export interface RemoteSide { id: string; nameOf(caller: string): string | undefined }
+
 /** After its viewer is gone (a reload, a bad connection), a desktop that was taken over goes back to the agents. */
 const HOLD_LINGER_MS = 30_000;
 /** Bytes a slow viewer may be behind before reading from the desktop waits. */
@@ -24,7 +29,9 @@ export class ComputerUse {
   readonly hold = new Hold();
   private readonly actions: ActionLog;
   private readonly shots: ShotStore;
-  private readonly viewers = new Set<ServerWebSocket<ScreenSocketData>>();
+  private readonly viewers = new Set<ScreenSocket>();
+  /** Sockets to main daemons that are still connecting. */
+  private readonly opening = new Set<ScreenSocket>();
   private lingering?: ReturnType<typeof setTimeout>;
   private active = new Map<string, { caller: string; since: number }>();
   private starting?: Promise<void>;
@@ -80,11 +87,42 @@ export class ComputerUse {
   recent(limit: number) { return this.actions.recent(limit); }
   shot(name: string) { return this.shots.read(name); }
 
+  // ── the same for a paired main daemon's console (docs §18.6j) ──
+  private remoteViewer(id: string, viewer: string) { return `${id}/${viewer}`; }
+  /** Without what is only this computer's business: other sessions' names, and the pictures and log of what was done. */
+  async remoteState(r: RemoteSide, viewer?: string) {
+    const s = await this.state(viewer === undefined ? undefined : this.remoteViewer(r.id, viewer));
+    return { ...s, halted: s.halted && { by: s.halted.by, at: s.halted.at, ...(s.halted.from !== r.id ? { elsewhere: true } : {}) }, active: s.active.map((a) => ({ ...a, caller: r.nameOf(a.caller) ?? "" })) };
+  }
+  remoteControl(r: RemoteSide, action: string, o: { by: string; viewer?: string }) {
+    this.control(action, { by: o.by, from: r.id, ...(o.viewer === undefined ? {} : { viewer: this.remoteViewer(r.id, o.viewer) }) });
+  }
+  /** Shows the desktop to a main daemon's viewer over a socket opened to that daemon. */
+  remoteScreen(r: RemoteSide, ws: WebSocket, viewer: string, by: string) {
+    const v = this.remoteViewer(r.id, viewer);
+    const sock: ScreenSocket = { data: { ...this.socketData(v, by), gate: new RfbGate(() => this.hold.state?.viewer === v, { onRequestOnly: true }) },
+      sendBinary: (b) => ws.send(b as Uint8Array<ArrayBuffer>), getBufferedAmount: () => ws.bufferedAmount,
+      close: (_code, reason) => { try { ws.close(1000, reason); } catch { /* gone */ } } };
+    ws.binaryType = "arraybuffer";
+    this.opening.add(sock);
+    // Cut off while it was still connecting: it must not begin.
+    ws.onopen = () => { if (this.opening.delete(sock)) this.screen.open(sock); else sock.close(); };
+    ws.onmessage = (e) => this.screen.message(sock, typeof e.data === "string" ? e.data : Buffer.from(e.data as ArrayBuffer));
+    ws.onclose = () => { this.opening.delete(sock); this.screen.close(sock); };
+    ws.onerror = () => { /* onclose follows */ };
+  }
+  /** That main daemon is cut off (disconnected, unpaired, link down): its viewers go, and what one held goes back. */
+  dropRemote(id: string) {
+    const its = (v: string) => v.startsWith(`${id}/`);
+    if (this.hold.state && its(this.hold.state.viewer)) this.hold.release();
+    for (const v of [...this.viewers, ...this.opening]) if (its(v.data.viewer)) { this.opening.delete(v); v.close(1000, "this computer was disconnected"); }
+  }
+
   /** What a person does. Throws when it can't be done now. */
-  control(action: string, o: { by: string; viewer?: string }) {
+  control(action: string, o: { by: string; viewer?: string; from?: string }) {
     switch (action) {
-      case "halt": return this.halt.halt(o.by);
-      case "resume": return this.halt.resume();
+      case "halt": return this.halt.halt(o.by, o.from);
+      case "resume": return this.halt.resume(o.from);
       case "take":
         if (!o.viewer || ![...this.viewers].some((v) => v.data.viewer === o.viewer)) throw new Error("open the screen first");
         return this.hold.take(o.viewer, o.by);
@@ -119,7 +157,7 @@ export class ComputerUse {
     return { kind: "screen", viewer, by, early: [], gate: new RfbGate(() => this.hold.state?.viewer === viewer) };
   }
 
-  private toDesktop(ws: ServerWebSocket<ScreenSocketData>, b: Uint8Array) {
+  private toDesktop(ws: ScreenSocket, b: Uint8Array) {
     if (!b.length) return;
     const d = ws.data;
     if (!d.proc) { d.early.push(b); return; }
@@ -127,17 +165,17 @@ export class ComputerUse {
   }
 
   readonly screen = {
-    open: (ws: ServerWebSocket<ScreenSocketData>) => {
+    open: (ws: ScreenSocket) => {
       this.viewers.add(ws);
       if (this.hold.state?.viewer === ws.data.viewer) clearTimeout(this.lingering);
       void this.pump(ws).catch((e) => this.o.log.warn("screen viewer failed", { e: e instanceof Error ? e.message : String(e) })).finally(() => ws.close(1000, "the desktop's screen is gone"));
     },
-    message: (ws: ServerWebSocket<ScreenSocketData>, m: string | Buffer) => {
+    message: (ws: ScreenSocket, m: string | Buffer) => {
       if (typeof m === "string") { ws.close(1003, "binary frames only"); return; }
       try { this.toDesktop(ws, ws.data.gate.feed(m)); }
       catch (e) { this.o.log.warn("screen viewer closed", { e: e instanceof Error ? e.message : String(e) }); ws.close(1002, "unsupported RFB message"); }
     },
-    close: (ws: ServerWebSocket<ScreenSocketData>) => {
+    close: (ws: ScreenSocket) => {
       const d = ws.data;
       d.closed = true;
       this.toDesktop(ws, d.gate.letGo());
@@ -151,7 +189,7 @@ export class ComputerUse {
     },
   };
 
-  private async pump(ws: ServerWebSocket<ScreenSocketData>) {
+  private async pump(ws: ScreenSocket) {
     const d = ws.data;
     const cmd = await this.o.box!.screen();
     if (d.closed) return;

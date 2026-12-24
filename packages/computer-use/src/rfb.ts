@@ -24,6 +24,8 @@ function lengthOf(b: Buffer): number | undefined {
 const VIEW = new Set([0, 2, 3, 150, 248]);
 /** Turned down in SetEncodings: extended mouse buttons change the length of PointerEvent. */
 const EXTENDED_MOUSE = -316;
+/** Turned down for a viewer over a relay: with it the server sends without being asked, however far the viewer is behind. */
+const CONTINUOUS_UPDATES = -313;
 const MAX_MESSAGE = 4 * 1024 * 1024;
 
 export class RfbGate {
@@ -33,7 +35,7 @@ export class RfbGate {
   private pointer?: Buffer;
 
   /** `control`: does this viewer hold the desktop now? */
-  constructor(private control: () => boolean) {}
+  constructor(private control: () => boolean, private o: { onRequestOnly?: boolean } = {}) {}
 
   /** What the viewer sent → what the server gets. Throws on what can't be followed. */
   feed(chunk: Uint8Array): Buffer {
@@ -72,7 +74,7 @@ export class RfbGate {
     const type = m[0]!;
     if (type === 2) {
       const list: number[] = [];
-      for (let i = 4; i < m.length; i += 4) { const e = m.readInt32BE(i); if (e !== EXTENDED_MOUSE) list.push(e); }
+      for (let i = 4; i < m.length; i += 4) { const e = m.readInt32BE(i); if (e !== EXTENDED_MOUSE && !(this.o.onRequestOnly && e === CONTINUOUS_UPDATES)) list.push(e); }
       const b = Buffer.alloc(4 + 4 * list.length);
       b[0] = 2; b.writeUInt16BE(list.length, 2);
       list.forEach((e, i) => b.writeInt32BE(e, 4 + 4 * i));
