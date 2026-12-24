@@ -265,7 +265,7 @@ export class Guard {
       });
       if (!this.list.length) throw new Error(`${d.name} has none of the tools UniQlaw knows (another version?)`);
       const { decider } = this.o;
-      if (decider && d.task?.reads.every((r) => this.list.some((t) => t.name === r))) this.list.push(taskTool(decider.name));
+      if (decider && d.task?.reads.every((r) => this.list.some((t) => t.name === r))) this.list.push(taskTool(decider.name, d.task.scrolls));
       this.list.push(...(this.o.local ?? []).map((l) => l.tool));
       this.o.log.info("driver ready", { driver: this.name, tools: this.list.length });
       onTools();

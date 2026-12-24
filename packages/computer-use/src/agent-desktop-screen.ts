@@ -7,6 +7,10 @@ const calls = (app: string): Calls => ({
   set: (ref_id) => ({ tool: "desktop_set_value", args: { ref_id } }),
   select: (ref_id, value) => ({ tool: "desktop_select", args: { ref_id, value } }),
   press: (combo) => ({ tool: "desktop_press", args: { combo, app } }),
+  // Through the accessibility interface: no pointer, and it works in a dialog over the window, where the wheel is refused.
+  show: (ref_id) => ({ tool: "desktop_scroll_to", args: { ref_id } }),
+  // 3 units: about half of what is in view in GTK 3 and 4.
+  scroll: (ref_id, direction) => ({ tool: "desktop_scroll", args: { ref_id, direction, amount: 3 } }),
 });
 
 async function data(read: Send, tool: string, args: Record<string, unknown>): Promise<unknown> {
@@ -22,6 +26,7 @@ const windowsOf = async (read: Send, args: Record<string, unknown>) => { const d
 
 export const agentDesktopTask: TaskSupport = {
   apps: async (read) => (await windowsOf(read, {})).flatMap((w) => str(w.app_name) ?? []),
+  scrolls: true,
   reads: ["desktop_list_windows", "desktop_list_surfaces", "desktop_snapshot"],
   async screen(app, read) {
     const windows = (await windowsOf(read, { app })).filter((w) => str(w.app_name)?.toLowerCase() === app.toLowerCase());

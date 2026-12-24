@@ -7,7 +7,7 @@ export interface Control {
   text: string;
   role: string;
   name: string;
-  op: "click" | "set" | "select" | "press";
+  op: "click" | "set" | "select" | "press" | "scroll";
   /** The driver's handle, for the agent to go on with. */
   handle?: string;
   call: { tool: string; args: Args };
@@ -31,6 +31,8 @@ export interface Screen {
 export interface TaskSupport {
   /** The driver's tools the reading uses: each is asked for once, when a task starts. */
   reads: string[];
+  /** It offers scrolling. */
+  scrolls?: boolean;
   /** The app's front window; undefined: it has none that can be read. Throws when the driver fails. */
   screen(app: string, read: Send): Promise<Screen | undefined>;
   /** Names of the apps with a window. */
@@ -48,7 +50,7 @@ export type Node = Record<string, unknown>;
 export const list = (v: unknown): Node[] => (Array.isArray(v) ? v.map(obj).filter((x): x is Node => !!x) : []);
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
-interface El { ref: string; role: string; name: string; states: string[]; value: string; path: string[]; skip?: boolean }
+interface El { ref: string; role: string; name: string; states: string[]; value: string; path: string[]; skip?: boolean; /** In a scrollable part that is in view itself. */ inArea: boolean }
 
 const TEXT_ROLES = ["statictext", "heading", "label"];
 const NAMES_A_PART = ["menu", "group", "dialog", "sheet", "toolbar", "tablist", "listbox", "table", "option", "cell"];
@@ -62,19 +64,25 @@ function nameOf(n: Node): string {
   return "";
 }
 
-/** Elements with a handle, and the texts between them, in reading order. */
-function flat(tree: Node): { els: El[]; texts: string[] } {
-  const els: El[] = [], texts: string[] = [];
-  const walk = (n: Node, path: string[], named: boolean) => {
+interface Area { ref: string; bars: number[]; off: boolean }
+
+/** Elements with a handle, the texts between them and the scrollable parts in view, in reading order. */
+function flat(tree: Node): { els: El[]; texts: string[]; areas: Area[] } {
+  const els: El[] = [], texts: string[] = [], areas: Area[] = [];
+  const walk = (n: Node, path: string[], named: boolean, area?: Area) => {
     const role = str(n.role) ?? "", ref = str(n.ref_id), states = strings(n.states), own = str(n.name)?.trim() ?? "";
     const value = n.value === undefined || n.value === null ? "" : String(n.value);
+    const off = states.includes("offscreen") || states.includes("hidden");
+    if (role === "scrollarea" && ref && !off) areas.push((area = { ref, bars: [], off: false }));
+    if (area && role === "scrollbar" && !off) area.bars.push(Number(value) || 0);
     if (ref) {
-      if (!states.includes("disabled") && !["scrollbar", "separator", "window"].includes(role)) els.push({ ref, role, name: clip(nameOf(n)), states, value, path: path.slice(-2) });
+      if (!states.includes("disabled") && !["scrollbar", "separator", "window"].includes(role)) els.push({ ref, role, name: clip(nameOf(n)), states, value, path: path.slice(-2), inArea: !!area });
+      if (area && off && role !== "menuitem" && role !== "scrollbar") area.off = true;
       named = true;
     } else if (TEXT_ROLES.includes(role) && own && !named) texts.push(clip(own));
     if (!ref && value && (role === "statictext" || role === "textfield")) texts.push(clip(value));
     const inside = own && NAMES_A_PART.includes(role) ? [...path, clip(own, 80)] : path;
-    for (const c of list(n.children)) walk(c, inside, named);
+    for (const c of list(n.children)) walk(c, inside, named, area);
   };
   walk(tree, [], false);
   const out: El[] = [];
@@ -84,7 +92,7 @@ function flat(tree: Node): { els: El[]; texts: string[] } {
     if (last && last.name === e.name && ((last.role === "menubutton" && e.role === "button") || (["menubutton", "button"].includes(last.role) && e.role === "switch"))) out[out.length - 1] = { ...e, role: "menubutton" };
     else out.push(e);
   }
-  return { els: out, texts };
+  return { els: out, texts, areas };
 }
 
 /** The driver's own calls for what can be done. */
@@ -94,14 +102,18 @@ export interface Calls {
   /** Choose in a closed list; without it the list is clicked open. */
   select?(ref: string, value: string): Control["call"];
   press(key: "return" | "escape"): Control["call"];
+  /** Bring an element that is out of view into it. */
+  show?(ref: string): Control["call"];
+  /** Scroll by less than what is in view: long lists don't tell what else is in them. */
+  scroll?(ref: string, direction: "up" | "down"): Control["call"];
 }
 
 /** The rules here come from the spike's recordings of GTK 3 and GTK 4 apps: which of several twins is the visible one,
  *  where a list's label is, what is worth offering. */
 export function windowInWords(tree: Node, o: { window: string; menu: boolean; calls: Calls }): Screen {
   const { calls } = o;
-  const { els, texts } = flat(tree);
-  const controls: Control[] = [], fields: Field[] = [];
+  const { els, texts, areas } = flat(tree);
+  const controls: Control[] = [], beyond: Control[] = [], fields: Field[] = [];
   // An editable list is a combobox and, next to it, a text field without a name.
   els.forEach((e, i) => { const n = els[i + 1]; if (e.role === "combobox" && n?.role === "textfield" && !n.name) { n.name = e.name; e.skip = true; } });
   const id = (e: El) => JSON.stringify([e.role, e.name, e.path]);
@@ -129,6 +141,8 @@ export function windowInWords(tree: Node, o: { window: string; menu: boolean; ca
       continue;
     }
     if (e.role !== "menu") combo = undefined;
+    if (offscreen && e.inArea && calls.show && e.name && !NOT_CONTROLS.includes(e.role) && last.get(`${e.role}\n${e.name}`) === e)
+      beyond.push({ op: "scroll", role: "scroll", name: `${e.role} ${e.name}`, handle: e.ref, text: `scroll to the ${e.role} "${e.name}", which is out of view`, call: calls.show(e.ref) });
     if (offscreen || NOT_CONTROLS.includes(e.role)) continue;
     if (e.role === "textfield" || e.role === "incrementor" || secret(e)) {
       const t = tag(e), label = `${e.name ? `"${e.name}"` : "without a name"}${t}`;
@@ -152,8 +166,15 @@ export function windowInWords(tree: Node, o: { window: string; menu: boolean; ca
     const where = parent && ["menuitem", "option", "cell"].includes(e.role) ? ` in "${parent}"` : "";
     controls.push({ op: "click", role: e.role, name: e.name + t, handle: e.ref, text: `click the ${e.role} "${e.name}"${t}${where}${s.length ? ` (${s.join(", ")})` : ""}`, call: calls.click(e.ref) });
   }
-  const kept = controls.slice(0, MAX_CONTROLS);
+  const all = controls.length + beyond.length;
+  const kept = [...controls, ...beyond].slice(0, MAX_CONTROLS);
+  if (calls.scroll) areas.slice(0, 5).forEach((a, i) => {
+    const which = areas.length > 1 ? ` in scrollable part ${i + 1} of ${areas.length}` : "";
+    // A bar tells the top (0) but not the end: that shows when nothing moves. Some systems hide the bars.
+    for (const [dir, can] of [["down", a.off || a.bars.length > 0], ["up", a.bars.length ? a.bars.some((v) => v > 0) : a.off]] as const)
+      if (can) kept.push({ op: "scroll", role: "scroll", name: `${dir} ${i + 1}`, handle: a.ref, text: `scroll ${dir}${which} to look for something that isn't listed here`, call: calls.scroll!(a.ref, dir) });
+  });
   for (const [key, text, name] of [["return", "press Enter (confirms the focused or highlighted item)", "ENTER"], ["escape", "press Escape (closes a menu or dialog)", "ESC"]] as const)
     kept.push({ op: "press", role: "key", name, text, call: calls.press(key) });
-  return { window: clip(o.window), menu: o.menu, text: texts.slice(0, MAX_TEXTS), fields, controls: kept, ...(controls.length > MAX_CONTROLS ? { omitted: controls.length - MAX_CONTROLS } : {}) };
+  return { window: clip(o.window), menu: o.menu, text: texts.slice(0, MAX_TEXTS), fields, controls: kept, ...(all > MAX_CONTROLS ? { omitted: all - MAX_CONTROLS } : {}) };
 }

@@ -43,9 +43,9 @@ export interface TaskResult {
 export const TASK_TOOL = "desktop_task";
 const MAX_ACTIONS = 100, MAX_SECONDS = 200, MAX_STEPS = 30, MAX_VALUES = 40;
 
-export const taskTool = (decider: string) => ({
+export const taskTool = (decider: string, scrolls = false) => ({
   name: TASK_TOOL,
-  description: `Hand over a task of several plain steps in one app that is already open, instead of doing each click yourself. A small decision model (${decider}) reads the window and picks each next action; it is sent the text in the window and your values. It can click, choose in lists, fill in fields with your \`values\`, and press Enter or Escape. It can't write, count, compare, scroll or plan, and it doesn't guess: when a step isn't clear it hands back with what it did and the controls now on the screen, so that you do that step yourself or send the rest as a new task. "done" is its opinion: check the result. Every action is permission-checked as usual.`,
+  description: `Hand over a task of several plain steps in one app that is already open, instead of doing each click yourself. A small decision model (${decider}) reads the window and picks each next action; it is sent the text in the window and your values. It can click, choose in lists, fill in fields with your \`values\`, ${scrolls ? "press Enter or Escape, and scroll" : "and press Enter or Escape"}. It can't write, count, compare${scrolls ? "" : ", scroll"} or plan, and it doesn't guess: when a step isn't clear it hands back with what it did and the controls now on the screen, so that you do that step yourself or send the rest as a new task. "done" is its opinion: check the result. Every action is permission-checked as usual.`,
   inputSchema: {
     type: "object" as const, additionalProperties: false, required: ["goal", "app", "steps"],
     properties: {
@@ -81,7 +81,7 @@ const noul = (instructions: string) => ({ type: "noul", instructions });
 export function taskQuestions(t: Task, step: number, s: Screen, history: string[], spent: (c: Control) => boolean = () => false) {
   const now = t.steps[step]!;
   const state = { goal: t.goal, current_step: now.do, step_is_done_when: now.done, values_to_enter: t.values, actions_already_taken: history.length ? history : ["none"],
-    screen: { window: s.window, open_menu: s.menu, text: s.text, fields: s.fields }, controls_on_screen: s.controls.filter((c) => c.op !== "press").map((c) => c.text) };
+    screen: { window: s.window, open_menu: s.menu, text: s.text, fields: s.fields }, controls_on_screen: s.controls.filter((c) => c.op !== "press" && !(c.op === "scroll" && spent(c))).map((c) => c.text) };
   const questions: Record<string, unknown> = {
     done: noul("Judging by `screen`, `controls_on_screen` and `actions_already_taken`, is this already true: `step_is_done_when`? If nothing there shows it, the answer is no."),
     next: { type: "choice", instructions: "Someone is carrying out `current_step` on this computer. `actions_already_taken` lists what they did so far. Which single action should they take next? Opening a menu, tab or dialog that leads to what is needed counts. If a dialog asks to confirm what they want, the next action is to confirm it. Do not undo what is already done.",
@@ -119,6 +119,8 @@ export async function runTask(t: Task, h: TaskHost): Promise<TaskResult> {
   const history: string[] = [], unverified: number[] = [];
   let step = 0, acts = 0, inStep = 0, unchanged = 0, decisions = 0, looked = false;
   let used = new Set<string>(), failed = new Set<string>(), seen = new Map<string, number>();
+  /** Scrolling that moved nothing (the end), until the screen changes; true: it failed, for the whole step. */
+  let ends = new Map<string, boolean>();
   /** An action was sent and what it did hasn't been seen. */
   let unread = false;
   let screen: Screen | undefined, key = "";
@@ -150,9 +152,9 @@ export async function runTask(t: Task, h: TaskHost): Promise<TaskResult> {
   };
   const over = () => performance.now() - start - ms.permission > t.seconds * 1000;
   /** The step is over; true: it was the last. */
-  const next = () => { step++; inStep = 0; used = new Set(); failed = new Set(); seen = new Map([[key, 1]]); looked = false; return step >= t.steps.length; };
+  const next = () => { step++; inStep = 0; used = new Set(); failed = new Set(); ends = new Map(); seen = new Map([[key, 1]]); looked = false; return step >= t.steps.length; };
   const decide = async (s: Screen) => {
-    const { state, questions } = taskQuestions(t, step, s, history, (c) => SWITCHES.includes(c.role) && used.has(`${c.op}\n${c.name}`));
+    const { state, questions } = taskQuestions(t, step, s, history, (c) => (SWITCHES.includes(c.role) && used.has(`${c.op}\n${c.name}`)) || ends.has(`${c.op}\n${c.name}`));
     for (let n = 0; ; n++) {
       try { return readAnswers(await h.decider.ask(state, questions, AbortSignal.any([h.signal, AbortSignal.timeout(10_000)]))); }
       catch (e) {
@@ -209,7 +211,9 @@ export async function runTask(t: Task, h: TaskHost): Promise<TaskResult> {
       ms.permission += r.askedMs; ms.act -= r.askedMs;
       if (r.stopped !== undefined) return end("stopped", r.stopped);
       if (r.denied !== undefined) return end("denied", `${what}: ${r.denied}`);
-      acts++; inStep++;
+      const looking = c.op === "scroll";
+      acts++;
+      if (!looking) inStep++; // nothing was done for the step yet
       const from = s.window;
       if (!r.ok) what += ` (failed${r.note ? `: ${r.note}` : ""})`;
       // Written down before the screen is read again: that can fail, and then it was still sent.
@@ -218,7 +222,7 @@ export async function runTask(t: Task, h: TaskHost): Promise<TaskResult> {
       const changed = await settle(key, SETTLE_MS);
       unread = false;
       const now = screen as Screen | undefined;
-      unchanged = changed ? 0 : unchanged + 1;
+      unchanged = changed ? 0 : unchanged + (looking ? 0 : 1);
       if (now && now.window !== from) what += ` (this opened or changed the window to "${now.window}")`;
       if (now?.menu) what += " (a menu is open)";
       if (r.ok && !changed) what += " (nothing changed)";
@@ -226,7 +230,8 @@ export async function runTask(t: Task, h: TaskHost): Promise<TaskResult> {
       // Whether it was delivered isn't known: going on could do it a second time.
       if (!r.ok && (r.outcome?.code === "outcome_unknown" || /unknown/.test((r.outcome as { delivery?: string } | undefined)?.delivery ?? ""))) return end("stuck", `it is not known whether the last action happened${r.note ? ` (${r.note})` : ""}; check before doing it again`);
       const did = `${c.op}\n${c.name}`;
-      if (r.ok) failed.delete(did); else failed.add(did);
+      if (looking) { if (changed) ends = new Map([...ends].filter(([, broken]) => broken)); else ends.set(did, !r.ok); }
+      else { ends = new Map([...ends].filter(([, broken]) => broken)); if (r.ok) failed.delete(did); else failed.add(did); }
       if (unchanged >= 2) return end("stuck", "the last actions changed nothing");
       const times = (seen.get(key) ?? 0) + 1;
       seen.set(key, times);
