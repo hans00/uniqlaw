@@ -212,6 +212,14 @@ test("what is known to be out of view is brought into it at once, also where the
   expect(sent.at(-2)!.controls_on_screen.some((c) => c.startsWith("scroll down"))).toBe(false);
 });
 
+test("a closed list out of view is offered to scroll to, its entries are not", () => {
+  const call = (tool: string) => (ref_id: string) => ({ tool, args: { ref_id } });
+  const s = windowInWords({ role: "window", children: [{ role: "scrollarea", ref_id: "area", children: [{ role: "button", ref_id: "b", name: "Top" },
+    { role: "combobox", ref_id: "c", name: "Country", value: "", states: ["offscreen"], children: [{ role: "menuitem", ref_id: "m", name: "Peru", states: ["offscreen"] }] }] }] },
+    { window: "W", menu: false, calls: { click: call("click"), set: call("set"), press: () => ({ tool: "press", args: {} }), show: call("show") } });
+  expect(s.controls.filter((c) => c.op === "scroll").map((c) => [c.text, c.call])).toEqual([['scroll to the combobox "Country", which is out of view', { tool: "show", args: { ref_id: "c" } }]]);
+});
+
 test("Cua Driver's rows: frames aren't controls, an unknown state isn't called off, an open popup is read", async () => {
   const sent: [string, Record<string, unknown>][] = [];
   const row = (element_index: number, role: string, label: string, x = {}) => ({ element_index, element_token: `s1:${element_index}`, role, label, depth: 2, enabled: true, actions: ["click"], ...x });

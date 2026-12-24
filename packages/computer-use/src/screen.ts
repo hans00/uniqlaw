@@ -133,6 +133,8 @@ export function windowInWords(tree: Node, o: { window: string; menu: boolean; ca
       if (combo && calls.select) controls.push({ op: "select", role: "choice", name: e.name, handle: combo.ref, text: `choose "${e.name}" in the list "${combo.label}" (now "${combo.value}")`, call: calls.select!(combo.ref, e.name) });
       continue;
     }
+    if (offscreen && !e.skip && e.inArea && calls.show && e.name && !NOT_CONTROLS.includes(e.role) && last.get(`${e.role}\n${e.name}`) === e)
+      beyond.push({ op: "scroll", role: "scroll", name: `${e.role} ${e.name}`, handle: e.ref, text: `scroll to the ${e.role} "${e.name}", which is out of view`, call: calls.show(e.ref) });
     if (e.role === "combobox") {
       if (e.skip) continue;
       combo = { ref: e.ref, label: e.name, value: clip(e.value) };
@@ -141,8 +143,6 @@ export function windowInWords(tree: Node, o: { window: string; menu: boolean; ca
       continue;
     }
     if (e.role !== "menu") combo = undefined;
-    if (offscreen && e.inArea && calls.show && e.name && !NOT_CONTROLS.includes(e.role) && last.get(`${e.role}\n${e.name}`) === e)
-      beyond.push({ op: "scroll", role: "scroll", name: `${e.role} ${e.name}`, handle: e.ref, text: `scroll to the ${e.role} "${e.name}", which is out of view`, call: calls.show(e.ref) });
     if (offscreen || NOT_CONTROLS.includes(e.role)) continue;
     if (e.role === "textfield" || e.role === "incrementor" || secret(e)) {
       const t = tag(e), label = `${e.name ? `"${e.name}"` : "without a name"}${t}`;
