@@ -20,6 +20,8 @@ const IN_FLIGHT = 3;
 const SIDE = 640;
 /** An answer about a screen older than this moves nothing, and keys are not held longer without a newer one. */
 const STALE_MS = 1000;
+/** A screen where nothing changes says nothing: after this long it is asked for one pixel, which it must answer. */
+const QUIET_MS = 250;
 const TAP_MS = 40, TAP_EVERY_MS = 300, ASK_MS = 5000, SILENT_MS = 10_000;
 const OVER_AT = 0.8;
 
@@ -91,6 +93,8 @@ class LiveScreen {
   private down = new Set<string>();
   private keysDone: Promise<unknown> = Promise.resolve();
   private closed = false;
+  private seen = 0;
+  private pulse?: ReturnType<typeof setInterval>;
   failure?: string;
   constructor(private c: RfbClient, readonly area: Area) {
     const { width: w, height: h } = area, b = this.bmp = Buffer.alloc(54 + w * h * 4);
@@ -108,11 +112,15 @@ class LiveScreen {
   async start() {
     await this.c.request(this.area);
     for (let left = this.area.width * this.area.height; left > 0;) left -= await this.c.update(this.paint);
+    this.seen = performance.now();
+    this.pulse = setInterval(() => { if (this.silentMs > QUIET_MS) this.c.request({ x: this.area.x, y: this.area.y, width: 1, height: 1 }).catch(() => undefined); }, QUIET_MS);
     void (async () => {
-      try { for (;;) { await this.c.request(this.area, true); await this.c.update(this.paint); } }
+      try { for (;;) { await this.c.request(this.area, true); await this.c.update(this.paint); this.seen = performance.now(); } }
       catch (e) { if (!this.closed) this.failure = e instanceof Error ? e.message : String(e); }
     })();
   }
+  /** Since the server last said anything: the picture may be older than the screen by this much. */
+  get silentMs() { return performance.now() - this.seen; }
   async jpeg(side: number): Promise<Uint8Array> {
     const { width: w, height: h } = this.area, k = Math.min(1, side / Math.max(w, h));
     const img = new Bun.Image(this.bmp);
@@ -130,7 +138,7 @@ class LiveScreen {
   async tap(keys: string[]) { await this.hold(keys); await Bun.sleep(TAP_MS); await this.hold([]); }
   get holding() { return this.down.size > 0; }
   /** The server lets go of what a connection held when that ends, so this holds even when the last keys don't arrive. */
-  async close() { this.closed = true; await Promise.race([this.hold([]), Bun.sleep(1000)]); this.c.close(); }
+  async close() { this.closed = true; clearInterval(this.pulse); await Promise.race([this.hold([]), Bun.sleep(1000)]); this.c.close(); }
 }
 
 export interface PlayHost { connect(signal?: AbortSignal): Promise<string[]>; watcher: Watcher }
@@ -193,7 +201,8 @@ export async function play(p: Play, h: PlayHost, o: { timeoutMs: number; signal?
       if (screen.failure) end("failed", screen.failure);
       else if (now >= until) end("time", until === limit ? "a single call can't take longer than this" : undefined);
       else if (now - answered > SILENT_MS) end("failed", `${h.watcher.name} stopped answering`);
-      else if (now - newest > STALE_MS && screen.holding && p.mode === "hold") void screen.hold([]);
+      else if (screen.silentMs > SILENT_MS) end("failed", "the desktop's screen stopped answering");
+      else if ((now - newest > STALE_MS || screen.silentMs > STALE_MS) && screen.holding && p.mode === "hold") void screen.hold([]);
     }, 50);
     await Promise.all(Array.from({ length: IN_FLIGHT }, async (_, i) => {
       await Bun.sleep(i * 60);
@@ -203,7 +212,7 @@ export async function play(p: Play, h: PlayHost, o: { timeoutMs: number; signal?
           const jpeg = await screen.jpeg(SIDE), a = await ask(jpeg), now = performance.now();
           if (signal.aborted) return;
           answered = now;
-          if (taken < newest || now - taken > STALE_MS) { r.unused++; continue; }
+          if (taken < newest || now - taken > STALE_MS || screen.silentMs > STALE_MS) { r.unused++; continue; }
           newest = taken; r.answers++;
           const { name, keys } = a.choice;
           if (p.mode === "hold") await screen.hold(keys);

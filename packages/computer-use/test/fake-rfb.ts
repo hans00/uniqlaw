@@ -8,7 +8,7 @@ if (import.meta.main) {
   // Two bytes at a time: nothing may rely on how the stream is cut.
   const say = async (b: number[]) => { for (let i = 0; i < b.length; i += 2) { process.stdout.write(Buffer.from(b.slice(i, i + 2))); if (i % 16 === 0) await Bun.sleep(0); } };
   const rect = (x: number, y: number, w: number, h: number) => [...u16(x, y, w, h), ...u32(0), ...Array.from({ length: w * h }, (_, i) => [...SCREEN[(y + Math.floor(i / w)) * 3 + x + (i % w)]!, 0]).flat()];
-  let got = Buffer.alloc(0), at = 0;
+  let got = Buffer.alloc(0), at = 0, pictures = 0;
   const steps = [
     { n: 12, then: () => say([1, mode === "password" ? 2 : 1]) },
     { n: 1, then: () => say(u32(0)) },
@@ -29,6 +29,8 @@ if (import.meta.main) {
       const head = got.subarray(0, n);
       got = got.subarray(n);
       if (s) { at++; await s.then(); continue; }
+      // still: nothing on the screen changes. stall: after the first picture it says nothing at all.
+      if (type === 3 && ((mode === "still" && head[1]) || (mode === "stall" && pictures++))) continue;
       if (type === 3 && head[1]) await Bun.sleep(20); // only what is new
       if (type === 3 && mode !== "silent") await say([2, 3, 0, 0, 0, ...u32(2), 104, 105, 0, 0, ...u16(1), ...rect(0, 0, 3, 1), 0, 0, ...u16(2), ...rect(0, 1, 1, 1), ...rect(1, 1, 2, 1)]);
     }
