@@ -112,6 +112,9 @@ const keyOf = (s: Screen | undefined) => JSON.stringify(s && [s.window, s.menu, 
 const TOGGLES = ["checkbox", "switch", "menuitem", "choice", "togglebutton"];
 /** Of these, the ones whose state is on the screen: once set, the next action is another one. */
 const SWITCHES = ["checkbox", "switch"];
+/** "Do the actions taken complete the step?" after a box whose state can't be seen: 0.76 to 0.93 when they did, at most
+ *  0.01 when something was left (Cua Driver, 6 tasks, 16 runs). */
+const ENOUGH_UNSEEN = 0.5;
 const SETTLE_MS = 1600, LOOK_MS = 600, BUSY_MS = 6000;
 
 export async function runTask(t: Task, h: TaskHost): Promise<TaskResult> {
@@ -121,6 +124,8 @@ export async function runTask(t: Task, h: TaskHost): Promise<TaskResult> {
   let used = new Set<string>(), failed = new Set<string>(), seen = new Map<string, number>();
   /** Scrolling that moved nothing (the end), until the screen changes; true: it failed, for the whole step. */
   let ends = new Map<string, boolean>();
+  /** The last action worked a box whose state the driver doesn't tell. */
+  let unseen = false;
   /** An action was sent and what it did hasn't been seen. */
   let unread = false;
   let screen: Screen | undefined, key = "";
@@ -152,7 +157,7 @@ export async function runTask(t: Task, h: TaskHost): Promise<TaskResult> {
   };
   const over = () => performance.now() - start - ms.permission > t.seconds * 1000;
   /** The step is over; true: it was the last. */
-  const next = () => { step++; inStep = 0; used = new Set(); failed = new Set(); ends = new Map(); seen = new Map([[key, 1]]); looked = false; return step >= t.steps.length; };
+  const next = () => { step++; inStep = 0; unseen = false; used = new Set(); failed = new Set(); ends = new Map(); seen = new Map([[key, 1]]); looked = false; return step >= t.steps.length; };
   const decide = async (s: Screen) => {
     const { state, questions } = taskQuestions(t, step, s, history, (c) => (SWITCHES.includes(c.role) && used.has(`${c.op}\n${c.name}`)) || ends.has(`${c.op}\n${c.name}`));
     for (let n = 0; ; n++) {
@@ -181,6 +186,8 @@ export async function runTask(t: Task, h: TaskHost): Promise<TaskResult> {
       lastKey = key;
       decisions++;
       if (a.done >= doneAt && (inStep || a.done >= 0.95)) { if (next()) return end("done"); continue; }
+      // The screen can't show that it is done, so the model would look for something more to press (an "Apply" nobody asked for).
+      if (unseen && a.enough >= ENOUGH_UNSEEN && a.blocked < 0.6 && !failed.size) { unverified.push(step + 1); if (next()) return end("done"); continue; }
       const i = a.choice === "none" ? -1 : Number(a.choice.slice(1));
       const c = s.controls[i];
       // Several right ones share the probability (six empty fields): unclear only when "none" is likely too.
@@ -222,10 +229,11 @@ export async function runTask(t: Task, h: TaskHost): Promise<TaskResult> {
       const changed = await settle(key, SETTLE_MS);
       unread = false;
       const now = screen as Screen | undefined;
-      unchanged = changed ? 0 : unchanged + (looking ? 0 : 1);
+      unchanged = changed ? 0 : unchanged + (looking || (c.unseen && r.ok) ? 0 : 1);
+      if (!looking) unseen = !!c.unseen && r.ok;
       if (now && now.window !== from) what += ` (this opened or changed the window to "${now.window}")`;
       if (now?.menu) what += " (a menu is open)";
-      if (r.ok && !changed) what += " (nothing changed)";
+      if (r.ok && !changed) what += c.unseen ? " (the screen doesn't show whether it is on now)" : " (nothing changed)";
       history[at] = what;
       // Whether it was delivered isn't known: going on could do it a second time.
       if (!r.ok && (r.outcome?.code === "outcome_unknown" || /unknown/.test((r.outcome as { delivery?: string } | undefined)?.delivery ?? ""))) return end("stuck", `it is not known whether the last action happened${r.note ? ` (${r.note})` : ""}; check before doing it again`);

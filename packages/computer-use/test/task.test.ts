@@ -186,6 +186,20 @@ test("a window in words: twins, lists, switches, menus", () => {
 const choose = (row: number): Script => (s) => (s.screen.text.includes(`Chosen: row${row}`) ? { done: 0.97 } : s.controls_on_screen.some((c) => c.includes(`"Row ${row}"`)) ? { use: `"Row ${row}"` } : { use: s.controls_on_screen.some((c) => c.startsWith("scroll down")) ? "scroll down" : undefined });
 const one = (what: string) => ({ app: "long", values: {}, steps: [{ do: what, done: "It says so" }] });
 
+test("a box that doesn't tell its state: the step passes as unverified when the actions complete it, and nothing more is pressed", async () => {
+  const urgent = { values: {}, steps: [{ do: "Mark it urgent", done: "Urgent is on" }] };
+  const used = (s: State) => s.actions_already_taken.some((a) => a.includes("Urgent"));
+  // Like Jev: once the box was used it would rather press Save than nothing.
+  const one = await setup((s) => (used(s) ? { use: '"Save"', enough: 0.76 } : { use: '"Urgent"' }), undefined, { FAKE_UNSEEN: "1" });
+  expect((await one.run(urgent)).json).toMatchObject({ status: "done", unverified_steps: [1], actions: [expect.stringContaining("doesn't show whether it is on")] });
+  expect(one.acts()).toHaveLength(1);
+  // Something is left to do in the step: it goes on.
+  const two = await setup((s) => (s.screen.text.includes("Order saved") ? { done: 0.97 } : used(s) ? { use: '"Save"', enough: 0.01 } : { use: '"Urgent"' }), undefined, { FAKE_UNSEEN: "1" });
+  const { json } = await two.run(urgent);
+  expect(json).toMatchObject({ status: "done", actions: [expect.stringContaining("Urgent"), 'click the button "Save"'] });
+  expect(json.unverified_steps).toBeUndefined();
+}, 20_000);
+
 test("a long list is scrolled until the row is there; every scroll is asked for", async () => {
   const { run, acts, asked, g } = await setup(choose(13));
   expect(g.tools.find((t) => t.name === "desktop_task")!.description).toContain("and scroll");

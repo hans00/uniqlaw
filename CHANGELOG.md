@@ -5,6 +5,7 @@
 First public version.
 
 - Workers' desktops (docs §18.6m): `computers.desktop.workersFrom` makes them from a snapshot of the shared desktop, so that programs are installed once for all of them. `uniqlaw desktop view --worker NAME` opens one in the viewer.
+- `desktop_task` no longer presses a further button, such as "Apply", after a checkbox whose state the driver doesn't tell (Cua Driver on Linux). The step is reported as unverified.
 - `desktop_task` scrolls (docs §18.6h): with agent-desktop and the agent's own desktop it finds what is out of view, in forms, dialogs and long lists. Each scroll asks like any other action.
 - Real-time mode (docs §18.6o): `desktop_play`, off unless `computers.decider.play` is set, on the agent's own desktop. For simple games and other screens that don't wait: the agent writes one question and the keys each answer presses, and the decision model answers it on the newest picture about 14 times a second; a key follows 0.17 s after what it reacts to. One permission request covers a run (at most 3 minutes). While it runs, pictures of that desktop go to the decision service.
 - A shortcut that stops all computer use (docs §18.6n): `computers.stopHotkey`, e.g. `CTRL+ALT+Escape`, on Linux desktops with the GlobalShortcuts portal. Elsewhere, let a shortcut of the system run `uniqlaw desktop halt`.
