@@ -332,6 +332,9 @@ export const settingsSchema = z.object({
        *  other. Started when a worker first uses it, stopped with the worker, removed with it when it is forgotten. Each
        *  takes about 90 MB of memory and what its apps need. Off: everyone shares one. */
       perWorker: z.boolean().default(false),
+      /** With `perWorker`: a new worker's desktop is made from this snapshot of the shared one (`uniqlaw desktop snapshot
+       *  NAME`), so that what is installed there is there for workers too. Not set: from the plain image. */
+      workersFrom: z.string().regex(/^[a-z0-9][a-z0-9_.-]{0,40}$/, "a snapshot's name").optional(),
       /** none: no network at all. internet: it also reaches the local network, but not services on this machine's loopback. */
       network: z.enum(["internet", "none"]).default("internet"),
     }).optional(),

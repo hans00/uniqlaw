@@ -2216,7 +2216,9 @@ The Computers page shows each paired computer that is connected: what acts there
 - **Changed settings**: a worker's desktop is made anew at the next call; its home stays, programs installed in it are gone. (The shared one waits for `uniqlaw desktop reset`; workers go on meanwhile, with the tools it had when it last ran.)
 - **People**: the Computers page lists each with its own screen and take-over, which holds up only that worker; also for a paired computer, where a main daemon sees only its own workers'. The stop switch is for all. The office shows a worker's own screen. `uniqlaw desktop status` names them.
 - **Cost**: about 90 MB of memory each with an editor open; `workers.max` limits how many run.
-- Tried with podman: two workers at once, stop, start, removal. Not tried: docker. Not yet: snapshots of them, `desktop view` for one.
+- Tried with podman: two workers at once, stop, start, removal. Not tried: docker.
+- **Programs for every worker**: `workersFrom: "tools"` makes new workers' desktops from that snapshot of the shared one: install there, `uniqlaw desktop snapshot tools`, and workers find it. One that exists stays as it is. No snapshot by that name: the worker is told so. Workers' desktops have no snapshots of their own. Tried with podman: the first worker took 41 s (its first use of a snapshot, see §18.6k), the second 0.7 s.
+- `uniqlaw desktop view --worker NAME` opens one in the viewer (with `--computer`, a paired computer's).
 
 ### 18.6n A shortcut that stops computer use (2026-12-24)
 

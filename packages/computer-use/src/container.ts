@@ -18,6 +18,8 @@ export interface DesktopSettings {
   network: "internet" | "none";
   /** auto: the one that has this desktop already, else podman, else docker. */
   engine: "auto" | "podman" | "docker";
+  /** A worker's desktop is made from this snapshot of the shared one. */
+  workersFrom?: string | undefined;
 }
 
 /** How the container gets the host user's ids, so that files in shared folders are the user's. keep-id: podman maps
@@ -224,10 +226,12 @@ export class DesktopContainer {
     if (s.state === "running") return;
     const sig = o.signal ? { signal: o.signal } : {};
     if (s.state === "stopped") { await this.must("starting the desktop", ["start", this.name], sig); return; }
-    if (!o.from && !s.image) await this.build(o);
+    // A worker's own snapshots there are none of: it starts from one of the shared desktop.
+    const from = o.from ?? (this.o.shared && this.o.settings.workersFrom), of = this.o.shared ?? this;
+    if (!from && !s.image) await this.build(o);
     // What a snapshot was made from stays known, so a newer image is still reported.
-    const [image, base] = o.from ? [this.savedRef(o.from), await this.hasSaved(o.from)] : [ref, ref];
-    if (o.from) this.o.log.info(`making the desktop from the snapshot "${o.from}"${e.ids === "keep-id" ? " (podman takes some minutes for the first use of one)" : ""}`);
+    const [image, base] = from ? [of.savedRef(from), await of.hasSaved(from)] : [ref, ref];
+    if (from) this.o.log.info(`making the desktop from the snapshot "${from}"${e.ids === "keep-id" ? " (podman takes some minutes for the first use of one)" : ""}`);
     const c = this.config(e), u = this.user(e.ids);
     // The way to a shared folder inside the home: made by the user, else the engine makes it as root's.
     const parents = [...new Set(this.mounts().map((m) => dirname(m)).filter((d) => inside(d, this.home)))];

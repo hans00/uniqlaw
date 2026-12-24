@@ -79,7 +79,8 @@ const USAGE = `uniqlaw <command> [options]
   computers [list|approve <code>|deny <code>|revoke <id>]  computers paired with this (main) daemon
   desktop  halt|resume                         stop every agent's computer use at once (this computer's desktop and
                                                their own one), until you resume it; /desktop halt in a chat too
-  desktop  view [--control] [--computer C] [--url]   watch the agent's own desktop (or a paired computer's) in the
+  desktop  view [--control] [--worker W] [--computer C] [--url]   watch the agent's own desktop (or a worker's own, or
+                                               a paired computer's) in the
                                                TigerVNC viewer, --control: take it over while the viewer is open;
                                                without that viewer, or with --url: the console's address
   desktop  snapshot [NAME] [--remove]          keep the desktop as it is now, installed programs included (not its
@@ -131,7 +132,7 @@ const COMMAND_FLAGS: Record<string, string[]> = {
   restart: ["reason", "now", "cancel", "from", "json", "in", "at", "graceful"],
   status: [], ls: [], send: [], trigger: [], pairing: [], console: [], workers: [],
   worker: ["profile", "cwd", "forget", "computer"], attach: [], release: [], profile: [], a2a: [], hub: ["host", "port", "public-url", "trusted-proxies", "a2a", "names", "default", "grpc-port", "grpc-public-host"], "mcp-shim": [],
-  node: ["name", "allow-insecure"], computers: [], desktop: ["home", "from", "control", "computer", "url", "remove"],
+  node: ["name", "allow-insecure"], computers: [], desktop: ["home", "from", "control", "worker", "computer", "url", "remove"],
 };
 
 /** A command's lines from USAGE (with its continuation lines), or init's own longer help. */
@@ -668,16 +669,17 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
         const rt = readRuntime(projectDir);
         if (!rt || !isAlive(rt.pid) || !rt.webPort) throw new Error("daemon is not running (or web.enabled=false)");
         const page = `http://127.0.0.1:${rt.webPort}/#computers`;
-        const { nativeViewer, viewDesktop } = await import("./desktop-view.ts");
+        const { nativeViewer, viewDesktop, whichDesktop } = await import("./desktop-view.ts");
         const viewer = flags.url ? undefined : nativeViewer();
         if (!viewer) {
           if (flags.control) throw new Error(`--control needs the TigerVNC viewer and a screen here; in the console it is "Take over": ${page}`);
           console.log(page);
           return;
         }
-        const there = typeof flags.computer === "string" ? `?computer=${encodeURIComponent(flags.computer)}` : "";
-        await viewDesktop({ viewer, control: !!flags.control, url: `ws://127.0.0.1:${rt.webPort}/api/computer/screen${there}`, headers: await apiAuth(projectDir),
-          act: (action, id) => api(projectDir, `/api/computer/control${there}`, { action, viewer: id, fromLabel: "cli" }) });
+        if (flags.worker === true || flags.computer === true) throw new Error(usageFor("desktop"));
+        const { query, body } = whichDesktop({ ...(flags.computer ? { computer: flags.computer } : {}), ...(flags.worker ? { worker: flags.worker } : {}) });
+        await viewDesktop({ viewer, control: !!flags.control, url: `ws://127.0.0.1:${rt.webPort}/api/computer/screen${query}`, headers: await apiAuth(projectDir),
+          act: (action, id) => api(projectDir, `/api/computer/control${query}`, { ...body, action, viewer: id, fromLabel: "cli" }) });
         return;
       }
       const settings = loadSettings(projectDir);
@@ -687,7 +689,7 @@ To carry it over instead, have your agent follow docs/MIGRATE.md (in Claude Code
       const log: Logger = { debug: () => undefined, info: say, warn: say, error: say, child: () => log };
       const box = new DesktopContainer({ settings: settings.computers.desktop, projectDir, stateDir: stateDirOf(projectDir), instanceId: deriveInstanceId(projectDir, settings.instance.id), log });
       const [action = "status", name] = pos, from = typeof flags.from === "string" ? flags.from : undefined;
-      if (((flags.home || flags.from) && action !== "reset") || (flags.remove && action !== "snapshot") || flags.control || flags.computer || flags.url) throw new Error(usageFor("desktop"));
+      if (((flags.home || flags.from) && action !== "reset") || (flags.remove && action !== "snapshot") || flags.control || flags.worker || flags.computer || flags.url) throw new Error(usageFor("desktop"));
       if (action === "snapshot") {
         if (flags.remove) await box.unsave(name ?? "latest"); else await box.save(name ?? "latest");
         for (const x of await box.saved()) console.log(`${x.name}  ${x.size}  ${x.created}`);

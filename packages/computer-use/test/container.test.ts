@@ -217,3 +217,17 @@ test("a worker's desktop is made with the engine the shared one has", async () =
   expect((await own.status()).engine).toBe("docker");
   expect(await shared.workers()).toEqual([{ container: own.name, running: true }]);
 });
+
+test("a worker's desktop starts from a snapshot of the shared one, when that is set", async () => {
+  const { projectDir, stateDir, home, fake, calls } = setup();
+  const box = (o: object = {}) => new DesktopContainer({ settings: { mounts: [], packages: [], size: "1280x800", network: "none", engine: "podman", workersFrom: "tools" }, projectDir, stateDir, home, instanceId: "bot", log: silentLogger, programs: { podman: [process.execPath, script, "podman", fake] }, ...o });
+  const shared = box(), made = () => calls().filter((x) => x[0] === "run" && x.includes("-d")).at(-1)!.at(-1);
+  await shared.ensure();
+  expect(made()).not.toContain("saved");
+  const worker = (name: string) => box({ worker: { name, created: 1 }, shared });
+  await expect(worker("fix").ensure()).rejects.toThrow('no snapshot "tools"');
+  await shared.save("tools");
+  await worker("fix").ensure();
+  expect(made()).toBe(`localhost/uniqlaw-desktop-saved/${shared.name}:tools`);
+  expect((await worker("fix").status()).outdated).toBeUndefined();
+});
