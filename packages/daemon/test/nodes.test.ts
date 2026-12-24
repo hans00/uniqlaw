@@ -8,6 +8,7 @@ import { DBus, startDaemon, stateDirOf, writeNodeConfig, linkUrl, type Daemon } 
 import type { StateStore } from "@uniqlaw/core";
 import { privateBus } from "./fixtures/private-bus.ts";
 import { instances } from "./fixtures/fake-platform.ts";
+import { freePort } from "./fixtures/free-port.ts";
 
 const FIX = join(import.meta.dir, "fixtures");
 const cleanups: (() => unknown)[] = [];
@@ -32,8 +33,6 @@ const waitFor = async (cond: () => boolean | Promise<boolean>, ms = 10_000, what
 };
 
 /** A main daemon with a fake chat platform, and a node paired with it through the HTTP pairing flow. */
-const freePort = () => { const s = Bun.serve({ port: 0, fetch: () => new Response() }); const p = s.port!; s.stop(true); return p; };
-
 async function pair(opts: { nodeName?: string; mainExtra?: Record<string, unknown>; via?: (mainPort: number) => number; heartbeatMs?: number; nodeWeb?: boolean; linkDownNoticeMs?: number; notifyBus?: string; nodeExtra?: Record<string, unknown> } = {}) {
   // A fixed port, so the main daemon can be restarted where the node expects it.
   const port = freePort();
