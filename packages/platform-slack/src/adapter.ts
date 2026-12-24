@@ -600,6 +600,11 @@ export class SlackAdapter implements PlatformAdapter {
   }
 
   async delete(ref: MsgRef): Promise<boolean> {
+    // What sendFile returns names the file (F…), not a message (a timestamp): the file goes, and its message with it.
+    if (/^F[A-Z0-9]+$/.test(ref.messageId)) {
+      const f = await this.web("files.delete", { file: ref.messageId });
+      return !!f?.ok || f?.error === "file_not_found" || f?.error === "file_deleted";
+    }
     const r = await this.web("chat.delete", { channel: ref.chatId, ts: ref.messageId });
     return !!r?.ok || r?.error === "message_not_found";
   }

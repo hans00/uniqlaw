@@ -30,6 +30,7 @@ export * from "./channel-policy.ts";
 export * from "./a2a-policy.ts";
 export * from "./restart.ts";
 export * from "./approval-judge.ts";
+export * from "./screen-facts.ts";
 export * from "./shell.ts";
 export * from "./targets.ts";
 export * from "./taint.ts";

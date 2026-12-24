@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { silentLogger } from "@uniqlaw/core";
-import { agentDesktop, Guard, type ActionRecord, type PermissionAnswer, type PermissionRequest } from "../src/index.ts";
+import { agentDesktop, Guard, screenLocked, type ActionRecord, type PermissionAnswer, type PermissionRequest } from "../src/index.ts";
 
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => { for (const c of cleanups.splice(0).reverse()) await c(); });
@@ -242,4 +242,39 @@ test("a driver that can't start: no tools, and an error that says why", async ()
   await g.start(() => { told = true; });
   expect([told, g.tools.length]).toEqual([false, 0]);
   expect(warned.join()).toContain("no display");
+});
+
+test("what a request says about the screen: the element, or what is in front; a password isn't shown to anyone", async () => {
+  const { call, asked, calls } = await setup();
+  await call("desktop_snapshot", { app: "Forms" });
+  await call("desktop_click", { ref_id: "@s1:ok" });
+  expect(await asked.at(-1)!.screen!.facts()).toMatchObject({ desktop: "user", element: { role: "button" }, app: "Forms" });
+  expect(await asked.at(-1)!.screen!.facts()).not.toHaveProperty("front");
+  await call("desktop_type", { ref_id: "@s1:pw", text: "hunter2" });
+  expect(JSON.stringify(asked.at(-1)!.input)).not.toContain("hunter2");
+  expect(asked.at(-1)!.input).toMatchObject({ args: { text: "(7 characters for a password field)" } });
+  expect(await asked.at(-1)!.screen!.facts()).toMatchObject({ passwordField: true });
+  expect(calls().at(-1)!.args.text).toBe("hunter2");
+  await call("desktop_click", { ref_id: "@s9:gone" });
+  expect(await asked.at(-1)!.screen!.facts()).toMatchObject({ element: "unknown", front: { app: "Forms" } });
+  await call("desktop_mouse_click", { xy: "3,4" });
+  expect(await asked.at(-1)!.screen!.facts()).toMatchObject({ element: "none", front: { app: "Forms", window: expect.any(String) }, passwordField: true });
+  // Pictures only where they are wanted.
+  expect(asked.at(-1)!.screen!.picture).toBeUndefined();
+  // While another action runs, the request does without: a look that gave up would end that action's connection.
+  void call("desktop_click", { ref_id: "@s1:hang" });
+  for (let i = 0; i < 200 && calls().at(-1)!.args.ref_id !== "@s1:hang"; i++) await Bun.sleep(10);
+  const n = calls().length;
+  expect(await asked.at(-2)!.screen!.facts()).not.toHaveProperty("front");
+  expect(calls().length).toBe(n);
+});
+
+test("locked or not: what the system says, and nothing when it doesn't", async () => {
+  const says = (o: Record<string, string>) => async (cmd: string[]) => Object.entries(o).find(([k]) => cmd.join(" ").includes(k))?.[1];
+  expect(await screenLocked("linux", says({ "show-user 1000": "3\n", "show-session 3": "yes\n" }), 1000)).toBe(true);
+  expect(await screenLocked("linux", says({ "show-user 1000": "3\n", "show-session 3": "no\n" }), 1000)).toBe(false);
+  expect(await screenLocked("linux", says({}), 1000)).toBeUndefined();
+  expect(await screenLocked("darwin", says({ ioreg: '  "IOConsoleLocked" = Yes' }))).toBe(true);
+  expect(await screenLocked("win32", says({ tasklist: "INFO: No tasks are running" }))).toBe(false);
+  expect(await screenLocked("win32", says({}))).toBeUndefined();
 });

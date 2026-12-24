@@ -4,12 +4,12 @@
 import { appendFileSync, closeSync, mkdirSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
-import type { Logger } from "@uniqlaw/core";
+import type { Logger, ScreenFacts, ScreenRequest } from "@uniqlaw/core";
 import { DriverConnection, NotSent, OutcomeUnknown } from "./connection.ts";
 import type { HaltSwitch, Hold } from "./control.ts";
 import type { ShotStore } from "./shots.ts";
 import { parseTask, runTask, taskReport, taskTool, TASK_TOOL, type Decider } from "./task.ts";
-import { obj, SeenElements, type Args, type DriverDescriptor, type Outcome, type Send, type Step, type StepKind } from "./descriptor.ts";
+import { obj, SeenElements, type Args, type ElementInfo, type DriverDescriptor, type Outcome, type Send, type Step, type StepKind } from "./descriptor.ts";
 
 export interface DriverSettings {
   /** The program (and what comes before it, e.g. `podman exec -i box`); the driver's own arguments are added. */
@@ -23,7 +23,7 @@ export interface DriverSettings {
 
 /** `tool`: `mcp__<driver>__<tool>`, what permission rules match as `Mcp(<driver>/<tool>)`. `call`: the call as the
  *  provider made it (a batch step has its batch's). */
-export interface PermissionRequest { tool: string; input: Record<string, unknown>; call: { tool: string; input: unknown } }
+export interface PermissionRequest { tool: string; input: Record<string, unknown>; call: { tool: string; input: unknown }; screen?: ScreenRequest }
 export type PermissionAnswer = { behavior: "allow" } | { behavior: "deny"; message?: string };
 export type AskPermission = (caller: string, req: PermissionRequest, signal?: AbortSignal) => Promise<PermissionAnswer>;
 
@@ -81,6 +81,11 @@ const HOLD_GRACE_MS = 2000;
 /** A whole tool call, permission and waiting for the desktop included: the MCP gateway closes a request without traffic
  *  after 255 s, and what an action did must still reach the agent. */
 const CALL_MS = 245_000;
+/** For reading what a permission request says about the screen; what isn't there by then is left out. */
+const FACTS_MS = 1500;
+/** A picture for the person asked: not begun later than this. */
+const PICTURE_MS = 4000;
+const ASIDE_CALL_MS = 15_000;
 /** Of that, at most this for permission (all steps of a batch together), so that there is time left to act. */
 const ASK_MS = 170_000;
 const TEXT_ARGS = ["text", "value"];
@@ -106,6 +111,10 @@ export interface GuardOptions {
   halt?: HaltSwitch;
   hold?: Hold;
   shots?: ShotStore;
+  /** A person who is asked gets a picture of the screen with it. */
+  askWithPicture?: boolean;
+  /** Whether the screen is locked, for the person's own desktop. */
+  locked?: () => Promise<boolean | undefined>;
   /** The whole screen as a PNG, where the desktop gives it better than the driver does. */
   picture?: () => Promise<Buffer>;
   /** Turns on `desktop_task`, for drivers that support it. */
@@ -280,7 +289,44 @@ export class Guard {
   private input(s: Step, i: number, n: number): Record<string, unknown> {
     const { known, ...d } = this.describe(s);
     const target = { ...d, ...(s.handle && !known ? { element: `unknown (${s.handle}: not in a recent reading of the screen)` } : {}), ...(s.point ? { element: "none: input at a bare point" } : {}) };
-    return { kind: s.kind, ...(n > 1 ? { step: `${i + 1} of ${n}` } : {}), ...(Object.keys(target).length ? { target } : {}), args: s.args };
+    return { kind: s.kind, ...(n > 1 ? { step: `${i + 1} of ${n}` } : {}), ...(Object.keys(target).length ? { target } : {}), args: this.hideSecrets(s) };
+  }
+
+  /** What is typed into a password field is nobody's to read: not the judge's service, not the chat's. */
+  private hideSecrets(s: Step): Args {
+    if (!s.handle || !this.seen.get(s.handle)?.secure) return s.args;
+    return Object.fromEntries(Object.entries(s.args).map(([k, v]) => [k, TEXT_ARGS.includes(k) && typeof v === "string" ? `(${v.length} characters for a password field)` : v]));
+  }
+
+  /** A look at the screen for a permission request: in turn with everything else on this desktop, and not at all when its
+   *  turn doesn't come in time. Once begun it may take longer than anyone waits for it: giving up on a call ends the
+   *  driver's connection, and with it another session's action. */
+  private aside<T>(waitMs: number, look: () => Promise<T>): Promise<T | undefined> {
+    const late = performance.now() + waitMs;
+    return this.turnstile.run(async () => (this.closed || performance.now() > late || this.barred(["read"]) ? undefined : look()));
+  }
+
+  /** What is known about the screen, for a request no rule has decided. */
+  private screen(s: Step, local: boolean): ScreenRequest {
+    const facts = async (): Promise<ScreenFacts> => {
+      const own = !!this.o.settings.own, desktop = own ? "agent" as const : "user" as const;
+      if (local) return { desktop };
+      const e = s.handle ? this.seen.get(s.handle) : s.named;
+      const app = s.app ?? (e as ElementInfo | undefined)?.app, window = (e as ElementInfo | undefined)?.window ?? s.window;
+      const within = <T>(p: Promise<T> | undefined) => Promise.race([Promise.resolve(p).catch(() => undefined), Bun.sleep(FACTS_MS).then(() => undefined)]);
+      const { front } = this.o.descriptor;
+      const [locked, now] = await Promise.all([
+        within(own ? undefined : this.o.locked?.()),
+        within(s.kind === "input" && !e && !app ? front && this.aside(FACTS_MS, () => front((t, a) => this.main.call(t, a, ASIDE_CALL_MS))) : undefined),
+      ]);
+      const secure = e ? (e as ElementInfo).secure : now?.focus?.secure;
+      const focus = now?.focus;
+      return { desktop, ...(e ? { element: { ...(e.role ? { role: e.role } : {}), ...(e.name ? { name: oneLine(e.name) } : {}) } } : s.handle ? { element: "unknown" as const } : s.kind === "input" && !app ? { element: "none" as const } : {}),
+        ...(app ? { app: oneLine(app) } : {}), ...(window ? { window: oneLine(window) } : {}),
+        ...(secure ? { passwordField: true as const } : {}), ...(locked !== undefined ? { locked } : {}),
+        ...(now?.app || now?.window ? { front: { ...(now.app ? { app: oneLine(now.app) } : {}), ...(now.window ? { window: oneLine([now.window, focus?.name].filter(Boolean).join(" › ")) } : {}) } } : {}) };
+    };
+    return { facts, ...(this.o.askWithPicture && this.canPicture && !local ? { picture: () => this.aside(PICTURE_MS, () => this.wholeScreen(ASIDE_CALL_MS)) } : {}) };
   }
 
   async call(caller: string, tool: string, args: Args, o: CallOptions = {}): Promise<CallToolResult> {
@@ -380,7 +426,7 @@ export class Guard {
     const late = AbortSignal.timeout(askMs);
     const signal = AbortSignal.any([late, cut, ...(o.signal ? [o.signal] : [])]);
     for (const [i, s] of steps.entries()) {
-      const a = signal.aborted ? undefined : await this.o.ask(caller, { tool: `mcp__${this.name}__${s.tool}`, input: this.input(s, i, steps.length), call: part?.call ?? { tool: o.exposed ?? tool, input: args } }, signal);
+      const a = signal.aborted ? undefined : await this.o.ask(caller, { tool: `mcp__${this.name}__${s.tool}`, input: this.input(s, i, steps.length), call: part?.call ?? { tool: o.exposed ?? tool, input: args }, screen: this.screen(s, !!local) }, signal);
       rec.ms.permission = since(t0);
       if (cut.aborted) return stopped(this.barred(kinds) ?? "The user stopped this");
       if (late.aborted && !o.signal?.aborted) { rec.decision = "timeout"; return done(refusal("No one answered the permission request in time. Nothing was done.")); }

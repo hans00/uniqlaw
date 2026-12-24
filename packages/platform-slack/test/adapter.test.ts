@@ -131,6 +131,10 @@ describe("outbound", () => {
     expect(fake.callsOf("files.getUploadURLExternal")[0]!.body).toEqual({ filename: "chart.png", length: "5" });
     expect(fake.uploads).toEqual([{ id: "F5", name: "chart.png", size: 5 }]);
     expect(fake.callsOf("files.completeUploadExternal")[0]!.body).toEqual({ files: [{ id: "F5", title: "chart.png" }], channel_id: "C1", thread_ts: "1.5", initial_comment: "*here*" });
+    // Taken back: the file itself, not just a message.
+    expect(await adapter.delete(ref!)).toBe(true);
+    expect(fake.callsOf("files.delete")[0]!.body).toEqual({ file: "F5" });
+    expect(fake.callsOf("chat.delete")).toHaveLength(0);
   });
 
   test("send (markdown blocks + mrkdwn fallback, split past 12,000 chars, threaded), edit, delete, react with shortcodes", async () => {

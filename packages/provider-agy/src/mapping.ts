@@ -24,6 +24,7 @@ export const AGY_CAPABILITIES: ProviderCapabilities = {
   permissionCallback: false,// no control channel on stdin: the PreToolUse hook decides (hookDecision)
   mcp: "per-process",       // workspace .agents/mcp_config.json (+ stdio shim, identity via env)
   nativeTools: false,
+  toolResultImages: false, // not checked
   attachments: [],
   slashCommands: true,
   toolPolicy: true,         // --settings deny rules + the PreToolUse hook (permissionArgs, hookDecision)
