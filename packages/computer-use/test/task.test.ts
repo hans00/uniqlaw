@@ -194,6 +194,12 @@ test("a long list is scrolled until the row is there; every scroll is asked for"
   expect(asked.filter((a) => a.tool.endsWith("desktop_scroll"))).toHaveLength(3);
 });
 
+test("rows that read the same after scrolling aren't taken for the end of the list", async () => {
+  const { run, acts } = await setup(choose(13), undefined, { FAKE_SAME_ROWS: "1" });
+  expect((await run(one("Choose row 13"))).json).toMatchObject({ status: "done" });
+  expect(acts().map((c) => c.tool)).toEqual(["desktop_scroll", "desktop_scroll", "desktop_scroll", "desktop_click"]);
+});
+
 test("at the end of a list scrolling isn't offered again, and having only scrolled is not the step", async () => {
   const { run, acts, sent } = await setup((s) => ({ ...choose(99)(s), done: 0.85, enough: 0.9 }));
   const { json } = await run(one("Choose row 99"));

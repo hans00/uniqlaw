@@ -24,6 +24,8 @@ export interface Screen {
   text: string[];
   fields: Field[];
   controls: Control[];
+  /** Where the scroll bars are: rows that read the same can be other rows. */
+  at?: number[];
   /** Controls left out: more than a question can hold. */
   omitted?: number;
 }
@@ -176,5 +178,5 @@ export function windowInWords(tree: Node, o: { window: string; menu: boolean; ca
   });
   for (const [key, text, name] of [["return", "press Enter (confirms the focused or highlighted item)", "ENTER"], ["escape", "press Escape (closes a menu or dialog)", "ESC"]] as const)
     kept.push({ op: "press", role: "key", name, text, call: calls.press(key) });
-  return { window: clip(o.window), menu: o.menu, text: texts.slice(0, MAX_TEXTS), fields, controls: kept, ...(all > MAX_CONTROLS ? { omitted: all - MAX_CONTROLS } : {}) };
+  return { window: clip(o.window), menu: o.menu, text: texts.slice(0, MAX_TEXTS), fields, controls: kept, ...(areas.some((a) => a.bars.length) ? { at: areas.flatMap((a) => a.bars) } : {}), ...(all > MAX_CONTROLS ? { omitted: all - MAX_CONTROLS } : {}) };
 }

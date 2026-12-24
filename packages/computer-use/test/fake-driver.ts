@@ -38,13 +38,14 @@ function orderTree(): A {
 }
 // The app "Long": a list that has only the rows in view (six of thirty) and, in the same scrollable part, a button below it
 // that is out of view until scrolled to. FAKE_NO_WHEEL: the wheel is refused, as in a dialog over the window.
+// FAKE_SAME_ROWS: all rows but 13 read the same.
 const long = { at: 0, shown: false, chosen: "", n: 0 };
 function longRun(tool: string, a: A): A | undefined {
   if (tool === "desktop_list_windows" && a.app === "long") return { command: "list-windows", ok: true, data: [{ id: "w-long", app_name: "Long", title: "Long", is_focused: true }] };
   const r = (x: string) => `@l${long.n}:${x}`;
   if (tool === "desktop_snapshot" && a.window_id === "w-long") {
     long.n++;
-    const rows = Array.from({ length: 6 }, (_, i) => ({ role: "option", ref_id: r(`row${long.at + i}`), children: [{ role: "statictext", name: `Row ${long.at + i}` }] }));
+    const rows = Array.from({ length: 6 }, (_, i) => ({ role: "option", ref_id: r(`row${long.at + i}`), children: [{ role: "statictext", name: process.env.FAKE_SAME_ROWS && long.at + i !== 13 ? "Row" : `Row ${long.at + i}` }] }));
     return { command: "snapshot", ok: true, data: { app: "Long", snapshot_id: `l${long.n}`, window: { id: "w-long", title: "Long" }, tree: { role: "window", name: "Long", children: [{ role: "statictext", name: `Chosen: ${long.chosen}` },
       { role: "scrollarea", ref_id: r("area"), children: [{ role: "listbox", ref_id: r("list"), children: rows }, { role: "button", ref_id: r("finish"), name: "Finish", states: long.shown ? [] : ["offscreen"] }, { role: "scrollbar", ref_id: r("bar"), value: long.at }] }] } } };
   }

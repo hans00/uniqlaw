@@ -107,7 +107,7 @@ function readAnswers(a: Record<string, unknown>): Answers {
   return { done: yes("done"), fits: yes("fits"), enough: yes("enough"), blocked: yes("blocked"), choice: next.name, p: next.p, none: probs.none ?? 0, probs, value: (i) => (o(`v${i}`) ? pick(`v${i}`) : undefined) };
 }
 
-const keyOf = (s: Screen | undefined) => JSON.stringify(s && [s.window, s.menu, s.text, s.fields, s.controls.map((c) => c.text)]);
+const keyOf = (s: Screen | undefined) => JSON.stringify(s && [s.window, s.menu, s.text, s.fields, s.controls.map((c) => c.text), s.at]);
 /** Ones that undo themselves when used again. */
 const TOGGLES = ["checkbox", "switch", "menuitem", "choice", "togglebutton"];
 /** Of these, the ones whose state is on the screen: once set, the next action is another one. */
