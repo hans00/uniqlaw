@@ -21,7 +21,7 @@ import { NodeLinks } from "./node-links.ts";
 import { NodePairing } from "./node-pair.ts";
 import { NodeNotifications } from "./node-notify.ts";
 import { MAIN_CREDENTIAL_PREFIX, MODEL_APIS, localProxyToken, mainModelProxy, nodeModelRoute, proxyCredential, type ModelApi } from "./model-proxy.ts";
-import { type Decider, agentDesktop, DESKTOP_NAME, DesktopContainer, DRIVERS, Guard, screenLocked, Turnstile } from "@uniqlaw/computer-use";
+import { type Decider, agentDesktop, DESKTOP_NAME, DesktopContainer, DRIVERS, Guard, PLAY_TOOL, playTool, screenLocked, TASK_TOOL, Turnstile } from "@uniqlaw/computer-use";
 import { ComputerUse } from "./computer.ts";
 import { ActivityNotice } from "./computer-notify.ts";
 import { StopHotkey } from "./computer-hotkey.ts";
@@ -337,7 +337,7 @@ export async function startDaemon(projectDirIn: string, opts: DaemonOptions = {}
       // Nobody else uses that screen: the driver may move the pointer and take the focus. It has its own turnstile.
 const ds = settings.computers.desktop!;
             const guardOf = (box: DesktopContainer, desktop: string) => new Guard({ descriptor: agentDesktop, name: DESKTOP_NAME, ...decider, settings: box.driver("agent-desktop"), prompt: () => box.prompt(agentDesktop.prompt.replace("Desktop apps on this computer (driver agent-desktop): read", "Read")),
-        local: [box.tool()], picture: () => box.picture(), before: (signal) => box.ensure({ signal }), log: log.child("computer"), ask: (caller, req, signal) => manager.requestPermission(caller, req, signal), askWithPicture: ds.askWithScreenshot, ...computer.guard(desktop, { screenshots: ds.screenshots }) });
+        local: [box.tool(), ...(api && dc.play ? [playTool({ watcher: { name: api.name, see: api.see.bind(api) }, connect: async (signal) => { await box.ensure(signal ? { signal } : {}); return box.screen(); } })] : [])], picture: () => box.picture(), before: (signal) => box.ensure({ signal }), log: log.child("computer"), ask: (caller, req, signal) => manager.requestPermission(caller, req, signal), askWithPicture: ds.askWithScreenshot, ...computer.guard(desktop, { screenshots: ds.screenshots }) });
       guards.push(guardOf(box, DESKTOP_NAME));
       const boxFor = (w: DeskOwner) => new DesktopContainer({ settings: ds, projectDir, stateDir, instanceId, log: log.child("desktop"), worker: { name: w.name, created: w.created }, shared: box });
       const own = workerDesktops = new WorkerDesktops({ on: ds.perWorker, box, computer, log: log.child("desktop"), boxFor, guardFor: (_w, b, desktop) => guardOf(b, desktop),
@@ -415,7 +415,7 @@ const ds = settings.computers.desktop!;
       // reset), workers still get the tools it had.
       const known = new KnownTools(join(stateDir, "computer", "desktop-tools.json"));
       const shared = settings.computers.desktop?.perWorker ? guards.find((g) => g.name === DESKTOP_NAME) : undefined;
-      if (shared) { const t = known.read(!!decider); if (t.length) offer(shared, t); }
+      if (shared) { const t = known.read([...(decider ? [] : [TASK_TOOL]), ...(dc?.play ? [] : [PLAY_TOOL])]); if (t.length) offer(shared, t); }
       const up = Promise.all(guards.map((g) => g.start(() => { offer(g, g.tools); if (g.name === DESKTOP_NAME) known.write(g.tools); })));
       await Promise.race([up, Bun.sleep(DRIVER_WAIT_MS)]);
     }

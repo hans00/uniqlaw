@@ -4,6 +4,7 @@
 
 First public version.
 
+- Real-time mode (docs §18.6o): `desktop_play`, off unless `computers.decider.play` is set, on the agent's own desktop. For simple games and other screens that don't wait: the agent writes one question and the keys each answer presses, and the decision model answers it on the newest picture about 14 times a second; a key follows 0.17 s after what it reacts to. One permission request covers a run (at most 3 minutes). While it runs, pictures of that desktop go to the decision service.
 - A shortcut that stops all computer use (docs §18.6n): `computers.stopHotkey`, e.g. `CTRL+ALT+Escape`, on Linux desktops with the GlobalShortcuts portal. Elsewhere, let a shortcut of the system run `uniqlaw desktop halt`.
 - A desktop for each worker (docs §18.6m): with `computers.desktop.perWorker` workers no longer wait for each other on the shared desktop. Each is made at its first use, stopped with the worker, and removed with its home when the worker is forgotten. The Computers page shows each one and lets you take it over.
 - Live pictures (docs §18.6l): with `computers.drivers.<driver>.liveView` the Computers page shows your own desktop, about a picture a second (off by default). In the office, the desk of an agent that uses a computer shows its screen. Cua Driver can keep pictures around actions and send one with an approval question, like agent-desktop.

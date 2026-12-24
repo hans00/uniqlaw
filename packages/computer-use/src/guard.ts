@@ -94,7 +94,16 @@ const oneLine = (s: string) => { const t = s.replace(/[\s\p{Cc}\p{Cf}]+/gu, " ")
 const refusal = (text: string): CallToolResult => ({ content: [{ type: "text", text }], isError: true });
 
 /** A tool the Guard has besides the driver's (the container desktop's `desktop_exec`): same permission, same log. */
-export interface LocalTool { tool: Tool; run(args: Args, o: { timeoutMs: number; signal?: AbortSignal }): Promise<CallToolResult> }
+export interface LocalTool {
+  tool: Tool;
+  /** It operates the screen itself: it waits its turn there, and a person who takes over ends it. */
+  live?: boolean;
+  /** Throws on arguments it can't use, before anyone is asked. */
+  check?(args: Args): void;
+  /** Said along with the permission request. */
+  about?: Record<string, string>;
+  run(args: Args, o: { timeoutMs: number; signal?: AbortSignal }): Promise<CallToolResult>;
+}
 
 export interface GuardOptions {
   descriptor: DriverDescriptor;
@@ -417,6 +426,7 @@ export class Guard {
         const bad = Object.keys(args).find((k) => !(k in props));
         if (bad) throw new Error(`${tool} has no argument ${bad}`);
       }
+      local?.check?.(args);
     } catch (e) { return refusal(`${(e as Error).message}. Nothing was done.`); }
 
     const t0 = performance.now();
@@ -435,7 +445,7 @@ export class Guard {
     const late = AbortSignal.timeout(askMs);
     const signal = AbortSignal.any([late, cut, ...(o.signal ? [o.signal] : [])]);
     for (const [i, s] of steps.entries()) {
-      const a = signal.aborted ? undefined : await this.o.ask(caller, { tool: `mcp__${this.name}__${s.tool}`, input: this.input(s, i, steps.length), call: part?.call ?? { tool: o.exposed ?? tool, input: args }, screen: this.screen(s, !!local) }, signal);
+      const a = signal.aborted ? undefined : await this.o.ask(caller, { tool: `mcp__${this.name}__${s.tool}`, input: { ...this.input(s, i, steps.length), ...local?.about }, call: part?.call ?? { tool: o.exposed ?? tool, input: args }, screen: this.screen(s, !!local && !local.live) }, signal);
       rec.ms.permission = since(t0);
       if (cut.aborted) return stopped(this.barred(kinds) ?? "The user stopped this");
       if (late.aborted && !o.signal?.aborted) { rec.decision = "timeout"; return done(refusal("No one answered the permission request in time. Nothing was done.")); }
@@ -448,9 +458,9 @@ export class Guard {
     }
     const t1 = performance.now();
     // Not on the screen, so it doesn't wait for it, nor hold it up (an install takes minutes).
-    if (local) {
+    const own = async (end: AbortSignal) => {
       try {
-        const r = await local.run(args, { timeoutMs: callMs - (performance.now() - t0), signal: AbortSignal.any([kill, ...(o.signal ? [o.signal] : [])]) });
+        const r = await local!.run(args, { timeoutMs: callMs - (performance.now() - t0), signal: AbortSignal.any([end, ...(o.signal ? [o.signal] : [])]) });
         rec.ms.driver = since(t1);
         rec.outcome = { ok: !r.isError };
         return done(r);
@@ -459,11 +469,20 @@ export class Guard {
         rec.outcome = { ok: false, code: "error" };
         return done(refusal(e instanceof Error ? e.message : String(e)));
       }
-    }
+    };
+    if (local && !local.live) return own(kill);
     return this.turnstile.run(async () => {
       rec.ms.queue = since(t1);
       if (cut.aborted) return stopped(this.barred(kinds) ?? "The user stopped this");
       if (o.signal?.aborted) { rec.decision = "cancelled"; return done(refusal("Cancelled before it was sent. Nothing was done.")); }
+      if (local) {
+        this.o.onActive?.(caller, tool, true);
+        try {
+          const r = await own(cut);
+          const why = cut.aborted && this.barred(kinds);
+          return why ? { ...r, content: [{ type: "text" as const, text: `${why}.` }, ...r.content] } : r;
+        } finally { this.o.onActive?.(caller, tool, false); }
+      }
       const acts = kinds.includes("input");
       this.running++;
       if (acts) this.o.onActive?.(caller, tool, true);
