@@ -154,6 +154,12 @@ export class Hub {
       ...(init.body != null ? { body: init.body, duplex: "half" } as RequestInit : {}), ...(init.signal ? { signal: init.signal } : {}) });
   }
 
+  /** A phone signed out of this hub (docs §22): the instances stop counting it as one, best effort. */
+  async forgetPhone(via: string): Promise<void> {
+    await Promise.all([...this.locals().map((l) => l.instanceId), ...this.remotes().map((r) => r.id)].map((id) =>
+      this.forward(id, "/api/phone", { method: "DELETE", headers: { [VIA_ID_HEADER]: via, "content-type": "application/json" }, body: "{}", signal: AbortSignal.timeout(3000) }).catch(() => undefined)));
+  }
+
   /** Where instance `id` serves, with no credential: for computers, which bring their own (docs §18, §21). */
   nodeBase(id: string): string {
     const local = this.locals().find((r) => r.instanceId === id);
@@ -271,6 +277,8 @@ export async function hubApi(req: Request, url: URL, hub: Hub, log: Logger, by: 
   // when an instance's stream comes and goes.
   if (req.method === "GET" && path === "/api/hub/events") {
     const ids = (url.searchParams.get("ids") ?? "").split(",").map((x) => x.trim()).filter(Boolean).slice(0, 32);
+    // A phone's own connection (docs §22): its alerts only, and few pings.
+    const only = url.searchParams.get("only") === "alert" ? "?only=alert" : "";
     const abort = new AbortController();
     req.signal.addEventListener("abort", () => abort.abort());
     let ctl!: ReadableStreamDefaultController<Uint8Array>;
@@ -278,7 +286,7 @@ export async function hubApi(req: Request, url: URL, hub: Hub, log: Logger, by: 
     const relay = async (id: string) => {
       while (!abort.signal.aborted) {
         try {
-          const up = await hub.forward(id, "/api/events", { method: "GET", headers: { accept: "text/event-stream" }, signal: abort.signal });
+          const up = await hub.forward(id, `/api/events${only}`, { method: "GET", headers: { accept: "text/event-stream" }, signal: abort.signal });
           if (!up.ok || !up.body) throw new Error(`HTTP ${up.status}`);
           send("link", { instance: id, live: true });
           const reader = up.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -302,7 +310,7 @@ export async function hubApi(req: Request, url: URL, hub: Hub, log: Logger, by: 
         await Bun.sleep(3000);
       }
     };
-    const keep = setInterval(() => { try { ctl.enqueue(enc.encode(": ping\n\n")); } catch { abort.abort(); } }, 20_000);
+    const keep = setInterval(() => { try { ctl.enqueue(enc.encode(": ping\n\n")); } catch { abort.abort(); } }, only ? 240_000 : 20_000);
     const stream = new ReadableStream<Uint8Array>({
       start(c) {
         ctl = c;

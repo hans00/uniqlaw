@@ -79,6 +79,10 @@ export type RuntimeEvent =
   | { type: "permission"; channelKey: string; op: "ask" | "done"; id: string; tool: string; at: number }
   /** Computer use (docs §18.6): a session acts on a desktop (start, end), or a person stopped, resumed, took over or
    *  gave back (control). */
-  | { type: "computer"; op: "start" | "end" | "control"; desktop?: string; channelKey?: string; at: number };
+  | { type: "computer"; op: "start" | "end" | "control"; desktop?: string; channelKey?: string; at: number }
+  /** For phones (docs §22): a question waiting for an operator (`choice`: its id, `options`), that question settled
+   *  (`done`), or a finished message to one phone (`phone`). Plain text, shortened; `at` always increases. */
+  | { type: "alert"; id: string; kind: "choice" | "done" | "message"; phone?: string; channelKey: string; title: string; text: string;
+      choice?: string; options?: string[]; expiresAt?: number; at: number };
 
 export type BusMode = "ask" | "trigger" | "notify" | "result" | "worker" | "a2a";

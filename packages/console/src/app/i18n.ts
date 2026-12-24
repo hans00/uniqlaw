@@ -41,8 +41,7 @@ export function t(text: string, vars?: Record<string, string | number>): string 
   return vars ? s.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m)) : s;
 }
 
-/** Marks text for translation where it is defined (tables of labels); t() translates it where it is shown. */
-export const N = (text: string) => text;
+export { N } from "./mark.ts";
 
 /** Locale for dates and numbers. */
 export const locale = () => lang.value;

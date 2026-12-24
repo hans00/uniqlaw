@@ -4,6 +4,7 @@
 
 First public version.
 
+- Phone app (docs §22): `apps/mobile`, for Android. Pair it with a daemon or a hub like a browser, then chat with your agent, send and get files, read the other sessions, answer questions (in the app or on their notification) and open the console with the agents' desktops. A phone is an operator's target like a chat: with no chat platform set up, approvals and `notify` go to it. Notifications come over the phone's own connection, or through Firebase with `web.push.fcm`.
 - Desktop app: watch the main agent's desktop, take it over and give it back (docs §18.6p), with mouse, keyboard, input methods and its clipboard. The main daemon has to allow it: `computers.desktop.fromComputers`, `true` or a list of computer names (off by default, as whoever takes it over can reach the folders shared with it).
 - The agent's own desktop has a wallpaper, a bar with its programs, open windows and a clock, and a terminal; it was an empty grey screen. An existing desktop gets this with `uniqlaw desktop reset` (programs installed in it are lost, its home is kept).
 - Workers' desktops (docs §18.6m): `computers.desktop.workersFrom` makes them from a snapshot of the shared desktop, so that programs are installed once for all of them. `uniqlaw desktop view --worker NAME` opens one in the viewer.

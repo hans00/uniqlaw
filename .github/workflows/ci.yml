@@ -25,3 +25,18 @@ jobs:
         working-directory: packages/desktop/window
         env:
           SLINT_EMIT_DEBUG_INFO: "1"
+
+  # The phone app: its types and logic. Building the APK needs the Android SDK and is done by hand (scripts/apk.sh).
+  mobile:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/mobile
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun test

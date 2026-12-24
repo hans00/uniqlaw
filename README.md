@@ -36,6 +36,7 @@ Successor to [ClaudeClaw v2](https://github.com/hans00/claudeclaw2) (Claude-only
 - **Model routing**: per-turn model choice by keywords/phrases with hysteresis (v2 "agentic modes").
 - **Multiple instances per machine**: per-project lock, auto-assigned ports, per-instance tmux socket, bot-token claims so two instances never poll the same bot.
 - **Web console** on 127.0.0.1: sessions with live transcripts and a chat box (replies stay in the console), a live network graph of agents and their messages, a pixel office where you can watch (and talk to) each agent, settings editor with reload / restart, dreams, jobs, logs, paired devices, themes (light / dark / system, presets, accent colour), and every other instance on the machine or paired remotely, from one console. Browsers pair with a code an operator approves (`uniqlaw console approve <code>` or `/pair approve <code>`).
+- **Phone app** (`apps/mobile`, Android; iOS builds from the same code but is untested): your own chat with the agent, every other session, files both ways, approvals (also from the notification), and the console with the agents' desktops. It pairs with a daemon or a hub like a browser does. Notifications come over the phone's own connection to your server, or through Firebase push if you give the daemon a key ([`docs/INSTALL.md`](docs/INSTALL.md) §4).
 - **Migration from ClaudeClaw v2**: an agent-readable guide ([`docs/MIGRATE.md`](docs/MIGRATE.md), `/uniqlaw:migrate` in Claude Code) instead of a fixed script.
 
 ## Providers
@@ -152,7 +153,7 @@ All commands take `--project DIR` (default: current directory). The daemon's HTT
 
 ## Repository layout
 
-`packages/core` (contracts, runtime, bus, MCP gateway), `daemon`, `cli`, `credentials`, `scheduler`, `transcriber`, `testkit`, `claude-common`, `provider-*`, `platform-*`, `transport-a2a`, `console` (web console), `desktop` (node desktop app). Bun workspaces; `bun test` inside a package, `bun run typecheck` at the root. Real-provider contract tests are gated behind `UNIQLAW_E2E=1`; the real whisper.cpp test runs when `UNIQLAW_WHISPER_MODEL` points at a ggml model. The desktop app's window test runs only through `packages/desktop/scripts/gui-test.sh` (a private Xvfb, software Vulkan and a private D-Bus session, never your desktop).
+`packages/core` (contracts, runtime, bus, MCP gateway), `daemon`, `cli`, `credentials`, `scheduler`, `transcriber`, `testkit`, `claude-common`, `provider-*`, `platform-*`, `transport-a2a`, `console` (web console), `desktop` (node desktop app). `apps/mobile` is the phone app (Expo / React Native), with its own `bun install`, outside the workspaces. Bun workspaces; `bun test` inside a package, `bun run typecheck` at the root. Real-provider contract tests are gated behind `UNIQLAW_E2E=1`; the real whisper.cpp test runs when `UNIQLAW_WHISPER_MODEL` points at a ggml model. The desktop app's window test runs only through `packages/desktop/scripts/gui-test.sh` (a private Xvfb, software Vulkan and a private D-Bus session, never your desktop).
 
 ## Known gaps
 

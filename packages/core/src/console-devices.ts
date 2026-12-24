@@ -96,7 +96,7 @@ export class ConsoleDevices {
   }
 
   /** A browser asks to pair. Returns the code to show and the poll secret only that browser keeps. */
-  request(o: { name?: string; ip?: string; userAgent?: string }): { request: ConsolePairRequest; pollToken: string } {
+  request(o: { name?: string; ip?: string; userAgent?: string; phone?: boolean }): { request: ConsolePairRequest; pollToken: string } {
     this.sweep();
     const pending = [...this.open.values()].filter((r) => r.status === "pending");
     if (pending.length >= this.maxPending) throw new Error(`too many open ${KINDS[this.kind].noun} pairing requests; try again later`);
@@ -115,6 +115,8 @@ export class ConsoleDevices {
     const c = prettyConsoleCode(code);
     const text = this.kind === "node"
       ? `💻 Computer pairing request: "${r.name}"${where} wants to become a computer your agents can work on.\nApprove: /pair approve ${c} — or deny: /pair deny ${c}\n(CLI: uniqlaw computers approve ${c})\nOnly approve it if you just ran \`uniqlaw node pair\` on that computer yourself.`
+      : o.phone
+      ? `📱 Phone pairing request: "${r.name}"${where}. Paired, it can do what the web console can.\nApprove: /pair approve ${c} — or deny: /pair deny ${c}\n(CLI: uniqlaw console approve ${c})\nOnly approve it if you just opened the app yourself and it shows this code.`
       : `🖥️ Web console pairing request: "${r.name}"${where}.\nApprove: /pair approve ${c} — or deny: /pair deny ${c}\n(CLI: uniqlaw console approve ${c})\nOnly approve it if you just opened the console yourself.`;
     void Promise.resolve(this.o.notify?.(text))
       .catch((e) => this.o.log.warn("console: operator notify failed", { e: String(e) }));

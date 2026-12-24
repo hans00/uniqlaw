@@ -13,6 +13,7 @@ import {
 } from "@uniqlaw/core";
 import { acquireLock, claim, deriveInstanceId, listInstances, registerInstance, stateDirOf, transportAddr, writeRuntime } from "./instance.ts";
 import { identityFrom, startApi } from "./api.ts";
+import { PhoneAlerts, PhoneUploads, phonePush } from "./phone.ts";
 import { avatarImage } from "./identity.ts";
 import { migrateHubRemotes } from "./hub.ts";
 import { NodeHub } from "./nodes.ts";
@@ -560,7 +561,11 @@ const ds = settings.computers.desktop!;
     if (settings.web.enabled) {
       const token = settings.web.token ? await resolveSecret(settings.web.token as SecretRef) : undefined;
       const cronDir = (settings.plugins.cron as { dir?: string } | undefined)?.dir ?? ".uniqlaw/jobs";
-      const api = startApi({ manager, store, instanceId, nodes, computer, links: () => links, unpair, pairing,
+      const push = await phonePush(settings.web.push, log.child("push"));
+      const alerts = new PhoneAlerts({ manager, log: log.child("phones"), instanceId, agentName: () => identityFrom(projectDir, stateDir).name ?? basename(resolve(projectDir)), ...(push ? { push } : {}) });
+      const uploads = new PhoneUploads(join(stateDir, "attachments", "phone"));
+      cleanups.push(() => { alerts.stop(); uploads.stop(); });
+      const api = startApi({ manager, store, instanceId, phone: { alerts, uploads, ...(push ? { push } : {}) }, nodes, computer, links: () => links, unpair, pairing,
         modelProxy: (req, rest, deviceId) => mainModelProxy(req, rest, { settings, computer: nodes.nameOf(deviceId) ?? deviceId, log: log.child("model-proxy") }),
         host: settings.web.host, port: settings.web.port, log: log.child("api"), version: VERSION, token, localTrust: settings.web.localTrust, trustedProxies: settings.web.trustedProxies, restart,
         sessionForToken: (t) => gateway.sessionForToken(t),

@@ -413,6 +413,16 @@ export const settingsSchema = z.object({
     trustedProxies: z.array(z.string()).default(["loopback"]).superRefine((l, ctx) => { const m = trustedProxiesIssue(l); if (m) ctx.addIssue({ code: "custom", message: m }); }),
     /** Console look for browsers that have not picked their own (docs §17 M3). */
     theme: themeSchema.prefault({}),
+    /** Notifications of the phone app (docs §22). Unset: each phone keeps its own connection to this daemon. */
+    push: z.object({
+      /** Through Firebase (Android). A push carries no text of a chat, only that something is waiting. */
+      fcm: z.object({
+        /** The key file of a service account that may send messages (Firebase console, Project settings, Service accounts). */
+        serviceAccount: secretRef,
+        /** `google-services.json` of the project's Android app `me.hans00.uniqlaw`. */
+        googleServices: secretRef,
+      }).optional(),
+    }).prefault({}),
   }).prefault({}),
   /** plugin name → plugin config (must include `enabled`). */
   plugins: z.record(z.string(), z.object({ enabled: z.boolean().default(true) }).passthrough()).prefault({}),

@@ -7,7 +7,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { existsSync, statSync, openSync, readSync, closeSync, readFileSync, readdirSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
-import { CHAT_FILES_MAX, DEFAULT_TRUSTED_PROXIES, clientAddress, parseWhen, themeSchema, trustedProxyMatcher, type ChannelManager, type ConsoleDevice, type Logger, type RestartCoordinator, type RestartKind, type RuntimeEvent, type StateStore } from "@uniqlaw/core";
+import { CHAT_FILES_MAX, DEFAULT_TRUSTED_PROXIES, PHONE_CHAT_PREFIX, clientAddress, parseWhen, themeSchema, trustedProxyMatcher, type ChannelManager, type ConsoleDevice, type Logger, type RestartCoordinator, type RestartKind, type RuntimeEvent, type StateStore } from "@uniqlaw/core";
 import { defaultJobTarget, deleteJob, isValidCron, isValidJobName, loadJobs, nextMatch, saveJob, type Job } from "@uniqlaw/scheduler";
 import { consoleAssets } from "@uniqlaw/console";
 import { avatarImage, loadIdentity, type IdentityFields } from "./identity.ts";
@@ -19,6 +19,7 @@ import type { NodeHub, NodeSocketData } from "./nodes.ts";
 import type { NodeLinks } from "./node-links.ts";
 import type { ChatReply, NodeLinkConfig } from "./node-uplink.ts";
 import type { NodePairing } from "./node-pair.ts";
+import { deliveryOf, type PhoneAlerts, type PhoneUploads, type FcmSender } from "./phone.ts";
 import { checkPermissions, readPermissionsDoc, writePermissionsDoc } from "./permissions-file.ts";
 import { MASK, maskSettings, readSettingsFile, readSettingsHistory, riskyChanges, settingsHistory, unmaskSettings, validateSettings, writeSettingsFile, type SchemaCheck } from "./settings-file.ts";
 
@@ -38,6 +39,8 @@ export interface ApiOptions {
   /** First run of a computer (the desktop app): pairing it from here (`/api/node` action "pair"). */
   pairing?: NodePairing;
   /** A paired computer's model calls (docs §18.5): `/api/nodes/model/<api>/…`, node token required. */
+  /** Phones (docs §22): their alerts, files on their way in, and the push sender when one is set up. */
+  phone?: { alerts: PhoneAlerts; uploads: PhoneUploads; push?: FcmSender };
   modelProxy?: (req: Request, rest: string, deviceId: string) => Promise<Response>;
   /** Graceful restart / reload (POST /api/restart, /api/reload). */
   restart?: RestartCoordinator;
@@ -192,6 +195,8 @@ function safeEqual(a: string, b: string) {
   return x.length === y.length && timingSafeEqual(x, y);
 }
 
+/** An alert stream is pinged every 12th time (4 minutes). */
+const ALERT_PING_EVERY = 12;
 export const isHttps = (req: Request) => new URL(req.url).protocol === "https:";
 export const DEVICE_COOKIE_AGE = 400 * 24 * 3600; // browsers cap cookie lifetime at 400 days
 
@@ -247,15 +252,29 @@ export function startApi(o: ApiOptions) {
   };
   const approver = (p: Principal, label?: string) => p.kind === "device" ? `device:${p.device.id}` : p.kind === "admin" ? "admin" : p.kind === "hub" ? `hub:${p.via.id}` : (label && /^[\w.:@-]{1,64}$/.test(label) ? label : "local");
 
-  const sseClients = new Set<ReadableStreamDefaultController<Uint8Array>>();
+  /** Who a message, a phone or a file belongs to: the device, or whoever the hub acts for. A hub on another machine is
+   *  a device here, so the people behind it are told apart by its label, under its own id. */
+  const callerOf = (who: Principal, req: Request): { id: string; name: string; device?: string } => {
+    if (who.kind === "hub") return { id: who.via.id, name: `${who.via.name} (via hub)` };
+    if (who.kind !== "device") return { id: who.kind, name: who.kind === "admin" ? "Console (admin)" : "Console (local)" };
+    const via = req.headers.get(VIA_ID_HEADER);
+    if (!via || !/^[\w-]{1,64}$/.test(via)) return { id: who.device.id, name: who.device.name, device: who.device.id };
+    let name = via;
+    try { name = decodeURIComponent(req.headers.get(VIA_NAME_HEADER) ?? via).replace(/[\u0000-\u001f]/g, "").slice(0, 64) || via; } catch { /* the id then */ }
+    return { id: `${who.device.id}.${via}`, name: `${name} (via hub)`, device: who.device.id };
+  };
+
+  /** Open event streams → "alert": only a phone's alerts, and few pings (each one wakes its radio). */
+  const sseClients = new Map<ReadableStreamDefaultController<Uint8Array>, "all" | "alert">();
   const enc = new TextEncoder();
   const pictures = new Map<string, { at: number; img: { body: Uint8Array; type: string } | null }>();
   const onEvent = (ev: RuntimeEvent) => {
     const frame = enc.encode(`event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`);
-    for (const c of sseClients) { try { c.enqueue(frame); } catch { sseClients.delete(c); } }
+    for (const [c, want] of sseClients) { if (want === "alert" && ev.type !== "alert") continue; try { c.enqueue(frame); } catch { sseClients.delete(c); } }
   };
   manager.events.on("event", onEvent);
-  const keepAlive = setInterval(() => { for (const c of sseClients) { try { c.enqueue(enc.encode(": ping\n\n")); } catch { sseClients.delete(c); } } }, 20_000);
+  let pings = 0;
+  const keepAlive = setInterval(() => { const slow = ++pings % ALERT_PING_EVERY === 0; for (const [c, want] of sseClients) { if (want === "alert" && !slow) continue; try { c.enqueue(enc.encode(": ping\n\n")); } catch { sseClients.delete(c); } } }, 20_000);
 
   /** Who asked for a restart. Naming a session (it gets the notice turn, routed to its chat) needs proof: web.token
    *  was presented, or the session's own gateway token (0600 in .uniqlaw/gateway.json, which the CLI reads). Any
@@ -278,7 +297,9 @@ export function startApi(o: ApiOptions) {
       const lastTarget = row?.lastTarget ? JSON.parse(row.lastTarget) as { platform: string; chatId: string } : null;
       const role = a.kind === "chat" ? "channel" : a.kind === "internal" ? "job" : a.kind;
       const chat = chats.get(a.name) ?? (lastTarget ? [...chats.values()].find((c) => c.platform === lastTarget.platform && c.chatId === lastTarget.chatId) : undefined);
-      return { ...a, role, ...(chat ? { chat } : {}), providerSessionId: row?.providerSessionId ?? null, lastTarget,
+      const phone = a.name.startsWith(PHONE_CHAT_PREFIX) ? manager.phones.get(a.name.slice(PHONE_CHAT_PREFIX.length)) : undefined;
+      const phoneChat = phone && { channelKey: a.name, platform: "phone", chatId: phone.id, dm: true, sender: { id: phone.id, name: phone.name }, updatedAt: phone.seenAt };
+      return { ...a, role, ...(phoneChat ? { chat: phoneChat } : chat ? { chat } : {}), providerSessionId: row?.providerSessionId ?? null, lastTarget,
         pending: row ? store.countPending(a.name) : 0, createdAt: row?.createdAt ?? null };
     });
   };
@@ -358,10 +379,10 @@ export function startApi(o: ApiOptions) {
 
           // Pairing a new browser: the only routes open without credentials.
           if (req.method === "POST" && path === "/api/console/pair") {
-            const b = (await req.json().catch(() => ({}))) as { name?: string };
+            const b = (await req.json().catch(() => ({}))) as { name?: string; phone?: boolean };
             const ip = peerOf(req);
             try {
-              const r = devices.request({ ...(typeof b.name === "string" ? { name: b.name } : {}), ...(ip ? { ip } : {}), ...(req.headers.get("user-agent") ? { userAgent: req.headers.get("user-agent")! } : {}) });
+              const r = devices.request({ ...(b.phone === true ? { phone: true } : {}), ...(typeof b.name === "string" ? { name: b.name } : {}), ...(ip ? { ip } : {}), ...(req.headers.get("user-agent") ? { userAgent: req.headers.get("user-agent")! } : {}) });
               return json({ ok: true, requestId: r.request.id, code: r.request.code, expiresAt: r.request.expiresAt, pollToken: r.pollToken });
             } catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 429); }
           }
@@ -558,13 +579,13 @@ export function startApi(o: ApiOptions) {
           if (req.method === "GET" && path === "/api/events") {
             let ctl!: ReadableStreamDefaultController<Uint8Array>;
             const stream = new ReadableStream<Uint8Array>({
-              start(c) { ctl = c; sseClients.add(c); c.enqueue(enc.encode(`event: hello\ndata: ${JSON.stringify({ at: Date.now() })}\n\n`)); },
+              start(c) { ctl = c; sseClients.set(c, url.searchParams.get("only") === "alert" ? "alert" : "all"); c.enqueue(enc.encode(`event: hello\ndata: ${JSON.stringify({ at: Date.now() })}\n\n`)); },
               cancel() { sseClients.delete(ctl); },
             });
             req.signal.addEventListener("abort", () => { sseClients.delete(ctl); try { ctl.close(); } catch {} });
             return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" } });
           }
-          const m = path.match(/^\/api\/sessions\/([^/]+)\/(transcript|stop|reset|send|choices|profile)$/);
+          const m = path.match(/^\/api\/sessions\/([^/]+)\/(transcript|stop|reset|send|files|choices|profile)$/);
           if (m) {
             const key = decodeURIComponent(m[1]!);
             if (SYSTEM_SESSIONS.has(key)) return json({ ok: false, error: "not a session you can open" }, 404);
@@ -579,11 +600,22 @@ export function startApi(o: ApiOptions) {
             }
             // Web console chat (docs §17 M2): the reply and permission prompts come back as "console" events only.
             if (req.method === "POST" && m[2] === "send") {
-              const b = (await req.json()) as { text?: string };
-              if (typeof b.text !== "string" || !b.text.trim()) return json({ ok: false, error: "text is required" }, 400);
-              const sender = who.kind === "device" ? { deviceId: who.device.id, deviceName: who.device.name } : who.kind === "hub" ? { deviceId: who.via.id, deviceName: `${who.via.name} (via hub)` } : { deviceId: who.kind, deviceName: who.kind === "admin" ? "Console (admin)" : "Console (local)" };
-              await manager.consoleSend({ channelKey: key, text: b.text.slice(0, 100_000), ...sender });
+              const b = (await req.json()) as { text?: string; files?: unknown };
+              const files = Array.isArray(b.files) ? b.files : [];
+              if (files.length > CHAT_FILES_MAX || files.some((f) => typeof f !== "string")) return json({ ok: false, error: `files: at most ${CHAT_FILES_MAX} upload ids` }, 400);
+              if ((typeof b.text !== "string" || !b.text.trim()) && !files.length) return json({ ok: false, error: "text is required" }, 400);
+              const c = callerOf(who, req);
+              // Another phone's own chat is not this one's to write in as if it were its owner.
+              if (key.startsWith(PHONE_CHAT_PREFIX) && !store.getSession(key) && key !== `${PHONE_CHAT_PREFIX}${c.id}`) return json({ ok: false, error: `unknown session ${key}` }, 404);
+              if (files.length && !o.phone) return json({ ok: false, error: "files can't be sent to this daemon" }, 404);
+              const attachments = files.length ? o.phone!.uploads.take(c.id, files as string[]) : [];
+              await manager.consoleSend({ channelKey: key, text: typeof b.text === "string" ? b.text.slice(0, 100_000) : "", deviceId: c.id, deviceName: c.name, attachments });
               return json({ ok: true });
+            }
+            // A file for the next message (docs §22): its bytes as the body; the id goes into `files` of /send.
+            if (req.method === "POST" && m[2] === "files") {
+              if (!o.phone) return json({ ok: false, error: "files can't be sent to this daemon" }, 404);
+              return json({ ok: true, id: await o.phone.uploads.keep(callerOf(who, req).id, url.searchParams.get("name") ?? "file", req.body) });
             }
             if (req.method === "GET" && m[2] === "choices") return json({ ok: true, choices: manager.console.openChoices(key) });
             // The operator's /profile for any channel, inbound A2A included (docs §20): GET shows, POST {name|"reset"} switches.
@@ -651,6 +683,12 @@ export function startApi(o: ApiOptions) {
             if (who.kind === "device") devices.revoke(who.device.id);
             const clear = (n: string) => `${n}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`;
             return new Response(JSON.stringify({ ok: true }), { headers: [["content-type", "application/json"], ["set-cookie", clear("uq_dev")], ["set-cookie", clear("uq_token")]] });
+          }
+          // The phone app opens this console in a web view (docs §22), which signs in with a cookie like any browser.
+          if (req.method === "POST" && path === "/api/console/cookie") {
+            const token = req.headers.get("authorization")?.slice(7).trim();
+            if (who.kind !== "device" || !token?.startsWith("uqd_")) return json({ ok: false, error: "only a paired device, with its token" }, 403);
+            return json({ ok: true }, 200, { "set-cookie": `uq_dev=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${DEVICE_COOKIE_AGE}${isHttps(req) ? "; Secure" : ""}` });
           }
           if (req.method === "GET" && path === "/api/console/devices") {
             return json({ ok: true, pending: devices.pending(), devices: devices.list(), self: who.kind === "device" ? who.device.id : null });
@@ -792,6 +830,25 @@ export function startApi(o: ApiOptions) {
               }
               return json({ ok: false, error: "action pair (main), cancel-pair, unpair (link), connect, disconnect, kill, or answer (id, choice) is required" }, 400);
             }
+          }
+          // Every open question, whichever chat it belongs to.
+          if (req.method === "GET" && path === "/api/console/choices") return json({ ok: true, choices: manager.console.openChoices() });
+          // ── phones (docs §22) ──
+          if (path === "/api/phone" || path === "/api/alerts") {
+            if (!o.phone) return json({ ok: false, error: "phones are not available in this daemon" }, 404);
+            if (who.kind !== "device" && who.kind !== "hub") return json({ ok: false, error: "only a paired phone" }, 403);
+            const c = callerOf(who, req);
+            if (req.method === "GET" && path === "/api/alerts") return json({ ok: true, id: c.id, alerts: o.phone.alerts.since(c.id, Number(url.searchParams.get("after")) || 0) });
+            if (req.method === "PUT" && path === "/api/phone") {
+              const b = (await req.json().catch(() => ({}))) as { name?: unknown; os?: unknown; pushToken?: unknown };
+              if (b.os !== "android" && b.os !== "ios") return json({ ok: false, error: "os (android|ios) is required" }, 400);
+              if (b.pushToken !== undefined && (typeof b.pushToken !== "string" || !/^[\w:.-]{1,4096}$/.test(b.pushToken))) return json({ ok: false, error: "invalid pushToken" }, 400);
+              const push = b.pushToken && o.phone.push ? { push: { kind: "fcm" as const, token: b.pushToken as string } } : {};
+              const p = manager.phones.register({ id: c.id, name: typeof b.name === "string" ? b.name : c.name, os: b.os, ...(c.device ? { device: c.device } : {}), ...push });
+              return json({ ok: true, id: p.id, chat: `${PHONE_CHAT_PREFIX}${p.id}`, delivery: deliveryOf(o.phone.push, p.os), pushing: !!p.push });
+            }
+            if (req.method === "DELETE" && path === "/api/phone") return json({ ok: true, removed: manager.phones.remove(c.id) });
+            return json({ ok: false, error: "not found" }, 404);
           }
           if (req.method === "POST" && path === "/api/console/choice") {
             const b = (await req.json()) as { id?: string; index?: number };
@@ -939,7 +996,7 @@ export function startApi(o: ApiOptions) {
     stop: () => {
       manager.events.off("event", onEvent);
       clearInterval(keepAlive);
-      for (const c of sseClients) { try { c.close(); } catch {} }
+      for (const c of sseClients.keys()) { try { c.close(); } catch {} }
       sseClients.clear();
       server.stop(true);
     },
