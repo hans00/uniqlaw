@@ -2292,19 +2292,18 @@ export class ChannelRuntime {
   }
 
   /** A rule or the judge allowed a call: kept with the call's own row (`allowed`), not as a row of its own, which every
-   *  chat client shows as a line. The request names the tool, not the call: it is the first running one without a
-   *  decision, or one about to be reported (claude-tmux reads its calls from a file, a moment later). A step inside a
-   *  batch has no row; the log has every decision. */
+   *  chat client shows as a line. The request names the tool, not the call: it is the one running call of that
+   *  tool, or one about to be reported (claude-tmux reads its calls from a file, a moment later). Not noted when several
+   *  run at once (it could be one a person was asked about); the log has every decision. */
   private noteAllowed(tool: string, allowed: { by: "policy" | "judge"; rule: string; pSafe?: number }) {
     this.log.info("tool allowed", { tool, by: allowed.by, rule: allowed.rule });
     const title = toolTitle(tool);
-    for (const [id, name] of this.toolsInFlight) {
-      if (this.allowedCalls.has(id) || toolTitle(name) !== title) continue;
-      this.allowedCalls.add(id);
-      try { this.host.transcript?.updateTool(this.channelKey, id, { allowed }); } catch { /* transcript is best effort */ }
-      return;
-    }
-    this.allowedEarly.set(title, { at: Date.now(), allowed });
+    const running = [...this.toolsInFlight].filter(([id, name]) => !this.allowedCalls.has(id) && toolTitle(name) === title);
+    if (!running.length) this.allowedEarly.set(title, { at: Date.now(), allowed });
+    if (running.length !== 1) return;
+    const id = running[0]![0];
+    this.allowedCalls.add(id);
+    try { this.host.transcript?.updateTool(this.channelKey, id, { allowed }); } catch { /* transcript is best effort */ }
   }
   private takeAllowed(ev: { id: string; name: string }): { allowed?: unknown } {
     const title = toolTitle(ev.name), e = this.allowedEarly.get(title);
@@ -2430,18 +2429,18 @@ export function cleanDialogText(s: string): string {
     .join("\n");
 }
 
-/** The tool-status message: the latest calls, newest last. */
+/** The tool-status message: the latest runs of calls, in the order they started. */
 function toolStatusText(runs: ToolRun[]): string {
   return runs.slice(-8).map((r) => r.line).join("\n");
 }
 
-/** Count a call to one of the newest two runs when it is the same tool (it is then the newest), else start one; returns
- *  the run's line. */
+/** Count a call to one of the newest two runs when it is the same tool, else start one; returns the run's line. */
 function addToRun(runs: ToolRun[], ev: { name: string; input: unknown }): string {
   const title = toolTitle(ev.name);
-  const i = runs.findLastIndex((r, k) => r.title === title && k >= runs.length - 2);
-  const run = i >= 0 ? runs.splice(i, 1)[0]! : { title, count: 0, line: "" };
-  runs.push(run);
-  if (runs.length > 40) runs.shift();
+  let run = runs.slice(-2).find((r) => r.title === title);
+  if (!run) {
+    runs.push(run = { title, count: 0, line: "" });
+    if (runs.length > 40) runs.shift();
+  }
   return run.line = formatToolStatus(ev.name, ev.input, ++run.count);
 }
