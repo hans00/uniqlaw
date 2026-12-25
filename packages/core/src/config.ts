@@ -118,7 +118,7 @@ const channelPolicySchema = z.object({
   tools: movedToPermissions("channels.<key>.tools"),
   deny: movedToPermissions("channels.<key>.deny"),
   approval: movedToPermissions("channels.<key>.approval"),
-  /** Tool-status message for this chat ("🔧 Bash: ls", edited in place, removed when the turn ends).
+  /** Tool-status message for this chat ("🛠️ Bash · ls", edited in place, removed when the turn ends).
    *  auto: only for turns a human message started, and not in group chats. Default: output.toolStatus. */
   toolStatus: z.enum(["on", "off", "auto"]).optional(),
 }).strict();
@@ -190,7 +190,7 @@ export const settingsSchema = z.object({
   }).prefault({}),
   backgroundNotify: z.object({ mode: z.enum(["last", "all", "off"]).default("last") }).prefault({}),
   output: z.object({
-    /** Tool-status message ("🔧 Bash: ls"), one per turn, edited in place and removed when the turn ends.
+    /** Tool-status message ("🛠️ Bash · ls"), one per turn, edited in place and removed when the turn ends.
      *  auto (default): only for turns a human message started (not cron, agent_ask/agent_trigger, worker results,
      *  heartbeats or system notices), and not in group chats. on: every turn with a chat to show it in. off: never.
      *  `true` is the old default and means auto; `false` means off. Per chat: channels.<key>.toolStatus. */
