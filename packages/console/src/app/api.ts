@@ -49,7 +49,7 @@ export type RuntimeEvent =
   | { type: "console"; op: "send" | "edit" | "delete" | "typing" | "choice" | "choice_done"; deviceId: string; channelKey: string; id: string;
       text?: string; title?: string; options?: string[]; index?: number; expiresAt?: number; at: number }
   | { type: "bus"; from: string; to: string; mode: "ask" | "trigger" | "notify" | "result" | "worker" | "a2a"; taskId?: string; ok?: boolean; at: number }
-  | { type: "tool"; channelKey: string; op: "start" | "end"; id: string; name: string; label?: string; ok?: boolean; summary?: string; at: number }
+  | { type: "tool"; channelKey: string; op: "start" | "end"; id: string; name: string; title?: string; label?: string; ok?: boolean; summary?: string; at: number }
   | { type: "permission"; channelKey: string; op: "ask" | "done"; id: string; tool: string; at: number }
   | { type: "computer"; op: "start" | "end" | "control"; desktop?: string; channelKey?: string; at: number }
   | { type: "message"; dir: "in" | "out"; platform: string; chat: string; at: number };

@@ -15,7 +15,7 @@ import { locale, t } from "../i18n.ts";
 import { fileSize, keyLabel, senderOf } from "../labels.ts";
 import { Md } from "../md.tsx";
 import { SessionContext, showing, useSession, type Session } from "../session.ts";
-import { toChat, type Entry, type Item, type SentFile, type ToolCall } from "../shared.ts";
+import { sameTool, toChat, type Entry, type Item, type SentFile, type ToolCall } from "../shared.ts";
 import { useColors } from "../theme.ts";
 import { ChoiceCard, Note, errorText } from "../ui.tsx";
 
@@ -217,6 +217,7 @@ function Tools({ calls, working }: { calls: ToolCall[]; working: boolean }) {
     return (
       <Fold key={x.key} title={x.line} {...(st ? { state: st } : {})}>
         {x.reason ? <Note>{x.reason}</Note> : null}
+        {x.allowed ? <Note>{t("Allowed by {rule}", { rule: x.allowed })}</Note> : null}
         {x.input ? <Mono text={x.input} /> : null}
         {x.result ? <Mono text={x.result} /> : null}
         {!x.input && !x.result ? <Note>{t("No details.")}</Note> : null}
@@ -225,7 +226,7 @@ function Tools({ calls, working }: { calls: ToolCall[]; working: boolean }) {
   };
   if (calls.length === 1) return one(calls[0]!);
   const st = calls.some((x) => stateOf(x) === "running") ? "running" as const : calls.some((x) => x.ok === false) ? "failed" as const : undefined;
-  return <Fold title={`${t("{n} tool calls", { n: calls.length })} · ${calls.at(-1)!.line}`} {...(st ? { state: st } : {})}>{calls.map(one)}</Fold>;
+  return <Fold title={sameTool(calls) ?? `${t("{n} tool calls", { n: calls.length })} · ${calls.at(-1)!.line}`} {...(st ? { state: st } : {})}>{calls.map(one)}</Fold>;
 }
 function Mono({ text }: { text: string }) {
   const c = useColors();

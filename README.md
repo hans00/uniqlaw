@@ -131,7 +131,7 @@ All commands take `--project DIR` (default: current directory). The daemon's HTT
     "telegram:123456789": { "tools": "*" },
     "discord:5678": { "tools": ["chat", "memory", "web", "files.read"], "toolStatus": "on" }
   },
-  // Tool-status message ("🔧 Bash: ls"): one per turn, edited in place, deleted when the turn ends.
+  // Tool-status message ("🛠️ Bash · ls", "🖥️ Desktop · screenshot ×12"): one per turn, edited in place, deleted when the turn ends.
   // "auto" (default): only for turns a human message started, and not in group chats. Per chat: channels.<key>.toolStatus.
   "output": { "toolStatus": "auto" },
   "workers": { "roots": ["~/Projects"], "profiles": ["main", "coder"] },

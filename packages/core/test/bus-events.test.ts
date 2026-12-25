@@ -59,9 +59,9 @@ test("tool calls are tool events; Task / Agent carry their description as a labe
   await until(() => r.events.filter((e) => e.type === "tool").length === 4);
   const tools = r.events.filter((e): e is Tool => e.type === "tool").map(({ at: _at, ...t }) => t);
   expect(tools).toEqual([
-    { channelKey: "tg:1", type: "tool", op: "start", id: "t1", name: "Task", label: "Find the flaky test" },
-    { channelKey: "tg:1", type: "tool", op: "start", id: "t2", name: "Bash" },
-    { channelKey: "tg:1", type: "tool", op: "end", id: "t2", name: "Bash", ok: true },
-    { channelKey: "tg:1", type: "tool", op: "end", id: "t1", name: "Task", ok: false },
+    { channelKey: "tg:1", type: "tool", op: "start", id: "t1", name: "Task", title: "Task", label: "Find the flaky test" },
+    { channelKey: "tg:1", type: "tool", op: "start", id: "t2", name: "Bash", title: "Bash" },
+    { channelKey: "tg:1", type: "tool", op: "end", id: "t2", name: "Bash", title: "Bash", ok: true },
+    { channelKey: "tg:1", type: "tool", op: "end", id: "t1", name: "Task", title: "Task", ok: false },
   ]);
 });

@@ -112,7 +112,8 @@ export interface PlatformCapabilities {
   buttons: boolean;
   typing: boolean;
   maxMessageLength: number;
-  /** Minimum gap between edits of one message (rate limits). Tool-status edits are coalesced to this pace. */
+  /** Minimum gap between edits of one message (rate limits). Tool-status edits are coalesced to this pace. On a
+   *  platform without edits: the gap between tool-status messages (default a minute). */
   editIntervalMs?: number;
   /** Suggested replies (suggest_replies) as buttons under a reply; a click comes back as the user's message. */
   replyButtons?: boolean;
@@ -240,7 +241,7 @@ export interface TaskUpdate {
   output?: string;
 }
 
-/** A message of task cards (docs §19.5), one per tool call of a turn. */
+/** A message of task cards (docs §19.5): one per tool call of a turn, repeated calls of a tool sharing theirs. */
 export interface TaskStream {
   readonly ref: MsgRef;
   /** False: the stream is over; send no more. */

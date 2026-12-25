@@ -3,7 +3,7 @@
 // with the agent's reason, its input and what came back), open permission choices, and a box to send a message.
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api, routed } from "./api.ts";
-import { toChat, type Entry, type From, type Item, type SentFile, type ToolCall } from "./chat-model.ts";
+import { sameTool, toChat, type Entry, type From, type Item, type SentFile, type ToolCall } from "./chat-model.ts";
 import { t } from "./i18n.ts";
 import { AgentFace, Pic, identity } from "./identity.tsx";
 import { keyLabel, pictureUrl, platformName } from "./labels.ts";
@@ -57,7 +57,7 @@ function ToolRow({ c, live, working }: { c: ToolCall; live?: { ok: boolean; summ
       </summary>
       <div class="tool-detail">
         {c.reason && <p class="tool-reason">{c.reason}</p>}
-        <div class="small muted">{c.name} · {timeOf(c.at)}</div>
+        <div class="small muted">{c.name} · {timeOf(c.at)}{c.allowed && <> · {t("Allowed by {rule}", { rule: c.allowed })}</>}</div>
         {c.input && <><div class="tool-label">{t("Input")}</div><pre>{c.input}</pre></>}
         {result && <><div class="tool-label">{t("Result")}</div><pre>{result}</pre></>}
         {!c.input && !result && <p class="small muted">{t("No details.")}</p>}
@@ -70,11 +70,12 @@ function Tools({ calls, live, working }: { calls: ToolCall[]; live: Record<strin
   if (calls.length === 1) return <div class="tools">{<ToolRow c={calls[0]!} live={live[calls[0]!.id]} working={working} />}</div>;
   const failed = calls.filter((c) => (live[c.id]?.ok ?? c.ok) === false).length;
   const running = working && calls.some((c) => (live[c.id]?.ok ?? c.ok) === undefined && !c.ended);
+  const [emoji, ...same] = sameTool(calls)?.split(" ") ?? ["🧰"];
   return (
     <details class="tools group">
       <summary>
-        <span class="tool-emoji" aria-hidden="true">🧰</span>
-        <span class="tool-line">{t("{n} tool calls", { n: calls.length })}<span class="muted"> · {calls.at(-1)!.line}</span></span>
+        <span class="tool-emoji" aria-hidden="true">{emoji}</span>
+        <span class="tool-line">{same.length ? same.join(" ") : <>{t("{n} tool calls", { n: calls.length })}<span class="muted"> · {calls.at(-1)!.line}</span></>}</span>
         <span class="tool-state">{running ? <span class="spinner" aria-label={t("running")} /> : failed ? t("{n} failed", { n: failed }) : ""}</span>
       </summary>
       <div class="tool-list">{calls.map((c) => <ToolRow key={c.key} c={c} live={live[c.id]} working={working} />)}</div>

@@ -4,7 +4,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ChannelManager, DEFAULT_PERMISSIONS, StateStore, TranscriptStore, formatToolStatus, parseSettings, silentLogger, toolReason, type Profile } from "../src/index.ts";
+import { ChannelManager, DEFAULT_PERMISSIONS, StateStore, TranscriptStore, formatToolStatus, parseSettings, silentLogger, parseRules, approvalJudgeSchema, toolReason, type ApprovalJudgeConfig, type Profile } from "../src/index.ts";
 import { CAPS, FakePlatform, FakeProvider } from "./fakes.ts";
 
 const cleanups: (() => unknown)[] = [];
@@ -48,6 +48,124 @@ test("prompts record their messages; tools their reason, input and result; think
   expect(rows.find((e) => e.kind === "tool")).toMatchObject({ text: "🛠️ Bash: List files · ls", meta: { id: "c1", name: "Bash", reason: "List files", ok: true, result: "a\nb" } });
   // The chat's tool status line shows the reason as well.
   expect(platform.sent.some((m) => m.text.includes("Bash: List files"))).toBe(true);
+});
+
+/** A running turn on a session with these permission rules. */
+async function turnWith(ruleList: Parameters<typeof parseRules>[0], judge?: (command: string) => number) {
+  const dir = mkdtempSync(join(tmpdir(), "uq-allow-"));
+  const store = new StateStore(join(dir, "state.db"));
+  const transcript = new TranscriptStore(store);
+  const settings = parseSettings({ profiles: { main: { provider: "fake" } }, queue: { debounceMs: 0 } });
+  let s!: import("./fakes.ts").FakeSession;
+  const provider = new FakeProvider((_input, sess) => { s = sess; }, CAPS);
+  const platform = new FakePlatform();
+  const rules = parseRules(ruleList);
+  const profile: Profile = { name: "main", provider: "fake", options: {}, permissions: { ...DEFAULT_PERMISSIONS, rules,
+    ...(judge ? { judge: approvalJudgeSchema.parse({ provider: "fake", mode: "enforce" }) as ApprovalJudgeConfig } : {}) } };
+  const mgr = new ChannelManager({ log: silentLogger, settings, store, transcript, projectDir: dir, instanceId: "t",
+    providers: new Map([["fake", provider]]), platforms: new Map([["tg", platform]]), profiles: new Map([["main", profile]]),
+    gatewayFor: () => undefined, systemPrompt: async () => ({ fragments: [] }), providerEnv: async () => ({}),
+    ...(judge ? { approvalJudge: () => ({ name: "Jev", judge: async (i) => ({ pSafe: judge((i.input as { command: string }).command) }) }) } : {}) });
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }), () => store.close(), () => mgr.stop());
+  await mgr.handleInbound({ platform: "tg", channelKey: "tg:100", replyTarget: { platform: "tg", chatId: "100" }, ref: { platform: "tg", chatId: "100", messageId: "m1" },
+    sender: { id: "7", name: "Hans" }, trusted: true, multiparty: false, text: "go", attachments: [], receivedAt: Date.now() });
+  await until(() => !!s);
+  const rows = () => transcript.list("tg:100").filter((e) => e.kind === "tool" || e.kind === "permission");
+  return { s, mgr, platform, rows };
+}
+
+test("an automatic permission is kept with its call, not as a row; a denial and a person's decision are rows", async () => {
+  const { s, mgr, rows } = await turnWith([{ rule: "Mcp(container-desktop)", action: "allow" }, { rule: "Mcp(container-desktop/desktop_launch)", action: "deny" }]);
+  const ask = (tool: string) => mgr.requestPermission("tg:100", { tool: `mcp__container-desktop__${tool}`, input: {} });
+  const start = (id: string, tool: string) => s.emit({ type: "tool_start", id, name: `mcp__uniqlaw__container-desktop__${tool}`, input: {} });
+  // Asked while its call runs, and a moment before its call is reported.
+  start("a", "desktop_press");
+  await until(() => rows().length === 1);
+  expect(await ask("desktop_press")).toMatchObject({ behavior: "allow" });
+  s.emit({ type: "tool_end", id: "a", ok: true });
+  expect(await ask("desktop_screenshot")).toMatchObject({ behavior: "allow" });
+  start("b", "desktop_screenshot");
+  await until(() => rows().length === 2);
+  expect(await ask("desktop_launch")).toMatchObject({ behavior: "deny" });
+  s.emit({ type: "permission_request", id: "p", tool: "Bash", input: { command: "x" }, title: "Run" }); // the fake platform's person allows
+  await until(() => rows().length === 4);
+  const allowed = { by: "policy", rule: "Mcp(container-desktop)" };
+  expect(rows().map((e) => [e.kind, e.text, e.meta?.allowed ?? e.meta?.decision])).toEqual([
+    ["tool", "🖥️ Desktop · press", allowed], ["tool", "🖥️ Desktop · screenshot", allowed],
+    ["permission", "Desktop · launch: deny (deny Mcp(container-desktop/desktop_launch))", "deny"], ["permission", "Bash: allow", "allow"]]);
+  expect(rows()[0]!.meta).toMatchObject({ ok: true, title: "Desktop · press" });
+  s.emit({ type: "turn_end", turnId: s.turnId(), reason: "done" });
+});
+
+test("an automatic permission is not put on a call that may be waiting for a person", async () => {
+  const run = async (rules: Parameters<typeof turnWith>[0] = [{ rule: "Bash(ls *)", action: "allow" }], judge?: (command: string) => number) => {
+    const r = await turnWith(rules, judge);
+    r.platform.holdChoices = true;
+    const ask = (command: string) => r.mgr.requestPermission("tg:100", { tool: "Bash", input: { command } });
+    const start = async (id: string) => {
+      const n = r.rows().filter((e) => e.kind === "tool").length;
+      r.s.emit({ type: "tool_start", id, name: "Bash", input: { command: id } });
+      await until(() => r.rows().filter((e) => e.kind === "tool").length === n + 1);
+    };
+    const end = async (id: string) => { r.s.emit({ type: "tool_end", id, ok: true }); await until(() => r.rows().some((e) => e.meta?.id === id && e.meta.ok === true)); };
+    const noted = () => Object.fromEntries(r.rows().filter((e) => e.kind === "tool").map((e) => [e.meta!.id, !!e.meta!.allowed]));
+    const held = () => until(() => r.platform.held.length === 1);
+    return { ...r, ask, start, end, noted, held };
+  };
+  // A has its permission, B waits for a person, C's permission comes before C is reported.
+  {
+    const r = await run();
+    await r.start("A"); await r.ask("ls a");
+    await r.start("B"); const b = r.ask("rm b"); await r.held();
+    const c = r.ask("ls c"); // decided after B: requests of a session go one at a time
+    r.platform.held[0]!(0);
+    expect(await b).toMatchObject({ behavior: "allow" });
+    expect(await c).toMatchObject({ behavior: "allow" });
+    await r.start("C");
+    expect(r.noted()).toEqual({ A: true, B: false, C: false });
+  }
+  // A is over, so B, which the person allowed, is the only one running.
+  {
+    const r = await run();
+    await r.start("A"); await r.ask("ls a"); await r.end("A");
+    await r.start("B"); const b = r.ask("rm b"); await r.held();
+    r.platform.held[0]!(0); await b;
+    await r.ask("ls c");
+    expect(r.noted()).toEqual({ A: true, B: false });
+  }
+  // A alone has its permission already: another one is not A's, nor surely the next call's.
+  {
+    const r = await run();
+    await r.start("A"); await r.ask("ls a"); await r.ask("ls c"); await r.start("C");
+    expect(r.noted()).toEqual({ A: true, C: false });
+  }
+  // C's permission came first and B was reported before C: it is taken back when B turns out to need a person.
+  {
+    const r = await run();
+    await r.ask("ls c"); await r.start("B");
+    expect(r.noted()).toEqual({ B: true });
+    const b = r.ask("rm b"); await r.held();
+    expect(r.noted()).toEqual({ B: false });
+    r.platform.held[0]!(1); await b;
+  }
+  // Claude Code's permission hook doesn't wait its turn: the judge allows C while B still waits for the person.
+  for (const over of [false, true]) {
+    const r = await run([], (command) => (command.startsWith("ls") ? 0.99 : 0.5));
+    const hook = (command: string) => r.mgr.permissionHook("tg:100", { tool: "Bash", input: { command } });
+    await r.start("A"); expect(await hook("ls a")).toEqual({ behavior: "allow" });
+    if (over) await r.end("A");
+    await r.start("B"); expect(await hook("rm b")).toBeUndefined();
+    const b = r.ask("rm b"); await r.held();
+    expect(await hook("ls c")).toEqual({ behavior: "allow" });
+    expect(r.noted()).toEqual({ A: true, B: false });
+    r.platform.held[0]!(0); await b;
+  }
+  // Two came before their calls.
+  {
+    const r = await run();
+    await r.ask("ls a"); await r.ask("ls b"); await r.start("A"); await r.start("B");
+    expect(r.noted()).toEqual({ A: false, B: false });
+  }
 });
 
 test("chat messages crossing the boundary are counted: in on arrival, out per send (not per edit)", async () => {

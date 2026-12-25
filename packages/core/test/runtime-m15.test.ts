@@ -449,7 +449,7 @@ test("task cards: tool calls go to a task stream, updated on end; it is stopped 
   await mgr.handleInbound(inbound("go"));
   await until(() => !!s);
   s.emit({ type: "tool_start", id: "a", name: "Bash", input: { command: "ls" } },
-    { type: "tool_start", id: "b", name: "Bash", input: { command: "cat x" } },
+    { type: "tool_start", id: "b", name: "Read", input: { file_path: "x" } },
     { type: "tool_end", id: "a", ok: true, summary: "3 files\nmore" },
     { type: "tool_end", id: "b", ok: false });
   await until(() => platform.taskStreams[0]?.tasks.length === 4);
@@ -463,6 +463,31 @@ test("task cards: tool calls go to a task stream, updated on end; it is stopped 
   await until(() => platform.deletes.length === 1);
   expect(platform.taskStreams[0]!.stopped).toBe(true);
   expect(platform.deletes[0]!.messageId).toBe("1");
+});
+
+test("task cards: repeated calls share a card; a failure stays on it and the next call gets a new one", async () => {
+  let s!: import("./fakes.ts").FakeSession;
+  const { mgr, platform } = setup((_i, sess) => { s = sess; }, { output: { toolStatus: true } });
+  platform.taskStream = true;
+  await mgr.handleInbound(inbound("go"));
+  await until(() => !!s);
+  const call = (id: string, tool: string, ok = true) => s.emit({ type: "tool_start", id, name: `mcp__uniqlaw__container-desktop__desktop_${tool}`, input: {} }, { type: "tool_end", id, ok, summary: ok ? "fine" : "no such key" });
+  for (let i = 0; i < 5; i++) { call(`p${i}`, "press"); call(`s${i}`, "screenshot"); }
+  call("p5", "press", false);
+  call("p6", "press");
+  await until(() => platform.taskStreams[0]?.tasks.length === 24);
+  const last = new Map(platform.taskStreams[0]!.tasks.map((t) => [t.id, t]));
+  expect([...last.values()].map((t) => [t.id, t.title, t.status])).toEqual([
+    ["p0", "🖥️ Desktop · press ×6", "error"], ["s0", "🖥️ Desktop · screenshot ×5", "complete"], ["p6", "🖥️ Desktop · press", "complete"]]);
+  expect(last.get("p0")!.output).toBe("no such key");
+  // Two at once: complete only when both are.
+  s.emit({ type: "tool_start", id: "x", name: "Bash", input: {} }, { type: "tool_start", id: "y", name: "Bash", input: {} }, { type: "tool_end", id: "x", ok: true });
+  await until(() => platform.taskStreams[0]!.tasks.length === 26);
+  await Bun.sleep(20);
+  expect(platform.taskStreams[0]!.tasks.at(-1)).toMatchObject({ id: "x", title: "🛠️ Bash ×2", status: "in_progress" });
+  s.emit({ type: "tool_end", id: "y", ok: true });
+  await until(() => platform.taskStreams[0]!.tasks.at(-1)!.status === "complete");
+  s.emit({ type: "turn_end", turnId: s.turnId(), reason: "done" });
 });
 
 test("task cards: a platform without them here keeps the edited status message", async () => {

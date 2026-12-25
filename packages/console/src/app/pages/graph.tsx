@@ -162,10 +162,10 @@ export function Graph() {
     const iid = `i:${inst}`;
     if (ev.type === "tool") {
       const k = `${inst}|${ev.channelKey}`;
-      if (ev.op === "start") tools.current.set(k, ev.name); else tools.current.delete(k);
+      if (ev.op === "start") tools.current.set(k, ev.title ?? ev.name); else tools.current.delete(k);
       const owner = nodeFor(inst, ev.channelKey);
       const on = nodes.current.get(owner);
-      if (on) on.tool = ev.op === "start" ? ev.name : undefined;
+      if (on) on.tool = ev.op === "start" ? ev.title ?? ev.name : undefined;
       const sid = `t:${inst}:${ev.channelKey}#${ev.id}`;
       if (ev.op === "start" && ev.label !== undefined) {
         const n = ensure(sid, "subagent", ev.label || ev.name, owner);

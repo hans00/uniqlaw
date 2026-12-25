@@ -97,7 +97,7 @@ test("own permission requests: rules first, then the operator; a withdrawn one i
   const until = async (n: number) => { for (let i = 0; i < 200 && platform.held.length < n; i++) await Bun.sleep(5); expect(platform.held).toHaveLength(n); };
   const yes = ask("desktop_click"); await until(1); platform.held[0]!(0);
   expect(await yes).toMatchObject({ behavior: "allow" });
-  expect(platform.choices[0]!.body).toContain("mcp__agent-desktop__desktop_click");
+  expect(platform.choices[0]!.body).toContain("wants to run **Computer · click** (`agent-desktop/desktop_click`)");
   expect(platform.choices[0]!.body).toContain("Save");
   const no = ask("desktop_click"); await until(2); platform.held[1]!(1);
   expect(await no).toMatchObject({ behavior: "deny" });

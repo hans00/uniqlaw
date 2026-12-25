@@ -36,11 +36,15 @@ export class TranscriptStore {
 
   /** Mark the latest call with this tool id as finished, with what it returned (capped). */
   finishTool(channelKey: string, toolId: string, ok: boolean, summary?: string) {
+    this.updateTool(channelKey, toolId, { ok, ...(summary ? { result: summary.length > 4000 ? summary.slice(0, 4000) + "…" : summary } : {}) });
+  }
+
+  /** Add to the meta of the latest call with this tool id. */
+  updateTool(channelKey: string, toolId: string, add: Record<string, unknown>) {
     const row = this.store.db.query("SELECT id, meta FROM transcript WHERE channel_key = ? AND kind = 'tool' AND json_extract(meta, '$.id') = ? ORDER BY id DESC LIMIT 1")
       .get(channelKey, toolId) as { id: number; meta: string } | null;
     if (!row) return;
-    const meta = { ...JSON.parse(row.meta), ok, ...(summary ? { result: summary.length > 4000 ? summary.slice(0, 4000) + "…" : summary } : {}) };
-    this.store.db.query("UPDATE transcript SET meta = ? WHERE id = ?").run(JSON.stringify(meta), row.id);
+    this.store.db.query("UPDATE transcript SET meta = ? WHERE id = ?").run(JSON.stringify({ ...JSON.parse(row.meta), ...add }), row.id);
   }
 
   list(channelKey: string, limit = this.max, afterId = 0): TranscriptEntry[] {
@@ -71,8 +75,8 @@ export type RuntimeEvent =
    *  out (send / sendFile; edits are not counted). No text: the console only animates it. `chat` is the chat key. */
   | { type: "message"; dir: "in" | "out"; platform: string; chat: string; at: number }
   /** A tool call starting or ending in a session (the graph shows Claude's Task / Agent calls as subagents).
-   *  `label` is set for subagent tools only (their description). */
-  | { type: "tool"; channelKey: string; op: "start" | "end"; id: string; name: string; label?: string; ok?: boolean;
+   *  `title` is the name for people (toolTitle); `label` is set for subagent tools only (their description). */
+  | { type: "tool"; channelKey: string; op: "start" | "end"; id: string; name: string; title?: string; label?: string; ok?: boolean;
       /** end: an excerpt of what the tool returned (the console's chat shows it under the call). */
       summary?: string; at: number }
   /** A permission prompt put to a human (any platform, or the console) and its end, however it was decided. */

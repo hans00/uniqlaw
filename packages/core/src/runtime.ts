@@ -32,6 +32,7 @@ import {
   extractReactions, formatPendingForPrompt, formatToolStatus, toolReason, isPassthroughSlashCommand, isSilentReplyText,
   mergeQueued, stripSilentToken, toolInputYaml, type PendingNote, type PromptItem,
 } from "./format.ts";
+import { toolForApproval, toolTitle } from "./tool-names.ts";
 
 export type RuntimeState = "closed" | "opening" | "idle" | "running" | "interrupting";
 
@@ -149,14 +150,17 @@ interface TurnState {
   lastReply?: { ref: MsgRef; text: string };
   /** Next steps the agent offered (suggest_replies), shown as buttons under the reply when the turn ends. */
   replies?: string[];
-  tasks?: Map<string, string>;
+  tasks?: Map<string, TaskCard>;
+  /** The newest two cards: the next call of one of their tools goes into it. */
+  cards?: TaskCard[];
   taskChain?: Promise<unknown>;
   /** Coalesced edits of toolBubble (platform editIntervalMs). closed: the turn is over, nothing more is shown. */
   status?: { lastEdit: number; shown?: string; timer?: ReturnType<typeof setTimeout>; editing?: boolean; dirty?: boolean;
     sending?: boolean; closed?: boolean; fails: number };
   /** A reply (not just tool status) reached the chat this turn. */
   delivered?: boolean;
-  toolLines: string[];
+  /** The turn's tool calls as the status message shows them: repeated calls are one line. */
+  toolRuns: ToolRun[];
   denied: boolean;
   unsolicited: boolean;
   /** For task_status while the turn runs: recent activity (texts, tools) and the text being streamed now. */
@@ -167,6 +171,12 @@ interface TurnState {
    *  tainted turn stays tainted however many calls follow. `chain`: detections in observation order. */
   taint?: { found: (TaintSource & { entry: string })[]; chain: Promise<void> };
 }
+
+/** Repeated calls of one tool, in a row or alternating with one other (press, screenshot, press, …): `line` shows the
+ *  latest, with the count. */
+interface ToolRun { title: string; count: number; line: string }
+/** The task card of a run (its id is the first call's). A failed call ends the run, so that its card stays an error. */
+interface TaskCard { id: string; title: string; line: string; count: number; running: number; failed: boolean }
 
 /** What task_status shows about a task its session is still working on. */
 export interface TaskProgress {
@@ -302,9 +312,13 @@ function toolMeta(ev: { id: string; name: string; input: unknown }): Record<stri
   try { input = typeof ev.input === "string" ? ev.input : JSON.stringify(ev.input, null, 2); } catch { /* unserializable */ }
   if (input && input.length > 8000) input = input.slice(0, 8000) + "…";
   const reason = toolReason(ev.name, ev.input);
-  return { id: ev.id, name: ev.name, ...(input && input !== "{}" ? { input } : {}), ...(reason ? { reason } : {}) };
+  return { id: ev.id, name: ev.name, title: toolTitle(ev.name), ...(input && input !== "{}" ? { input } : {}), ...(reason ? { reason } : {}) };
 }
 
+/** Between tool-status messages on a platform that can't edit them (its capabilities.editIntervalMs overrides). */
+const NO_EDIT_STATUS_MS = 60_000;
+/** How long an automatic permission waits for the call it came before. */
+const EARLY_PERMISSION_MS = 5000;
 const CHAT_INSTEAD = "💬 Chat about this";
 const CHAT_INSTEAD_TEXT = "The user chose to talk about these questions in the chat instead of answering them. "
   + "Don't guess the answers: end your turn with a short note and wait for their next message.";
@@ -342,6 +356,11 @@ export class ChannelRuntime {
   private lastProgressAt = 0;
   /** Tool calls of the running turn that started but have not ended (a liveness signal for the stall watchdog). */
   private toolsInFlight = new Map<string, string>();
+  /** Calls whose row has its automatic permission, and permissions that came before their call (by title). */
+  private allowedCalls = new Set<string>();
+  private allowedEarly = new Map<string, { at: number; allowed?: unknown }>();
+  /** This turn's permission requests, by title, that nothing allowed by itself: undecided, denied, or a person's. */
+  private notAutomatic = new Map<string, number>();
   /** Permission prompts waiting for a human, by provider request id (the stall watchdog is paused meanwhile). */
   private pendingPermissions = new Map<string, AbortController>();
   /** requestPermission: the agent's tool call a request belongs to. */
@@ -1004,9 +1023,12 @@ export class ChannelRuntime {
     this.expireResume(); // another turn comes first: the resumed one is not coming back
     this.steerLog = [];
     this.steerCarry = undefined;
-    this.turn = { origins, input, ...(inputs ? { inputs: [...inputs] } : {}), retries, startedAt: Date.now(), texts: [], toolLines: [], denied: false, unsolicited: false };
+    this.turn = { origins, input, ...(inputs ? { inputs: [...inputs] } : {}), retries, startedAt: Date.now(), texts: [], toolRuns: [], denied: false, unsolicited: false };
     this.noteHumanAttachments(inputs ?? []);
     this.toolsInFlight.clear();
+    this.allowedCalls.clear();
+    this.allowedEarly.clear();
+    this.notAutomatic.clear();
     this.armStall();
     this.state = "running";
     this.record("prompt", input.text, { origins: origins.map((o) => o.kind), retry: retries || undefined, ...(inputs?.length ? { msgs: inputs.map(promptMsg) } : {}) });
@@ -1066,7 +1088,7 @@ export class ChannelRuntime {
           const carry = this.steerCarry && Date.now() < this.steerCarry.until ? this.steerCarry.origins : undefined;
           this.steerCarry = undefined;
           const resumed = carry ? undefined : this.takeResumeOrigins();
-          this.turn = { origins: carry ?? resumed ?? [], startedAt: Date.now(), texts: [], toolLines: [], denied: false, unsolicited: !carry && !resumed };
+          this.turn = { origins: carry ?? resumed ?? [], startedAt: Date.now(), texts: [], toolRuns: [], denied: false, unsolicited: !carry && !resumed };
           this.state = "running";
           this.startTyping();
         }
@@ -1075,12 +1097,12 @@ export class ChannelRuntime {
         if (ev.source === "external") {
           this.log.warn("turn carries input from outside UniQlaw (native peer messaging); routing to operators only");
           if (this.turn) { this.turn.external = true; return; }
-          this.turn = { origins: [{ kind: "system", reason: "external" }], external: true, startedAt: Date.now(), texts: [], toolLines: [], denied: false, unsolicited: true };
+          this.turn = { origins: [{ kind: "system", reason: "external" }], external: true, startedAt: Date.now(), texts: [], toolRuns: [], denied: false, unsolicited: true };
           this.state = "running";
           return;
         }
         if (this.turn && this.turn.origins.length) return; // core already owns this turn
-        this.turn = { origins: this.takeResumeOrigins() ?? [{ kind: "system", reason: "background" }], startedAt: Date.now(), texts: [], toolLines: [], denied: false, unsolicited: true };
+        this.turn = { origins: this.takeResumeOrigins() ?? [{ kind: "system", reason: "background" }], startedAt: Date.now(), texts: [], toolRuns: [], denied: false, unsolicited: true };
         this.state = "running";
         return;
       case "text":
@@ -1093,9 +1115,9 @@ export class ChannelRuntime {
         return;
       case "tool_start":
         this.observeTool(ev);
-        this.record("tool", formatToolStatus(ev.name, ev.input), toolMeta(ev));
+        this.record("tool", formatToolStatus(ev.name, ev.input), { ...toolMeta(ev), ...this.takeAllowed(ev) });
         this.noteProgress({ line: `tool: ${ev.name}` }); // name only: inputs may belong to another asker's work
-        await this.postToolStatus(formatToolStatus(ev.name, ev.input), ev.id);
+        await this.postToolStatus(ev);
         return;
       case "tool_end":
         this.observeTool(ev);
@@ -1265,7 +1287,7 @@ export class ChannelRuntime {
   }
 
   private async onFinalText(raw: string, segmentId?: string) {
-    if (!this.turn) this.turn = { origins: [{ kind: "system", reason: "background" }], startedAt: Date.now(), texts: [], toolLines: [], denied: false, unsolicited: true };
+    if (!this.turn) this.turn = { origins: [{ kind: "system", reason: "background" }], startedAt: Date.now(), texts: [], toolRuns: [], denied: false, unsolicited: true };
     if (!raw.trim()) return;
     this.turn.texts.push(raw);
     this.noteProgress({ line: `text: ${raw}`, text: raw });
@@ -1354,42 +1376,64 @@ export class ChannelRuntime {
   /** One tool-status message per turn, edited in place. Edits are coalesced to the platform's pace
    *  (capabilities.editIntervalMs) and a failed edit is retried later, never replaced by a new message: on Discord a
    *  burst of tool calls used to hit 429 and fall back to one new message per call. */
-  private async postToolStatus(line: string, toolId?: string) {
+  private async postToolStatus(ev: { id: string; name: string; input: unknown }) {
     // Hold on to this turn: it may end (or the daemon may detach) while we await the platform.
     const turn = this.turn;
     if (!turn || turn.status?.closed || !this.toolStatusOn(turn)) return;
     const target = this.visibleTarget();
     const p = target && this.host.platform(target.platform);
     if (!target || !p) return;
+    const line = addToRun(turn.toolRuns, ev);
     if (p.showActivity) {
       const { replyToMessageId: _r, ...where } = target;
       if (await p.showActivity(where, line).catch(() => false)) return;
     }
-    if (toolId && p.openTaskStream && turn.taskStream !== null && await this.postTask(turn, p, target, toolId, line)) return;
-    turn.toolLines.push(line);
-    if (turn.toolLines.length > 40) turn.toolLines.splice(0, turn.toolLines.length - 40);
+    if (ev.id && p.openTaskStream && turn.taskStream !== null && await this.postTask(turn, p, target, ev)) return;
     const st = (turn.status ??= { lastEdit: 0, fails: 0 });
     const { replyToMessageId: _r, ...plain } = target;
-    if (!p.edit || !p.capabilities.edit) {
-      const ref = await p.send(plain, line).catch(() => undefined);
-      if (ref) this.keepBubble(turn, ref, false);
-      return;
-    }
+    if (!p.edit || !p.capabilities.edit) return this.postStatusDigest(turn, p, plain);
     if (turn.toolBubble || st.sending) return this.scheduleStatusEdit(turn, p);
     st.sending = true;
-    const text = toolStatusText(turn.toolLines);
+    const text = toolStatusText(turn.toolRuns);
     const ref = await p.send(plain, text).catch(() => undefined);
     st.sending = false;
     if (!ref) return; // the next tool call tries again
     st.shown = text;
     st.lastEdit = Date.now();
     if (!this.keepBubble(turn, ref, true)) return;
-    if (toolStatusText(turn.toolLines) !== text) this.scheduleStatusEdit(turn, p);
+    if (toolStatusText(turn.toolRuns) !== text) this.scheduleStatusEdit(turn, p);
   }
 
-  /** A tool call as a task card; false when the platform has no task stream here (the status message is used). */
-  private async postTask(turn: TurnState, p: PlatformAdapter, target: Target, id: string, title: string): Promise<boolean> {
-    (turn.tasks ??= new Map()).set(id, title);
+  /** Without edits (LINE): the first call at once, then at most one message per interval with the calls since the last
+   *  one. What is left when the turn ends is not sent: the reply is there. */
+  private async postStatusDigest(turn: TurnState, p: PlatformAdapter, to: Target): Promise<void> {
+    const st = turn.status!;
+    if (st.closed || st.timer || st.sending || !turn.toolRuns.length) return;
+    const wait = st.lastEdit + (p.capabilities.editIntervalMs ?? NO_EDIT_STATUS_MS) - Date.now();
+    if (wait > 0) {
+      st.timer = setTimeout(() => { st.timer = undefined; void this.postStatusDigest(turn, p, to); }, wait);
+      return;
+    }
+    const text = toolStatusText(turn.toolRuns);
+    turn.toolRuns = [];
+    st.lastEdit = Date.now();
+    st.sending = true;
+    const ref = await p.send(to, text).catch(() => undefined);
+    st.sending = false;
+    if (ref && !this.keepBubble(turn, ref, false)) return;
+    return this.postStatusDigest(turn, p, to);
+  }
+
+  /** A tool call as a task card (repeated calls of a tool share one); false when the platform has no task stream here (the status message is used). */
+  private async postTask(turn: TurnState, p: PlatformAdapter, target: Target, ev: { id: string; name: string; input: unknown }): Promise<boolean> {
+    const name = toolTitle(ev.name);
+    let card = turn.cards?.find((c) => c.title === name && !c.failed);
+    if (!card) turn.cards = [...(turn.cards ?? []).slice(-1), card = { id: ev.id, title: name, line: "", count: 0, running: 0, failed: false }];
+    card.count++;
+    card.running++;
+    const title = card.line = formatToolStatus(ev.name, ev.input, card.count);
+    const id = card.id;
+    (turn.tasks ??= new Map()).set(ev.id, card);
     const run = async (): Promise<boolean> => {
       if (turn.taskStream === null || turn.status?.closed) return turn.taskStream !== null;
       if (turn.taskStream) {
@@ -1411,13 +1455,19 @@ export class ChannelRuntime {
 
   private endTask(id: string, ok: boolean, summary?: string) {
     const turn = this.turn;
-    const title = turn?.tasks?.get(id);
-    if (!turn || title === undefined) return;
+    const card = turn?.tasks?.get(id);
+    if (!turn || !card) return;
     turn.tasks!.delete(id);
-    const out = summary?.trim() ? summary.trim().split("\n")[0]!.slice(0, 200) : undefined;
+    card.running--;
+    // One failure marks a shared card for good; it is complete once none of its calls runs.
+    if (ok && (card.failed || card.running > 0)) return;
+    if (!ok) card.failed = true;
+    // A shared card has one place for output: what went wrong, not one call's result.
+    const out = summary?.trim() && (!ok || card.count === 1) ? summary.trim().split("\n")[0]!.slice(0, 200) : undefined;
+    const title = card.line;
     turn.taskChain = (turn.taskChain ?? Promise.resolve()).then(async () => {
       if (turn.taskStream && !turn.status?.closed)
-        await turn.taskStream.task({ id, title, status: ok ? "complete" : "error", ...(out ? { output: out } : {}) }).catch(() => false);
+        await turn.taskStream.task({ id: card.id, title, status: ok ? "complete" : "error", ...(out ? { output: out } : {}) }).catch(() => false);
     });
   }
 
@@ -1450,7 +1500,7 @@ export class ChannelRuntime {
     st.timer = undefined;
     st.dirty = false;
     if (st.closed || !turn.toolBubble) return;
-    const text = toolStatusText(turn.toolLines);
+    const text = toolStatusText(turn.toolRuns);
     if (text === st.shown) return;
     st.editing = true;
     const ok = await p.edit!(turn.toolBubble, text).catch(() => false);
@@ -1563,6 +1613,9 @@ export class ChannelRuntime {
   private async finishTurnInner(reason: "done" | "interrupted" | "error", error?: string, limit?: UsageLimit) {
     clearTimeout(this.stallTimer);
     this.toolsInFlight.clear();
+    this.allowedCalls.clear();
+    this.allowedEarly.clear();
+    this.notAutomatic.clear();
     // The turn is over: a prompt still waiting has nothing left to answer, and hook verdicts belong to this turn.
     this.cancelPermissions();
     this.hookEscalated = [];
@@ -1667,6 +1720,7 @@ export class ChannelRuntime {
     const ac = new AbortController();
     this.pendingPermissions.get(ev.id)?.abort();
     this.pendingPermissions.set(ev.id, ac);
+    if (ev.kind !== "question") this.countRequest(ev.tool); // now: it may wait for the ones before it
     return this.permissionChain = this.permissionChain
       .then(() => (ac.signal.aborted ? undefined : this.onPermissionInner(ev, ac.signal, by)))
       .catch((e) => this.log.error("permission handling failed", { tool: ev.tool, e: String(e) }))
@@ -1734,23 +1788,24 @@ export class ChannelRuntime {
     const cwd = this.host.cwdFor?.(this.channelKey) ?? this.host.projectDir;
     const d = decide(perms.rules, ruleRequest(ev.tool, ev.input),
       { cwd, ...(perms.dirScope ? { dirScope: perms.dirScope } : {}), dialect: requestDialect(ev.tool, ev.input, this.capabilities.shellDialects) });
+    if (d.action !== "allow") this.dropGuess(ev.tool);
     if (d.action === "deny") {
-      this.record("permission", `${ev.tool}: deny (${d.rule?.source ?? "rules"})`, { decision: "deny", by: "policy" });
+      this.record("permission", `${toolTitle(ev.tool)}: deny (${d.rule?.source ?? "rules"})`, { decision: "deny", by: "policy" });
       return this.deny(s, ev, `blocked by policy: ${d.rule?.source ?? "permission rules"}`);
     }
     if (d.action === "allow") {
-      this.record("permission", `${ev.tool}: allow (${d.rule?.source ?? "rules"})`, { decision: "allow", by: "policy" });
+      this.noteAllowed(ev.tool, { by: "policy", rule: d.rule?.source.replace(/^allow /, "") ?? "rules" });
       return s.respondPermission(ev.id, { behavior: "allow", scope: "once" }, onceOption(ev.options));
     }
     // No rule decided: the judge (when one is set), then the operator.
     const judged = await this.dialogVerdict(ev) ?? await this.judgeStage(ev);
     if (signal?.aborted) return;
     if (judged?.outcome.action === "allow") {
-      this.record("permission", `${ev.tool}: allow (${judged.note})`, { decision: "allow", by: "judge", pSafe: judged.pSafe });
+      this.noteAllowed(ev.tool, { by: "judge", rule: judged.note ?? "judge", pSafe: judged.pSafe });
       return s.respondPermission(ev.id, { behavior: "allow", scope: "once" }, onceOption(ev.options));
     }
     if (judged?.outcome.action === "deny") {
-      this.record("permission", `${ev.tool}: deny (${judged.outcome.rule})`, { decision: "deny", by: "policy" });
+      this.record("permission", `${toolTitle(ev.tool)}: deny (${judged.outcome.rule})`, { decision: "deny", by: "policy" });
       return this.deny(s, ev, `blocked by policy: ${judged.outcome.rule}`);
     }
     const decided = (humanDecision: ApprovalDecisionRecord["humanDecision"]) => {
@@ -1769,8 +1824,8 @@ export class ChannelRuntime {
     // Structured input as YAML (commands and file contents as blocks, not escaped JSON); raw dialog text cleaned.
     const detail = (typeof ev.input === "string" ? cleanDialogText(ev.input) : toolInputYaml(ev.input)).replace(/```/g, "`\u200b``");
     const facts = await this.screenOf(ev);
-    const title = cleanDialogText(ev.title || "Permission request").split("\n")[0]!.slice(0, 120);
-    const body = [...(judged?.note ? [`🤖 ${judged.note}`] : []), `**${this.displayName()}** wants to run **${ev.tool}**`, ...(facts ? screenLines(facts) : []), "```", truncate(detail, 2000), "```"].join("\n");
+    const title = cleanDialogText((ev.title || "Permission request").replace(/\bmcp__[\w-]+/g, toolTitle)).split("\n")[0]!.slice(0, 120);
+    const body = [...(judged?.note ? [`🤖 ${judged.note}`] : []), `**${this.displayName()}** wants to run ${toolForApproval(ev.tool)}`, ...(facts ? screenLines(facts) : []), "```", truncate(detail, 2000), "```"].join("\n");
     // A human is being asked: live UIs show it (the office raises a hand) until it is decided.
     const live = (op: "ask" | "done") => { try { this.host.emit?.({ type: "permission", channelKey: this.channelKey, op, id: ev.id, tool: ev.tool, at: Date.now() }); } catch { /* listener */ } };
     live("ask");
@@ -1783,7 +1838,7 @@ export class ChannelRuntime {
       ...(signal ? { signal } : {}),
     }).catch(() => null).finally(() => { hideScreen(); live("done"); if (this.turn) this.showTurnState("working"); });
     // Withdrawn while the human was deciding: the provider moved on, there is nothing left to answer.
-    if (signal?.aborted) { decided("cancelled"); this.record("permission", `${ev.tool}: cancelled (resolved elsewhere)`, { decision: "cancelled" }); return; }
+    if (signal?.aborted) { decided("cancelled"); this.record("permission", `${toolTitle(ev.tool)}: cancelled (resolved elsewhere)`, { decision: "cancelled" }); return; }
     if (choice === null) { decided("timeout"); return this.deny(s, ev, "approval timed out"); }
     const judgeMeta = judged ? { by: "operator", ...(judged.pSafe !== undefined ? { pSafe: judged.pSafe } : {}) } : {};
     if (ev.options?.length) {
@@ -1792,11 +1847,11 @@ export class ChannelRuntime {
       const isDeny = /^(no|deny|cancel|reject)/i.test(label.trim());
       if (isDeny && this.turn) this.turn.denied = true;
       decided(isDeny ? "deny" : "allow");
-      this.record("permission", `${ev.tool}: ${label}`, { decision: isDeny ? "deny" : "allow", ...judgeMeta });
+      this.record("permission", `${toolTitle(ev.tool)}: ${label}`, { decision: isDeny ? "deny" : "allow", ...judgeMeta });
       return s.respondPermission(ev.id, isDeny ? { behavior: "deny" } : { behavior: "allow" }, choice + 1);
     }
     decided(choice === 0 ? "allow" : "deny");
-    this.record("permission", `${ev.tool}: ${choice === 0 ? "allow" : "deny"}`, { decision: choice === 0 ? "allow" : "deny", ...judgeMeta });
+    this.record("permission", `${toolTitle(ev.tool)}: ${choice === 0 ? "allow" : "deny"}`, { decision: choice === 0 ? "allow" : "deny", ...judgeMeta });
     return choice === 0 ? s.respondPermission(ev.id, { behavior: "allow" }, 1) : this.deny(s, ev, "denied by operator");
   }
 
@@ -1808,11 +1863,11 @@ export class ChannelRuntime {
     // A TUI dialog (claude-tmux) is answered by option number: no form (an own answer can't be typed into it), no
     // added "Chat about this" (it lists its own).
     const r = await this.askHuman(qs, { id: ev.id, tool: ev.tool, form: structured, chat: structured, ...(signal ? { signal } : {}) });
-    if (r.kind === "cancelled") { this.record("permission", `${ev.tool}: cancelled (resolved elsewhere)`, { decision: "cancelled" }); return; }
+    if (r.kind === "cancelled") { this.record("permission", `${toolTitle(ev.tool)}: cancelled (resolved elsewhere)`, { decision: "cancelled" }); return; }
     if (r.kind === "none") return this.deny(s, ev, "No one can answer here; ask the question in your reply instead.");
     if (r.kind === "timeout") return this.deny(s, ev, "The user did not answer the question in time; ask it in your reply instead.");
     if (r.kind !== "answers") return this.chatInstead(s, ev);
-    this.record("permission", `${ev.tool}: ${Object.values(r.answers).join(" / ")}`, { decision: "answer" });
+    this.record("permission", `${toolTitle(ev.tool)}: ${Object.values(r.answers).join(" / ")}`, { decision: "answer" });
     if (structured) return s.answerQuestions!(ev.id, r.answers);
     return s.respondPermission!(ev.id, { behavior: "allow" }, r.last + 1);
   }
@@ -1826,7 +1881,7 @@ export class ChannelRuntime {
     try {
       const r = await this.askHuman(questions, { id, tool: "ask_user", form: true, chat: true, signal: ac.signal });
       if (r.kind === "answers") {
-        this.record("permission", `ask_user: ${Object.values(r.answers).join(" / ")}`, { decision: "answer" });
+        this.record("permission", `${toolTitle("ask_user")}: ${Object.values(r.answers).join(" / ")}`, { decision: "answer" });
         return { answers: r.answers };
       }
       return { unanswered: r.kind === "chat" ? CHAT_INSTEAD_TEXT
@@ -1891,7 +1946,7 @@ export class ChannelRuntime {
 
   /** The user chose to talk about the questions rather than answer them. */
   private chatInstead(s: AgentSession, ev: { id: string; tool: string; options?: string[] }) {
-    this.record("permission", `${ev.tool}: chat about it instead`, { decision: "chat" });
+    this.record("permission", `${toolTitle(ev.tool)}: chat about it instead`, { decision: "chat" });
     return this.deny(s, ev, CHAT_INSTEAD_TEXT);
   }
 
@@ -1955,14 +2010,16 @@ export class ChannelRuntime {
     if (!cfg || cfg.mode === "off" || !this.session) return undefined;
     this.hookActive = true;
     const ev = { type: "permission_request" as const, id: `hook:${crypto.randomUUID()}`, tool: req.tool, input: req.input, title: "" };
+    this.countRequest(req.tool);
     const judged = await this.judgeStage(ev);
+    if (judged?.outcome.action !== "allow") this.dropGuess(req.tool);
     if (!judged) return undefined;
     if (judged.outcome.action === "allow") {
-      this.record("permission", `${req.tool}: allow (${judged.note})`, { decision: "allow", by: "judge", pSafe: judged.pSafe });
+      this.noteAllowed(req.tool, { by: "judge", rule: judged.note ?? "judge", pSafe: judged.pSafe });
       return { behavior: "allow" };
     }
     if (judged.outcome.action === "deny") {
-      this.record("permission", `${req.tool}: deny (${judged.outcome.rule})`, { decision: "deny", by: "policy" });
+      this.record("permission", `${toolTitle(req.tool)}: deny (${judged.outcome.rule})`, { decision: "deny", by: "policy" });
       return { behavior: "deny", message: `blocked by policy: ${judged.outcome.rule}` };
     }
     this.hookEscalated.push({ at: Date.now(), tool: req.tool, input: req.input, fingerprint: inputFingerprint(req.tool, req.input), judged });
@@ -2239,9 +2296,56 @@ export class ChannelRuntime {
       if (d) label = d.slice(0, 80);
     }
     try {
-      this.host.emit({ type: "tool", channelKey: this.channelKey, op: ev.type === "tool_start" ? "start" : "end", id: ev.id, name,
+      this.host.emit({ type: "tool", channelKey: this.channelKey, op: ev.type === "tool_start" ? "start" : "end", id: ev.id, name, title: toolTitle(name),
         ...(label ? { label } : {}), ...(ev.type === "tool_end" ? { ok: ev.ok, ...(ev.summary ? { summary: ev.summary.slice(0, 4000) } : {}) } : {}), at: Date.now() });
     } catch { /* a listener failing must not break the turn */ }
+  }
+
+  /** A rule or the judge allowed a call: kept with the call's own row (`allowed`), not as a row of its own, which every
+   *  chat client shows as a line. The request names the tool, not the call. It is noted only when it can be no
+   *  other call's: exactly one call of the tool runs, it has no decision yet, and every other request for the tool this
+   *  turn was allowed by itself too (else the running call may be one a person is asked about). With none running it is
+   *  for one about to be reported (claude-tmux reads its calls from a file, a moment later). The log has every
+   *  decision. */
+  private noteAllowed(tool: string, allowed: { by: "policy" | "judge"; rule: string; pSafe?: number }) {
+    this.log.info("tool allowed", { tool, by: allowed.by, rule: allowed.rule });
+    const title = toolTitle(tool);
+    const others = (this.notAutomatic.get(title) ?? 1) - 1; // without this one
+    this.notAutomatic.set(title, Math.max(0, others));
+    if (others > 0) return;
+    const running = this.runningCalls(title);
+    if (!running.length) {
+      // Two waiting for their calls: which is whose can't be told.
+      const e = this.allowedEarly.get(title), several = e && Date.now() - e.at <= EARLY_PERMISSION_MS;
+      this.allowedEarly.set(title, { at: Date.now(), ...(several ? {} : { allowed }) });
+    } else if (running.length === 1 && !this.allowedCalls.has(running[0]!)) this.setAllowed(running[0]!, allowed);
+  }
+  private takeAllowed(ev: { id: string; name: string }): { allowed?: unknown } {
+    const title = toolTitle(ev.name), e = this.allowedEarly.get(title);
+    if (!e) return {};
+    this.allowedEarly.delete(title);
+    if (!e.allowed || Date.now() - e.at > EARLY_PERMISSION_MS || this.notAutomatic.get(title) || this.runningCalls(title).length !== 1) return {};
+    this.allowedCalls.add(ev.id);
+    return { allowed: e.allowed };
+  }
+  private runningCalls(title: string): string[] {
+    return [...this.toolsInFlight].filter(([, name]) => toolTitle(name) === title).map(([id]) => id);
+  }
+  private setAllowed(id: string, allowed: unknown) {
+    this.allowedCalls.add(id);
+    try { this.host.transcript?.updateTool(this.channelKey, id, { allowed }); } catch { /* transcript is best effort */ }
+  }
+  /** A request came in: not automatic until noteAllowed says so. */
+  private countRequest(tool: string) {
+    const title = toolTitle(tool);
+    this.notAutomatic.set(title, (this.notAutomatic.get(title) ?? 0) + 1);
+  }
+  /** This request was not allowed by a rule: if the only running call of its tool has a permission noted, that may have
+   *  been another call's (one reported just after it). */
+  private dropGuess(tool: string) {
+    const title = toolTitle(tool), running = this.runningCalls(title);
+    this.allowedEarly.delete(title);
+    if (running.length === 1 && this.allowedCalls.has(running[0]!)) this.setAllowed(running[0]!, undefined);
   }
 
   private record(kind: TranscriptKind, text: string, meta?: Record<string, unknown>) {
@@ -2359,7 +2463,18 @@ export function cleanDialogText(s: string): string {
     .join("\n");
 }
 
-/** The tool-status message: the latest calls, newest last. */
-function toolStatusText(lines: string[]): string {
-  return lines.slice(-8).join("\n");
+/** The tool-status message: the latest runs of calls, in the order they started. */
+function toolStatusText(runs: ToolRun[]): string {
+  return runs.slice(-8).map((r) => r.line).join("\n");
+}
+
+/** Count a call to one of the newest two runs when it is the same tool, else start one; returns the run's line. */
+function addToRun(runs: ToolRun[], ev: { name: string; input: unknown }): string {
+  const title = toolTitle(ev.name);
+  let run = runs.slice(-2).find((r) => r.title === title);
+  if (!run) {
+    runs.push(run = { title, count: 0, line: "" });
+    if (runs.length > 40) runs.shift();
+  }
+  return run.line = formatToolStatus(ev.name, ev.input, ++run.count);
 }

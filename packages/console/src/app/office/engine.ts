@@ -258,7 +258,7 @@ export class OfficeEngine {
     if (ev.type === "tool") {
       const d = this.deskOf(room, ev.channelKey);
       if (!d) return;
-      d.tool = ev.op === "start" ? ev.name : undefined;
+      d.tool = ev.op === "start" ? ev.title ?? ev.name : undefined;
       const id = `${room}::${ev.channelKey}#${ev.id}`;
       if (ev.op === "start" && ev.label !== undefined) this.internArrive(id, d, ev.label);
       else if (ev.op === "end") { const i = this.interns.get(id); if (i) this.internLeave(i); }
