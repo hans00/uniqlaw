@@ -17,7 +17,8 @@ export type From =
 /** messageId: in a console chat, the key of the message it answers. */
 export interface Reply { author: string; fromBot: boolean; snippet: string; messageId?: string }
 /** `ended`: its turn is over but no result ever came (the provider sends none for this tool): not running. */
-export interface ToolCall { id: string; key: string; name: string; line: string; reason?: string; input?: string; ok?: boolean; result?: string; ended?: boolean; at: number }
+/** `title`: the tool for people ("🖥️ Desktop · press"). `allowed`: the rule or judge that let it run without asking. */
+export interface ToolCall { id: string; key: string; name: string; title: string; line: string; allowed?: string; reason?: string; input?: string; ok?: boolean; result?: string; ended?: boolean; at: number }
 
 /** A file the agent sent into the chat (send_file), kept on the main daemon to be downloaded by id. */
 export interface SentFile { id: string; name: string; kind: string; size: number }
@@ -30,6 +31,16 @@ export type Item =
   | { type: "tools"; key: string; at: number; calls: ToolCall[] }
   | { type: "thinking"; key: string; at: number; text: string }
   | { type: "note"; key: string; at: number; text: string; tone: "info" | "warn" | "error" };
+
+/** The line of a folded group whose calls are all of one tool: "🖥️ Desktop · screenshot ×12". Undefined: they differ. */
+export function sameTool(calls: ToolCall[]): string | undefined {
+  const [first] = calls;
+  return first && calls.length > 1 && calls.every((c) => c.title === first.title) ? `${first.title} ×${calls.length}` : undefined;
+}
+/** The tool a status line names: its emoji and the title (older rows, which have none in their meta: up to the reason
+ *  or the detail). */
+const titleOf = (line: string, title: unknown) =>
+  typeof title === "string" && line.includes(title) ? line.slice(0, line.indexOf(title) + title.length) : line.split(/: | · /)[0]!;
 
 const SILENT = /^[\s`"'*_~]*(NO_REPLY|HEARTBEAT_OK)[\s`"'*_~.!?]*$/;
 /** Agent text as people saw it: no reaction tags, no trailing silent token. */
@@ -113,7 +124,8 @@ export function toChat(entries: Entry[]): Item[] {
       case "thinking": out.push({ type: "thinking", key: String(e.id), at: e.at, text: e.text }); break;
       case "tool": {
         const m = e.meta ?? {};
-        const call: ToolCall = { id: String(m.id ?? e.id), key: String(e.id), name: String(m.name ?? ""), line: e.text, at: e.at,
+        const call: ToolCall = { id: String(m.id ?? e.id), key: String(e.id), name: String(m.name ?? ""), title: titleOf(e.text, m.title), line: e.text, at: e.at,
+          ...(typeof (m.allowed as { rule?: unknown } | undefined)?.rule === "string" ? { allowed: (m.allowed as { rule: string }).rule } : {}),
           ...(typeof m.reason === "string" ? { reason: m.reason } : {}), ...(typeof m.input === "string" ? { input: m.input } : {}),
           ...(typeof m.ok === "boolean" ? { ok: m.ok } : {}), ...(typeof m.result === "string" ? { result: m.result } : {}) };
         const prev = out.at(-1);
@@ -123,6 +135,9 @@ export function toChat(entries: Entry[]): Item[] {
       }
       case "permission": {
         const d = e.meta?.decision;
+        // Allowed without asking anyone (rows of an older daemon; newer ones keep it with the call): not a message, and
+        // between two calls it would split their group.
+        if (d === "allow" && (e.meta?.by === "policy" || e.meta?.by === "judge")) break;
         out.push({ type: "note", key: String(e.id), at: e.at, text: e.text, tone: d === "deny" ? "warn" : "info" });
         break;
       }

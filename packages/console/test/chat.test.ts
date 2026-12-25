@@ -1,7 +1,7 @@
 // The console chat (docs §17 M8): transcript → chat items, and the markdown renderer (elements only, never HTML).
 import { describe, expect, test } from "bun:test";
 import type { VNode } from "preact";
-import { parsePrompt, toChat, type Entry } from "../src/app/chat-model.ts";
+import { parsePrompt, sameTool, toChat, type Entry } from "../src/app/chat-model.ts";
 import { Md } from "../src/app/md.tsx";
 
 /** A rendered tree as compact markup, to compare against. */
@@ -62,6 +62,20 @@ describe("transcript to chat", () => {
     expect(chat[2]).toMatchObject({ text: "Done", silent: false });
     expect(chat[3]).toMatchObject({ silent: true });
     expect(chat[4]).toMatchObject({ tone: "error", text: "The turn failed. boom" });
+  });
+
+  test("automatic permissions are no messages and don't split the calls; denials and people's decisions show", () => {
+    const tool = (id: number, name = "press", meta = {}): Entry => ({ id, kind: "tool", text: `🖥️ Desktop · ${name} · x: y`, at: id, meta: { id: `t${id}`, name, title: `Desktop · ${name}`, ok: true, ...meta } });
+    const perm = (id: number, meta: Record<string, unknown>): Entry => ({ id, kind: "permission", text: `p${id}`, at: id, meta });
+    const chat = toChat([tool(1), perm(2, { decision: "allow", by: "policy" }), tool(3), perm(4, { decision: "allow", by: "judge" }), tool(5, "press", { allowed: { by: "policy", rule: "Mcp(container-desktop)" } }),
+      perm(6, { decision: "deny", by: "policy" }), tool(7), tool(8, "screenshot"), perm(9, { decision: "allow" }), perm(10, { decision: "allow", by: "operator" })]);
+    expect(chat.map((c) => (c.type === "tools" ? c.calls.length : c.type === "note" && [c.text, c.tone]))).toEqual([3, ["p6", "warn"], 2, ["p9", "info"], ["p10", "info"]]);
+    const [a, , b] = chat.map((c) => (c.type === "tools" ? c.calls : []));
+    expect(a!.map((c) => c.allowed)).toEqual([undefined, undefined, "Mcp(container-desktop)"]);
+    expect([sameTool(a!), sameTool(b!), sameTool(a!.slice(0, 1))]).toEqual(["🖥️ Desktop · press ×3", undefined, undefined]);
+    // Rows of an older daemon have no title.
+    const old = toChat([1, 2].map((id) => ({ id, kind: "tool", text: `🛠️ Bash: why ${id} · ls`, at: id, meta: { name: "Bash" } })))[0]!;
+    expect(old.type === "tools" && sameTool(old.calls)).toBe("🛠️ Bash ×2");
   });
 
   test("an agent reply says whether it was shown in a chat; older entries say nothing (shown)", () => {

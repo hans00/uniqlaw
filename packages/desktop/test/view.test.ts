@@ -199,7 +199,7 @@ test("in the app's language", () => {
   const chat = addEntries(emptyChat(), [
     { id: 1, kind: "prompt", text: "x", at: at(15, 9), meta: { msgs: [{ at: at(15, 9), text: "hi", from: desk }] } },
     { id: 2, kind: "tool", text: "Bash ls", at: at(15, 9), meta: { name: "Bash" } },
-    { id: 3, kind: "tool", text: "Bash ls", at: at(15, 9), meta: { name: "Bash" } },
+    { id: 3, kind: "tool", text: "Read a", at: at(15, 9), meta: { name: "Read" } },
     { id: 4, kind: "turn_end", text: "error", at: at(15, 9), meta: { reason: "error", error: "boom" } },
   ]);
   const v = buildView(base({ status: status(), chats: new Map([["", chat]]), lang: "zh-TW" }));

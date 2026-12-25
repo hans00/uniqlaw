@@ -1,6 +1,6 @@
 // What the window shows (the Rust window draws it, window/src/lib.rs `State`), built from the node's status and the
 // chat with each main agent. Pure, so it is tested without a window.
-import type { ToolCall } from "@uniqlaw/console/chat-model";
+import { sameTool, type ToolCall } from "@uniqlaw/console/chat-model";
 import type { NodeLink, NodeStatus } from "./client.ts";
 import { EN, tr, type Lang, type LangSetting, type T } from "./i18n.ts";
 import { chatBlocked, internalRow, linkLabel, rows, type ChatState, type Row, type RowReply } from "./model.ts";
@@ -216,7 +216,7 @@ export function messagesOf(list: Row[], c: MsgCtx): MsgV[] {
     }
     const m = blank({ key: r.key, kind: r.kind, time: hm(new Date(r.at)) });
     if (r.kind === "tools") {
-      m.text = r.calls.length === 1 ? r.calls[0]!.line : c.t("Used {n} tools", { n: r.calls.length });
+      m.text = r.calls.length === 1 ? r.calls[0]!.line : sameTool(r.calls) ?? c.t("Used {n} tools", { n: r.calls.length });
       m.calls = r.calls.map((x) => ({ name: x.name, line: x.line, state: callState(x), detail: (x.result ?? x.input ?? "").slice(0, 400) }));
     } else if (r.kind === "note") { m.text = noteText(r.text, c.t); m.tone = r.tone; }
     else {

@@ -4,7 +4,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ChannelManager, DEFAULT_PERMISSIONS, StateStore, TranscriptStore, formatToolStatus, parseSettings, silentLogger, toolReason, type Profile } from "../src/index.ts";
+import { ChannelManager, DEFAULT_PERMISSIONS, StateStore, TranscriptStore, formatToolStatus, parseSettings, silentLogger, parseRules, toolReason, type Profile } from "../src/index.ts";
 import { CAPS, FakePlatform, FakeProvider } from "./fakes.ts";
 
 const cleanups: (() => unknown)[] = [];
@@ -48,6 +48,45 @@ test("prompts record their messages; tools their reason, input and result; think
   expect(rows.find((e) => e.kind === "tool")).toMatchObject({ text: "🛠️ Bash: List files · ls", meta: { id: "c1", name: "Bash", reason: "List files", ok: true, result: "a\nb" } });
   // The chat's tool status line shows the reason as well.
   expect(platform.sent.some((m) => m.text.includes("Bash: List files"))).toBe(true);
+});
+
+test("an automatic permission is kept with its call, not as a row; a denial and a person's decision are rows", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "uq-allow-"));
+  const store = new StateStore(join(dir, "state.db"));
+  const transcript = new TranscriptStore(store);
+  const settings = parseSettings({ profiles: { main: { provider: "fake" } }, queue: { debounceMs: 0 } });
+  let s!: import("./fakes.ts").FakeSession;
+  const provider = new FakeProvider((_input, sess) => { s = sess; }, CAPS);
+  const platform = new FakePlatform();
+  const rules = parseRules([{ rule: "Mcp(container-desktop)", action: "allow" }, { rule: "Mcp(container-desktop/desktop_launch)", action: "deny" }]);
+  const profile: Profile = { name: "main", provider: "fake", options: {}, permissions: { ...DEFAULT_PERMISSIONS, rules } };
+  const mgr = new ChannelManager({ log: silentLogger, settings, store, transcript, projectDir: dir, instanceId: "t",
+    providers: new Map([["fake", provider]]), platforms: new Map([["tg", platform]]), profiles: new Map([["main", profile]]),
+    gatewayFor: () => undefined, systemPrompt: async () => ({ fragments: [] }), providerEnv: async () => ({}) });
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }), () => store.close(), () => mgr.stop());
+  await mgr.handleInbound({ platform: "tg", channelKey: "tg:100", replyTarget: { platform: "tg", chatId: "100" }, ref: { platform: "tg", chatId: "100", messageId: "m1" },
+    sender: { id: "7", name: "Hans" }, trusted: true, multiparty: false, text: "go", attachments: [], receivedAt: Date.now() });
+  await until(() => !!s);
+  const rows = () => transcript.list("tg:100").filter((e) => e.kind === "tool" || e.kind === "permission");
+  const ask = (tool: string) => mgr.requestPermission("tg:100", { tool: `mcp__container-desktop__${tool}`, input: {} });
+  const start = (id: string, tool: string) => s.emit({ type: "tool_start", id, name: `mcp__uniqlaw__container-desktop__${tool}`, input: {} });
+  // Asked while its call runs, and a moment before its call is reported.
+  start("a", "desktop_press");
+  await until(() => rows().length === 1);
+  expect(await ask("desktop_press")).toMatchObject({ behavior: "allow" });
+  s.emit({ type: "tool_end", id: "a", ok: true });
+  expect(await ask("desktop_screenshot")).toMatchObject({ behavior: "allow" });
+  start("b", "desktop_screenshot");
+  await until(() => rows().length === 2);
+  expect(await ask("desktop_launch")).toMatchObject({ behavior: "deny" });
+  s.emit({ type: "permission_request", id: "p", tool: "Bash", input: { command: "x" }, title: "Run" }); // the fake platform's person allows
+  await until(() => rows().length === 4);
+  const allowed = { by: "policy", rule: "Mcp(container-desktop)" };
+  expect(rows().map((e) => [e.kind, e.text, e.meta?.allowed ?? e.meta?.decision])).toEqual([
+    ["tool", "🖥️ Desktop · press", allowed], ["tool", "🖥️ Desktop · screenshot", allowed],
+    ["permission", "Desktop · launch: deny (deny Mcp(container-desktop/desktop_launch))", "deny"], ["permission", "Bash: allow", "allow"]]);
+  expect(rows()[0]!.meta).toMatchObject({ ok: true, title: "Desktop · press" });
+  s.emit({ type: "turn_end", turnId: s.turnId(), reason: "done" });
 });
 
 test("chat messages crossing the boundary are counted: in on arrival, out per send (not per edit)", async () => {

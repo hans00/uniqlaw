@@ -202,6 +202,7 @@ export default {
   "failed": "失敗",
   "Input": "入力",
   "Result": "結果",
+  "Allowed by {rule}": "{rule} により許可",
   "No details.": "詳細はありません。",
   "{n} tool calls": "ツール呼び出し {n} 件",
   "{n} failed": "{n} 件失敗",

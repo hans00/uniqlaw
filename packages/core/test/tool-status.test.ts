@@ -56,7 +56,7 @@ test("a burst of tool calls is one status message; edits are coalesced to editIn
   const { mgr } = setup((_i, sess) => { s = sess; }, { platform });
   await mgr.handleInbound(dm("go"));
   await until(() => !!s);
-  for (let i = 1; i <= 12; i++) { s.emit(tool(String(i))); await Bun.sleep(10); }
+  for (let i = 1; i <= 12; i++) { s.emit({ ...tool(String(i)), name: `Tool${i}` } as AgentEvent); await Bun.sleep(10); }
   await Bun.sleep(700);
   expect(platform.sent.filter((m) => isStatus(m.text))).toHaveLength(1);
   // 12 calls over ~120 ms + the wait: a handful of edits, not 11; the last one shows the newest call.
@@ -66,6 +66,36 @@ test("a burst of tool calls is one status message; edits are coalesced to editIn
   expect(platform.edits.at(-1)!.text.split("\n")).toHaveLength(8); // latest 8 calls
   for (let i = 1; i < platform.edits.length; i++) expect(platform.edits[i]!.ref).toEqual(platform.edits[0]!.ref);
   s.emit({ type: "turn_end", turnId: s.turnId(), reason: "done" });
+});
+
+const desk = (id: string, t: string): AgentEvent => ({ type: "tool_start", id, name: `mcp__uniqlaw__container-desktop__desktop_${t}`, input: {} });
+
+test("repeated calls of a tool are one line with a count, also when two tools alternate", async () => {
+  let s!: FakeSession;
+  const { mgr, platform } = setup((_i, sess) => { s = sess; });
+  await mgr.handleInbound(dm("go"));
+  await until(() => !!s);
+  s.emit(tool("0"));
+  for (let i = 1; i <= 12; i++) s.emit(desk(`p${i}`, "press"), desk(`s${i}`, "screenshot"));
+  await until(() => platform.edits.at(-1)?.text === "🛠️ Bash · cmd-0\n🖥️ Desktop · press ×12\n🖥️ Desktop · screenshot ×12");
+  expect(platform.sent).toHaveLength(1);
+  s.emit({ type: "turn_end", turnId: s.turnId(), reason: "done" });
+});
+
+test("without edits: the first call at once, then one message per interval with the counts; the rest is dropped at the end", async () => {
+  let s!: FakeSession;
+  const platform = new PacedPlatform(150);
+  platform.capabilities = { ...platform.capabilities, edit: false } as typeof platform.capabilities;
+  const { mgr } = setup((_i, sess) => { s = sess; }, { platform });
+  await mgr.handleInbound(dm("go"));
+  await until(() => !!s);
+  for (let i = 1; i <= 13; i++) s.emit(desk(`s${i}`, "screenshot"));
+  await until(() => platform.sent.length === 2);
+  expect(platform.sent.map((m) => m.text)).toEqual(["🖥️ Desktop · screenshot", "🖥️ Desktop · screenshot ×12"]);
+  s.emit(desk("s14", "press"), { type: "text", segmentId: "x", final: "answer" }, { type: "turn_end", turnId: s.turnId(), reason: "done" });
+  await until(() => platform.sent.some((m) => m.text === "answer"));
+  await Bun.sleep(200);
+  expect(platform.sent.map((m) => m.text).slice(2)).toEqual(["answer"]);
 });
 
 test("a rate-limited edit is retried later, never replaced by a new message", async () => {

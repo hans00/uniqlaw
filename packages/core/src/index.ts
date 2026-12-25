@@ -12,6 +12,7 @@ export * from "./legacy-settings.ts";
 export * from "./state.ts";
 export * from "./log.ts";
 export * from "./format.ts";
+export * from "./tool-names.ts";
 export * from "./tables.ts";
 export * from "./runtime.ts";
 export * from "./manager.ts";

@@ -202,6 +202,7 @@ export default {
   "failed": "失敗",
   "Input": "輸入",
   "Result": "結果",
+  "Allowed by {rule}": "由 {rule} 允許",
   "No details.": "沒有細節。",
   "{n} tool calls": "{n} 個工具呼叫",
   "{n} failed": "{n} 個失敗",

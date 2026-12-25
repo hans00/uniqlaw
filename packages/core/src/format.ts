@@ -1,6 +1,7 @@
 // Provider-independent text handling (ported from claudeclaw-v2: silent.ts,
 // reactions.ts, tool-display.ts, compose.ts, channel.ts prompt formatting).
 import type { Sender } from "./platform.ts";
+import { toolLabel, toolTitle } from "./tool-names.ts";
 
 // ── silent replies ─────────────────────────────────────────────────────────
 export const SILENT_REPLY_TOKEN = "NO_REPLY";
@@ -40,41 +41,22 @@ export function extractReactions(text: string): { cleanText: string; reactions: 
 }
 
 // ── tool status line ───────────────────────────────────────────────────────
-interface ToolSpec { emoji: string; title?: string; detailKeys: string[] }
-const FALLBACK: ToolSpec = { emoji: "🧩", detailKeys: ["command", "path", "file_path", "url", "targetUrl", "target", "query", "pattern", "name", "id", "messageId", "to", "description"] };
-const TOOL_MAP: Record<string, ToolSpec> = {
-  bash: { emoji: "🛠️", title: "Bash", detailKeys: ["command"] },
-  shell: { emoji: "🛠️", title: "Shell", detailKeys: ["command"] },
-  commandexecution: { emoji: "🛠️", title: "Shell", detailKeys: ["command"] },
-  read: { emoji: "📖", title: "Read", detailKeys: ["file_path", "path"] },
-  write: { emoji: "✍️", title: "Write", detailKeys: ["file_path", "path"] },
-  edit: { emoji: "📝", title: "Edit", detailKeys: ["file_path", "path"] },
-  multiedit: { emoji: "📝", title: "MultiEdit", detailKeys: ["file_path", "path"] },
-  filechange: { emoji: "📝", title: "Edit", detailKeys: ["path", "file_path"] },
-  glob: { emoji: "🔎", title: "Glob", detailKeys: ["pattern", "path"] },
-  grep: { emoji: "🔎", title: "Grep", detailKeys: ["pattern", "path"] },
-  ls: { emoji: "📂", title: "Ls", detailKeys: ["path"] },
-  webfetch: { emoji: "🌐", title: "WebFetch", detailKeys: ["url"] },
-  websearch: { emoji: "🌐", title: "WebSearch", detailKeys: ["query"] },
-  task: { emoji: "🤖", title: "Task", detailKeys: ["description", "subagent_type"] },
-  agent: { emoji: "🤖", title: "Agent", detailKeys: ["description", "subagent_type"] },
-  todowrite: { emoji: "✅", title: "TodoWrite", detailKeys: [] },
-  schedulewakeup: { emoji: "⏰", title: "ScheduleWakeup", detailKeys: ["delaySeconds", "reason"] },
-  toolsearch: { emoji: "🔌", title: "ToolSearch", detailKeys: ["query"] },
-  askuserquestion: { emoji: "❓", title: "AskUser", detailKeys: [] },
+const DETAIL_KEYS = ["command", "path", "file_path", "url", "targetUrl", "target", "query", "pattern", "name", "id", "messageId", "to", "description"];
+/** Input fields shown after the title, by title, where the general list doesn't fit. */
+const TOOL_DETAIL: Record<string, string[]> = {
+  Bash: ["command"], Shell: ["command"],
+  Read: ["file_path", "path"], Write: ["file_path", "path"], Edit: ["file_path", "path"], MultiEdit: ["file_path", "path"],
+  Glob: ["pattern", "path"], Grep: ["pattern", "path"], Ls: ["path"], WebFetch: ["url"], WebSearch: ["query"],
+  Task: ["description", "subagent_type"], Agent: ["description", "subagent_type"],
+  TodoWrite: [], AskUser: [], ScheduleWakeup: ["delaySeconds", "reason"], ToolSearch: ["query"],
 };
 /** Input fields where agents say why they make a call (Claude's Bash `description`, Codex `justification`, …). */
 const REASON_KEYS = ["description", "reason", "justification", "explanation", "purpose"];
 
-function toolSpec(toolName: string) {
-  // MCP tools arrive as mcp__<server>__<tool>; show the tool part.
-  const display = toolName.startsWith("mcp__") ? toolName.split("__").slice(2).join("__") || toolName : toolName;
-  return { display, spec: TOOL_MAP[display.toLowerCase().replace(/[^a-z0-9]/g, "")] ?? FALLBACK };
-}
-function toolDetail(spec: ToolSpec, input: unknown): { detail: string; key?: string } {
+function toolDetail(title: string, input: unknown): { detail: string; key?: string } {
   if (input && typeof input === "object") {
     const o = input as Record<string, unknown>;
-    for (const k of spec.detailKeys) {
+    for (const k of TOOL_DETAIL[title] ?? DETAIL_KEYS) {
       const v = o[k];
       if (typeof v === "string" && v) return { detail: v, key: k };
       if (typeof v === "number" || typeof v === "boolean") return { detail: String(v), key: k };
@@ -88,8 +70,7 @@ const oneLine = (s: string, max: number) => { const t = s.replace(/\s+/g, " ").t
  *  already the call's detail, like Task's description). */
 export function toolReason(toolName: string, input: unknown): string | undefined {
   if (!input || typeof input !== "object") return undefined;
-  const { spec } = toolSpec(toolName);
-  const { key } = toolDetail(spec, input);
+  const { key } = toolDetail(toolTitle(toolName), input);
   for (const k of REASON_KEYS) {
     const v = (input as Record<string, unknown>)[k];
     if (k !== key && typeof v === "string" && v.trim()) return oneLine(v, 200);
@@ -97,13 +78,14 @@ export function toolReason(toolName: string, input: unknown): string | undefined
   return undefined;
 }
 
-/** "🛠️ Bash · git status", or with the agent's reason "🛠️ Bash: Show working tree status · git status". */
-export function formatToolStatus(toolName: string, input: unknown): string {
-  const { display, spec } = toolSpec(toolName);
-  const title = spec.title ?? display;
+/** "🛠️ Bash · git status", or with the agent's reason "🛠️ Bash: Show working tree status · git status". `count`:
+ *  calls in a row this line stands for ("🖥️ Desktop · screenshot ×12"); the input is the latest one's. */
+export function formatToolStatus(toolName: string, input: unknown, count = 1): string {
+  const { emoji, title } = toolLabel(toolName);
   const reason = toolReason(toolName, input);
-  const detail = oneLine(toolDetail(spec, input).detail, reason ? 100 : 180);
-  const head = reason ? `${spec.emoji} ${title}: ${reason}` : `${spec.emoji} ${title}`;
+  const detail = oneLine(toolDetail(title, input).detail, reason ? 100 : 180);
+  const name = `${emoji} ${title}${count > 1 ? ` ×${count}` : ""}`;
+  const head = reason ? `${name}: ${reason}` : name;
   return detail ? `${head} · ${detail}` : head;
 }
 
