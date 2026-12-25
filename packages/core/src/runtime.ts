@@ -317,6 +317,8 @@ function toolMeta(ev: { id: string; name: string; input: unknown }): Record<stri
 
 /** Between tool-status messages on a platform that can't edit them (its capabilities.editIntervalMs overrides). */
 const NO_EDIT_STATUS_MS = 60_000;
+/** How long an automatic permission waits for the call it came before. */
+const EARLY_PERMISSION_MS = 5000;
 const CHAT_INSTEAD = "💬 Chat about this";
 const CHAT_INSTEAD_TEXT = "The user chose to talk about these questions in the chat instead of answering them. "
   + "Don't guess the answers: end your turn with a short note and wait for their next message.";
@@ -356,7 +358,9 @@ export class ChannelRuntime {
   private toolsInFlight = new Map<string, string>();
   /** Calls whose row has its automatic permission, and permissions that came before their call (by title). */
   private allowedCalls = new Set<string>();
-  private allowedEarly = new Map<string, { at: number; allowed: unknown }>();
+  private allowedEarly = new Map<string, { at: number; allowed?: unknown }>();
+  /** This turn's permission requests, by title, that nothing allowed by itself: undecided, denied, or a person's. */
+  private notAutomatic = new Map<string, number>();
   /** Permission prompts waiting for a human, by provider request id (the stall watchdog is paused meanwhile). */
   private pendingPermissions = new Map<string, AbortController>();
   /** requestPermission: the agent's tool call a request belongs to. */
@@ -1024,6 +1028,7 @@ export class ChannelRuntime {
     this.toolsInFlight.clear();
     this.allowedCalls.clear();
     this.allowedEarly.clear();
+    this.notAutomatic.clear();
     this.armStall();
     this.state = "running";
     this.record("prompt", input.text, { origins: origins.map((o) => o.kind), retry: retries || undefined, ...(inputs?.length ? { msgs: inputs.map(promptMsg) } : {}) });
@@ -1610,6 +1615,7 @@ export class ChannelRuntime {
     this.toolsInFlight.clear();
     this.allowedCalls.clear();
     this.allowedEarly.clear();
+    this.notAutomatic.clear();
     // The turn is over: a prompt still waiting has nothing left to answer, and hook verdicts belong to this turn.
     this.cancelPermissions();
     this.hookEscalated = [];
@@ -1714,6 +1720,7 @@ export class ChannelRuntime {
     const ac = new AbortController();
     this.pendingPermissions.get(ev.id)?.abort();
     this.pendingPermissions.set(ev.id, ac);
+    if (ev.kind !== "question") this.countRequest(ev.tool); // now: it may wait for the ones before it
     return this.permissionChain = this.permissionChain
       .then(() => (ac.signal.aborted ? undefined : this.onPermissionInner(ev, ac.signal, by)))
       .catch((e) => this.log.error("permission handling failed", { tool: ev.tool, e: String(e) }))
@@ -1781,6 +1788,7 @@ export class ChannelRuntime {
     const cwd = this.host.cwdFor?.(this.channelKey) ?? this.host.projectDir;
     const d = decide(perms.rules, ruleRequest(ev.tool, ev.input),
       { cwd, ...(perms.dirScope ? { dirScope: perms.dirScope } : {}), dialect: requestDialect(ev.tool, ev.input, this.capabilities.shellDialects) });
+    if (d.action !== "allow") this.dropGuess(ev.tool);
     if (d.action === "deny") {
       this.record("permission", `${toolTitle(ev.tool)}: deny (${d.rule?.source ?? "rules"})`, { decision: "deny", by: "policy" });
       return this.deny(s, ev, `blocked by policy: ${d.rule?.source ?? "permission rules"}`);
@@ -2002,7 +2010,9 @@ export class ChannelRuntime {
     if (!cfg || cfg.mode === "off" || !this.session) return undefined;
     this.hookActive = true;
     const ev = { type: "permission_request" as const, id: `hook:${crypto.randomUUID()}`, tool: req.tool, input: req.input, title: "" };
+    this.countRequest(req.tool);
     const judged = await this.judgeStage(ev);
+    if (judged?.outcome.action !== "allow") this.dropGuess(req.tool);
     if (!judged) return undefined;
     if (judged.outcome.action === "allow") {
       this.noteAllowed(req.tool, { by: "judge", rule: judged.note ?? "judge", pSafe: judged.pSafe });
@@ -2292,26 +2302,50 @@ export class ChannelRuntime {
   }
 
   /** A rule or the judge allowed a call: kept with the call's own row (`allowed`), not as a row of its own, which every
-   *  chat client shows as a line. The request names the tool, not the call: it is the one running call of that
-   *  tool, or one about to be reported (claude-tmux reads its calls from a file, a moment later). Not noted when several
-   *  run at once (it could be one a person was asked about); the log has every decision. */
+   *  chat client shows as a line. The request names the tool, not the call. It is noted only when it can be no
+   *  other call's: exactly one call of the tool runs, it has no decision yet, and every other request for the tool this
+   *  turn was allowed by itself too (else the running call may be one a person is asked about). With none running it is
+   *  for one about to be reported (claude-tmux reads its calls from a file, a moment later). The log has every
+   *  decision. */
   private noteAllowed(tool: string, allowed: { by: "policy" | "judge"; rule: string; pSafe?: number }) {
     this.log.info("tool allowed", { tool, by: allowed.by, rule: allowed.rule });
     const title = toolTitle(tool);
-    const running = [...this.toolsInFlight].filter(([id, name]) => !this.allowedCalls.has(id) && toolTitle(name) === title);
-    if (!running.length) this.allowedEarly.set(title, { at: Date.now(), allowed });
-    if (running.length !== 1) return;
-    const id = running[0]![0];
-    this.allowedCalls.add(id);
-    try { this.host.transcript?.updateTool(this.channelKey, id, { allowed }); } catch { /* transcript is best effort */ }
+    const others = (this.notAutomatic.get(title) ?? 1) - 1; // without this one
+    this.notAutomatic.set(title, Math.max(0, others));
+    if (others > 0) return;
+    const running = this.runningCalls(title);
+    if (!running.length) {
+      // Two waiting for their calls: which is whose can't be told.
+      const e = this.allowedEarly.get(title), several = e && Date.now() - e.at <= EARLY_PERMISSION_MS;
+      this.allowedEarly.set(title, { at: Date.now(), ...(several ? {} : { allowed }) });
+    } else if (running.length === 1 && !this.allowedCalls.has(running[0]!)) this.setAllowed(running[0]!, allowed);
   }
   private takeAllowed(ev: { id: string; name: string }): { allowed?: unknown } {
     const title = toolTitle(ev.name), e = this.allowedEarly.get(title);
     if (!e) return {};
     this.allowedEarly.delete(title);
-    if (Date.now() - e.at > 5000) return {};
+    if (!e.allowed || Date.now() - e.at > EARLY_PERMISSION_MS || this.notAutomatic.get(title) || this.runningCalls(title).length !== 1) return {};
     this.allowedCalls.add(ev.id);
     return { allowed: e.allowed };
+  }
+  private runningCalls(title: string): string[] {
+    return [...this.toolsInFlight].filter(([, name]) => toolTitle(name) === title).map(([id]) => id);
+  }
+  private setAllowed(id: string, allowed: unknown) {
+    this.allowedCalls.add(id);
+    try { this.host.transcript?.updateTool(this.channelKey, id, { allowed }); } catch { /* transcript is best effort */ }
+  }
+  /** A request came in: not automatic until noteAllowed says so. */
+  private countRequest(tool: string) {
+    const title = toolTitle(tool);
+    this.notAutomatic.set(title, (this.notAutomatic.get(title) ?? 0) + 1);
+  }
+  /** This request was not allowed by a rule: if the only running call of its tool has a permission noted, that may have
+   *  been another call's (one reported just after it). */
+  private dropGuess(tool: string) {
+    const title = toolTitle(tool), running = this.runningCalls(title);
+    this.allowedEarly.delete(title);
+    if (running.length === 1 && this.allowedCalls.has(running[0]!)) this.setAllowed(running[0]!, undefined);
   }
 
   private record(kind: TranscriptKind, text: string, meta?: Record<string, unknown>) {
