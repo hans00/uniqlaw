@@ -47,7 +47,7 @@ UniQlaw 要的是這些小程式有**一個統一的入口**，而且在 web con
   | Flutter、SwiftUI | 官方，支援 v1.0 |
   | Jetpack Compose | 官方，只到 v0.9.1 |
   | **React Native** | 官方沒有。社群只有一個 MVP（[a2ui-react-native](https://github.com/sivamrudram-eng/a2ui-react-native)，v0.1.0，5 個 commit，說的是 v0.8） |
-  | **Rust / Slint** | 官方沒有。社群有 [`a2ui-slint`](https://crates.io/crates/a2ui-slint) 0.3.1（MIT，2026-06-18，283 次下載）。它把樹攤平，超過約 7 層會截斷，Image / Video / AudioPlayer 只是佔位（[docs.rs](https://docs.rs/crate/a2ui-slint/latest)）。發布日早於 1.0 公告，是否符合最終的 v1.0 未驗證 |
+  | **Rust / Slint** | 官方沒有。社群有 [`a2ui-slint`](https://docs.rs/crate/a2ui-slint/latest) 0.3.1（MIT，2026-06-18，283 次下載）。它把樹攤平，超過約 7 層會截斷，Image / Video / AudioPlayer 只是佔位。發布日早於 1.0 公告，是否符合最終的 v1.0 未驗證 |
 
 ### 2.3 AG-UI
 
@@ -175,14 +175,14 @@ Slint 的兩個事實決定了桌面那一端的做法：
     "ha": { "type": "poll", "every": 5, "action": "read-states", "into": "/states" }
   },
   "pinned": true,
-  "createdBy": "telegram:116013788",
+  "createdBy": "telegram:123456789",
   "rev": 7
 }
 ```
 
 - **`id`** 是資料夾名，`[a-z0-9-]`。
 - **密鑰不寫在 app 裡。** `{{env.NAME}}` 取的是 `settings.json` 的 `env`（已經支援 SecretRef），由 daemon 在執行動作時解開，不會送到任何一端。
-- **`rev`** 每次定義變動加一，client 用它判斷要不要重抓。
+- **`rev`** 每次定義變動加一，client 用它判斷要不要重抓定義。資料的變動另有一個序號 `seq`（§4.6）。
 
 **狀態**（`data.json`）就是 A2UI 的資料模型：一份 JSON 文件，元件用 `{"@path": …}` 綁上去。它同時是 app 的持久儲存，帳單的清單、健康紀錄的每一筆都在這裡。上限先訂 1 MB；更大的資料（影音書庫的索引）放在 app 資料夾裡的其他檔，由動作去讀，不整份推到 client。
 
@@ -199,12 +199,12 @@ Slint 的兩個事實決定了桌面那一端的做法：
 | `app_list()` | 有哪些 app（id、名稱、說明、tier、rev） |
 | `app_get(id)` | 讀回 manifest、UI、資料模型的大小與結構 |
 | `app_save(id, manifest, ui \| html)` | 建立或整份取代。先驗證，再留副本，再寫入，再發事件 |
-| `app_patch(id, ops)` | 對 `ui.json` 做 JSON Patch。改一個元件不用重送整份 |
+| `app_patch(id, file, ops)` | 對 `app.json` 或 `ui.json` 做 JSON Patch。改一個元件或一個動作不用重送整份 |
 | `app_data(id, ops)` | 對資料模型做 JSON Patch，開著的畫面立刻更新 |
 | `app_history(id)` / `app_rollback(id, rev)` | 版本清單、回滾 |
 | `app_delete(id)` | 移到 `.history/`，不是真的刪 |
 
-- **為什麼用工具，不讓 agent 直接寫檔。** 要驗證（元件在 catalog 裡、綁定的路徑存在、按鈕指到的動作有定義），錯誤要回給 agent 讓它修；要留版本；要發事件讓開著的畫面更新；而且在別台電腦上的 worker 也要能改。檔案仍然是唯一的事實來源，手改之後 daemon 在下次讀取時依 mtime 重新載入，讀寫都寬鬆處理，和 agenda 一樣。
+- **為什麼用工具，不讓 agent 直接寫檔。** 要驗證（元件在 catalog 裡、綁定的路徑存在、按鈕指到的動作有定義），錯誤要回給 agent 讓它修；要留版本；要發事件讓開著的畫面更新；而且在別台電腦上的 worker 也要能改。檔案仍然是唯一的事實來源，手改之後 daemon 在下次讀取時依 mtime 重新載入，讀寫都寬鬆處理，和 agenda 一樣。不經工具改到動作的定義時會怎樣，見 §4.5。
 - **新工具要補的地方：** `channel-policy.ts` 的 `TOOL_GROUPS` 加 `apps`；`tool-names.ts` 加名稱和 emoji（有測試會檢查）；`uniqlaw-agents` 旁邊加一個 `uniqlaw-apps` skill，教 catalog 和動作的寫法。
 - **`apps` 是管理員等級的群組**，和 `cron` 同級：它能定義之後不經模型就執行的動作。
 
@@ -225,10 +225,14 @@ Slint 的兩個事實決定了桌面那一端的做法：
 ### 4.4 第二層：沙箱 HTML
 
 - **內容。** `index.html` 加同資料夾的資源。用 MCP Apps 的橋和 host 說話。
-- **隔離（不是權限）。** Agent 寫的 HTML 不能跑在 console 的 origin 裡：那裡有裝置的 cookie，能呼叫整個 API。做法和現在的 `/api/files/<id>` 相同的精神：
-  - Web：`<iframe sandbox="allow-scripts">`，**不給 `allow-same-origin`**，所以是 opaque origin，拿不到 cookie，也打不了 API。內容用 `srcdoc` 送進去，CSP 用 `<meta>` 寫在文件裡，預設 `connect-src 'none'`。
-  - 這和 MCP Apps 的 stable 規格（要求不同 origin 的 proxy 加 `allow-same-origin`）不同，和 draft 放寬後的說法一致。原因是 daemon 只有一個 origin（`127.0.0.1` 或 hub），而且 hub 的 proxy 只回傳 `content-type` 和 `cache-control` 兩個 header，CSP header 過不去。
-  - 手機：`react-native-webview`，`source={{ html }}`，`sharedCookiesEnabled` 和檔案存取維持預設的關閉，用 `onShouldStartLoadWithRequest` 擋導航。注入一小段 shim，把 `window.parent.postMessage` 接到 `window.ReactNativeWebView.postMessage`，app 那一側不用知道自己在哪種 host 裡。
+- **隔離（不是權限）。** Agent 寫的 HTML 不能跑在 console 的 origin 裡：那裡有裝置的 cookie，能呼叫整個 API。以下是打算採用的做法，**P0 的 spike (3) 要先證實它**：
+  - **由 daemon 用一條專用的路由提供**：`GET /api/apps/<id>/view/<ticket>/<path>`。`ticket` 是打開 app 時發的、短時效、猜不到的字串，只能讀這一個 app 資料夾裡的檔案。網址裡帶 ticket，所以不靠 cookie，同資料夾的資源檔用相對路徑就載得到，web 和手機用同一個網址。
+  - **回應帶 `Content-Security-Policy: sandbox allow-scripts; connect-src 'none'; …`**，和 `/api/files/<id>` 現在的沙箱 CSP 是同一個手法：`sandbox` 這個指令讓文件拿到 opaque origin，即使網址和 console 同源，也讀不到 cookie、打不了 API。CSP 是 host 加的，不是 app 自己寫的；app 的 manifest 之後可以宣告要連的網域（對應 MCP Apps 的 `connectDomains`），由 host 放進 `connect-src`。
+  - Web：`<iframe sandbox="allow-scripts" src="…">`，不給 `allow-same-origin`。
+  - 手機：`react-native-webview` 載同一個網址，`sharedCookiesEnabled` 和檔案存取維持預設的關閉，用 `onShouldStartLoadWithRequest` 擋導航。注入一小段 shim，把 `window.parent.postMessage` 接到 `window.ReactNativeWebView.postMessage`，app 那一側不用知道自己在哪種 host 裡。
+  - **Hub 要改一處**：它的 proxy 現在只回傳 `content-type` 和 `cache-control` 兩個 header，這條路由的 `content-security-policy` 必須也傳回去，否則沙箱就沒了。
+  - **為什麼不用 `srcdoc`**：`srcdoc` 的文件會繼承外層頁面的 CSP，而 console 的是 `script-src 'self'` 加一個 hash，app 的 inline script 會被擋掉；它也沒有 base URL，資源檔載不到。
+  - 這和 MCP Apps 的 stable 規格（要求不同 origin 的 proxy 加 `allow-same-origin`）不同，和 draft 放寬後的說法一致。原因是 daemon 只有一個 origin（`127.0.0.1` 或 hub）。如果 spike 發現這樣隔離不住，退路是讓 daemon 另開一個只提供 app 內容的 port，當成第二個 origin。
 - **橋上支援的方法**（MCP Apps 的子集）：
 
   | 方法 | 對應到 |
@@ -269,22 +273,26 @@ POST /api/apps/<id>/actions/<name>   { params }
   - 這一輪跑出來的工具呼叫照現有的規則表和核准流程走，沒有新的東西。
 - **直接動作不進 transcript**，因為它們不是 agent 的 context。但每一次都記在 `.uniqlaw/apps/<id>/actions.jsonl`（時間、裝置、動作、結果）。動作可以標 `tell: true`，那就在 app 的 session 留一則 pending note（「擁有者在〈客廳〉按了 toggle-light」），agent 下一輪會看到，和 `notify` 現在的做法一樣。
 - **「只由擁有者手動觸發」的落實：**
-  - 動作只能由已配對裝置上的使用者手勢觸發。沒有對外的 webhook，agent 也沒有「幫擁有者按按鈕」的工具（它有自己的工具）。
+  - 第一層的動作只能由已配對裝置上的使用者手勢觸發。沒有對外的 webhook，agent 也沒有「幫擁有者按按鈕」的工具（它有自己的工具）。
+  - 兩個例外要講明：`poll` 這類 source 會在 app 開著時自己執行它指到的動作；HTML 的 app 裡，腳本可以在載入時就呼叫 `tools/call`，host 分不出那是不是手勢。兩者都只在擁有者打開 app 之後才會發生，能做的也只限於被同意過的動作。`ui/message`（交給 agent）則一律要求真的手勢，host 在收到時向使用者確認一次。算不算符合前提，見 §7 Q8。
   - App 沒有自己的背景生命。要定時做事，用現有的 cron，cron 的 agent 用 `app_data` 更新畫面。
-- **不另做 app 權限模型，但定義直接動作的那一刻要被看見。** 一個 `http` 或 `command` 動作被定義之後，按下去就不再經過模型和核准。所以關卡放在 `app_save` / `app_patch` 這個工具呼叫上：它本來就受 §10.5 的規則表管；當一次存檔新增或改動了 `http`、`command`、`tool`、`mcp` 動作，核准的問題裡要列出這些動作的差異。這是沿用既有的機制，不是新的一層。預設值見 §7 Q2。
+- **不另做 app 權限模型，但定義直接動作的那一刻要被看見。** 一個 `http` 或 `command` 動作被定義之後，按下去就不再經過模型和核准。所以關卡放在定義它的那一刻，沿用既有的機制：
+  - `app_save` / `app_patch` 本來就受 §10.5 的規則表管。當一次存檔新增或改動了 `http`、`command`、`tool`、`mcp` 動作或任何 source，核准的問題裡要列出差異。預設值見 §7 Q2。
+  - **不經工具的改動不能繞過它。** `apps/` 底下的檔案可以手改，agent 也可能用一般的寫檔工具去改 `app.json` 或 `actions/` 裡的腳本。這和 §10.3 說的「寫 `.uniqlaw/jobs/*.md` 會改變接下來跑什麼」是同一類事。所以 daemon **記住被同意過的那一份**：`app.json` 的 `actions`、`sources` 和 `actions/` 底下每個檔案的雜湊，存在 `state.db`。載入時對不上，這個 app 的直接動作和 source 就先停用，畫面上顯示「動作的定義被改過」和差異，由擁有者在任何一端按一次同意才恢復。畫面（`ui.json`）和資料的改動不受影響。
+  - 這是一個確認，不是一套權限：沒有每個 app 的授權範圍，也沒有角色。
 
 ### 4.6 即時更新
 
 - **新的 `RuntimeEvent`：**
 
   ```ts
-  | { type: "app"; op: "data"; app: string; rev: number; patch: JsonPatch; at: number }
+  | { type: "app"; op: "data"; app: string; seq: number; patch: JsonPatch; at: number }
   | { type: "app"; op: "def" | "removed"; app: string; rev: number; at: number }
   | { type: "app"; op: "action"; app: string; name: string; state: "start" | "ok" | "error"; error?: string; at: number }
   ```
 
   走現有的 `/api/events`（SSE），所以 hub 的合流（`/api/hub/events`）、node 的 `chat` frame 轉送都能直接沿用。
-- **資料更新是增量。** `data` 帶 JSON Patch 和資料的序號。Client 發現序號跳號，就重抓整份（`GET /api/apps/<id>`）。這是從 AG-UI 借來的唯一一點。
+- **資料更新是增量。** `data` 帶 JSON Patch 和資料的序號 `seq`（和定義的 `rev` 是兩個數字）。Client 發現序號跳號，就重抓整份（`GET /api/apps/<id>`）。這是從 AG-UI 借來的唯一一點。
 - **資料來源（`sources`）** 只在有人開著這個 app 時運作：
 
   | 類型 | 做什麼 | 階段 |
@@ -322,6 +330,8 @@ POST   /api/apps/<id>/open | close     訂閱、退訂
 POST   /api/apps/<id>/actions/<name>   執行動作
 GET    /api/apps/<id>/history          版本清單
 POST   /api/apps/<id>/rollback         回滾
+POST   /api/apps/<id>/approve          同意被改過的動作定義（§4.5）
+GET    /api/apps/<id>/view/<ticket>/…  HTML app 的檔案，沙箱 CSP（§4.4）
 PUT    /api/apps/<id>/pin              釘選、排序
 ```
 
@@ -375,7 +385,7 @@ PUT    /api/apps/<id>/pin              釘選、排序
 
 | 階段 | 內容 | 做完之後能用什麼 |
 |---|---|---|
-| **P0 spike** | (1) Slint 畫動態的樹：攤平 vs `slint-interpreter`，看執行檔大小、和 patch 過的 `i-slint-core` 是否相容、輸入元件能不能用。(2) 共用模組驗證 A2UI v1.0 的 schema，不 import 套件。(3) opaque-origin 的 iframe 和 RN WebView 各接一次 MCP Apps 的橋，用官方 `App` 類別寫的範例 app 測 | 三個答案，寫進這份文件 |
+| **P0 spike** | 三個都是這份設計還沒被證實的地方。(1) Slint 畫動態的樹：攤平 vs `slint-interpreter`，看執行檔大小、和 patch 過的 `i-slint-core` 是否相容、輸入元件能不能用。(2) 共用模組驗證 A2UI v1.0 的 schema，不 import 套件。(3) §4.4 的隔離：帶 ticket 的路由加 CSP `sandbox`，在 iframe 和 RN WebView 裡各確認讀不到 cookie、打不了 API、資源檔載得到，並各接一次 MCP Apps 的橋，用官方 `App` 類別寫的範例 app 測 | 三個答案，寫進這份文件 |
 | **P1 核心 + web** | `apps` 的儲存、`app_*` 工具、skill、HTTP 路由、`app` 事件；動作 `state`、`http`、`agent`、`tool`；`poll` source；console 的 Apps 頁籤和第一層 renderer；手機的 Apps 分頁（WebView） | Web 和手機可以用宣告式的 app，IoT 可以用 HTTP 控制 |
 | **P2 原生** | 手機的原生 renderer；桌面的 link op、`view.ts` 和 Slint renderer、tray 的釘選 | 三端都是原生的第一層 |
 | **P3 HTML 與腳本** | 第二層：web 的 iframe、手機的 WebView、桌面的「在瀏覽器開啟」；`command` 動作和 `command` source | 任意的 UI；MQTT 之類的串流 |
@@ -392,7 +402,7 @@ PUT    /api/apps/<id>/pin              釘選、排序
 5. **Agent 動作算不算受信任的人類輸入。** 按鈕是擁有者按的，但帶出去的參數可能來自資料模型裡的外部內容（例如通知面板裡一封信的主旨）。推薦：動作本身算人類訊息，但從資料模型帶出的值在 prompt 裡標成資料，並照現有的 taint 規則處理（§10.4）。要這樣做，還是整則都當成人類訊息？
 6. **Hub 上的呈現。** App 屬於一個 instance。Apps 頁籤是跟著右上角選的 instance（和其他頁一致，推薦），還是把所有 instance 的 app 合在一張清單裡？
 7. **App 放哪裡。** 推薦 `<projectDir>/apps/`（和 `memory/` 同層，可以手改、可以進 git）。另一個選擇是 `.uniqlaw/apps/`（當成 daemon 的狀態）。
-8. **「手動觸發」的邊界。** `poll` 這類 source 只在 app 開著時運作，算不算違反「只由擁有者手動觸發」？這份設計當它是讀取，不是動作。另外，要不要允許 agent 在 app 有新東西時發通知（例如通知面板的未讀數）？推薦沿用現有的 `notify`，不為 app 另做通知。
+8. **「手動觸發」的邊界。** 兩件事不是嚴格的手勢：`poll` 這類 source 在 app 開著時自己執行動作；HTML app 的腳本可以在載入時呼叫直接動作（§4.5）。這份設計把「打開 app」當成擁有者的觸發，並把它們限制在同意過的動作裡。這樣可以嗎，還是 source 只能指到標成唯讀的動作？另外，要不要允許 agent 在 app 有新東西時發通知（例如通知面板的未讀數）？推薦沿用現有的 `notify`，不為 app 另做通知。
 9. **BRICKS 的角色。** 這份設計沒有把 BRICKS 當成內嵌的標準，因為查到的資料裡它沒有 web runtime，也沒有可以嵌進別的 app 的 renderer（都未驗證，你比公開文件清楚）。如果 Foundation 能嵌進 React Native 或有 web 版，值得重新評估；另一個方向是反過來，讓 UniQlaw 的 app 能推到 BRICKS 的裝置上當一種顯示端。要往哪一邊想？
 10. **Catalog 第一版的範圍。** §4.3 新增的七個元件（Switch、Stat、Progress、Badge、Table、Chart、Markdown）夠不夠，還是有你已經想到、第一版就要的？
 11. **P1 手機先用 WebView 可以嗎。** 這樣 P1 做完手機就能用，但在 P2 之前不是原生的畫面。
@@ -404,6 +414,7 @@ PUT    /api/apps/<id>/pin              釘選、排序
 - `a2ui-slint` 是否符合最終的 A2UI v1.0。
 - Slint 能不能遞迴地實例化元件（設計假設不能，所以才有攤平和 interpreter 兩條路；P0 會確認）。
 - `wry` 子視窗在 Wayland 的支援（來自文件摘要）。
+- §4.4 的隔離做法（CSP `sandbox` 給 opaque origin、`srcdoc` 繼承外層 CSP、opaque origin 的請求不帶 `SameSite=Strict` 的 cookie）是照瀏覽器規格的理解寫的，這次沒有實測，也沒有附來源；P0 (3) 會測。
 - MCP Apps draft 的最後約五分之一沒有讀完；draft 本身還會變。
 - AG-UI 的 Rust、Kotlin、Dart 社群 SDK 的成熟度（結論不依賴它們）。
 - Adaptive Cards 目前的 schema 版本。
