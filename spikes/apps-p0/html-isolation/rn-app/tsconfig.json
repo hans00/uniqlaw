@@ -1,0 +1,5 @@
+{
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": { "strict": true, "noUncheckedIndexedAccess": true, "allowImportingTsExtensions": true },
+  "include": ["index.ts", "App.tsx", "AppWebView.tsx", "../host/bridge.ts"]
+}

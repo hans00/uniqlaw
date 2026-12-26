@@ -1,0 +1,9 @@
+{
+  "name": "apps-p0-desktop-webview",
+  "private": true,
+  "type": "module",
+  "description": "P0 spike (4): tests of the ways the desktop app could show an HTML app",
+  "devDependencies": {
+    "playwright-core": "1.66.1"
+  }
+}

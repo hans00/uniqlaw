@@ -1,0 +1,138 @@
+// The catalog: one component for each kind of leaf. A node is one row of Tree.nodes; containers name their
+// children by row number.
+import { Button, Switch, Slider, LineEdit, SpinBox } from "std-widgets.slint";
+
+export struct Node {
+    id: string, kind: string, text: string, unit: string, path: string,
+    value: float, min: float, max: float, on: bool, weight: float,
+    options: [string], children: [int],
+}
+
+export global Tree {
+    in property <[Node]> nodes;
+    callback input-num(string, float);
+    callback input-bool(string, bool);
+    callback input-text(string, string);
+    callback action(string);
+}
+
+// A widget writes to its own property when the person uses it, which ends the binding to the node. `changed n`
+// puts the node's value back in whenever the list row changes, so a value set from outside still shows.
+component SwitchLeaf inherits Switch {
+    in property <Node> n;
+    text: n.text;
+    checked: n.on;
+    accessible-label: n.text;
+    toggled => { Tree.input-bool(n.id, self.checked); }
+    changed n => { if (self.checked != n.on) { self.checked = n.on; } }
+}
+
+component SliderLeaf inherits Slider {
+    in property <Node> n;
+    minimum: n.min;
+    maximum: n.max;
+    value: n.value;
+    accessible-label: n.text;
+    changed(v) => { Tree.input-num(n.id, v); }
+    changed n => { if (self.value != n.value) { self.value = n.value; } }
+}
+
+component FieldLeaf inherits LineEdit {
+    in property <Node> n;
+    text: n.text;
+    placeholder-text: n.unit;
+    accessible-label: n.unit;
+    edited(t) => { Tree.input-text(n.id, t); }
+    changed n => { if (self.text != n.text) { self.text = n.text; } }
+}
+
+component NumberLeaf inherits SpinBox {
+    in property <Node> n;
+    minimum: n.min;
+    maximum: n.max;
+    value: n.value;
+    accessible-label: n.text;
+    edited(v) => { Tree.input-num(n.id, v); }
+    changed n => { if (self.value != n.value) { self.value = n.value; } }
+}
+
+// A slider bent into an arc of 270 degrees, drawn with Path.
+component DialLeaf inherits Rectangle {
+    in property <Node> n;
+    property <float> part: n.max > n.min ? clamp((n.value - n.min) / (n.max - n.min), 0, 1) : 0;
+    property <angle> end: 135deg + 270deg * part;
+    height: 140px;
+    accessible-role: slider;
+    accessible-label: n.text;
+    accessible-value: n.value;
+    accessible-value-minimum: n.min;
+    accessible-value-maximum: n.max;
+    accessible-value-step: 1;
+    accessible-action-increment => { Tree.input-num(n.id, min(n.max, n.value + 1)); }
+    accessible-action-decrement => { Tree.input-num(n.id, max(n.min, n.value - 1)); }
+    Path {
+        width: 130px; height: 130px;
+        viewbox-width: 100; viewbox-height: 100;
+        stroke: #3a4152; stroke-width: 8px; fill: transparent;
+        MoveTo { x: 50 + 40 * cos(135deg); y: 50 + 40 * sin(135deg); }
+        ArcTo { x: 50 + 40 * cos(45deg); y: 50 + 40 * sin(45deg); radius-x: 40; radius-y: 40; large-arc: true; sweep: true; }
+    }
+    if part > 0: Path {
+        width: 130px; height: 130px;
+        viewbox-width: 100; viewbox-height: 100;
+        stroke: #4fc3f7; stroke-width: 8px; fill: transparent;
+        MoveTo { x: 50 + 40 * cos(135deg); y: 50 + 40 * sin(135deg); }
+        ArcTo { x: 50 + 40 * cos(end); y: 50 + 40 * sin(end); radius-x: 40; radius-y: 40; large-arc: part * 270 > 180; sweep: true; }
+    }
+    Text { text: round(n.value * 10) / 10 + n.unit; color: white; font-size: 22px; }
+    touch := TouchArea {
+        width: 130px; height: 130px;
+        function pick() {
+            // The angle of the pointer from the middle, counted from the arc's start (bottom left), clockwise.
+            if (self.pressed) {
+                root.turn = Math.mod(atan2((self.mouse-y - self.height / 2) / 1px, (self.mouse-x - self.width / 2) / 1px) / 1deg - 135 + 720, 360);
+                Tree.input-num(n.id, n.min + (n.max - n.min) * (root.turn > 315 ? 0 : min(root.turn, 270) / 270));
+            }
+        }
+        moved => { self.pick(); }
+        clicked => { }
+        pointer-event(e) => { if (e.kind == PointerEventKind.down) { self.pick(); } }
+    }
+    property <float> turn;
+}
+
+component SegmentedLeaf inherits HorizontalLayout {
+    in property <Node> n;
+    spacing: 2px;
+    for o[at] in n.options: Button {
+        text: o;
+        primary: at == n.value;
+        clicked => { Tree.input-num(n.id, at); }
+    }
+}
+
+export component Leaf inherits VerticalLayout {
+    in property <Node> n;
+    alignment: start;
+    if n.kind == "text": Text { text: n.text; color: white; wrap: word-wrap; font-size: n.value > 0 ? n.value * 1px : 14px; }
+    if n.kind == "button": Button { text: n.text; primary: n.on; clicked => { Tree.action(n.id); } }
+    if n.kind == "switch": SwitchLeaf { n: root.n; }
+    if n.kind == "slider": HorizontalLayout {
+        spacing: 8px;
+        Text { text: n.text; color: #a0a8b8; vertical-alignment: center; }
+        SliderLeaf { n: root.n; }
+        Text { text: round(n.value); color: white; vertical-alignment: center; min-width: 28px; }
+    }
+    if n.kind == "textfield": FieldLeaf { n: root.n; }
+    if n.kind == "number": NumberLeaf { n: root.n; }
+    if n.kind == "dial": DialLeaf { n: root.n; }
+    if n.kind == "segmented": SegmentedLeaf { n: root.n; }
+    if n.kind == "stat": VerticalLayout {
+        Text { text: n.text; color: #a0a8b8; font-size: 12px; }
+        Text { text: n.unit; color: white; font-size: 26px; }
+    }
+    if n.kind == "chart": VerticalLayout {
+        Text { text: n.text; color: #a0a8b8; font-size: 12px; }
+        Path { commands: n.path; viewbox-width: 100; viewbox-height: 40; stroke: #4fc3f7; stroke-width: 2px; fill: transparent; height: 80px; }
+    }
+}

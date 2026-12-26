@@ -1,0 +1,16 @@
+{
+  "name": "apps-p0-html-isolation",
+  "private": true,
+  "type": "module",
+  "description": "P0 spike (3): an agent-made HTML app behind a ticket route and a sandbox CSP, with the MCP Apps bridge",
+  "scripts": {
+    "build": "bun build app-src/app.ts --outfile apps/demo/app.js --format esm --target browser",
+    "test": "bun run build && bun test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "2.2.0"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.1"
+  }
+}

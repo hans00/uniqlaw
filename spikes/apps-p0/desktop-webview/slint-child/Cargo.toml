@@ -1,0 +1,16 @@
+[package]
+name = "slint-child"
+description = "Direction (c): the web view as a child of the Slint window's own native window (X11 only)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "accessibility", "unstable-winit-030"] }
+wry.workspace = true
+gtk.workspace = true
+serde_json.workspace = true
+
+[build-dependencies]
+slint-build = "=1.19.1"

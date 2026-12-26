@@ -1,0 +1,24 @@
+// Every widget the prototypes use, once each, in a fixed layout.
+import { Button, Switch, Slider, LineEdit, SpinBox, Palette } from "std-widgets.slint";
+
+export component App inherits Window {
+    callback input-num(string, float);
+    callback input-bool(string, bool);
+    callback input-text(string, string);
+    callback action(string);
+    in property <string> chart;
+    title: "baseline";
+    background: #12151c;
+    init => { Palette.color-scheme = ColorScheme.dark; }
+    VerticalLayout {
+        padding: 16px;
+        spacing: 8px;
+        Text { text: "客廳"; color: white; }
+        Switch { text: "開關"; toggled => { root.input-bool("a", self.checked); } }
+        Slider { maximum: 100; changed(v) => { root.input-num("b", v); } }
+        LineEdit { edited(t) => { root.input-text("c", t); } }
+        SpinBox { edited(v) => { root.input-num("d", v); } }
+        Button { text: "ok"; clicked => { root.action("e"); } }
+        Path { commands: root.chart; stroke: #4fc3f7; stroke-width: 2px; height: 80px; }
+    }
+}

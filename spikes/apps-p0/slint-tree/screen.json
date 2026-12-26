@@ -1,0 +1,49 @@
+{
+  "id": "root", "kind": "column", "children": [
+    { "id": "title", "kind": "text", "text": "客廳", "value": 22 },
+    { "id": "top", "kind": "row", "children": [
+      { "id": "light", "kind": "card", "weight": 1, "children": [
+        { "id": "light-col", "kind": "column", "children": [
+          { "id": "light-title", "kind": "text", "text": "吊燈" },
+          { "id": "light-on", "kind": "switch", "text": "開關", "on": true },
+          { "id": "light-level", "kind": "slider", "text": "亮度", "value": 60, "min": 0, "max": 100 },
+          { "id": "light-swatches", "kind": "row", "children": [
+            { "id": "warm", "kind": "button", "text": "暖白" },
+            { "id": "cool", "kind": "button", "text": "冷白" },
+            { "id": "night", "kind": "button", "text": "夜燈" }
+          ] }
+        ] }
+      ] },
+      { "id": "ac", "kind": "card", "weight": 1, "children": [
+        { "id": "ac-col", "kind": "column", "children": [
+          { "id": "ac-now", "kind": "row", "children": [
+            { "id": "ac-temp", "kind": "text", "text": "現在 26.5°C" },
+            { "id": "ac-hum", "kind": "text", "text": "濕度 58%" }
+          ] },
+          { "id": "ac-dial", "kind": "dial", "text": "目標溫度", "value": 24, "min": 16, "max": 30, "unit": "°C" },
+          { "id": "ac-row", "kind": "row", "children": [
+            { "id": "ac-target", "kind": "number", "text": "目標", "value": 24, "min": 16, "max": 30 },
+            { "id": "ac-mode", "kind": "segmented", "text": "模式", "value": 0, "options": ["冷", "暖", "自動", "關"] }
+          ] }
+        ] }
+      ] }
+    ] },
+    { "id": "bottom", "kind": "row", "children": [
+      { "id": "power", "kind": "card", "weight": 1, "children": [
+        { "id": "power-col", "kind": "column", "children": [
+          { "id": "power-stat", "kind": "stat", "text": "耗電", "unit": "1.2 kW" },
+          { "id": "power-chart", "kind": "chart", "text": "過去 24 小時", "path": "M 0 30 L 10 28 L 20 31 L 30 22 L 40 18 L 50 20 L 60 9 L 70 12 L 80 6 L 90 14 L 100 10" }
+        ] }
+      ] },
+      { "id": "scene", "kind": "card", "weight": 1, "children": [
+        { "id": "scene-col", "kind": "column", "children": [
+          { "id": "scene-name", "kind": "textfield", "text": "", "unit": "場景名稱" },
+          { "id": "scene-row", "kind": "row", "children": [
+            { "id": "scene-save", "kind": "button", "text": "儲存場景", "on": true },
+            { "id": "movie", "kind": "button", "text": "電影模式" }
+          ] }
+        ] }
+      ] }
+    ] }
+  ]
+}
