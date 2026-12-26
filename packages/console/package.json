@@ -8,7 +8,11 @@
     ".": "./src/build.ts",
     "./chat-model": "./src/app/chat-model.ts",
     "./apps-model": "./src/app/apps-model.ts",
-    "./apps-catalog": "./src/app/apps-catalog.ts"
+    "./apps-catalog": "./src/app/apps-catalog.ts",
+    "./apps-state": "./src/app/apps-state.ts",
+    "./apps-geometry": "./src/app/apps-geometry.ts",
+    "./apps-qr": "./src/app/apps-qr.ts",
+    "./apps-icons": "./src/app/apps-icons.ts"
   },
   "dependencies": {
     "@novnc/novnc": "1.7.0",

@@ -28,6 +28,9 @@ function fakeNode() {
     desks: {} as Record<string, Desks | string>,
     deskCalls: [] as string[],
     on: undefined as ((e: LiveEvent) => void) | undefined,
+    appCalls: [] as string[],
+    app: { id: "desk", name: "Desk", tier: "ui", rev: 1, pinned: true, catalog: "uniqlaw:apps/v1", session: "app:desk", actions: { set: { type: "http" } }, seq: 1, data: { on: false },
+      ui: [{ id: "root", component: "Column", children: ["sw"] }, { id: "sw", component: "Switch", label: "Lamp", value: { "@path": "/on" }, action: { event: { name: "set" } } }] },
   };
   const client = {
     status: async () => n.status,
@@ -46,6 +49,12 @@ function fakeNode() {
     },
     deskScreen: (_v: string, ref: DeskRef) => ({ url: `ws://x/${ref.link ?? "here"}`, headers: {} }),
     events: async (on: (e: LiveEvent) => void) => { n.on = on; },
+    // Apps (the main agent's): one app, "desk", with a switch.
+    apps: async (link = "") => { n.appCalls.push(`list ${link}`); return { apps: link === "" ? [{ id: "desk", name: "Desk", tier: "ui", rev: 1, pinned: true }] : [] }; },
+    appOpen: async (id: string, sub?: string, link = "") => { n.appCalls.push(`open ${id} ${link}`); return { sub: sub ?? "s1", ttlMs: 60_000, app: n.app }; },
+    appClose: async (id: string) => { n.appCalls.push(`close ${id}`); return {}; },
+    appGet: async () => ({ app: n.app }),
+    appAction: async (id: string, name: string, params: unknown) => { n.appCalls.push(`action ${id} ${name} ${JSON.stringify(params)}`); return { run: "r" }; },
   } as unknown as NodeClient;
   return { n, client };
 }
@@ -282,4 +291,53 @@ test("the agent's desktop: why it can't be seen here, and this computer's own", 
   const old = await started([], undefined, (n) => { n.desks[""] = "the main daemon is too old to show its desktop here: update it"; });
   expect(old.c.view().deskHint).toContain("too old");
   old.c.stop();
+});
+
+test("Chats | Apps: the apps of the agent the window is on; an app's rows go to the window apart from its state, and its events come in", async () => {
+  const { c, n, cmds } = await started();
+  expect(c.view()).toMatchObject({ mode: "chats", apps: [] });
+  await c.handle({ t: "mode", value: "apps" });
+  await Bun.sleep(5);
+  expect(c.view()).toMatchObject({ view: "app", mode: "apps", apps: [{ id: "desk", name: "Desk", pinned: true }] });
+  await c.handle({ t: "selectApp", id: "desk" });
+  await Bun.sleep(5);
+  expect(c.view().app).toMatchObject({ id: "desk", name: "Desk", agent: "Mo" });
+  const rows = () => cmds.filter((x) => x.t === "appRows").at(-1) as Extract<Command, { t: "appRows" }>;
+  expect(rows().rows.map((r) => [r.key, r.kind])).toEqual([["root", "column"], ["sw", "switch"]]);
+  // The window says the switch was pressed: shown at once, run through the link with {value}.
+  await c.handle({ t: "appPick", key: "sw", what: "switch", index: 0, value: "", n: 1 });
+  await Bun.sleep(5);
+  expect(n.appCalls.at(-1)).toBe('action desk set {"value":true}');
+  expect([rows().ack, rows().rows[1]!.on]).toEqual([1, true]);
+  // The main daemon's events for the app arrive on the node's stream, tagged with the link.
+  n.on!({ type: "app", link: "", op: "data", app: "desk", seq: 2, patch: [{ op: "replace", path: "/on", value: false }], at: 0 } as unknown as LiveEvent);
+  await Bun.sleep(5);
+  expect(rows().rows[1]!.on).toBe(false);
+  // Another main agent's chat: its apps (none), and the first one's app is let go.
+  await c.handle({ t: "select", id: "k2" });
+  await Bun.sleep(5);
+  expect(n.appCalls.slice(-2)).toEqual(["close desk", "list k2"]);
+  expect(c.view()).toMatchObject({ mode: "apps", apps: [], app: { id: "" } });
+  expect(rows().rows).toEqual([]);
+  // The tray's pinned app: the window at that agent, in Apps, at the app.
+  await c.handle({ t: "mode", value: "chats" });
+  await c.openApp("desk", "");
+  await Bun.sleep(5);
+  expect(c.view()).toMatchObject({ mode: "apps", app: { id: "desk" } });
+  expect([c.view().current, n.appCalls.at(-1)]).toEqual(["", "open desk "]);
+  c.stop();
+});
+
+test("the tray's pinned app for a window that has just opened: kept until the main agents are known, then shown at its agent", async () => {
+  const { c, n } = await started(undefined, undefined, (x) => { x.status = { ...x.status, links: [x.status.links![0]!] }; });
+  // The app is the second agent's, which this window doesn't know of yet.
+  await c.openApp("desk", "k2");
+  await Bun.sleep(5);
+  expect([c.view().mode, c.view().app.id, n.appCalls]).toEqual(["chats", "", []]);
+  n.status = status();
+  await c.refresh();
+  await Bun.sleep(5);
+  expect([c.view().mode, c.view().current, c.view().app.id]).toEqual(["apps", "k2", "desk"]);
+  expect(n.appCalls).toContain("open desk k2");
+  c.stop();
 });

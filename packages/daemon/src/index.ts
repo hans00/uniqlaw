@@ -413,7 +413,8 @@ const ds = settings.computers.desktop!;
       },
       tool: (name) => appOwnTools[name] ?? (appPluginTools().includes(name) ? (args, caller) => gateway.pluginTool(name)!.handler(args, caller) : undefined),
       toolNames: () => [...Object.keys(appOwnTools), ...appPluginTools()],
-      agentSend: (o) => manager.appSend(o), note: (key, label, text) => manager.appNote(key, label, text) });
+      agentSend: (o) => manager.appSend(o), note: (key, label, text) => manager.appNote(key, label, text),
+      tiles: () => settings.apps.mapTiles });
     cleanups.push(() => apps.stop());
 
     const restart = new RestartCoordinator({ manager, store, log: log.child("restart"), settings,
@@ -464,7 +465,7 @@ const ds = settings.computers.desktop!;
     // Computers (docs §18): as the main daemon, paired computers dial in through the web API; as a node
     // (`.uniqlaw/node.json`, written by `uniqlaw node pair`), this instance dials out to its main daemon.
     const nodes = new NodeHub(manager, log.child("nodes"), store, { ...(opts.node?.linkDownNoticeMs !== undefined ? { linkDownNoticeMs: opts.node.linkDownNoticeMs } : {}),
-      attachmentsDir: join(stateDir, "attachments"),
+      attachmentsDir: join(stateDir, "attachments"), apps: { apps, store: appStore },
       ...(box ? { desktop: { computer, allowed: (name: string) => { const v = settings.computers.desktop?.fromComputers; return Array.isArray(v) ? v.includes(name) : v === true; } } } : {}),
       identity: async () => {
         const id = identityFrom(projectDir, stateDir);
@@ -597,7 +598,7 @@ const ds = settings.computers.desktop!;
       cleanups.push(() => { alerts.stop(); uploads.stop(); });
       const api = startApi({ manager, store, instanceId, phone: { alerts, uploads, ...(push ? { push } : {}) }, nodes, computer, links: () => links, unpair, pairing,
         modelProxy: (req, rest, deviceId) => mainModelProxy(req, rest, { settings, computer: nodes.nameOf(deviceId) ?? deviceId, log: log.child("model-proxy") }),
-        apps: { apps, store: appStore }, host: settings.web.host, port: settings.web.port, log: log.child("api"), version: VERSION, token, localTrust: settings.web.localTrust, trustedProxies: settings.web.trustedProxies, restart,
+        apps: { apps, store: appStore, ...(settings.apps.mapTiles ? { tiles: settings.apps.mapTiles } : {}) }, host: settings.web.host, port: settings.web.port, log: log.child("api"), version: VERSION, token, localTrust: settings.web.localTrust, trustedProxies: settings.web.trustedProxies, restart,
         sessionForToken: (t) => gateway.sessionForToken(t),
         logFile: join(stateDir, "logs", "daemon.log"), jobsDir: resolve(projectDir, cronDir), timezone: settings.timezone,
         projectDir, stateDir, checkPlugin: (name, cfg) => checkPluginConfig(name, cfg, projectDir),

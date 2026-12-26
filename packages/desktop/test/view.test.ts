@@ -2,7 +2,14 @@
 import { expect, test } from "bun:test";
 import type { NodeStatus } from "../src/client.ts";
 import { addEntries, emptyChat } from "../src/model.ts";
-import { buildView, dayLabel, previewText, timeText, type AppView } from "../src/view.ts";
+import { EXTRA_KINDS, ROW_KINDS, appRows, buildView, dayLabel, emptyUi, emptyView, previewText, timeText, type AppUi, type AppView, type RowV } from "../src/view.ts";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { COMPONENT_NAMES, COMPOSITES, MAX_DEPTH, NOT_DRAWN, expand } from "@uniqlaw/console/apps-catalog";
+import type { Component, Json } from "@uniqlaw/console/apps-model";
+import { AppState, type AppDoc } from "@uniqlaw/console/apps-state";
+import { EN, tr } from "../src/i18n.ts";
+import { GALLERY_DATA, GALLERY_UI, LIVING_ROOM_DATA, LIVING_ROOM_UI } from "../../console/test/apps-fixtures.ts";
 
 const now = new Date(2026, 11, 16, 10, 0);
 const at = (d: number, h: number, m = 0) => new Date(2026, 11, d, h, m).getTime();
@@ -208,4 +215,171 @@ test("in the app's language", () => {
   expect(v.chats[0]!.time).toBe("昨天");
   expect(buildView(base({ status: status(), current: "k2", lang: "ja" })).headerStatus).toBe("再接続中…");
   expect(timeText(at(12, 8), now, false, "zh-TW")).toBe("週六");
+});
+
+// ── an app's rows (app-view.ts) ──────────────────────────────────────────────
+
+const appDoc = (ui: Component[], data: Json = {}): AppDoc => ({ id: "g", name: "Gallery", tier: "ui", rev: 1, pinned: false, catalog: "uniqlaw:apps/v1", session: "app:g",
+  actions: { press: { type: "agent" }, set: { type: "http" } }, ui: expand(ui), data, seq: 1 });
+const drawn = (ui: Component[], data: Json = {}, with_: (u: AppUi) => void = () => {}, lang: "en" | "zh-TW" | "zh-CN" = "en") => {
+  const u = emptyUi();
+  with_(u);
+  return appRows(new AppState(appDoc(ui, data)), u, { t: lang === "en" ? EN : tr(lang), lang, today: "2026-12-26", image: (url) => (url.includes("known") ? "/cache/known.png" : undefined), tile: () => undefined });
+};
+const rowOf = (rows: RowV[], key: string) => rows.find((r) => r.key === key)!;
+type Part = Record<string, Json> & { component: string };
+const only = (c: Part, data: Json = {}, with_: (u: AppUi) => void = () => {}) => rowOf(drawn([{ id: "root", component: "Column", children: ["x"] }, { ...c, id: "x" }], data, with_).rows, "x");
+/** Every tab, fold and modal of the gallery, so each component is drawn once. */
+const galleryRows = (): RowV[] => [0, 1].flatMap((tab) => [undefined, "modal"].flatMap((modal) => drawn(GALLERY_UI, GALLERY_DATA, (u) => { u.tabs.set("tabs", tab); if (modal) u.modal = modal; }).rows));
+
+test("the window's state says nothing about apps until Apps is chosen", () => {
+  expect([emptyView().mode, emptyView().apps, emptyView().app.id]).toEqual(["chats", [], ""]);
+});
+
+test("every component of the catalog has a row kind, and the window a branch for every kind", () => {
+  expect(NOT_DRAWN.desktop).toEqual([]);
+  const expected = COMPONENT_NAMES.filter((n) => !COMPOSITES.includes(n) && !NOT_DRAWN.desktop.includes(n));
+  expect(expected.filter((n) => !ROW_KINDS[n])).toEqual([]);
+  expect(Object.keys(ROW_KINDS).filter((n) => !expected.includes(n))).toEqual([]);
+  // Rows that hold others are drawn by the generated levels (window/build.rs); every other kind is a leaf with a
+  // branch of its own in window/ui/apps.slint.
+  const rows = [...galleryRows(), ...drawn(LIVING_ROOM_UI, LIVING_ROOM_DATA).rows];
+  const holders = new Set(rows.filter((r) => r.holds).map((r) => r.kind));
+  expect([...holders].sort()).toEqual(["button", "card", "column", "grid", "list", "modal", "row"]);
+  const slint = readFileSync(join(import.meta.dir, "../window/ui/apps.slint"), "utf8");
+  const branches = new Set([...slint.matchAll(/n\.kind == "([a-z]+)"/g)].map((m) => m[1]!));
+  const kinds = new Set([...Object.values(ROW_KINDS), ...EXTRA_KINDS]);
+  expect([...kinds].filter((k) => !holders.has(k) && !branches.has(k))).toEqual([]);
+  // The parts of a row that have kinds of their own (a chart's marks, a table's cells, a map's pins…) too.
+  const parts = new Set([...slint.matchAll(/it\.kind == "([a-z]+)"/g)].map((m) => m[1]!));
+  const partKinds = new Set(rows.flatMap((r) => (r.items ?? []).map((i) => i.kind ?? "")).filter(Boolean));
+  expect(partKinds.size).toBeGreaterThan(10);
+  expect([...partKinds].filter((k) => !parts.has(k))).toEqual([]);
+  // The gallery uses every component; no row has a kind the window doesn't know, and none is a placeholder.
+  expect([...new Set(rows.map((r) => r.kind))].filter((k) => !kinds.has(k))).toEqual([]);
+  expect(rows.filter((r) => r.kind === "note").map((r) => r.text)).toEqual([]);
+  const used = new Set([...expand(GALLERY_UI), ...expand(LIVING_ROOM_UI)].map((c) => c.component));
+  expect(expected.filter((n) => !used.has(n))).toEqual([]);
+});
+
+test("rows are flat: a holder's children are indexes after it, each saying where it sits", () => {
+  const { rows, nodes } = drawn(GALLERY_UI, GALLERY_DATA);
+  expect(rows[0]).toMatchObject({ key: "root", kind: "column", holds: true, row: 0, col: 0 });
+  rows.forEach((r, i) => { for (const c of r.children ?? []) expect(c).toBeGreaterThan(i); });
+  // Every row but the first is some holder's child, once.
+  const held = rows.flatMap((r) => r.children ?? []).sort((a, b) => a - b);
+  expect(held).toEqual(rows.slice(1).map((_, i) => i + 1));
+  // A column puts its children under one another, a row side by side.
+  expect(rowOf(rows, "inputs_col").children!.map((c) => [rows[c]!.row, rows[c]!.col]).slice(0, 3)).toEqual([[0, 0], [1, 0], [2, 0]]);
+  expect(rowOf(rows, "row").children!.map((c) => [rows[c]!.key, rows[c]!.row, rows[c]!.col])).toEqual([["heading", 0, 0], ["spacer", 0, 1], ["icon", 0, 2], ["button", 0, 3]]);
+  // What a person acts on is found again by its row's key.
+  expect(nodes.get("button")!.type).toBe("Button");
+  expect(rowOf(rows, "heading").text).toBe("Gallery");
+  expect(rowOf(rows, "item@[1]").text).toBe("Lamp (2)");
+});
+
+test("a Row's free room goes where justify says; a child that stretches takes it instead", () => {
+  const ui = (justify: string, more: Component[] = []): Component[] => [{ id: "root", component: "Row", justify, children: ["a", "b", ...more.map((m) => m.id)] },
+    { id: "a", component: "Text", text: "A" }, { id: "b", component: "Text", text: "B" }, ...more];
+  const cols = (justify: string, more?: Component[]) => { const { rows } = drawn(ui(justify, more)); return rows[0]!.children!.map((c) => (rows[c]!.kind === "spacer" ? "·" : rows[c]!.key)).join(" "); };
+  expect(cols("start")).toBe("a b ·");
+  expect(cols("end")).toBe("· a b");
+  expect(cols("center")).toBe("· a b ·");
+  expect(cols("spaceBetween")).toBe("a · b");
+  expect(cols("spaceEvenly")).toBe("· a · b ·");
+  expect(cols("center", [{ id: "s", component: "Slider", value: 1 }])).toBe("a b s");
+  const { rows } = drawn(ui("stretch"));
+  expect(rows[0]!.children!.map((c) => rows[c]!.weight)).toEqual([1, 1]);
+});
+
+test("Tabs show one tab, an Accordion its open folds, a Modal its content in place of the page", () => {
+  const first = drawn(GALLERY_UI, GALLERY_DATA).rows, second = drawn(GALLERY_UI, GALLERY_DATA, (u) => u.tabs.set("tabs", 1)).rows;
+  expect(rowOf(first, "tabs#tabs").items!.map((i) => [i.text, i.on])).toEqual([["Inputs", true], ["Shows", false]]);
+  expect([!!rowOf(first, "inputs"), !!rowOf(first, "shows"), !!rowOf(second, "inputs"), !!rowOf(second, "shows")]).toEqual([true, false, false, true]);
+  expect(rowOf(first, "acc#0")).toMatchObject({ kind: "fold", text: "More", on: true });
+  const shut = drawn(GALLERY_UI, GALLERY_DATA, (u) => u.folds.set("acc#0", false)).rows;
+  expect([rowOf(shut, "acc#0").on, rowOf(shut, "later")]).toEqual([false, undefined as unknown as RowV]);
+  // The modal's trigger is in the page; opened, its content is all there is, under a way back.
+  expect(rowOf(first, "modal")).toMatchObject({ kind: "modal", holds: true });
+  const open = drawn(GALLERY_UI, GALLERY_DATA, (u) => { u.modal = "modal"; }).rows;
+  expect(open.find((r) => r.kind === "close")).toMatchObject({ text: "Back" });
+  expect([open.some((r) => r.key === "tabs"), open.length < first.length]).toEqual([false, true]);
+});
+
+test("a button that asks first, one that repeats, one whose checks fail", () => {
+  const btn = (more: Record<string, Json>, data: Json = {}, with_?: (u: AppUi) => void) => rowOf(drawn([{ id: "root", component: "Column", children: ["x"] },
+    { ...more, id: "x", component: "Button", child: "t", action: { event: { name: "press" } } }, { id: "t", component: "Text", text: "Go" }], data, with_).rows, "x");
+  expect(btn({})).toMatchObject({ kind: "button", holds: true, label: "Go", enabled: true });
+  expect(btn({ repeat: true }).flag).toBe(true);
+  expect(btn({ confirm: "Sure?" }, {}, (u) => u.asking.add("x"))).toMatchObject({ kind: "confirm", text: "Sure?", label: "Yes", unit: "Cancel" });
+  expect(btn({ "@checks": [{ condition: { "@call": "required", args: { value: { "@path": "/name" } } }, message: "Name is needed" }] }, { name: "" }).enabled).toBe(false);
+});
+
+test("inputs: what was typed is shown until it is taken, with the hint of how to write it", () => {
+  expect(only({ component: "TextField", label: "Name", value: { "@path": "/n" } }, { n: "Ada" })).toMatchObject({ kind: "field", label: "Name", text: "Ada" });
+  expect(only({ component: "DateTimeInput", value: "2026-12-26T08:30:00Z", enableDate: true, enableTime: false })).toMatchObject({ kind: "datetime", text: "2026-12-26", hint: "YYYY-MM-DD" });
+  expect(only({ component: "DateTimeInput", value: "x" }, {}, (u) => { u.typed.set("x|value", "soon"); u.problems.set("x", "Write it as YYYY-MM-DD."); })).toMatchObject({ text: "soon", note: "Write it as YYYY-MM-DD." });
+  expect(only({ component: "NumberInput", value: 3, min: 0, max: 10, unit: "x" })).toMatchObject({ kind: "number", text: "3", value: 3, min: 0, max: 10, unit: "x" });
+  expect(only({ component: "Slider", value: 40, min: 0, max: 100 })).toMatchObject({ kind: "slider", value: 40, min: 0, max: 100, step: 1 });
+  expect(only({ component: "Switch", label: "Power", value: true, icon: "light", text: "60%" })).toMatchObject({ kind: "switch", on: true, note: "On · 60%" });
+  expect(only({ component: "Switch", label: "Power", value: false, confirm: "Off?" }, {}, (u) => u.asking.add("x"))).toMatchObject({ kind: "confirm", text: "Off?" });
+  expect(only({ component: "SegmentedControl", value: "b", options: [{ label: "A", value: "a" }, { label: "B", value: "b" }] }).items).toEqual([{ text: "A", value: "a", on: false }, { text: "B", value: "b", on: true }]);
+  expect(only({ component: "Tile", label: "Air", text: "24 °C", value: "Cool", icon: "thermostat", active: true, action: { event: { name: "press" } } })).toMatchObject({ kind: "tile", label: "Air", text: "24 °C", unit: "Cool", on: true, flag: true });
+  expect(only({ component: "Rating", value: 3, max: 5, action: { event: { name: "set" } } })).toMatchObject({ kind: "rating", value: 3, max: 5, flag: true });
+  expect(only({ component: "DateRange", start: "2026-12-28", end: "2027-01-02" })).toMatchObject({ kind: "range", text: "2026-12-28", unit: "2027-01-02", hint: "YYYY-MM-DD" });
+  expect(only({ component: "ColorPicker", value: "#ffb347" })).toMatchObject({ kind: "color", text: "#ffb347", color: "#ffb347" });
+});
+
+test("what is drawn from the data is worked out here: arcs, lines, modules, weeks, tiles", () => {
+  const path = /^M [-\d.]+ [-\d.]+ /;
+  const dial = only({ component: "Dial", value: 21.5, min: 16, max: 30, step: 0.5, unit: "°C" });
+  expect(dial).toMatchObject({ kind: "dial", text: "21.5 °C", w: 180 });
+  expect([path.test(dial.path!), path.test(dial.path2!), dial.items!.length]).toEqual([true, true, 1]);
+  expect(path.test(only({ component: "Gauge", value: 40, min: 0, max: 100 }).path!)).toBe(true);
+  const chart = only({ component: "Chart", type: "line", data: [{ x: "a", y: 1 }, { x: "b", y: 3 }, { x: "c", y: 2 }], x: "x", series: [{ key: "y" }] });
+  expect(chart.kind).toBe("chart");
+  expect(chart.items!.some((i) => i.kind === "path" && path.test(i.path ?? ""))).toBe(true);
+  expect(only({ component: "Chart", type: "line", data: [] }).note).toBe("No data yet");
+  const qr = only({ component: "QRCode", value: "https://example.com", size: 120 });
+  expect([qr.kind, qr.w, /^M[\d.]+ [\d.]+h/.test(qr.path!), qr.label]).toEqual(["qr", 120, true, "QR code: https://example.com"]);
+  expect(only({ component: "QRCode", value: "" })).toMatchObject({ path: "", note: "Nothing to show" });
+  const cal = only({ component: "Calendar", month: "2026-12", events: [{ date: "2026-12-24", label: "Eve" }] });
+  expect([cal.text, cal.items!.length]).toEqual(["December 2026", 42]);
+  expect(cal.items!.find((i) => i.value === "2026-12-26")).toMatchObject({ on: true });
+  const table = only({ component: "Table", columns: [{ key: "n", label: "Name", sortable: true }, { key: "v", label: "Value" }], rows: { "@path": "/rows" } }, { rows: Array.from({ length: 230 }, (_, i) => ({ n: `r${i}`, v: i })) });
+  expect([table.kind, table.hint]).toEqual(["table", "30 more rows are not shown here."]);
+});
+
+test("pictures and map tiles: what is on disk is shown, what is not is asked for", () => {
+  const v = drawn([{ id: "root", component: "Column", children: ["a", "b", "m"] }, { id: "a", component: "Image", url: "https://x.test/known.png" },
+    { id: "b", component: "Image", url: "https://x.test/other.png", refresh: 5 }, { id: "m", component: "Map", center: { lat: 25.03, lon: 121.56 }, zoom: 12, markers: [{ lat: 25.03, lon: 121.56, label: "Here" }] }]);
+  expect(rowOf(v.rows, "a").image).toBe("/cache/known.png");
+  expect(rowOf(v.rows, "b").image).toBe("");
+  expect(v.images).toEqual(["https://x.test/other.png"]);
+  expect(v.refresh).toEqual([{ url: "https://x.test/other.png", every: 5 }]);
+  expect(v.tiles.length).toBeGreaterThan(0);
+  for (const u of v.tiles) expect(u).toMatch(/^https:\/\/tile\.openstreetmap\.org\/12\/\d+\/\d+\.png$/);
+  expect(rowOf(v.rows, "m")).toMatchObject({ kind: "map", hint: "© OpenStreetMap contributors", unit: "Open in a maps app", w: 640 });
+  expect(v.maps.get("m")!.zoom).toBe(12);
+  // The app's own tile source, when the settings name one.
+  const own = appRows(new AppState({ ...appDoc([{ id: "root", component: "Map", center: { lat: 0, lon: 0 }, zoom: 2 }]), tiles: { url: "https://maps.test/{z}/{x}/{y}.png", credit: "© Test" } }), emptyUi(),
+    { t: EN, lang: "en", today: "2026-12-26", image: () => undefined, tile: () => undefined });
+  expect([own.tiles[0]!.startsWith("https://maps.test/2/"), own.rows[0]!.hint]).toEqual([true, "© Test"]);
+});
+
+test("past the levels the window has, a row says so", () => {
+  const chain = (n: number): Component[] => [...Array.from({ length: n }, (_, i): Component => ({ id: i === 0 ? "root" : `c${i}`, component: "Column", children: [i === n - 1 ? "leaf" : `c${i + 1}`] })), { id: "leaf", component: "Text", text: "deep" }];
+  const depthOf = (rows: RowV[]) => { let d = 0, at = 0; while (rows[at]!.children?.length) { at = rows[at]!.children![0]!; d++; } return { d, last: rows[at]! }; };
+  const ok = depthOf(drawn(chain(MAX_DEPTH - 1)).rows);
+  expect([ok.d, ok.last.text]).toEqual([MAX_DEPTH - 1, "deep"]);
+  const deep = drawn(chain(MAX_DEPTH + 4));
+  const cut = depthOf(deep.rows);
+  expect(cut.d).toBeLessThan(MAX_DEPTH);
+  expect(cut.last).toMatchObject({ kind: "note", text: "Nested too deep to show here.", tone: "warning" });
+});
+
+test("an app's rows in the app's language", () => {
+  const { rows } = drawn(GALLERY_UI, GALLERY_DATA, (u) => u.tabs.set("tabs", 0), "zh-TW");
+  expect(rowOf(rows, "number")).toMatchObject({ hint: "減少", note: "增加" });
+  expect(rowOf(rows, "cal").text).toMatch(/2026/);
 });

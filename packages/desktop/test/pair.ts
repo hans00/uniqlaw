@@ -32,7 +32,8 @@ export const waitFor = async (cond: () => boolean | Promise<boolean>, ms = 10_00
 
 export async function pairedNode(opts: { notifyBus?: string } = {}) {
   const [port, nodePort] = freePorts(2) as [number, number];
-  const main: Daemon = await startDaemon(project({ web: { port } }, true));
+  const mainDir = project({ web: { port } }, true);
+  const main: Daemon = await startDaemon(mainDir);
   cleanups.push(() => main.stop());
   // The main daemon's chat platform never answers approvals itself: they are answered at the computer.
   instances.at(-1)!.holdChoices = true;
@@ -47,7 +48,7 @@ export async function pairedNode(opts: { notifyBus?: string } = {}) {
   const node: Daemon = await startDaemon(nodeDir, opts.notifyBus ? { node: { notifications: { address: opts.notifyBus } } } : {});
   cleanups.push(() => node.stop());
   await waitFor(() => !!main.nodes.linkOf(polled.computer)?.online(), 10_000, "node online");
-  return { main, node, nodeDir, computer: polled.computer, nodeBase: `http://127.0.0.1:${nodePort}` };
+  return { main, mainDir, node, nodeDir, computer: polled.computer, nodeBase: `http://127.0.0.1:${nodePort}` };
 }
 
 /** A main daemon and a node daemon that is not paired yet (the desktop app's first run). */

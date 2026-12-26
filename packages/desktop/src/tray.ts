@@ -14,8 +14,14 @@ const MENU_PATH = "/MenuBar";
 export interface TrayState { connection: Connection; computer?: string; approvals: number; workers: number; /** The main agent's name. */ agent?: string;
   /** Agents can use this computer's desktop (or their own one here); halted: someone stopped that. Unset: they can't. */
   computerUse?: "on" | "halted";
-  /** The app's language (its setting in desktop.json, resolved); default English. */ lang?: Lang }
-export interface TrayActions { toggle(): void; stopAll(): void; computerUse(): void; open(): void; quit(): void }
+  /** The app's language (its setting in desktop.json, resolved); default English. */ lang?: Lang;
+  /** The main agents' pinned apps (docs/design/apps.md §5.3): choosing one opens the window at it. */
+  apps?: TrayApp[] }
+export interface TrayApp { id: string; name: string; /** The main agent it is of (a link's id). */ link: string }
+export interface TrayActions { toggle(): void; stopAll(): void; computerUse(): void; open(): void; quit(): void; openApp(id: string, link: string): void }
+/** The most pinned apps the menu lists, and the id of the first one's item. */
+export const TRAY_APPS_MAX = 10;
+const APP_ITEM = 100;
 
 /** Attention when someone must act (approvals waiting, link down); dimmed whenever it isn't connected. */
 export function iconState(s: TrayState): IconState {
@@ -23,7 +29,7 @@ export function iconState(s: TrayState): IconState {
   return s.connection === "connected" ? "on" : "off";
 }
 
-interface MenuItem { id: number; label?: string; enabled?: boolean; separator?: boolean; action?: keyof TrayActions }
+interface MenuItem { id: number; label?: string; enabled?: boolean; separator?: boolean; action?: Exclude<keyof TrayActions, "openApp">; /** A pinned app to open. */ app?: TrayApp }
 
 const approvalsText = (n: number, t: T) => (n === 1 ? t("1 approval waiting") : t("{n} approvals waiting", { n }));
 
@@ -38,6 +44,8 @@ export function menuItems(s: TrayState): MenuItem[] {
   items.push({ id: 4, label: t(s.connection === "disconnected" ? "Connect" : "Disconnect"), enabled: known, action: "toggle" });
   items.push({ id: 5, label: !s.workers ? t("Stop all") : s.workers === 1 ? t("Stop all (1 worker)") : t("Stop all ({n} workers)", { n: s.workers }), enabled: known, action: "stopAll" });
   if (s.computerUse) items.push({ id: 9, label: t(s.computerUse === "halted" ? "Resume computer use" : "Stop computer use"), action: "computerUse" });
+  const apps = (s.apps ?? []).slice(0, TRAY_APPS_MAX);
+  if (apps.length) items.push({ id: 10, separator: true }, ...apps.map((app, i): MenuItem => ({ id: APP_ITEM + i, label: app.name, app })));
   items.push({ id: 6, separator: true }, { id: 7, label: t("Open window"), action: "open" }, { id: 8, label: t("Quit"), action: "quit" });
   return items;
 }
@@ -172,6 +180,7 @@ export class Tray {
 
   private click(id: number) {
     const m = menuItems(this.state).find((x) => x.id === id);
-    if (m?.action && m.enabled !== false) this.actions[m.action]();
+    if (m?.app) this.actions.openApp(m.app.id, m.app.link);
+    else if (m?.action && m.enabled !== false) this.actions[m.action]();
   }
 }

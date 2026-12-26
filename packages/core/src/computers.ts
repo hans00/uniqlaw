@@ -59,7 +59,10 @@ export type NodeOp =
   | "chat.download"
   // node → main: the main agents' own desktop for the person at this computer (docs §18.6p): what runs, take over,
   // and a stream id to fetch its screen with (allowed while disconnected, like the chat)
-  | "desktop.state" | "desktop.control" | "desktop.open";
+  | "desktop.state" | "desktop.control" | "desktop.open"
+  // node → main: the main agent's apps for the person at this computer (docs §23): `do` says what (list, get, open,
+  // close, action, say, pin, delete, image, file, ask); allowed while disconnected, like the chat
+  | "apps";
 
 /** Files cross the link in pieces of this size (base64 in a frame of at most 8 MB). */
 export const LINK_FILE_CHUNK = 4 * 1024 * 1024;
@@ -70,7 +73,7 @@ export const LINK_FILE_TIMEOUT_MS = 120_000;
 export const CHAT_FILES_MAX = 4;
 
 /** Ops a disconnected computer still uses: chatting is the user's own doing. */
-export const CHAT_OPS: ReadonlySet<NodeOp> = new Set(["chat.send", "chat.history", "chat.choice", "chat.file", "chat.drop", "chat.download", "identity", "desktop.state", "desktop.control", "desktop.open"]);
+export const CHAT_OPS: ReadonlySet<NodeOp> = new Set(["chat.send", "chat.history", "chat.choice", "chat.file", "chat.drop", "chat.download", "identity", "desktop.state", "desktop.control", "desktop.open", "apps"]);
 
 /** The main agent as the computer's app shows it. avatar: the image, base64 (512 KB at most). */
 export interface MainIdentity { name: string; emoji?: string; avatar?: { type: string; data: string } }
@@ -100,6 +103,8 @@ export type NodeFrame =
   | { t: "cancel"; id: string }
   /** Main → node: live output of the computer's chat session (a "console" runtime event). */
   | { t: "chat"; ev: Record<string, unknown> }
+  /** Main → node: an "app" runtime event of an app this computer shows (or a changed list). */
+  | { t: "app"; ev: Record<string, unknown> }
   | { t: "welcome"; v: number; computer: string }
   | { t: "req"; id: string; op: NodeOp; args: Record<string, unknown> }
   | { t: "res"; id: string; ok: boolean; result?: unknown; error?: string }

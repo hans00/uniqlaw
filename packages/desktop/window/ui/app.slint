@@ -5,54 +5,9 @@
 import { ListView, ScrollView, LineEdit, ComboBox, Palette } from "std-widgets.slint";
 
 /// Colours, dark or light (from the state's theme), and the text scale (Settings → Text size).
-export global Theme {
-    in-out property <bool> dark: true;
-    in-out property <float> k: 1;
-    /// A monospace family installed here (lib.rs): code and tool output.
-    in-out property <string> mono: "DejaVu Sans Mono";
-    /// The side margin of the conversation in a pane this wide: the column is 70% of the pane (at least 760 px),
-    /// so it grows with the window instead of stopping at a fixed width.
-    public pure function gutter(w: length) -> length { max(16px, (w - max(760px, w * 0.7)) / 2) }
-    // Surfaces, darkest to lightest: the conversation, the side columns, cards and bubbles, hover.
-    out property <color> bg: dark ? #16181b : #ffffff;
-    out property <color> chat-bg: dark ? #0e0f11 : #eef0f2;
-    out property <color> side: dark ? #16181b : #ffffff;
-    out property <color> card: dark ? #1f2227 : #ffffff;
-    out property <color> raised: dark ? #3a3f47 : #ffffff;
-    out property <color> chip: dark ? #24282d : #e9ebee;
-    out property <color> hover: dark ? #1e2125 : #f1f3f5;
-    out property <color> pressed: dark ? #2a2e34 : #e1e4e8;
-    out property <color> line: dark ? #ffffff0f : #0000000f;
-    out property <color> fg: dark ? #eceef0 : #1a1c1f;
-    out property <color> muted: dark ? #9aa1aa : #646a72;
-    out property <color> faint: dark ? #7a818a : #8a9099;
-    out property <color> accent: dark ? #35c6b1 : #0f9483;
-    out property <color> accent-fg: dark ? #06201c : #ffffff;
-    out property <color> sel: dark ? #1b3531 : #ddf3ee;
-    out property <color> me: dark ? #1b7a6d : #d4f3ec;
-    out property <color> me-fg: dark ? #ffffff : #0f2f2a;
-    out property <color> other: dark ? #1f2227 : #ffffff;
-    out property <color> ok: dark ? #3dd68c : #0f9d58;
-    out property <color> warn: dark ? #f5b83d : #a85a06;
-    out property <color> warn-bg: dark ? #362b12 : #fdf3dc;
-    out property <color> danger: dark ? #f47174 : #d93036;
-    out property <color> error-bg: dark ? #3b1a1c : #fde8e8;
-    out property <color> danger-btn: dark ? #4a1f22 : #fde8e8;
-    out property <color> danger-btn-hover: dark ? #632629 : #fbd5d5;
-    out property <color> danger-fg: dark ? #ffd2d3 : #b3232a;
-    out property <color> scrim: dark ? #000000a0 : #0000004d;
-    out property <color> shadow: dark ? #00000090 : #00000024;
-    // Five steps: 12 (meta), 13.5 (secondary), 15 (body), 17 (titles), 22 (pages).
-    out property <length> xs: 12px * k;
-    out property <length> s: 12px * k;
-    out property <length> m: 13.5px * k;
-    out property <length> body: 15px * k;
-    out property <length> l: 15px * k;
-    out property <length> xl: 17px * k;
-    out property <length> h: 22px * k;
-    out property <duration> fast: 120ms;
-    out property <duration> mid: 220ms;
-}
+import { Theme } from "theme.slint";
+import { AppSurface, AppTree, Node, Item } from "apps-tree.slint";
+export { Theme, AppTree, Node, Item }
 
 /// Words the Rust side shows (translated here, where translations are).
 export global Words {
@@ -1565,6 +1520,209 @@ component Page inherits Rectangle {
     }
 }
 
+
+/// An app of the main agent's, in the list (docs/design/apps.md §5.3). icon: SVG path commands ("": its initial).
+export struct AppItem {
+    id: string,
+    name: string,
+    initial: string,
+    icon: string,
+    status: string,
+    pinned: bool,
+    problem: bool,
+}
+
+/// The app shown. note: where the agent's reply to an action shows; error: why it can't be shown.
+export struct AppHead {
+    id: string,
+    name: string,
+    status: string,
+    pinned: bool,
+    agent: string,
+    note: string,
+    error: string,
+    loading: bool,
+}
+
+export struct AppToast {
+    text: string,
+    tone: string,
+}
+
+component AppListRow inherits Rectangle {
+    in property <AppItem> item;
+    in property <bool> selected;
+    callback clicked();
+    height: 60px;
+    border-radius: 10px;
+    background: selected ? Theme.sel : ta.has-hover ? Theme.hover : Theme.hover.transparentize(100%);
+    animate background { duration: Theme.fast; }
+    accessible-role: list-item;
+    accessible-label: item.name;
+    accessible-description: item.status;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 40px;
+                height: 40px;
+                border-radius: 10px;
+                background: Theme.chip;
+                if item.icon != "": Path { width: 22px; height: 22px; viewbox-width: 24; viewbox-height: 24; commands: item.icon; fill: Theme.accent; }
+                if item.icon == "": Text { text: item.initial; color: Theme.accent; font-size: Theme.l; font-weight: 700; }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 4px;
+                Text { text: item.name; color: Theme.fg; font-size: Theme.body; font-weight: 600; overflow: elide; horizontal-stretch: 1; }
+                if item.pinned: Text { text: "★"; color: Theme.accent; font-size: Theme.s; vertical-alignment: center; horizontal-stretch: 0; accessible-role: text; accessible-label: "pinned"; }
+            }
+            if item.status != "": Text { text: item.status; color: item.problem ? Theme.danger : Theme.muted; font-size: Theme.s; overflow: elide; }
+        }
+    }
+    ta := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+}
+
+component MenuRow inherits Rectangle {
+    in property <string> text;
+    in property <bool> danger;
+    callback clicked();
+    height: max(36px, t.preferred-height + 14px);
+    border-radius: 6px;
+    background: ta.has-hover ? Theme.hover : Theme.hover.transparentize(100%);
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { root.clicked(); }
+    t := Text { x: 12px; width: parent.width - 24px; text: root.text; color: danger ? Theme.danger : Theme.fg; font-size: Theme.m; overflow: elide; }
+    ta := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+}
+
+/// An app: its title bar (refresh; more: tell the agent what to change, pin, delete), what it shows, its toasts.
+component AppPage inherits Rectangle {
+    in property <AppHead> app;
+    in property <[AppToast]> toasts;
+    /// What to say when no app is shown (none yet, none chosen, not connected).
+    in property <string> hint;
+    callback act(string);
+    callback tell(string);
+    callback delete();
+    property <bool> menu;
+    property <bool> telling;
+    VerticalLayout {
+        if app.id != "": Rectangle {
+            height: 56px;
+            background: Theme.side;
+            HorizontalLayout {
+                padding-left: 18px;
+                padding-right: 10px;
+                spacing: 6px;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    spacing: 1px;
+                    Text { text: app.name; color: Theme.fg; font-size: Theme.l; font-weight: 600; overflow: elide; accessible-role: text; accessible-label: app.name; }
+                    if app.status != "": Text { text: app.status; color: Theme.muted; font-size: Theme.s; overflow: elide; }
+                }
+                VerticalLayout { alignment: center; Btn { text: @tr("Refresh"); accessible-label: "Refresh app"; enabled: !app.loading; clicked => { root.act("refresh"); } } }
+                VerticalLayout { alignment: center; IconButton { icon: @image-url("icons/dots.svg"); label: "App menu"; tint: root.menu ? Theme.accent : Theme.muted; clicked => { root.menu = !root.menu; } } }
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+        }
+        if app.id != "" && root.telling: Rectangle {
+            background: Theme.side;
+            HorizontalLayout {
+                padding: 10px;
+                spacing: 8px;
+                say := LineEdit { placeholder-text: @tr("Tell {} what to change in this app", app.agent); font-size: Theme.body; accessible-label: "Tell the agent"; accepted(t) => { if (t != "") { root.tell(t); self.text = ""; root.telling = false; } } }
+                Btn { text: @tr("Send"); accessible-label: "Send to the agent"; primary: true; enabled: say.text != ""; clicked => { root.tell(say.text); say.text = ""; root.telling = false; } }
+                Btn { text: @tr("Cancel"); accessible-label: "Cancel telling"; clicked => { root.telling = false; } }
+            }
+        }
+        if app.note != "": Rectangle {
+            background: Theme.sel;
+            HorizontalLayout {
+                padding: 10px;
+                padding-left: 18px;
+                spacing: 8px;
+                Text { text: app.note; color: Theme.fg; font-size: Theme.m; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; accessible-role: text; accessible-label: app.note; }
+                VerticalLayout { alignment: start; IconButton { icon: @image-url("icons/close.svg"); label: "Dismiss note"; size: 28px; icon-size: 14px; clicked => { root.act("dismissNote"); } } }
+            }
+        }
+        if app.error != "": Rectangle {
+            background: Theme.error-bg;
+            HorizontalLayout {
+                padding: 10px;
+                padding-left: 18px;
+                Text { text: app.error; color: Theme.danger-fg; font-size: Theme.m; wrap: word-wrap; accessible-role: text; accessible-label: app.error; }
+            }
+        }
+        if app.id != "": ScrollView {
+            vertical-stretch: 1;
+            HorizontalLayout {
+                alignment: center;
+                VerticalLayout {
+                    width: min(860px, root.width - 36px);
+                    padding-top: 18px;
+                    padding-bottom: 32px;
+                    alignment: start;
+                    AppSurface { }
+                }
+            }
+        }
+        if app.id == "": VerticalLayout {
+            alignment: center;
+            vertical-stretch: 1;
+            padding: 24px;
+            Text { text: root.hint; color: Theme.muted; font-size: Theme.body; wrap: word-wrap; horizontal-alignment: center; accessible-role: text; accessible-label: root.hint; }
+        }
+    }
+    VerticalLayout {
+        alignment: end;
+        padding: 16px;
+        spacing: 6px;
+        for t in root.toasts: HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: min(root.width - 48px, tt.preferred-width + 28px);
+                height: tt.preferred-height + 16px;
+                border-radius: 8px;
+                background: t.tone == "error" ? Theme.error-bg : Theme.raised;
+                drop-shadow-blur: 12px;
+                drop-shadow-color: Theme.shadow;
+                accessible-role: text;
+                accessible-label: t.text;
+                tt := Text { text: t.text; color: t.tone == "error" ? Theme.danger-fg : Theme.fg; font-size: Theme.m; }
+            }
+        }
+    }
+    if root.menu: TouchArea { clicked => { root.menu = false; } }
+    if root.menu: Rectangle {
+        x: parent.width - self.width - 10px;
+        y: 50px;
+        width: 260px;
+        height: items.preferred-height;
+        border-radius: 10px;
+        background: Theme.card;
+        drop-shadow-blur: 16px;
+        drop-shadow-color: Theme.shadow;
+        TouchArea { }
+        items := VerticalLayout {
+            padding: 6px;
+            MenuRow { text: @tr("Tell {} what to change", app.agent); clicked => { root.menu = false; root.telling = true; } }
+            MenuRow { text: app.pinned ? @tr("Unpin") : @tr("Pin to the top"); clicked => { root.menu = false; root.act("pin"); } }
+            MenuRow { text: @tr("Delete"); danger: true; clicked => { root.menu = false; root.delete(); } }
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     /// The newest message is a reply being written (its own bubble shows that; no separate typing bubble).
     in property <bool> streaming;
@@ -1645,7 +1803,18 @@ export component AppWindow inherits Window {
     /// Which screen the picture is of (lib.rs).
     in-out property <string> desk-socket;
     in-out property <bool> desk-wide;
-    property <bool> wide: root.desk-wide && root.desk.id != "" && !root.settings-open;
+    property <bool> wide: root.desk-wide && root.desk.id != "" && !root.settings-open && root.mode != "apps";
+    /// Chats | Apps in the left column; the main agent's apps, the one shown and its toasts (its rows: AppTree).
+    in property <string> mode: "chats";
+    in property <[AppItem]> apps;
+    in property <AppHead> app-open;
+    in property <[AppToast]> app-toasts;
+    in property <string> apps-hint;
+    in-out property <bool> app-deleting;
+    callback set-mode(string);
+    callback select-app(string);
+    callback app-act(string);
+    callback app-tell(string);
     callback open-desk(string);
     callback close-desk();
     callback desk-act(string);
@@ -1738,7 +1907,31 @@ export component AppWindow inherits Window {
                         VerticalLayout { alignment: center; IconButton { icon: @image-url("icons/settings.svg"); label: "Settings"; tint: root.settings-open ? Theme.accent : Theme.muted; clicked => { root.settings-open = !root.settings-open; } } }
                     }
                 }
-                ListView {
+                Rectangle {
+                    height: 44px;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        VerticalLayout {
+                            alignment: center;
+                            Choice {
+                                options: [@tr("Chats"), @tr("Apps")];
+                                selected: root.mode == "apps" ? 1 : 0;
+                                picked(i) => { root.settings-open = false; root.set-mode(i == 1 ? "apps" : "chats"); }
+                            }
+                        }
+                    }
+                }
+                if root.mode == "apps": ListView {
+                    for a in root.apps: AppListRow {
+                        item: a;
+                        selected: a.id == root.app-open.id && !root.settings-open;
+                        width: parent.width - 16px;
+                        x: 8px;
+                        clicked => { root.settings-open = false; root.select-app(a.id); }
+                    }
+                }
+                if root.mode != "apps": ListView {
                     for c in root.chats: ChatRow {
                         item: c;
                         selected: c.id == root.current && !root.settings-open;
@@ -1790,7 +1983,15 @@ export component AppWindow inherits Window {
                 set-at-login(on) => { root.set-at-login(on); }
                 stop-all => { root.kill-open = true; }
             }
-            if !root.settings-open && root.desk.id != "": DeskPage {
+            if !root.settings-open && root.mode == "apps": AppPage {
+                app: root.app-open;
+                toasts: root.app-toasts;
+                hint: root.apps-hint;
+                act(a) => { root.app-act(a); }
+                tell(t) => { root.app-tell(t); }
+                delete => { root.app-deleting = true; }
+            }
+            if !root.settings-open && root.mode != "apps" && root.desk.id != "": DeskPage {
                 desk: root.desk;
                 frame: root.desk-frame;
                 live: root.desk-live;
@@ -1805,7 +2006,7 @@ export component AppWindow inherits Window {
                 type(t) => { root.desk-type(t); }
                 copy-clip => { root.copy-text(root.desk-clip); }
             }
-            if !root.settings-open && root.desk.id == "": VerticalLayout {
+            if !root.settings-open && root.mode != "apps" && root.desk.id == "": VerticalLayout {
                 Rectangle {
                     height: 56px;
                     background: Theme.side;
@@ -2106,6 +2307,14 @@ export component AppWindow inherits Window {
         confirm-label: "Stop all";
         confirmed => { root.kill-open = false; root.stop-all(); }
         cancelled => { root.kill-open = false; }
+    }
+    if root.app-deleting && root.app-open.id != "": Dialog {
+        title: @tr("Delete the app “{}”?", root.app-open.name);
+        body: @tr("It is kept in the project's apps/.history folder.");
+        confirm: @tr("Delete");
+        confirm-label: "Delete app";
+        confirmed => { root.app-deleting = false; root.app-act("delete"); }
+        cancelled => { root.app-deleting = false; }
     }
     if root.unpairing.name != "": Dialog {
         title: @tr("Unpair from {}?", root.unpairing.name);

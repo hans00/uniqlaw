@@ -1189,3 +1189,83 @@ test("one computer, two main daemons: each sees and drives only its own workers,
   const store = (again.manager as unknown as { deps: { store: StateStore } }).deps.store;
   expect([...store.entries("node-link:"), ...store.entries("uplink-task:"), ...store.entries("uplink-ntask:")]).toEqual([]);
 }, 90_000);
+
+test("apps over the link: the person at a computer lists, opens and presses the main agent's apps; what they do runs as the computer", async () => {
+  const p = await pair({ nodeWeb: true, nodeName: "Desk" });
+  // A picture the app shows, served on loopback (the main daemon fetches it, never the computer).
+  const pics = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]), { headers: { "content-type": "image/jpeg" } }) });
+  cleanups.push(() => pics.stop(true));
+  const { AppStore } = await import("../../apps/src/store.ts");
+  // The agent's app, as its tools would have saved it.
+  new AppStore({ projectDir: p.mainDir }).save("desk", {
+    manifest: { name: "Desk", description: "The desk", actions: { note: { type: "state", patch: [{ op: "add", path: "/notes/-", value: "{{params.text}}" }], toast: "Noted" } } },
+    ui: [{ id: "root", component: "Column", children: ["pic", "add"] }, { id: "pic", component: "Image", url: `http://127.0.0.1:${pics.port}/snap.jpg` },
+      { id: "add", component: "Button", child: "add_t", action: { event: { name: "note", context: { text: "hi" } } } }, { id: "add_t", component: "Text", text: "Add" }],
+    data: { notes: [] },
+  });
+  const api = async (method: string, path: string, body?: unknown) => {
+    const r = await fetch(`${p.nodeBase}${path}`, { method, ...(body !== undefined ? { headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : {}) });
+    return { status: r.status, body: (await r.json()) as Record<string, any> };
+  };
+  const seen: Record<string, any>[] = [];
+  p.node.manager.events.on("event", (e: { type: string }) => { if (e.type === "app") seen.push(e); });
+  const mainSeen: Record<string, any>[] = [];
+  p.main.manager.events.on("event", (e: { type: string }) => { if (e.type === "app") mainSeen.push(e); });
+
+  const list = await api("GET", "/api/node/apps");
+  expect(list.body).toMatchObject({ ok: true, link: expect.any(String), apps: [{ id: "desk", name: "Desk", tier: "ui", pinned: false }] });
+  expect((await api("POST", "/api/node/apps", { do: "get", id: "desk" })).body.app).toMatchObject({ id: "desk", seq: 1, data: { notes: [] }, actions: { note: { type: "state" } } });
+  expect((await api("POST", "/api/node/apps", { do: "get", id: "nope" })).body).toMatchObject({ ok: false, error: expect.stringContaining("no app") });
+  expect((await api("POST", "/api/node/apps", { do: "save", id: "desk" })).status).toBe(400);
+
+  // Not open here yet: what happens to the app's data is not this computer's business.
+  await fetch(`${p.base}/api/apps/desk/actions/note`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ params: { text: "from the console" } }) });
+  await waitFor(() => mainSeen.some((e) => e.op === "data"), 5000, "the change at the main daemon");
+  await Bun.sleep(100);
+  expect(seen).toEqual([]);
+
+  const open = await api("POST", "/api/node/apps", { do: "open", id: "desk" });
+  expect(open.body).toMatchObject({ ok: true, sub: expect.any(String), ttlMs: expect.any(Number), app: { id: "desk", data: { notes: ["from the console"] } } });
+  const run = await api("POST", "/api/node/apps", { do: "action", id: "desk", name: "note", params: { text: "hi" } });
+  expect(run.body).toMatchObject({ ok: true, run: expect.any(String), toast: "Noted" });
+  await waitFor(() => seen.some((e) => e.op === "data"), 5000, "the change here");
+  expect(seen.find((e) => e.op === "data")).toMatchObject({ type: "app", app: "desk", link: list.body.link, patch: expect.any(Array) });
+  // The run is the computer's: its device, as paired.
+  const ran = mainSeen.filter((e) => e.op === "action" && e.state === "start").at(-1)!;
+  expect(ran.device).toBe(p.main.nodes.linkOf(p.computer)!.deviceId);
+  expect((await api("POST", "/api/node/apps", { do: "get", id: "desk" })).body.app.data).toEqual({ notes: ["from the console", "hi"] });
+  // An action that fails says why (the app's screen takes the value back).
+  expect((await api("POST", "/api/node/apps", { do: "action", id: "desk", name: "nope", params: {} })).body).toMatchObject({ ok: false, error: expect.any(String) });
+
+  // Disconnect stops the main agent acting on this computer, not the person here using the agent's apps (as the chat).
+  expect((await nodeApi(p, { action: "disconnect" })).access).toBe("disconnected");
+  expect((await api("GET", "/api/node/apps")).body.apps.length).toBe(1);
+  expect((await api("POST", "/api/node/apps", { do: "action", id: "desk", name: "note", params: { text: "while disconnected" } })).body.ok).toBe(true);
+  expect((await nodeApi(p, { action: "connect" })).access).toBe("connected");
+
+  // A picture: the main daemon's bytes, only for an address the app holds.
+  const pic = await fetch(`${p.nodeBase}/api/node/apps/image?id=desk&url=${encodeURIComponent(`http://127.0.0.1:${pics.port}/snap.jpg`)}`);
+  expect([pic.status, pic.headers.get("content-type"), [...new Uint8Array(await pic.arrayBuffer())]]).toEqual([200, "image/jpeg", [0xff, 0xd8, 0xff, 0xd9]]);
+  expect((await fetch(`${p.nodeBase}/api/node/apps/image?id=desk&url=${encodeURIComponent(`http://127.0.0.1:${pics.port}/other.jpg`)}`)).status).toBe(503);
+
+  // A file picked here goes up in pieces and is kept for the app.
+  const file = join(p.nodeDir, "bill.txt");
+  writeFileSync(file, "x".repeat(200_000));
+  const kept = await api("POST", "/api/node/apps/file", { id: "desk", path: file });
+  expect(kept.body).toMatchObject({ ok: true, file: { file: expect.any(String), name: "bill.txt", size: 200_000 } });
+  expect((await api("POST", "/api/node/apps/file", { id: "desk", path: join(p.nodeDir, "missing.txt") })).status).toBe(400);
+
+  // Pinned from here: the list says so, and the screen learns that the definition changed.
+  expect((await api("POST", "/api/node/apps", { do: "pin", id: "desk", pinned: true })).body).toMatchObject({ ok: true, pinned: true });
+  expect((await api("GET", "/api/node/apps")).body.apps[0].pinned).toBe(true);
+
+  // Closed: its data no longer comes; a deleted app is still told (the list changes).
+  expect((await api("POST", "/api/node/apps", { do: "close", id: "desk", sub: open.body.sub })).body.ok).toBe(true);
+  seen.length = 0;
+  await fetch(`${p.base}/api/apps/desk/actions/note`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ params: { text: "later" } }) });
+  await Bun.sleep(200);
+  expect(seen.filter((e) => e.op === "data")).toEqual([]);
+  expect((await api("POST", "/api/node/apps", { do: "delete", id: "desk" })).body.ok).toBe(true);
+  await waitFor(() => seen.some((e) => e.op === "removed"), 5000, "removed here");
+  expect((await api("GET", "/api/node/apps")).body.apps).toEqual([]);
+}, 60_000);

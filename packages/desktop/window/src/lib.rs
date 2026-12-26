@@ -3,9 +3,11 @@
 //! protocol, one JSON object per line:
 //! - in (stdin): `{"t":"state","state":{…}}` (everything to draw, see [`State`]), `{"t":"raise"}`, `{"t":"askKill"}`,
 //!   `{"t":"open","panel":"settings"|"info"|""}`
+//!   `{"t":"appRows","rows":[…],"ack":n}` (the app shown in Apps, see [`apps`])
 //! - out (stdout): intents, see [`wire`].
 slint::include_modules!();
 
+pub mod apps;
 pub mod screen;
 
 use screen::Screen;
@@ -80,6 +82,19 @@ pub struct DeskJ {
 }
 
 /// Everything the window shows (src/view.ts builds it).
+/// An app in the list; the app shown; a toast over it.
+#[derive(Deserialize, Default, Debug, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppItemJ { pub id: String, pub name: String, pub icon: String, pub status: String, pub pinned: bool, pub problem: bool }
+
+#[derive(Deserialize, Default, Debug, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppHeadJ { pub id: String, pub name: String, pub status: String, pub pinned: bool, pub agent: String, pub note: String, pub error: String, pub loading: bool }
+
+#[derive(Deserialize, Default, Debug, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ToastJ { pub text: String, pub tone: String }
+
 #[derive(Deserialize, Default, Debug, Clone)]
 #[serde(rename_all = "camelCase", default)]
 pub struct State {
@@ -128,6 +143,14 @@ pub struct State {
     pub font_size: f32,
     pub side_width: f32,
     pub info_width: f32,
+    /// "chats" | "apps": what the left column lists. The main agent's apps, the one shown (its rows come apart, as
+    /// `appRows`), its toasts, and what to say when none is shown.
+    pub mode: String,
+    pub apps: Vec<AppItemJ>,
+    pub app: AppHeadJ,
+    pub app_toasts: Vec<ToastJ>,
+    pub apps_hint: String,
+    pub too_deep: String,
 }
 
 /// Pictures (attachments, sent images) decoded and shrunk off the UI thread, by path.
@@ -154,6 +177,8 @@ pub struct Ui {
     mono: RefCell<(String, String)>,
     /// Decoded pictures from the worker threads, waiting for the UI thread.
     decoded: Arc<Mutex<Vec<(String, Option<SharedPixelBuffer<Rgba8Pixel>>)>>>,
+    /// The rows of the app shown.
+    pub apps: Rc<apps::AppRows>,
 }
 
 /// Markdown for Slint's StyledText, which has no code blocks, headings, quotes, rules, images or HTML: those become
@@ -306,7 +331,7 @@ fn mono_family(ui: &str, lang: &str) -> String {
         .unwrap_or_else(|| if cfg!(target_os = "macos") { "Menlo" } else if cfg!(windows) { "Consolas" } else { "DejaVu Sans Mono" }.into())
 }
 
-fn md(s: &str) -> StyledText {
+pub(crate) fn md(s: &str) -> StyledText {
     StyledText::from_markdown(&slint_markdown(s)).or_else(|_| StyledText::from_markdown(s)).unwrap_or_else(|_| StyledText::from_plain_text(s))
 }
 
@@ -396,7 +421,8 @@ impl Ui {
     pub fn new(window: AppWindow) -> Rc<Self> {
         let messages = Rc::new(VecModel::<Msg>::default());
         window.set_messages(ModelRc::from(messages.clone()));
-        Rc::new(Ui { window, messages, shown: RefCell::new((String::from("\u{0}"), vec![])), avatars: RefCell::new(HashMap::new()),
+        let apps = apps::AppRows::new(&window);
+        Rc::new(Ui { apps, window, messages, shown: RefCell::new((String::from("\u{0}"), vec![])), avatars: RefCell::new(HashMap::new()),
             thumbs: RefCell::new(Thumbs::default()), expanded: RefCell::new(HashSet::new()), last: RefCell::new(State::default()), screen: RefCell::new((String::new(), None)),
             lang: RefCell::new(String::from("\u{0}")), mono: RefCell::new((String::from("\u{0}"), String::new())), decoded: Arc::new(Mutex::new(Vec::new())) })
     }
@@ -574,6 +600,16 @@ impl Ui {
         self.show_screen(&s.desk.socket);
         let d = &s.desk;
         w.set_desk(DeskView { id: d.id.as_str().into(), name: d.name.as_str().into(), state: d.state.as_str().into(), note: d.note.as_str().into(), error: d.error.as_str().into(), mine: d.mine, held: d.held.as_str().into() });
+        w.set_mode(if s.mode == "apps" { "apps".into() } else { "chats".into() });
+        w.set_apps(model(s.apps.iter().map(|a| AppItem { id: a.id.as_str().into(), name: a.name.as_str().into(), initial: initial(&a.name), icon: a.icon.as_str().into(),
+            status: a.status.as_str().into(), pinned: a.pinned, problem: a.problem }).collect()));
+        let a = &s.app;
+        if a.id.is_empty() { w.set_app_deleting(false); }
+        w.set_app_open(AppHead { id: a.id.as_str().into(), name: a.name.as_str().into(), status: a.status.as_str().into(), pinned: a.pinned, agent: a.agent.as_str().into(),
+            note: a.note.as_str().into(), error: a.error.as_str().into(), loading: a.loading });
+        w.set_app_toasts(model(s.app_toasts.iter().map(|t| AppToast { text: t.text.as_str().into(), tone: t.tone.as_str().into() }).collect()));
+        w.set_apps_hint(s.apps_hint.as_str().into());
+        if !s.too_deep.is_empty() { w.global::<AppTree>().set_too_deep(s.too_deep.as_str().into()); }
         if s.side_width > 0. { w.set_side_width(s.side_width.clamp(220., 480.)); }
         if s.info_width > 0. { w.set_info_width(s.info_width.clamp(260., 480.)); }
         let chat_key = if s.worker_view.name.is_empty() { s.current.clone() } else { format!("worker:{}", s.worker_view.name) };
@@ -662,6 +698,11 @@ impl Ui {
         let v: Value = serde_json::from_str(line).map_err(|e| e.to_string())?;
         match v.get("t").and_then(Value::as_str) {
             Some("state") => { let s: State = serde_json::from_value(v.get("state").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?; self.apply(&s); }
+            // The app shown in Apps, as rows; ack: the last intent about a row the app process had seen.
+            Some("appRows") => {
+                let rows: Vec<apps::RowJ> = serde_json::from_value(v.get("rows").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?;
+                self.apps.apply(rows, v.get("ack").and_then(Value::as_u64).unwrap_or(0));
+            }
             Some("raise") => { let _ = self.window.show(); self.window.window().set_minimized(false); }
             // Opens a panel: "settings" | "info" | "" (the chat alone).
             Some("open") => {
@@ -687,6 +728,15 @@ pub fn wire(ui: &Rc<Ui>, out: Rc<dyn Fn(Value)>) {
     let w = &ui.window;
     let weak_ui = Rc::downgrade(ui);
     UI_REDRAW.with(|f| *f.borrow_mut() = Some(Box::new(move || { if let Some(u) = weak_ui.upgrade() { u.redraw(); } })));
+    apps::wire(w, &ui.apps, out.clone());
+    let o = out.clone();
+    w.on_set_mode(move |m| o(json!({ "t": "mode", "value": m.as_str() })));
+    let o = out.clone();
+    w.on_select_app(move |id| o(json!({ "t": "selectApp", "id": id.as_str() })));
+    let o = out.clone();
+    w.on_app_act(move |a| o(json!({ "t": "appAct", "action": a.as_str() })));
+    let o = out.clone();
+    w.on_app_tell(move |t| o(json!({ "t": "appTell", "text": t.trim() })));
     let o = out.clone();
     w.on_select_chat(move |id| o(json!({ "t": "select", "id": id.as_str() })));
     let o = out.clone();

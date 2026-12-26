@@ -7,16 +7,19 @@ import { existsSync, linkSync, mkdirSync, openSync, readFileSync, rmSync, writeF
 import { dirname, join } from "node:path";
 import type { Subprocess } from "bun";
 import { isAlive, nodeSettingsPath, readRuntime, stateDirOf } from "@uniqlaw/daemon";
-import { locateNode } from "./client.ts";
+import { locateNode, type NodeClient, type NodeStatus } from "./client.ts";
 import { installAppImageEntry } from "./desktop-entry.ts";
 import { resolveLang, systemLang } from "./i18n.ts";
 import { connection, linkLabel } from "./model.ts";
 import { prefsFileOf, readPrefs } from "./prefs.ts";
-import { Tray } from "./tray.ts";
+import { Tray, type TrayApp } from "./tray.ts";
+import { askOpenApp } from "./app-open.ts";
 
 /** Exit code of a daemon that wants to be started again (`UNIQLAW_RESTART_MODE=exit`). */
 const RESTART_EXIT = 75;
 const MAX_BACKOFF_MS = 60_000;
+/** How often the main daemons are asked for their pinned apps (the tray's menu). */
+const PINNED_EVERY_MS = 10_000;
 
 export const residentLockOf = (projectDir: string) => join(stateDirOf(projectDir), "desktop.pid");
 
@@ -101,8 +104,27 @@ export class Resident {
         computerUse: () => void this.toggleComputerUse(),
         open: () => this.openWindow(),
         quit: () => void this.quit(),
+        // The window reads which app is meant (app-open.ts); opened or raised, it shows it.
+        openApp: (id, link) => { try { askOpenApp(stateDirOf(this.o.projectDir), { app: id, link }); } catch (e) { this.log(`open app: ${e instanceof Error ? e.message : e}`); } this.openWindow(); },
       }, { log: (s) => this.log(s) });
     }
+  }
+
+  /** The main agents' pinned apps, for the menu: asked for now and then (the main daemon is asked over the link). */
+  private pinned: TrayApp[] = [];
+  private pinnedAt = 0;
+  private async pinnedApps(c: NodeClient, s: NodeStatus): Promise<TrayApp[]> {
+    if (Date.now() - this.pinnedAt < PINNED_EVERY_MS) return this.pinned;
+    this.pinnedAt = Date.now();
+    const links = s.links?.length ? s.links : s.paired === false ? [] : [{ id: "", linked: s.linked }];
+    const out: TrayApp[] = [];
+    for (const l of links) {
+      // A link that is down, or a main daemon without apps: what was known of it stays.
+      const r = l.linked ? await c.apps(l.id).catch(() => undefined) : undefined;
+      if (r) out.push(...r.apps.filter((a) => a.pinned).map((a) => ({ id: a.id, name: a.name, link: l.id })));
+      else out.push(...this.pinned.filter((a) => a.link === l.id));
+    }
+    return (this.pinned = out);
   }
 
   /** What the menu showed when it was clicked. */
@@ -125,8 +147,9 @@ export class Resident {
       this.computerUse = computerUse;
       // Paired with several main agents: all their names (the icon stays the first one's).
       const agent = s.links && s.links.length > 1 ? s.links.map(linkLabel).join(" · ") : s.identity?.name;
+      const apps = await this.pinnedApps(c, s);
       this.tray.update({ lang, connection: connection(s), ...(s.computer ? { computer: s.computer } : {}), ...(agent ? { agent } : {}), ...(computerUse ? { computerUse } : {}),
-        approvals: s.approvals.length, workers: s.workers.length });
+        approvals: s.approvals.length, workers: s.workers.length, ...(apps.length ? { apps } : {}) });
       // The main agent's avatar as the icon; fetched again only when it changed.
       const avatar = s.identity?.avatar ?? "";
       if (avatar !== this.avatarHash) {
