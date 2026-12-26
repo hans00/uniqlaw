@@ -1,0 +1,18 @@
+# Direction (b), the first question only: can Servo and the Slint we ship (1.19.1, with our patched i-slint-core)
+# be in one program at all? `cargo generate-lockfile` here answers it without building anything.
+# Slint's own Servo example at the v1.19.1 tag does not use Slint 1.19.1: it pins a git revision from before
+# parley 0.12, because Servo's JavaScript engine (mozjs) pins icu_capi 2.1.2 and parley 0.12 needs ICU4X 2.3.
+[workspace]
+
+[package]
+name = "servo-check"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg-wgpu", "unstable-wgpu-30", "unstable-winit-030"] }
+servo = "0.7.0"
+
+[patch.crates-io]
+i-slint-core = { path = "../../../../packages/desktop/window/vendor/i-slint-core" }

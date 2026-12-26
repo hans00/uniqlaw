@@ -1,0 +1,18 @@
+[package]
+name = "tree-flat"
+description = "Way 1: the tree as one flat list, drawn by compiled components nested to a fixed depth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+slint.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+i-slint-backend-testing.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true

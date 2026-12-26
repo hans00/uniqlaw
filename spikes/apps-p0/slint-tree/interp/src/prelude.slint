@@ -1,0 +1,87 @@
+// The catalog: one component for each kind of node. The tree's own text (written at run time) follows this.
+import { Button, Switch, Slider, LineEdit, SpinBox, Palette } from "std-widgets.slint";
+
+component XColumn inherits VerticalLayout { spacing: 8px; alignment: start; }
+component XRow inherits HorizontalLayout { spacing: 8px; }
+component XCard inherits Rectangle {
+    background: #1f2430; border-radius: 10px;
+    VerticalLayout { padding: 12px; spacing: 8px; @children }
+}
+component XText inherits Text { in property <float> size; color: white; wrap: word-wrap; font-size: size > 0 ? size * 1px : 14px; }
+component XSlider inherits HorizontalLayout {
+    in property <string> label;
+    in property <float> min;
+    in property <float> max;
+    in-out property <float> value;
+    callback moved(float);
+    spacing: 8px;
+    Text { text: label; color: #a0a8b8; vertical-alignment: center; }
+    Slider { minimum: min; maximum: max; value <=> root.value; accessible-label: label; changed(v) => { root.moved(v); } }
+    Text { text: round(value); color: white; vertical-alignment: center; min-width: 28px; }
+}
+component XDial inherits Rectangle {
+    in property <string> label;
+    in property <string> unit;
+    in property <float> min;
+    in property <float> max;
+    in-out property <float> value;
+    callback moved(float);
+    property <float> part: max > min ? clamp((value - min) / (max - min), 0, 1) : 0;
+    property <angle> end: 135deg + 270deg * part;
+    property <float> turn;
+    height: 140px;
+    accessible-role: slider;
+    accessible-label: label;
+    accessible-value: value;
+    accessible-value-minimum: min;
+    accessible-value-maximum: max;
+    accessible-value-step: 1;
+    accessible-action-increment => { root.value = Math.min(root.max, root.value + 1); root.moved(root.value); }
+    accessible-action-decrement => { root.value = Math.max(root.min, root.value - 1); root.moved(root.value); }
+    Path {
+        width: 130px; height: 130px;
+        viewbox-width: 100; viewbox-height: 100;
+        stroke: #3a4152; stroke-width: 8px; fill: transparent;
+        MoveTo { x: 50 + 40 * cos(135deg); y: 50 + 40 * sin(135deg); }
+        ArcTo { x: 50 + 40 * cos(45deg); y: 50 + 40 * sin(45deg); radius-x: 40; radius-y: 40; large-arc: true; sweep: true; }
+    }
+    if part > 0: Path {
+        width: 130px; height: 130px;
+        viewbox-width: 100; viewbox-height: 100;
+        stroke: #4fc3f7; stroke-width: 8px; fill: transparent;
+        MoveTo { x: 50 + 40 * cos(135deg); y: 50 + 40 * sin(135deg); }
+        ArcTo { x: 50 + 40 * cos(end); y: 50 + 40 * sin(end); radius-x: 40; radius-y: 40; large-arc: part * 270 > 180; sweep: true; }
+    }
+    Text { text: round(value * 10) / 10 + unit; color: white; font-size: 22px; }
+    TouchArea {
+        width: 130px; height: 130px;
+        function pick() {
+            if (self.pressed) {
+                root.turn = Math.mod(atan2((self.mouse-y - self.height / 2) / 1px, (self.mouse-x - self.width / 2) / 1px) / 1deg - 135 + 720, 360);
+                root.value = root.min + (root.max - root.min) * (root.turn > 315 ? 0 : Math.min(root.turn, 270) / 270);
+                root.moved(root.value);
+            }
+        }
+        moved => { self.pick(); }
+        pointer-event(e) => { if (e.kind == PointerEventKind.down) { self.pick(); } }
+    }
+}
+component XSegmented inherits HorizontalLayout {
+    in property <[string]> options;
+    in-out property <float> value;
+    callback picked(float);
+    spacing: 2px;
+    for o[at] in options: Button { text: o; primary: at == value; clicked => { root.value = at; root.picked(at); } }
+}
+component XStat inherits VerticalLayout {
+    in property <string> label;
+    in property <string> shown;
+    Text { text: label; color: #a0a8b8; font-size: 12px; }
+    Text { text: shown; color: white; font-size: 26px; }
+}
+component XChart inherits VerticalLayout {
+    in property <string> label;
+    in property <string> commands;
+    Text { text: label; color: #a0a8b8; font-size: 12px; }
+    Path { commands: root.commands; viewbox-width: 100; viewbox-height: 40; stroke: #4fc3f7; stroke-width: 2px; fill: transparent; height: 80px; }
+}

@@ -1,0 +1,26 @@
+// A list on the left (Slint's own), and a hole on the right where the web view is put as a child window.
+import { Button, Palette } from "std-widgets.slint";
+
+export component App inherits Window {
+    title: "slint-child";
+    background: #12151c;
+    preferred-width: 900px;
+    preferred-height: 600px;
+    out property <length> hole-x: hole.absolute-position.x;
+    out property <length> hole-y: hole.absolute-position.y;
+    out property <length> hole-width: hole.width;
+    out property <length> hole-height: hole.height;
+    in property <string> status: "…";
+    init => { Palette.color-scheme = ColorScheme.dark; }
+    HorizontalLayout {
+        padding: 12px; spacing: 12px;
+        VerticalLayout {
+            width: 220px; spacing: 8px; alignment: start;
+            Text { text: "Apps"; color: white; font-size: 18px; }
+            Button { text: "客廳"; }
+            Button { text: "帳單"; }
+            Text { text: root.status; color: #a0a8b8; wrap: word-wrap; }
+        }
+        hole := Rectangle { background: #1f2430; border-radius: 8px; }
+    }
+}

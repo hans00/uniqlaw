@@ -1,0 +1,12 @@
+[package]
+name = "app-webview"
+description = "Direction (a): an HTML app in a window of its own (GTK + WebKitGTK through wry), run by the desktop app; lines of JSON on stdin and stdout"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+wry.workspace = true
+gtk.workspace = true
+serde_json.workspace = true

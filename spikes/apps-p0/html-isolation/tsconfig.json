@@ -1,0 +1,8 @@
+{
+  "compilerOptions": {
+    "target": "ES2022", "module": "ESNext", "moduleResolution": "bundler", "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "strict": true, "noUncheckedIndexedAccess": true, "noEmit": true, "skipLibCheck": true, "allowImportingTsExtensions": true,
+    "types": ["bun-types"], "typeRoots": ["../../../node_modules"]
+  },
+  "include": ["server.ts", "host", "app-src", "test", "../a2ui-model", "../desktop-webview/test", "../desktop-webview/stream"]
+}
