@@ -984,7 +984,7 @@ P4（Canvas）沒有驗證的：
 
 ## 附錄 B. P4（Canvas）spike 的結果
 
-2026-12-27。原型在 draft PR 的 `spikes/apps-p4/`（不合併）；正式的實作在 P4 的 PR。量測環境：同附錄 A 的桌機；手機是 Pixel 7 Pro（Android，測試機），裝的是另一個 application id 的 release APK，量完就移除。視窗都開在私有的顯示上。
+2026-12-27。原型在 draft PR [#54](https://github.com/hans00/uniqlaw/pull/54) 的 `spikes/apps-p4/`（不合併）；正式的實作在 P4 的 PR。量測環境：同附錄 A 的桌機；手機是 Pixel 7 Pro（Android，測試機），裝的是另一個 application id 的 release APK，量完就移除。視窗都開在私有的顯示上。
 
 ### B.1 桌面：三種畫法
 

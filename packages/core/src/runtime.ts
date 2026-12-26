@@ -49,7 +49,8 @@ export interface SessionContext {
   channelKey: string;
   internal: boolean;
   cwd?: string;
-  worker?: { owner?: string };
+  /** ownerOnMain: this is a computer and a main daemon started the worker (its owner is a session there). */
+  worker?: { owner?: string; ownerOnMain?: boolean };
   /** Inbound A2A session: the prompt is built from the instance's A2A `prompt` only (no persona files,
    *  memory or brand prompt), and it names no path. */
   a2a?: { prompt?: string };
@@ -74,7 +75,7 @@ export interface RuntimeHost {
   /** Working directory of a session (workers run elsewhere). Default: projectDir. */
   cwdFor?(channelKey: string): string | undefined;
   /** Worker sessions: who started it. */
-  workerOf?(channelKey: string): { owner?: string } | undefined;
+  workerOf?(channelKey: string): { owner?: string; ownerOnMain?: boolean } | undefined;
   /** Workers: the project rules to give it (docs §8.6.1); undefined = none (not a worker, or turned off). */
   projectRulesFor?(channelKey: string): ProjectRulesSpec | undefined;
   /** Inbound A2A sessions (undefined for every other session): `prompt` = the instance's A2A prompt. */

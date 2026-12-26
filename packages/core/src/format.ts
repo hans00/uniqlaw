@@ -305,12 +305,25 @@ export function busToolsPrompt(toolNames: string[]): string {
 }
 
 /** Extra system prompt for worker sessions (started by another session via worker_start). */
-export function workerSessionPrompt(channelKey: string, cwd: string, owner?: string): string {
+/** `ownerOnMain`: on a computer, a worker a main daemon started: its owner is a session there, whose name the worker
+ *  is not given (what it is shown, `uplink[:<id>]`, names the link), so it is told the name that always works. */
+export function workerSessionPrompt(channelKey: string, cwd: string, owner?: string, o: { ownerOnMain?: boolean } = {}): string {
+  const from = o.ownerOnMain ? "an agent session of the main daemon that started you (your owner)"
+    : owner ? `the agent session \`${owner}\` (your owner)` : "another agent session";
+  // Without an owner on record (or one that is no session) there is nobody the lines below could reach.
+  const reach = o.ownerOnMain || owner;
   return [
     "## Worker session",
     `You are \`${channelKey}\`, a coding agent working in \`${cwd}\`. Follow that directory's own project instructions (CLAUDE.md, AGENTS.md, …).`,
-    `Tasks come from ${owner ? `the agent session \`${owner}\`` : "another agent session"}; your final reply to each task is returned to it, not to a human. `
+    `Tasks come from ${from}; your final reply to each task is returned to it, not to a human. `
       + "End each task with a short report: what you changed (files), how you checked it, and anything left open.",
+    ...(reach ? [
+      "That reply ends the task for your owner, so a reply that only says work is in progress reads there as the result. "
+        + "When you leave work running (a background command or subagent) and go on in a later turn of your own, the final reply of that turn is delivered to your owner as a new message by itself: "
+        + "write it as the report, do not send it a second time, and end a turn that has nothing to tell with `NO_REPLY`.",
+      "To reach your owner in the middle of a turn (a question you can't go on without, a result it should have now), use `agent_ask` with `to: \"owner\"`"
+        + (o.ownerOnMain ? "; `agents_list` shows the main daemon's other sessions as `main:<name>`." : "."),
+    ] : []),
     "A human may attach to this session and talk to you directly; then you are answering them, and their instructions win.",
   ].join("\n");
 }

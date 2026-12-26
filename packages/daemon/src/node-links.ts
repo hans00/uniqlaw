@@ -31,6 +31,17 @@ export class NodeLinks {
       notify: (from, target, text) => this.linkFor(from).relay.notify(from, target, text),
       trigger: (from, to, prompt, hop, replyTo) => this.linkFor(from).relay.trigger(from, to, prompt, hop, replyTo),
       sendFile: (from, f) => this.linkFor(from).relay.sendFile(from, f),
+      ask: async (from, to, message, hop) => {
+        let u: NodeUplink;
+        try { u = this.linkFor(from); } catch (e) { return { ok: false, text: e instanceof Error ? e.message : String(e) }; }
+        return u.relay.ask(from, to, message, hop);
+      },
+      // A worker's own output goes to the main daemon that started it (a worker none started: to the only one).
+      workerOutput: (worker, o) => {
+        let u: NodeUplink;
+        try { u = this.linkFor(worker); } catch { return false; }
+        return u.relay.workerOutput(worker, o);
+      },
     };
   }
 

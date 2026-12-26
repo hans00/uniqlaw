@@ -163,6 +163,8 @@ class NodeLink implements ComputerLink {
       if (f.type === "task.done" && this.accessState === "disconnected") return; // not acked: the node sends it again on connect
       if (f.type === "notify" && this.accessState === "disconnected") return; // held there until connect
       if (f.type === "attach.reply" && this.accessState === "disconnected") return; // likewise
+      if (f.type === "worker.output" && this.accessState === "disconnected") return; // likewise
+      if (f.type === "worker.output") this.workerOutput(f.data);
       if (f.type === "attach.reply") await this.hub.manager.remoteAttachReply(this.name, String(f.data.chat ?? ""), String(f.data.text ?? "")).catch((e: unknown) => this.hub.log.warn("attach reply not delivered", { computer: this.name, e: String(e) }));
       if (f.type === "task.done") this.hub.manager.computerTaskResult(this.name, f.data.mainTaskId, f.data.ok, String(f.data.text ?? ""));
       else if (f.type === "notify") await this.queuedNotify(f.data);
@@ -225,6 +227,15 @@ class NodeLink implements ComputerLink {
 
   /** A notify the node queued while the link was down: posted once (a replay after a lost ack is skipped). */
   private readonly notified: string[] = [];
+  /** A worker's own output (docs §8.6): given to its owner once (a replay after a lost ack is skipped). */
+  private workerOutput(d: { id: string; worker: string; why: string; text: string }) {
+    const id = String(d?.id ?? "");
+    if (!id || this.notified.includes(id)) return;
+    this.notified.push(id);
+    if (this.notified.length > 1000) this.notified.shift();
+    try { this.hub.manager.computerWorkerOutput(this.name, { worker: String(d.worker ?? ""), why: String(d.why ?? ""), text: String(d.text ?? "") }); }
+    catch (e) { this.hub.log.warn("node: a worker's output could not be delivered", { computer: this.name, e: String(e) }); }
+  }
 
   /** send_file from the computer: pieces in order into a temp file, at most files.maxMB in all. */
   private readonly uploads = new Map<string, { dir: string; path: string; size: number; next: number; timer: ReturnType<typeof setTimeout> }>();

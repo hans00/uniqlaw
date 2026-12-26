@@ -12,7 +12,7 @@ import { PairingService } from "./pairing.ts";
 import { ConsoleDevices, prettyConsoleCode } from "./console-devices.ts";
 import { CONSOLE_PLATFORM, ConsolePlatform } from "./console-platform.ts";
 import { ALL_PHONES, PHONE_CHAT_PREFIX, Phones } from "./phones.ts";
-import { ATTACH_CHAT_PREFIX, COMPUTER_CHAT_PREFIX, MAIN_AGENT_PREFIX, COMPUTER_NAME, UPLINK_PLATFORM, splitComputerWorker, type ComputerLink } from "./computers.ts";
+import { ATTACH_CHAT_PREFIX, COMPUTER_CHAT_PREFIX, MAIN_AGENT_PREFIX, COMPUTER_NAME, OWNER_ALIAS, UPLINK_PLATFORM, splitComputerWorker, type ComputerLink } from "./computers.ts";
 import { byKeyPrefix, type ToolPolicy } from "./channel-policy.ts";
 import { decide, ruleRequest, toolPolicyOf, type ScopeKind } from "./rules.ts";
 import { resolvePermissions, ruleGaps, type PermissionsFile } from "./permissions-file.ts";
@@ -148,7 +148,17 @@ export interface ToolRelay {
   trigger(from: string, to: string, prompt: string, hop: number, replyTo?: Target): Promise<{ taskId: string }>;
   /** `agent`: target is a session of the main daemon (send_file to `main:<name>`), not a chat. */
   sendFile(from: string, o: { path: string; target: string; name: string; kind?: OutboundFile["kind"]; caption?: string; agent?: boolean }): Promise<{ target: string; file: string; path?: string }>;
+  /** agent_ask to a session of the main daemon by a name it resolves itself (`owner`: who started the asking worker). */
+  ask?(from: string, to: string, message: string, hop: number): Promise<{ ok: boolean; text: string }>;
+  /** What a worker here said at the end of a turn nobody asked for, for the session of the main daemon that started
+   *  it (kept until that daemon has it). false: no main daemon is this worker's. */
+  workerOutput?(worker: string, o: { why: string; text: string }): boolean;
 }
+
+/** Where the main daemon keeps who started a computer's worker (`<computer>:<name>` → the session). */
+const COMPUTER_WORKER_OWNER = "computer-worker-owner:";
+/** A worker's output for its owner, at most (what crosses a link is cut to this). */
+const WORKER_OUTPUT_MAX = 100_000;
 
 export class ChannelManager {
   readonly runtimes = new Map<string, ChannelRuntime>();
@@ -221,7 +231,7 @@ export class ChannelManager {
       cwdFor: (k) => deps.store.get(`session-cwd:${k}`),
       a2a: (k) => isA2ASession(k) ? { ...(this.a2aPrompt ? { prompt: this.a2aPrompt } : {}) } : undefined,
       permissionsFor: (k, profile) => this.permissionsFor(k, profile),
-      workerOf: (k) => { const m = this.workerMeta(k); return m ? { owner: m.owner } : undefined; },
+      workerOf: (k) => { const m = this.workerMeta(k); return m ? { owner: m.owner, ...(this.ownedByMain(m.owner) ? { ownerOnMain: true } : {}) } : undefined; },
       projectRulesFor: (k) => {
         const cfg = this.deps.settings.workers.projectRules;
         return cfg.enabled && this.workerMeta(k) ? { bounds: this.workerRoots(), maxBytes: cfg.maxBytes } : undefined;
@@ -450,7 +460,8 @@ export class ChannelManager {
   async sendFileFromComputer(computer: string, from: string, o: { path: string; target: string; caption?: string; kind?: OutboundFile["kind"]; name: string; agent?: boolean }) {
     // To a session here (the node's send_file to `main:<name>`): kept in its inbox; the upload is the node's to drop.
     if (o.agent) {
-      const to = this.resolveFileAgent(o.target);
+      const own = this.ownerAlias(`${from}@${computer}`, o.target);
+      const to = own && "session" in own ? own.session : this.resolveFileAgent(o.target);
       return this.deliverFile(`${from}@${computer}`, to, o.path, o.name, o.kind ?? kindFromName(o.name), o.caption);
     }
     const target = this.parseTargetString(o.target);
@@ -486,6 +497,26 @@ export class ChannelManager {
     this.computers.delete(name);
     for (const [chat, a] of this.remoteAttaches()) if (a.computer === name) this.dropRemoteAttach(chat);
     for (const taskId of this.openComputerTasks(name)) this.computerTaskResult(name, taskId, false, `the computer "${name}" was unpaired before this task finished`);
+    for (const [k] of this.deps.store.entries(`${COMPUTER_WORKER_OWNER}${name}:`)) this.deps.store.del(k);
+  }
+
+  /** The session here that started a computer's worker (worker_start; for a worker from before this was kept, the
+   *  first session that gave it a task since). Its `owner` (docs §8.6) and where its own turns' output goes. */
+  computerWorkerOwner(computer: string, worker: string): string | undefined {
+    return this.deps.store.get(`${COMPUTER_WORKER_OWNER}${computer}:${worker}`) ?? undefined;
+  }
+  private noteComputerWorkerOwner(computer: string, worker: string, from: string, replace: boolean) {
+    const k = `${COMPUTER_WORKER_OWNER}${computer}:${worker}`;
+    if (replace || !this.deps.store.get(k)) this.deps.store.set(k, from);
+  }
+
+  /** A computer's worker ended a turn nobody asked for (a background task of its own came back, an agenda wake, …)
+   *  with an answer: it goes to the session that started the worker, like a local worker's (deliverWorkerOutput).
+   *  The text is the worker's: a peer's output, never a human's words. */
+  computerWorkerOutput(computer: string, o: { worker: string; why: string; text: string }) {
+    if (!this.computers.has(computer) || !WORKER_NAME.test(o.worker) || !o.text.trim()) return;
+    const why = o.why.replace(/[^\w ,.:-]/g, "").slice(0, 120) || "woke by itself";
+    this.outputToOwner(`${WORKER_PREFIX}${o.worker}@${computer}`, this.computerWorkerOwner(computer, o.worker), why, o.text.slice(0, WORKER_OUTPUT_MAX));
   }
   computerNames(): string[] { return [...this.computers.keys()]; }
   /** Paired computers for the workers prompt: name, whether reachable, and what they offer. */
@@ -540,6 +571,7 @@ export class ChannelManager {
    *  it survives a restart of this daemon (the node's task table is the source of truth, docs §18.4). */
   private async askComputer(from: string, c: ComputerLink, worker: string, message: string, wait: boolean, atHop?: number, waitFor: AskWait = {}) {
     this.usableComputer(c.name, "take new work");
+    this.noteComputerWorkerOwner(c.name, worker, from, false);
     const to = `${WORKER_PREFIX}${worker}@${c.name}`;
     const by = this.attachedChat(to);
     if (by) throw new Error(`${to} is being driven by a human (${by}); try again after they detach`);
@@ -1268,7 +1300,48 @@ export class ChannelManager {
       state: "remote", multiparty: false, lastActivityAt: 0, queue: 0, ...(r.endpoint ? { url: r.endpoint } : {}) })))
       .concat([...this.computers.values()].flatMap((c) => c.workers().map((w): AgentInfo => ({ name: `${WORKER_PREFIX}${w.name}@${c.name}`, kind: "worker",
         profile: w.profile, provider: "?", state: c.online() ? w.state : "offline", multiparty: false, lastActivityAt: 0, queue: 0,
-        cwd: w.cwd, ...(w.heldBy ? { heldBy: w.heldBy } : {}), computer: c.name }))));
+        cwd: w.cwd, ...(this.computerWorkerOwner(c.name, w.name) ? { owner: this.computerWorkerOwner(c.name, w.name)! } : {}), ...(w.heldBy ? { heldBy: w.heldBy } : {}), computer: c.name }))));
+  }
+
+  /** agents_list for a session: the others, and for a worker its owner first, under the name it can always use
+   *  (`owner`), so it need not know what the session that started it is called (on a computer it can't). */
+  agentsFor(caller: string): (AgentInfo | { name: string; kind: "owner"; is: string; note: string })[] {
+    const others = this.listAgents().filter((a) => a.name !== caller);
+    let own: ReturnType<ChannelManager["ownerAlias"]>;
+    try { own = this.ownerAlias(caller, OWNER_ALIAS); } catch { return others; }
+    if (!own) return others;
+    const is = "main" in own ? "the session of the main daemon that started you" : own.session;
+    return [{ name: OWNER_ALIAS, kind: "owner", is, note: "the session that gives you tasks: agent_ask / agent_trigger / send_file to \"owner\" reach it" }, ...others];
+  }
+
+  /** A worker here that a main daemon started (this is a computer, docs §18): its owner names the link, no session. */
+  private ownedByMain(owner: string | undefined): boolean {
+    return !!this.relay && !!owner && (owner === UPLINK_PLATFORM || owner.startsWith(`${UPLINK_PLATFORM}:`));
+  }
+
+  private isSession(key: string): boolean {
+    return this.runtimes.has(key) || !!this.deps.store.getSession(key) || !!this.workerMeta(key);
+  }
+
+  /** `owner` as a worker says it (agent_ask, agent_trigger, notify, send_file): the session that started it. A worker
+   *  here: that session; a worker on a paired computer asking over the link (`worker:<name>@<computer>`): the session
+   *  on record here; on a computer, a main daemon's worker: `main`, which that daemon resolves (the name the worker
+   *  is shown for its owner there, `uplink[:<id>]`, means the same). undefined: `to` is not the alias, or the caller
+   *  is no worker. Throws when the worker has no owner that can be reached. */
+  private ownerAlias(from: string, to: string): { session: string } | { main: true } | undefined {
+    const meta = this.workerMeta(from);
+    if (meta) {
+      if (to !== OWNER_ALIAS && !(to === meta.owner && this.ownedByMain(meta.owner))) return undefined;
+      if (this.ownedByMain(meta.owner)) return { main: true };
+      if (meta.owner && meta.owner !== from && this.isSession(meta.owner)) return { session: meta.owner };
+      throw new Error(`you have no owner to reach: ${meta.owner ? `"${meta.owner}" started you and is no agent session (the CLI or API, or a session that is gone)` : "nobody is on record as having started you"}`);
+    }
+    if (to !== OWNER_ALIAS) return undefined;
+    const cw = splitComputerWorker(from);
+    if (!cw || !from.startsWith(WORKER_PREFIX) || !this.computers.has(cw.computer)) return undefined;
+    const owner = this.computerWorkerOwner(cw.computer, cw.name);
+    if (owner && this.isSession(owner)) return { session: owner };
+    throw new Error(`you have no owner to reach: ${owner ? `"${owner}" started you and is no agent session here (the CLI or API, or a session that is gone)` : "the main daemon has nobody on record as having started you"}; name a session from agents_list (main:<name>) instead`);
   }
 
   private healthField(k: string): { health?: AgentInfo["health"] } {
@@ -1341,6 +1414,13 @@ export class ChannelManager {
    *  ask that stopped waiting (AskWait) and went on as an async one. */
   async ask(from: string, to: string, message: string, wait: boolean, busMode: "ask" | "worker" = "ask",
     extra: { rootTarget?: Target; hop?: number; untimed?: boolean; wait?: AskWait } = {}): Promise<AskResult> {
+    const own = this.ownerAlias(from, to);
+    if (own && "main" in own) {
+      const relay = this.relay;
+      if (!relay?.ask) throw new Error("this computer can't reach the main daemon's sessions");
+      return this.askRemote(from, { name: OWNER_ALIAS, ask: (q) => relay.ask!(q.from, OWNER_ALIAS, q.message, q.hop) }, message, wait, extra.hop, extra.wait);
+    }
+    if (own) to = own.session;
     const remote = this.remoteNow().get(to);
     // A task from another daemon (a computer's main daemon, docs §18) arrives at that chain's hop, on every route.
     if (remote) return this.askRemote(from, remote, message, wait, extra.hop, extra.wait);
@@ -1499,6 +1579,13 @@ export class ChannelManager {
 
   /** agent_trigger: peer answers its own human. */
   async trigger(from: string, to: string, prompt: string, replyTo?: Target, extra: { hop?: number } = {}): Promise<{ taskId: string }> {
+    const own = this.ownerAlias(from, to);
+    if (own && "main" in own) {
+      const r = await this.relay!.trigger(from, OWNER_ALIAS, prompt, this.checkHop(from), replyTo);
+      this.bus(from, OWNER_ALIAS, "trigger", r.taskId);
+      return r;
+    }
+    if (own) to = own.session;
     if (this.remoteNow().has(to)) {
       // On a node: the main daemon's sessions answer their own humans there.
       if (to.startsWith(MAIN_AGENT_PREFIX) && this.relay) {
@@ -1534,6 +1621,20 @@ export class ChannelManager {
 
   /** notify: post text to a chat target and echo it into the owning session's pending input. */
   async notify(from: string, targetStr: string, text: string): Promise<{ target: string; owner: string }> {
+    // A worker's `owner`: the chat of the session that started it, when that session is a chat's.
+    const own = this.ownerAlias(from, targetStr);
+    if (own && "main" in own) {
+      const r = await this.relay!.notify(from, OWNER_ALIAS, text);
+      this.bus(from, OWNER_ALIAS, "notify");
+      return { target: OWNER_ALIAS, owner: r.queued ? "main daemon (link down: queued, posted when it is back)" : "main daemon" };
+    }
+    if (own) {
+      const chat = this.targetForChannel(own.session);
+      if (!chat) throw new Error(`your owner ${own.session} is an agent session without a chat, so there is nobody to read a notify there; use agent_ask to "${OWNER_ALIAS}" instead`);
+      // A computer's or a phone's chat is a console chat: no platform parses its key, so it is posted by its target.
+      if (chat.platform === CONSOLE_PLATFORM) return this.notifyPhone(from, own.session, { ...chat, threadId: chat.threadId ?? own.session }, text);
+      targetStr = own.session;
+    }
     const phone = targetStr.startsWith(PHONE_CHAT_PREFIX) ? this.targetForChannel(targetStr) : undefined;
     if (phone) return this.notifyPhone(from, targetStr, phone, text);
     const [platformName] = targetStr.split(":");
@@ -1554,8 +1655,8 @@ export class ChannelManager {
     return { target: targetStr, owner };
   }
 
-  /** A message to a phone's chat from outside its session: live as a console message, and kept in the chat's
-   *  transcript (consoles have no history of their own). */
+  /** A message to a phone's chat (or a computer's) from outside its session: live as a console message, and kept in
+   *  the chat's transcript (consoles have no history of their own). */
   private async postToPhone(target: Target, text: string) {
     const key = target.threadId!, at = Date.now(), meta = { shown: true };
     await this.console.send(target, text);
@@ -1572,6 +1673,8 @@ export class ChannelManager {
 
   /** send_file: post a local file to a chat (default: the caller's own chat) and echo it into the owning session. */
   async sendFile(from: string, o: { path: string; target?: string; caption?: string; kind?: OutboundFile["kind"]; name?: string }): Promise<{ target: string; file: string; path?: string }> {
+    const own = o.target ? this.ownerAlias(from, o.target) : undefined;
+    if (own) return this.sendFileToAgent(from, "main" in own ? `${MAIN_AGENT_PREFIX}${OWNER_ALIAS}` : `${AGENT_TARGET_PREFIX}${own.session}`, o);
     if (o.target && this.isAgentTarget(o.target)) return this.sendFileToAgent(from, o.target, o);
     let target: Target | undefined;
     if (o.target) target = this.parseTargetString(o.target) ?? (o.target.startsWith(COMPUTER_CHAT_PREFIX) ? this.targetForChannel(o.target) : undefined);
@@ -1593,7 +1696,9 @@ export class ChannelManager {
 
   /** Is `to` a session (send_file to an agent) rather than a chat? A chat target or a computer's chat is a chat;
    *  `agent:<key>` is that chat's session (a worker sending to the chat session that started it). */
-  isAgentTarget(to: string): boolean {
+  isAgentTarget(to: string, from?: string): boolean {
+    // A worker's `owner` is a session (one that can't be reached is still no chat: sendFile says why).
+    if (from) { try { if (this.ownerAlias(from, to)) return true; } catch { return true; } }
     if (to.startsWith(AGENT_TARGET_PREFIX)) return true;
     if (this.parseTargetString(to) || to.startsWith(COMPUTER_CHAT_PREFIX)) return false;
     if (to.startsWith(MAIN_AGENT_PREFIX) && this.relay) return true;
@@ -1915,6 +2020,9 @@ export class ChannelManager {
       const c = this.usableComputer(computer, "start workers");
       const name = this.workerKey(split?.name ?? o.name).slice(WORKER_PREFIX.length);
       const r = await c.startWorker({ name, ...(o.profile ? { profile: o.profile } : {}), ...(o.cwd ? { cwd: o.cwd } : {}), from });
+      // Who its own turns' output goes to, and who it reaches as `owner`: whoever started it (a new worker of a
+      // name that was used before starts over).
+      this.noteComputerWorkerOwner(computer, name, from, r.created);
       const base = { worker: `${WORKER_PREFIX}${name}@${computer}`, cwd: r.cwd, profile: r.profile, created: r.created };
       if (!o.task) return base;
       return { ...base, ...await this.askComputer(from, c, name, o.task, o.wait ?? false, undefined, extra.wait) };
@@ -1961,6 +2069,7 @@ export class ChannelManager {
       const c = this.usableComputer(cw.computer, "stop workers");
       const n = this.workerKey(cw.name).slice(WORKER_PREFIX.length);
       const r = await c.stopWorker({ name: n, forget });
+      if (r.forgotten) this.deps.store.del(`${COMPUTER_WORKER_OWNER}${cw.computer}:${n}`);
       return { worker: `${WORKER_PREFIX}${n}@${cw.computer}`, forgotten: r.forgotten };
     }
     const key = this.workerKey(name);
@@ -2435,25 +2544,34 @@ export class ChannelManager {
   private deliverWorkerOutput(key: string, result: string, origins: Origin[]) {
     const meta = this.workerMeta(key);
     if (!meta || this.heldBy(key)) return;
-    const owner = meta.owner;
     const why = workerWakeLabel(origins);
-    const sourceLine = `[Output of your worker ${key} from its own turn (${why}), not an answer to an agent_ask]`;
-    if (!owner || owner === key || (!this.runtimes.has(owner) && !this.deps.store.getSession(owner))) {
-      this.deps.log.info("worker output: owner is gone; sent to the operators", { key, owner });
-      void this.notifyOperators(`🔔 **${key}** (${why}; its owner ${owner} is gone):\n\n${result}`);
+    const owner = meta.owner;
+    // On a computer (docs §18): a worker no session here owns is a main daemon's, and so is what it says. Before, it
+    // went to this computer's "operators", which is the link, and the link dropped it.
+    const here = !!owner && owner !== key && (this.runtimes.has(owner) || !!this.deps.store.getSession(owner));
+    if (!here && this.relay?.workerOutput?.(key, { why, text: result.slice(0, WORKER_OUTPUT_MAX) })) return;
+    this.outputToOwner(key, owner, why, result);
+  }
+
+  /** `worker` is the worker as its owner knows it (`worker:<name>`, or `worker:<name>@<computer>`). */
+  private outputToOwner(worker: string, owner: string | undefined, why: string, result: string) {
+    const sourceLine = `[Output of your worker ${worker} from its own turn (${why}), not an answer to an agent_ask]`;
+    if (!owner || owner === worker || (!this.runtimes.has(owner) && !this.deps.store.getSession(owner))) {
+      this.deps.log.info("worker output: owner is gone; sent to the operators", { worker, owner });
+      void this.notifyOperators(`🔔 **${worker}** (${why}; ${owner ? `its owner ${owner} is gone` : "nobody is on record as its owner"}):\n\n${result}`);
       return;
     }
     if (this.workerMeta(owner) && this.heldBy(owner)) {
       // Don't reopen / interrupt a worker a human is driving: it reads the output on its next turn.
-      this.deps.store.pushPending(owner, "peer-result", { label: `output of your worker ${key} (${why})`, text: result });
+      this.deps.store.pushPending(owner, "peer-result", { label: `output of your worker ${worker} (${why})`, text: result });
       return;
     }
     void this.runtime(owner).enqueue({
       // Like an async result: it may lead to more asks, bounded by bus.maxRounds from here (no human in between).
-      origin: { kind: "peer", fromSession: key, hop: 0, rounds: 1, chain: `worker-output:${key}:${crypto.randomUUID()}`, mode: "result", taskId: `worker-output-${crypto.randomUUID()}` },
+      origin: { kind: "peer", fromSession: worker, hop: 0, rounds: 1, chain: `worker-output:${worker}:${crypto.randomUUID()}`, mode: "result", taskId: `worker-output-${crypto.randomUUID()}` },
       item: { text: result, receivedAt: Date.now(), sourceLine, raw: true },
       attachments: [],
-    }).catch((e) => this.deps.log.error("worker output delivery failed", { key, owner, e: String(e) }));
+    }).catch((e) => this.deps.log.error("worker output delivery failed", { worker, owner, e: String(e) }));
   }
 
   private async cleanupIdle(maxIdleMs: number) {
