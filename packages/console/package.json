@@ -6,7 +6,9 @@
   "type": "module",
   "exports": {
     ".": "./src/build.ts",
-    "./chat-model": "./src/app/chat-model.ts"
+    "./chat-model": "./src/app/chat-model.ts",
+    "./apps-model": "./src/app/apps-model.ts",
+    "./apps-catalog": "./src/app/apps-catalog.ts"
   },
   "dependencies": {
     "@novnc/novnc": "1.7.0",
