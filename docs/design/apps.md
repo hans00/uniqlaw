@@ -588,3 +588,87 @@ PUT    /api/apps/<id>/pin              釘選、排序
 - MCP Apps draft 的最後約五分之一沒有讀完；draft 本身還會變。
 - AG-UI 的 Rust、Kotlin、Dart 社群 SDK 的成熟度（結論不依賴它們）。
 - Adaptive Cards 目前的 schema 版本。
+
+## 附錄 A. P0 spike 的結果
+
+四個 spike 都做了，程式在 draft PR [#47](https://github.com/hans00/uniqlaw/pull/47) 的 `spikes/apps-p0/`（只是原型，不合併）。這個附錄只記結果；前面各節還沒有照這些結果改，要改的地方列在 A.5。量測環境：這台桌機（x86-64、GNOME Shell 50.1、Slint 1.19.1 加我們的 patch、Chrome 159、WebKitGTK 2.52.6）。所有視窗都開在私有的顯示上（Xvfb，以及用 `--headless` 啟動的 GNOME Shell 當 Wayland compositor），沒有動到使用中的桌面。
+
+### A.1 Slint 畫動態的樹
+
+**可行，推薦攤平，深度上限設 12 到 16。** 兩種做法都能和 patch 過的 `i-slint-core` 1.19.1 一起編譯，也都能畫出同一張 IoT 畫面（32 個節點：Thermostat 的轉盤、用 `Path` 畫的 Chart、Switch、Slider、TextField、按鈕）。
+
+| | 攤平（編譯好的元件） | `slint-interpreter` |
+|---|---|---|
+| Release 執行檔（基準 15.23 MB，同樣的元件但沒有樹） | 深度 8 / 12 / 16 / 24：+0.63 / +0.79 / +0.96 / +1.28 MB，每多一層約 43 KB | +6.25 MB |
+| 從收到樹到畫面備妥（X11） | 26 ms | 72 ms，含編譯產生的 `.slint` |
+| 記憶體（RSS，X11 軟體繪圖） | 136 MB | 161 MB |
+| 深度 | 編譯時定死；超過的那一層顯示一行說明 | 100 層可以（68 ms）；200 層被編譯器拒絕：`Maximum nesting level of 256 reached` |
+| 輸入元件把值傳回 TS 端 | 可以 | 可以 |
+| 從外面改值、畫面跟著變 | 可以 | 可以（`set_property`） |
+
+- **輸入元件。** Switch、Slider、TextField（測試裡打了「晚安」）、轉盤、按鈕，兩種做法都能把值用一行 JSON 送到 stdout，和現在 `uniqlaw-window` 的做法一樣。
+- **遞迴。** Slint 不能讓元件包含自己：編譯器回 `Unknown element 'Rec'`。§8 的假設成立。
+- **官方範例沒有那麼深。** A2UI 基本 catalog 的 43 個範例裡最深的是 6 層、最大的是 35 個節點，上限 12 已經有一倍的餘裕。
+- **坑（攤平）。**
+  - 每一層的元件只能在**一個地方**引用下一層。原本直排、橫排、卡片各引用一次（三次），產生的 Rust 每層只多約 190 KB，但 Slint 的編譯時間每層變三倍：深度 6 / 7 / 8 是 14 / 32 / 89 秒，深度 12 跑了 17 分鐘、吃掉 21.7 GB 記憶體還沒完。改成用一個 `GridLayout`、列和欄由資料決定之後，深度 12 只要 6 秒。
+  - 使用者動過輸入元件之後，從外面設的值要顯示得出來，callback 必須先把使用者的值寫回 model 的那一列。
+- **坑（interpreter）。** 屬性取名 `min`、`max` 會蓋掉內建函式；結構一變就要整張重新產生和編譯；`.slint` 是用 agent 給的資料拼出來的，字串要跳脫，多一個要防的面。它不是沒有深度限制，只是限制在 256 層的巢狀。
+- **為什麼不選 interpreter。** 多 6 MB 和 25 MB 記憶體，換來的只是「超過 16 層也能畫」，而實際的畫面用不到。
+
+### A.2 驗證 A2UI v1.0 的共用模組
+
+**可行。** `apps-model.ts` 沒有任何 import，壓縮後 17.6 KB。它驗證訊息和元件、維護資料模型、解析 `{"@path"}`（含樣板裡的相對路徑、`@index`、`@@` 跳脫）、套用 JSON Patch（RFC 6902）、把扁平的清單建成樹（找出缺的 id、循環、`allowedParents` / `allowedChildren`），並依深度上限攤平給 Slint 用。
+
+- **用官方的測試跑過。** 規格 repo（固定在 commit `dcc9f18`，下載後比對 SHA-256）自己的 183 個測試案例全過；43 個基本 catalog 的範例全部驗證通過並建得出樹；規格的聯絡表單範例整串訊息跑完，包含雙向寫回、檢查和送給 agent 的動作訊息。整套測試不到一秒。
+- **坑。**
+  - **`updateDataModel` 不是 JSON Patch。** A2UI v1.0 的更新是「路徑加值」的覆寫（值是 `null` 表示刪除）。設計裡的 JSON Patch 是我們自己加的，兩種都做了，但要在 §4.6 講清楚哪一個是標準、哪一個是我們的。
+  - Catalog 是 JSON Schema 2020-12，用到 `unevaluatedProperties`、`discriminator`、`if` / `then`、`propertyNames`，所以模組裡有一個這個子集的驗證器，佔了大約一半的程式。
+  - Schema 的 pattern 用 `\p{XID_Start}`。Hermes 的編譯器（`hermesc`）接受這個寫法；沒有在手機上實際跑過。
+- **沒做的。** `formatNumber`、`formatCurrency`、`formatDate`、`pluralize`（要 `Intl`，Hermes 的支援要另外查）；同時用多個 catalog。
+
+### A.3 HTML 的隔離
+
+**在瀏覽器裡成立，做法要補四件事（A.5）。手機沒有實機驗證。** 用一個假的 daemon（console 的 cookie 和 CSP 照 `api.ts` 抄）在 headless Chrome 159 測，範例 app 用官方 `@modelcontextprotocol/ext-apps` 2.2.0 的 `App` 類別寫。
+
+- **iframe 加 CSP `sandbox allow-scripts`：**
+  - origin 是 `null`；讀 `document.cookie`、`localStorage` 都丟 `SecurityError`，IndexedDB 被拒。
+  - 用 `fetch`、XHR、WebSocket、EventSource、`<img>`、`<script>` 打 `/api` 和外部網站全部被擋，伺服器一個請求都沒收到。
+  - 碰不到外層的 DOM，不能把外層導走，不能開新視窗。
+  - 同資料夾的頁面、CSS、圖、一般 script、module script、inline script 都載得到；這些請求不帶 cookie、不帶 referer。
+  - `srcdoc` 的 inline script 在 console 的 CSP 下確實被擋，§4.4 不用 `srcdoc` 的理由成立。
+- **橋。** `ui/initialize`、`tools/call`（含 manifest 沒有的動作回錯誤）、`ui/message`、host 推給 app 的 `tool-result` 都通。Host 這一側的橋是一個沒有 import 的模組，web、手機、桌面可以共用。
+- **對照組。** 不加任何沙箱時，同樣的探測讀得到 cookie 和 API 的內容，所以探測是有效的。只加 iframe 的 `sandbox` 屬性、不加 CSP header 時，cookie 讀不到，但請求送得出去（包含外部網站）。**兩個都要有，header 是主要的那一個。**
+- **當成最上層文件（模擬 WebView）。** 同一個網址加一段 shim（把 `window.postMessage` 接到 `ReactNativeWebView.postMessage`），隔離和橋都成立。同樣的探測在 WebKitGTK 裡也全過（A.4 的 (a)）。
+- **Ticket。** 路徑跳出資料夾、拿去讀別的 app、過期，都回 404。
+- **沒做到的。** 沒有在 Android 或 iOS 的 WebView 實際跑。`rn/AppWebView.tsx` 只是照 `react-native-webview` 14 寫的草稿。要在實機確認的：注入的 shim 是否一定早於頁面的 module script 執行；iOS 的 WKWebView 對 CSP `sandbox` 的文件是否同樣不給 cookie 和儲存空間。這台機器的 `adb` 看得到兩台 Android 裝置，沒有得到許可所以沒有碰。
+
+### A.4 桌面顯示 HTML
+
+**推薦 (a)：獨立的 GTK 視窗，P3 先做這個。** X11 和 GNOME Wayland 都通，執行檔只多 0.6 MB，橋走 stdin / stdout。
+
+| 方向 | X11 | GNOME Wayland | 代價 | 結論 |
+|---|---|---|---|---|
+| (a) 獨立的 webview 視窗（`wry` 0.58.2 的 `build_gtk`） | 可以 | 可以 | 執行檔 0.59 MB；相依系統的 WebKitGTK 4.1 和 GTK 3；每開一個 app 約 335 MB 記憶體（視窗 120、網頁行程 170、網路行程 45） | **推薦** |
+| (b) Slint 的 Servo 範例 | 編得出來，頁面沒畫出來 | 同左 | 執行檔 177 MB（strip 後 141 MB）；要換成 wgpu renderer；**和 Slint 1.19.1 排不進同一個程式** | 現在不可行 |
+| (c) `wry` 的子視窗放進 Slint 視窗 | 可以 | 不行：`the window handle kind is not supported` | Slint 要開 `unstable-winit-030`，GTK 的事件迴圈要從 Slint 的 timer 手動轉 | 只有 X11，不採用 |
+| (d) 畫面串流（headless Chrome 的 screencast） | 可以 | 可以（不開視窗，和顯示無關） | 機器上要有 Chrome 或 Chromium；輸入全部要轉送 | 可行，留作「一定要嵌在視窗裡」時的備案 |
+
+- **(a) 的細節。** 一個小執行檔 `app-webview <網址>`，和 `uniqlaw-window` 一樣用一行一個 JSON 和桌面 app 說話。頁面是最上層文件，所以注入和手機同一種 shim，橋的訊息經 `window.ipc` 出來、用 `evaluate_script` 進去。官方 `App` 的 `ui/initialize`、`tools/call`、`ui/message` 和 host 推的通知都通；A.3 的隔離探測在 WebKitGTK 裡全過；頁面想離開自己的資料夾會被導航的 handler 擋下並回報。視窗 0.1 秒（X11）到 0.35 秒（Wayland）備妥，從啟動到第一則橋的訊息約 2.4 秒，主要是 WebKit 的行程啟動。它是另一個視窗，Wayland 上不能指定位置，這點和設計原本寫的一樣。
+- **(b) 為什麼不行。** Servo 0.7.0 的 JavaScript 引擎把 ICU 釘在 2.1，Slint 1.19.1 的文字排版（parley 0.12，我們的 patch 就在這一塊）要 2.3，`cargo` 直接說排不出來。Slint 自己的範例在 v1.19.1 的 tag 上用的是 parley 升級前的一個 git 版本，不是 1.19.1。照它原樣編（3.5 分鐘）可以跑起來，也抓了頁面，但在沒有 GPU 的顯示上內容區一直是空白；有 GPU 時畫不畫得出來沒有確認。等 Slint 和 Servo 的 ICU 版本對上之後再看。
+- **(d) 的數字。** 480×640、JPEG 品質 80、畫面上有動畫時：每秒 60 張、每張 6.1 KB（370 KB/s）；本機從送出點擊到收到反映它的那一張，中位數 13 ms（11 到 17）。文字可以用 CDP 的 `Input.insertText` 送進去，輸入法組字中的狀態可以用 `Input.imeSetComposition` 送。Slint 那一側能不能拿到組字中的文字沒有查。
+- **輸入法。** 四個方向都**沒有驗證**實際用輸入法打字：headless 的環境裡沒辦法操作輸入法。(a) 是 GTK 自己的輸入框，走系統的輸入法模組，預期沒問題，但要有人在真的桌面上打一次。
+- **坑。** `gtk` crate 的版本要跟 `wry` 用的一致，否則連結同一個原生函式庫的兩個版本會衝突；Chrome 的 profile 路徑太長會起不來（測試用的暫存目錄要短）。
+
+### A.5 對設計的影響
+
+還沒有改進前面各節，等確認後再改：
+
+1. **§4.6：`updateDataModel` 不是 JSON Patch**（A.2）。對 agent 的工具和事件要選一種當主要的寫法。
+2. **§4.4：view 路由要回 `Access-Control-Allow-Origin: *`。** 沙箱裡的文件 origin 是 `null`，module script 是用 CORS 取的，沒有這個 header 就載不到，而官方 SDK 是 ES module。Ticket 本身就是讀取的憑證，所以這個 header 不多給什麼。
+3. **§4.4：CSP 的來源要寫 app 資料夾的完整網址，不要寫 `'self'`。** 用 `'self'` 時，`<img>` 和 `<script>` 對 `/api` 的 GET 送得出去（不帶 cookie，但請求到了）。完整網址要用瀏覽器看到的 host，所以經 hub 時 hub 要把 CSP 和 host 都處理對。
+4. **§4.4：`connect-src 'none'` 也擋掉 app `fetch` 自己資料夾裡的檔案**（例如 `data.json`）。資料要經橋拿，或者把資料夾的網址放進 `connect-src`。要選一個並寫進給 agent 的 skill。
+5. **§4.4：iframe 載入 view 網址的那個請求本身會帶 console 的 cookie**（同站的導航），路由必須完全不看 cookie。在手機和桌面，頁面是最上層文件，可以把自己導到別處：原生那一側要擋導航，而且不共用 cookie。
+6. **§4.4：官方 SDK 打包後 265 KB，每個 app 各帶一份。** 可以讓 view 路由在每個 ticket 底下提供一份共用的 SDK 檔，app 用相對路徑引用。
+7. **§3、§4.3：Slint 用攤平，上限 12 到 16 層**，產生器遵守「每層只引用下一層一次」（A.1）。§8 裡 Slint 那一欄的難度不用因為深度調高。
+8. **§4.4、§5.3：桌面用 (a)**，橋走小執行檔的 stdin / stdout；每開一個 HTML app 約 335 MB，值得在清單上讓使用者知道哪些 app 是 HTML 的。
+9. **還要人來做的兩件事：** 在實機上跑手機的 WebView（A.3）；在真的桌面上用輸入法在 (a) 的視窗裡打字（A.4）。
