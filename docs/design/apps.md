@@ -4,7 +4,7 @@ Status: P1 到 P3 已經實作（2026-12-26；實際做出來的樣子和當時�
 
 ## Hans 已決定的事項
 
-2026-12-26，Hans 看完第一版後的決定，以及同一天 P3 合併後追加的三條（表的最後三列）。以下各節已照這些改寫；新方向帶出的待決問題在 §7。
+2026-12-26，Hans 看完第一版後的決定，同一天 P3 合併後追加的三條，以及設計更新（PR #51）合併後定案的一條（表的最後一列）。以下各節已照這些改寫；還沒決定的問題在 §7。
 
 | 事項 | 決定 | 寫在 |
 |---|---|---|
@@ -23,6 +23,7 @@ Status: P1 到 P3 已經實作（2026-12-26；實際做出來的樣子和當時�
 | **自己做的 app 全部原生渲染**（P3 合併後） | 我們自己做的 app 100% 原生渲染，三端一致。「catalog 追不完」改成在 catalog 加幾個比較底層的原語來解決：Canvas、進階圖表、邏輯，每一端用自己的原生方式實作 | §4.1、§4.9 到 §4.12 |
 | **HTML 那一層的定位**（P3 合併後） | 降級成只用來相容外部的 MCP Apps（外部 MCP server 的 `ui://` app 本來就是 HTML）。不再是 agent 做 app 的路徑，skill 不再教 | §4.4 |
 | **不發明新標準**（P3 合併後） | 三個原語都放進 A2UI v1.0 既有的擴充點（自訂 catalog、catalog function）。元件內部的格式沿用既有標準：Canvas 用 SVG 的語意，圖表用 Vega-Lite。真的不夠的部分寫成 manifest 層的擴充，並標明是我們自己的 | §4.13 |
+| **沙箱邏輯先在 daemon 跑**（PR #51 合併後） | `script` 動作只在 daemon 的沙箱裡執行，各端不執行腳本。代價是斷線時腳本不會動、每次操作多一次來回；契約（JSON 進、JSON 出）設計成之後能搬到各端 | §4.12 |
 
 ## 1. 動機和前提
 
@@ -361,6 +362,8 @@ Slint 的幾個事實決定了桌面那一端的做法：
 | 攝影機 | Image 加 `refresh`（快照）；即時串流用第二層（2026-12-26 起沒有對應的做法，見 §4.9） |
 | 場景 | ButtonGrid |
 
+（P2 另外加了 `Tile`，P4 加了 `Canvas`，現在是 51 個。）
+
 **合計：** 49 個元件，P1 有 37 個，P2 有 12 個（Video、AudioPlayer、Timeline、Avatar、QRCode、Rating、DateRange、ColorPicker、FilePicker、Calendar、Map、CoverControl）。P1 的 37 個足夠做完 §4.8 的八個宣告式情境。
 
 **其他規則：**
@@ -631,19 +634,22 @@ A2UI v1.0 有哪些擴充點（以 repo 裡留存的 v1.0 schema 和 [a2ui-proje
   - `nodes` 可以是寫死的清單（屬性值可以是 `{"@path": …}` 或 function call，和其他元件的動態值一樣），也可以整個綁到資料模型裡的一個陣列（`{"@path": "/scene"}`），由 agent、source 或邏輯（§4.12）寫進去。
   - 節點的 `id` 用來做 hit-test 的回報和局部更新時的對應。
 - **事件。** 用 A2UI 既有的兩個機制，不加新的：
-  - `pointer` 是**雙向綁定**，和輸入元件寫回資料模型是同一件事：renderer 把指標狀態寫進這個路徑，內容是 `{x, y, startX, startY, phase, kind, target}`。座標是 `viewBox` 的座標；`phase` 是 `down`、`move`、`up`、`cancel`；`kind` 是 `tap`、`drag`、`longpress`；`target` 是指到的最上層、有 `id` 的節點（沒有就是 `null`）。
-  - `onTap`、`onLongPress`、`onDragStart`、`onDrag`、`onDragEnd` 的值是 A2UI 的 `Action`。要帶座標就在 `context` 裡綁 `/pointer/x` 之類的路徑。動作可以是 `event`（送到 daemon，執行 manifest 的動作，§4.5），也可以是 `functionCall`（在本地寫資料模型，見 §4.12 的 function 層）。
-  - 送到 daemon 的 `onDrag` 會節流（上限在 spike 之後定）；本地的 `functionCall` 不節流。
+  - `pointer` 是**雙向綁定**，和輸入元件寫回資料模型是同一件事：renderer 把指標狀態寫進這個路徑，內容是 `{x, y, startX, startY, phase, kind, target}`。座標是 `viewBox` 的座標；`phase` 是 `down`、`move`、`up`、`cancel`；`kind` 是 `tap`、`drag`、`longpress`；`target` 是**按下去那一點**指到的最上層、有 `id` 的節點（沒有 `id` 的節點算在最近一層有 `id` 的 `g` 上；都沒有就是 `null`），整個手勢期間不變。這個值只寫在那一個畫面上（和沒有 `action` 的輸入元件一樣），先寫進去，再執行事件的動作。
+  - `onTap`、`onLongPress`、`onDragStart`、`onDrag`、`onDragEnd` 的值是 A2UI 的 `Action`。動作可以是 `event`（送到 daemon，執行 manifest 的動作，§4.5），也可以是 `functionCall`（在本地寫資料模型，見 §4.12 的 function 層）。`event` 的參數除了 `context` 之外，一律帶 `x`、`y`、`startX`、`startY`、`target`（P4 實作時加的：不必每個事件都在 `context` 裡重綁一次）。
+  - 移動超過 8 個畫面單位才算拖曳；按住 500 ms 不動是長按。
+  - 送到 daemon 的 `onDrag` 會節流：兩次之間至少 50 ms，而且上一次還沒回來就不送下一次（附錄 B.4）；本地的 `functionCall` 不節流。
 - **`transition`。** 兩次更新之間，同一個 `id` 的節點的數值屬性由 renderer 內插（`duration` 毫秒、`easing`）。這是為了讓動畫不必每一幀都從 daemon 送資料。語意借自 CSS transition，但它不屬於 A2UI，也不是 SVG 的一部分，是我們自訂的（§4.13）。
-- **上限。** 節點數和整份內容的大小在驗證時設上限，數字在 spike 之後定。
+- **上限。** 一個 Canvas 最多 2000 個節點，`g` 最多 12 層；超過的在存檔時拒絕（`nodes` 綁到資料模型時，超過的部分不畫）。數字的依據在附錄 B。
+- **顏色。** `fill`、`stroke`、漸層的 `stop-color` 除了 CSS 的顏色字串和 `currentColor`，還收 catalog 既有的 tone 名稱（`neutral`、`info`、`success`、`warning`、`error`），跟著主題和深淺色變。Tone 名稱不是 SVG 的一部分（§4.13）。
+- **比 SVG 窄的地方**（都在存檔時檢查）：漸層一定要寫 `gradientUnits: "userSpaceOnUse"`（`objectBoundingBox` 在三端算不出一樣的結果）；`clipPath` 裡只能有一個圖形；`image` 的 `href` 是 `https://…`（和 `Image` 元件一樣經 daemon 取）或 `data:image/…`。
 
 **三端怎麼畫。**
 
 | 端 | 做法 | 依據 |
 |---|---|---|
-| Web | 一個 `<canvas>`，用 Canvas2D。`new Path2D(d)` 直接吃 SVG path 字串；hit-test 用 `isPointInPath` / `isPointInStroke`，照 z 序從上往下找；`devicePixelRatio` 照 MDN 的做法放大 | [Path2D](https://developer.mozilla.org/en-US/docs/Web/API/Path2D/Path2D)、[isPointInPath](https://developer.mozilla.org/en-US/docs/Web/API/CanvasRenderingContext2D/isPointInPath)、[Optimizing canvas](https://developer.mozilla.org/en-US/docs/Web/API/Canvas_API/Tutorial/Optimizing_canvas)。Canvas 不受 CSP 影響；成本跟著像素走，不跟著節點數走。不用 SVG DOM：ECharts 的經驗值是超過一千個元素就建議用 canvas（[canvas vs svg](https://echarts.apache.org/handbook/en/best-practices/canvas-vs-svg/)），而且兩種畫法會有兩套行為 |
-| 手機 | 先用 `react-native-svg`（手機 app 已經有，15.16.0）。它的元素涵蓋上面整個詞彙，元素上有 `onPress`、`onLongPress`；拖曳用根節點上的一個 `PanResponder` | [USAGE.md](https://github.com/software-mansion/react-native-svg/blob/main/USAGE.md)、[PanResponder](https://reactnative.dev/docs/panresponder)。**沒有官方的效能數字**，只有 issue（大的折線圖捲動掉到 60 fps 以下，[#1319](https://github.com/software-mansion/react-native-svg/issues/1319)），所以要 spike |
-| 桌面 | 基準做法：在 Rust 用 [tiny-skia](https://github.com/linebender/tiny-skia)（0.12.0，BSD-3-Clause）把清單畫進 `SharedPixelBuffer`，用一個 Slint `Image` 顯示，上面蓋一個 `TouchArea`，hit-test 在 Rust 做 | 見下面「Slint 1.19 能畫什麼」 |
+| Web | 一個 `<canvas>`，用 Canvas2D，`devicePixelRatio` 照 MDN 的做法放大。**Hit-test 不用 `isPointInPath`**，三端都用共用模組的同一個 `hitTest`（見下面「P4 的結果」） | [Path2D](https://developer.mozilla.org/en-US/docs/Web/API/Path2D/Path2D)、[isPointInPath](https://developer.mozilla.org/en-US/docs/Web/API/CanvasRenderingContext2D/isPointInPath)、[Optimizing canvas](https://developer.mozilla.org/en-US/docs/Web/API/Canvas_API/Tutorial/Optimizing_canvas)。Canvas 不受 CSP 影響；成本跟著像素走，不跟著節點數走。不用 SVG DOM：ECharts 的經驗值是超過一千個元素就建議用 canvas（[canvas vs svg](https://echarts.apache.org/handbook/en/best-practices/canvas-vs-svg/)），而且兩種畫法會有兩套行為 |
+| 手機 | 先用 `react-native-svg`（手機 app 已經有，15.16.0）。它的元素涵蓋上面整個詞彙。觸控不用元素上的 `onPress`：整個 Canvas 一個 responder，座標交給共用的 `hitTest`。場景分成最多 8 層各自的 `Svg`，只重畫有變動的那一層（附錄 B.2） | [USAGE.md](https://github.com/software-mansion/react-native-svg/blob/main/USAGE.md)、[PanResponder](https://reactnative.dev/docs/panresponder)。**沒有官方的效能數字**，只有 issue（大的折線圖捲動掉到 60 fps 以下，[#1319](https://github.com/software-mansion/react-native-svg/issues/1319)），所以要 spike |
+| 桌面 | **Spike 之後改成 (c)**：app 行程把場景寫成一份 SVG 文字，視窗用 `Image::load_from_svg_data` 交給 Slint 內建的 SVG renderer（resvg）畫成一張 `Image`，上面蓋一個 `TouchArea`；hit-test 在 app 行程用共用模組做。原本的基準做法（Rust 用 tiny-skia 畫進 `SharedPixelBuffer`）沒有採用，理由在附錄 B.1 | 見下面「Slint 1.19 能畫什麼」 |
 
 **Slint 1.19 能畫什麼**（查的是 1.19.1，2026-11-24；[CHANGELOG](https://raw.githubusercontent.com/slint-ui/slint/master/CHANGELOG.md)）：
 
@@ -663,7 +669,13 @@ A2UI v1.0 有哪些擴充點（以 repo 裡留存的 v1.0 schema 和 [a2ui-proje
 
 推薦以 (b) 為基準，因為 (a) 畫不出 clip。文字可以考慮用 Slint 的 `Text` 疊在 `Image` 上面（需要 spike 確認對不對得齊）。
 
-**Skia 在手機上先不用。** `@shopify/react-native-skia` 停在 2.14；現在的 `react-native-skia` 3.x 改用 Graphite，Android 要 API 26 以上而且「Vulkan 1.1 is a hard requirement」，還需要 dev build（[安裝](https://wcandillon.github.io/react-native-skia/docs/getting-started/installation/)、[migration](https://wcandillon.github.io/react-native-skia/docs/getting-started/migration)）；v2 那一線還在維護。v2 的文件寫 Android 約多 4 MB、iOS 約多 6 MB（[bundle size](https://wcandillon.github.io/react-native-skia/v2/docs/getting-started/bundle-size/)）。如果 spike 顯示 `react-native-svg` 撐不住（節點多、每一幀都更新、大量 clip），再換成 Skia 的 picture 模式；renderer 藏在 Canvas 元件後面，換的時候不影響 app。Web 不能用 Skia：CanvasKit 是 Wasm，console 的 CSP 沒有 `'wasm-unsafe-eval'`。
+**P4 的結果（2026-12-27，數字在附錄 B）。**
+
+- **桌面用第三條路 (c)：SVG 文字交給 Slint 的 `Image`。** Slint 已經連結了 resvg（畫 SVG 圖示用的），所以不加任何相依套件；文字用 Slint 自己的字型資料庫，中文和粗體都對；仿射、clip、虛線、漸層都是 resvg 的。速度和 (b) 同一級（1000 個節點每幀都變，仍在 16 ms 內）。(b) 要自己處理文字，(a) 在 5000 個節點時每幀 57 ms 而且畫不出 clip。Canvas 的內容本來就設計成「能機械式地轉成合法的 SVG」，(c) 直接用了這一點。
+- **Hit-test 三端共用一份實作**，不用各端自己的（web 的 `isPointInPath`、手機元素的 `onPress`、桌面的 Rust）。拿 Chrome 的 `isPointInPath` / `isPointInStroke` 當對照：40 個隨機場景、20000 個點，19975 個一致，不一致的 25 個都落在圖形的邊線上（附錄 B.3）。
+- **手機留在 `react-native-svg`，不換 Skia。** 瓶頸一半在原生重畫（分層之後解掉了），一半在 JS 這一側每次更新要重算整個場景，後者換 Skia 也還在（附錄 B.2）。
+
+**Skia 在手機上先不用。** `@shopify/react-native-skia` 停在 2.14；現在的 `react-native-skia` 3.x 改用 Graphite，Android 要 API 26 以上而且「Vulkan 1.1 is a hard requirement」，還需要 dev build（[安裝](https://wcandillon.github.io/react-native-skia/docs/getting-started/installation/)、[migration](https://wcandillon.github.io/react-native-skia/docs/getting-started/migration)）；v2 那一線還在維護。v2 的文件寫 Android 約多 4 MB、iOS 約多 6 MB（[bundle size](https://wcandillon.github.io/react-native-skia/v2/docs/getting-started/bundle-size/)）。如果 spike 顯示 `react-native-svg` 撐不住（節點多、每一幀都更新、大量 clip），再換成 Skia 的 picture 模式（**spike 的結果：先不換**，見上面「P4 的結果」和附錄 B.2）；renderer 藏在 Canvas 元件後面，換的時候不影響 app。Web 不能用 Skia：CanvasKit 是 Wasm，console 的 CSP 沒有 `'wasm-unsafe-eval'`。
 
 **名稱。** A2UI 的範例和詞彙表裡有一個也叫「Canvas」的東西，指的是側邊的工作區，不是繪圖面；它不在任何官方 catalog 裡。我們的 `Canvas` 在自己的 catalog 裡，不會衝突，但文件要講清楚。
 
@@ -703,6 +715,9 @@ A2UI v1.0 有哪些擴充點（以 repo 裡留存的 v1.0 schema 和 [a2ui-proje
 - 我們把**同名、同簽章**的 function 放進自己的 catalog，在共用模組裡實作，三端都在本地執行。Catalog 必須自成一份、不能跨 catalog 參照，所以是照抄定義，不是引用。Foundation 還是 alpha，名稱可能會變；等它定版，再把它的 `catalogId` 也加進 `supportedCatalogIds`。
 - 這一層涵蓋：計算機的按鍵、計數器、開關、表單裡算出來的欄位、Canvas 上「點哪一格就把那一格設成某個值」。零延遲，離線也能動，沒有任何可執行的程式碼。
 - 它不是圖靈完備的：沒有迴圈，一個動作只能是一個 function call（可以巢狀）。這是刻意的，和 A2UI 的立場一致。
+- **P4 已實作**（13 個）。`setValue`、`toggleValue`、`adjustValue` 寫的是那一個畫面上的資料（和沒有 `action` 的輸入元件一樣），不送到 daemon；要留下來的值用 `event`。照 Foundation 的 schema，這三個的 `path` 是寫死的字串，不能是算出來的；「拖哪一個就改哪一個」因此寫成：節點的位置用 `select` 看 `/pointer/target`，放手時用 `event` 存（skill 的 `examples/board.json`）。
+- 實作時發現驗證器的一個問題：function call 裡再放 function call，每一層都把 catalog 裡每個 function 的 schema 整個檢查一遍，五層的巢狀存檔要 20 秒。改成先看 schema 裡寫死的屬性（`"@call": {"const": …}`），不合的分支不往下看；現在十二層是幾毫秒。
+- **腳本層只在 daemon 執行**（Hans 定案，見最前面的表）。
 
 **腳本層：`script` 動作（我們的擴充）。**
 
@@ -745,13 +760,14 @@ A2UI v1.0 有哪些擴充點（以 repo 裡留存的 v1.0 schema 和 [a2ui-proje
 | `Canvas` 的 `onTap` 等事件 | **A2UI 原生**：`Action` | 值就是 A2UI 的 `Action` |
 | `setValue`、`add`、`select` 等 function | **A2UI 的擴充點**：catalog function；名稱和簽章照**官方 Foundation catalog** | Foundation 還是 alpha，所以先抄進自己的 catalog |
 | **`Canvas` 的 `transition`** | **自訂** | A2UI 和 SVG Native 都沒有動畫。不加的話，每一幀都要從 daemon 送資料。只是一個屬性，renderer 不支援時就是直接跳到新的值 |
+| **`Canvas` 的顏色可以寫 tone 名稱** | **自訂** | `neutral`、`info`、`success`、`warning`、`error`，catalog 其他元件本來就有的詞。SVG 沒有會跟著主題變的顏色（只有 `currentColor`）。轉成 SVG 檔時換成當下主題的實際顏色，所以輸出仍是合法的 SVG |
 | **`Canvas` 的 `text` 節點是簡化版** | **自訂的限制** | SVG 的文字排版（`tspan`、`textPath`、字型選擇）在三端做不到一致；SVG Native 乾脆沒有文字。我們只收單行、單一樣式 |
 | **Manifest（`app.json`）、動作的種類、source** | **自訂**，P1 起就是 | A2UI 只定義 UI 和訊息，不管 app 怎麼存、動作在 agent 那一側怎麼執行。這一層本來就在 A2UI 之外 |
 | **`script` 動作和 `logic.js`** | **自訂**，manifest 層的擴充，不屬於 A2UI | A2UI 明確不傳可執行的程式碼，它的沙箱還在 roadmap 上。我們把腳本放在 A2UI 的 agent 那一側（daemon），線上傳的仍然只有 A2UI 的 `event` 和資料更新，renderer 不執行任何程式碼，所以沒有違反它的立場。A2UI 的沙箱出來之後再評估對齊 |
 | **`tick` source** | **自訂**，manifest 層 | A2UI 沒有計時器 |
 | HTML 相容層的橋 | **MCP Apps** | §4.4 |
 
-自訂的一共五項，都在上表用粗體標出。其中三項（manifest、`script`、`tick`）在 A2UI 管的範圍之外；另外兩項（`transition`、簡化的 `text`）在 Canvas 元件內部。
+自訂的一共六項，都在上表用粗體標出。其中三項（manifest、`script`、`tick`）在 A2UI 管的範圍之外；另外三項（`transition`、tone 顏色、簡化的 `text`）在 Canvas 元件內部。
 
 ## 5. 三端的 UX
 
@@ -798,6 +814,8 @@ A2UI v1.0 有哪些擴充點（以 repo 裡留存的 v1.0 schema 和 [a2ui-proje
 
 順序是 Canvas、圖表、邏輯：圖表的輸出就是 Canvas 的節點，邏輯畫東西也是寫 Canvas 的節點，所以 Canvas 要先有。
 
+**P4 做完了**（2026-12-27）。Spike 的結果在附錄 B；照它改的地方：桌面的做法（§4.10）、節點上限和 `onDrag` 的節流（§4.10）、手機不換 Skia（§4.10）。
+
 哪些要先做 spike：
 
 | 原語 | 要不要 spike | 要回答的問題 |
@@ -812,11 +830,11 @@ A2UI v1.0 有哪些擴充點（以 repo 裡留存的 v1.0 schema 和 [a2ui-proje
 
 2026-12-26 新方向帶出的問題。每一題都有推薦，照推薦做的話不用回覆。
 
-1. **邏輯先只在 daemon 跑，可以嗎？**（§4.12）代價是斷線時腳本不會動，每次操作多一次來回。推薦：可以，因為手機今天沒有可用的沙箱引擎，而且契約設計成之後能搬到各端。
-2. **已經存在的 HTML app 和 `tier: "html"` 最後怎麼處理？**（§4.4）推薦：P4 起 skill 不再教；已經存在的照常打開；等 P6 做完，再決定要不要讓 `app_save` 拒絕新的 HTML app。
-3. **新的相依套件。** Daemon 加 `quickjs-emscripten`（MIT，wasm 約 500 KB）；桌面的視窗加 `tiny-skia`（BSD-3-Clause）和可能的字型套件。兩者都要等 spike 的結果才確定。推薦：spike 通過就加。
-4. **手機先用 `react-native-svg`，spike 顯示不夠才換 Skia。**（§4.10）Skia 會讓 app 多 4 到 6 MB；3.x 還要求 Android API 26 和 Vulkan 1.1。推薦：照這個順序。
-5. **Foundation catalog 還是 alpha，先照抄它的 function 名稱和簽章。**（§4.12）代價是它定版時如果改名，我們要跟著改一次 catalog 的版本。推薦：照抄，這比自己取名更接近標準。
+1. ~~邏輯先只在 daemon 跑，可以嗎？~~ **已定案：可以**（見最前面的表）。
+2. **已經存在的 HTML app 和 `tier: "html"` 最後怎麼處理？**（§4.4）推薦：P4 起 skill 不再教（已經做了）；已經存在的照常打開；等 P6 做完，再決定要不要讓 `app_save` 拒絕新的 HTML app。
+3. **新的相依套件。** Daemon 加 `quickjs-emscripten`（MIT，wasm 約 500 KB），要等 P6 的 spike 才確定。推薦：spike 通過就加。桌面原本可能要加的 `tiny-skia` 和字型套件**不用加了**（§4.10 的 (c)）。
+4. **手機要不要換 Skia？**（§4.10、附錄 B.2）P4 的 spike 量出來：手機上 300 個節點以內拖曳是順的；1000 個節點、只有一個在動時約 20 fps，全部都在動時約 6 fps。Skia 只能解決原生重畫那一半；JS 這一側每次更新重算整個場景的成本換了也還在。推薦：先不換（app 不必多 4 到 6 MB），skill 已經教 agent 手機上會動的畫面控制在 300 個節點左右。如果之後真的有這種 app（P6 的遊戲最可能），先做 JS 這一側的增量更新，再看要不要 Skia。
+5. **Foundation catalog 還是 alpha，先照抄它的 function 名稱和簽章。**（§4.12）代價是它定版時如果改名，我們要跟著改一次 catalog 的版本。推薦：照抄，這比自己取名更接近標準。P4 已經照這樣做了。
 
 ## 8. 沒查到或沒驗證的
 
@@ -846,7 +864,16 @@ A2UI v1.0 有哪些擴充點（以 repo 裡留存的 v1.0 schema 和 [a2ui-proje
 - 區域網路來回一次的時間沒有引用來源，要靠 P6 的 spike 量。
 - A2UI 的 Foundation catalog 是 alpha（`1.0.0-alpha.12`），function 的名稱和簽章可能會變。VegaChart catalog 的官方實作還沒發布。
 - 查 Expo 的 Skia 文件時，「unversioned」那一頁裡夾了一段寫給 agent、要它執行某個指令的文字；沒有照做，這裡記下來是因為那一頁的其他內容因此不採用。
-- 三個原語的規格都還沒有實作或 spike 過；節點數上限、事件節流、`tick` 的頻率上限都還沒有數字。
+- 圖表和邏輯的規格還沒有實作或 spike 過；`tick` 的頻率上限還沒有數字。Canvas 已經做完（附錄 B）。
+
+P4（Canvas）沒有驗證的：
+
+- iOS：`react-native-svg` 在 iOS 上的畫法和速度沒有量（沒有 iOS 的 build）。
+- 桌面的時間是在私有的 Xvfb（軟體 OpenGL）上量的，不是有 GPU 的螢幕；真的螢幕只會更快，但沒有量。
+- 手機的數字是 `dumpsys gfxinfo` 的幀數和每幀時間，手勢是 `adb shell input swipe` 送的；沒有量 JS 執行緒各步驟各花多少（Hermes 上沒有接 profiler），「一半在 JS」是從分層前後的差推出來的。
+- `react-native-skia` 沒有實際裝起來比。
+- 群組的 `opacity`：web 和桌面是整組先畫好再套透明度（SVG 的語意）；手機交給 `react-native-svg`，重疊的子節點可能各自套一次，沒有逐像素比過。
+- 文字的寬度（`text-anchor` 和 hit-test 用）是用字數估的，三端的字型不同，文字節點的 hit-test 範圍只是近似。
 
 ## 附錄 A. P0 spike 的結果
 
@@ -954,3 +981,67 @@ A2UI v1.0 有哪些擴充點（以 repo 裡留存的 v1.0 schema 和 [a2ui-proje
 | Hub 的 proxy 要多傳幾個 header 和 host | §4.4 |
 
 還沒做的：iOS 的 WKWebView；用真的輸入法由人打一次字；Servo 在有 GPU 的顯示上的表現。
+
+## 附錄 B. P4（Canvas）spike 的結果
+
+2026-12-27。原型在 draft PR 的 `spikes/apps-p4/`（不合併）；正式的實作在 P4 的 PR。量測環境：同附錄 A 的桌機；手機是 Pixel 7 Pro（Android，測試機），裝的是另一個 application id 的 release APK，量完就移除。視窗都開在私有的顯示上。
+
+### B.1 桌面：三種畫法
+
+Release build，800×600 的畫面，每一幀所有節點都換位置（最壞的情況），取多幀的平均。畫面更新被 vsync 限制在約 16 ms，所以 16 ms 表示「跟得上」。
+
+| 節點數 | (a) 一個節點一個 `Path` | (b) tiny-skia 畫成 `Image` | (c) SVG 文字交給 `Image` |
+|---|---|---|---|
+| 200 | 15.7 ms | 16.0 ms（rasterise 4.9 ms） | 16.0 ms（解析 0.6 ms） |
+| 1000 | 16.0 ms | 16.0 ms（11.4 ms） | 16.0 ms（2.2 ms） |
+| 5000 | **57.3 ms** | 30.8 ms（29.5 ms） | 40.1 ms（9.8 ms） |
+
+- 第一幀 250 到 360 ms（三種都是，主要是視窗和字型）。
+- **大小。** (c) 不加任何套件。(b) 直接用 tiny-skia，執行檔只多約 2 KB，因為 Slint 的 resvg 已經把它連結進來了。
+- **文字。** (c) 的 `<text>` 用的是 Slint 的字型資料庫（fontique），中文畫得出來，粗體正確（在視窗裡用 skill 的 `examples/board.json` 確認過）。(b) 要自己另外接字型。
+- **和 patch 過的 `i-slint-core` 相容**：三種都能編、能跑。
+- **結論：(c)。** 語意完整、不加相依套件、文字不用另外處理，1000 個節點以內和 (b) 一樣快。5000 個節點比 (b) 慢，但上限定在 2000。
+
+正式實作裡，app 行程（TypeScript）產生 SVG 文字，一列 JSON 送給視窗；動畫（`transition`）也是 app 行程每 16 ms 送一份新的。
+
+### B.2 手機：`react-native-svg`
+
+每個測試是一個 Canvas，畫 N 個小圖形（矩形、圓、三角形各三分之一）加一個跟著手指的圓。用 `adb shell input swipe` 拖 3 秒，用 `dumpsys gfxinfo` 讀這 3 秒畫了幾幀和每幀的時間。「一個在動」只有那個圓在動；「全部在動」是每個節點的 `transform` 都跟著手指變。
+
+| 節點數 | 模式 | 分層前：幀數 / 每幀中位數 | 分層後：幀數 / 每幀中位數 |
+|---|---|---|---|
+| 300 | 一個在動 | 158–171 / 11–14 ms | 170–176 / 9–10 ms（沒有掉幀） |
+| 300 | 全部在動 | 52–58 / 34 ms | 51–55 / 42–44 ms |
+| 1000 | 一個在動 | 57–58 / 27–28 ms | 61 / 11 ms |
+| 1000 | 全部在動 | 18–20 / 105–109 ms | 18–19 / 105 ms |
+| 2000 | 一個在動 | 28–31 / 81 ms | 32–34 / 16–17 ms |
+| 2000 | 全部在動 | 10 / 200 ms | 10 / 150 ms |
+
+（3 秒 180 幀是 60 fps。）
+
+- **`react-native-svg` 只要裡面有一個東西變了，整個 `Svg` 就重畫。** 所以分層之前，1000 個不動的節點也讓每一幀花 28 ms。正式實作把場景最上層的節點依序分成最多 8 份，每份一個疊在一起的 `Svg`；只有包含變動節點的那一份重畫。分層之後每幀的繪製時間回到 11 ms。
+- **幀數沒有跟著上來**（1000 個節點還是約 20 fps）：剩下的時間在 JS 這一側。每次指標移動，整個畫面重新求值，Canvas 要重新解析綁定、重建場景、比對 1000 個元素。同一段程式（1000 個節點）在桌機的 Bun 上約 3 ms；手機的 Hermes 沒有 JIT，慢一個數量級是從幀數推出來的，沒有直接量（§8）。
+- **所以不換 Skia。** Skia 的 picture 模式能省掉的是原生這一半（分層已經省掉了大部分），JS 這一半還在。要讓 1000 個節點在手機上順，該做的是 JS 這一側的增量更新（只重算綁定有變的節點），這和用哪個繪圖庫無關。這次沒有做，因為 300 個節點以內已經是順的，而目前想得到的 app（棋盤、儀表、平面圖）都在這個範圍內。
+- **「全部在動」很慢**（300 個就只有 18 fps）：每個節點各有一個會變的 `transform`，就是每幀 300 次原生屬性更新。正確的寫法是把一起動的東西放進一個 `g`，只變那個 `g` 的 `transform`；skill 這樣教。
+
+### B.3 Hit-test 的一致性
+
+三端用同一個 `hitTest`（共用模組，純 TypeScript），所以「一致」這件事變成：這個實作對不對。拿 Chrome 當對照：
+
+- 40 個固定亂數種子產生的場景，共 1300 個節點：八種圖形（含圓角矩形、橢圓、帶弧線的 path、折線），填滿、只有線、兩者都有，`evenodd`，加上 `translate`、`rotate`、`scale`、`skewX`、`matrix` 的組合，以及有 `id` 和沒有 `id` 的 `g`。
+- 每個場景取 500 個點，共 20000 個。Chrome 那一側是照同樣的 z 序，用 `isPointInPath` 和 `isPointInStroke`（線帽和接角設成圓的）。
+- **19975 個一致。** 不一致的 25 個裡，22 個往任何方向移 0.3 個單位就一致；另外 3 個逐一看過，周圍 2 個單位內只有 0.25% 到 4% 的點不一致，都是落在邊線上（弧線展成折線的誤差）。
+- 我們的線一律當成圓帽、圓角來算（距離線段不超過線寬的一半）。和 Chrome 用實際的線帽設定比，少 60 個點一致（19915）：差別只在線的端點和尖角外側那一小塊。
+- 手機和桌面各用實機確認了一次：在手機上拖 `B` 這顆棋子到畫面上的另一格，存進去的座標和畫面位置換算出來的差不到 1 個單位；桌面的 GUI 測試送 viewBox 座標，命中和結果都對。
+
+### B.4 定下來的數字
+
+| 項目 | 數字 | 依據 |
+|---|---|---|
+| 節點上限 | 2000 | Web 在 2000 個節點、每幀全變時仍是 60 fps（headless Chrome，每幀 16.7 ms，沒有超過 20 ms 的幀）；桌面 1000 個在 16 ms 內，5000 個是 40 ms（2000 個沒有單獨量）；手機畫得出來，但會動的畫面要小得多（B.2） |
+| `g` 的層數 | 12 | 夠用；擋住遞迴過深 |
+| 送到 daemon 的 `onDrag` | 至少隔 50 ms，上一次沒回來就不送 | 每秒最多 20 次；慢的連線因為「上一次沒回來就不送」自動降到它跟得上的頻率。來回時間沒有量（P6 的 spike 會量） |
+| 拖曳的門檻 | 8 個畫面單位 | 和各平台的慣例同一級（Android 的 touch slop 是 8 dp） |
+| 長按 | 500 ms | 和各平台的預設同一級（400 到 500 ms） |
+| 手機上會動的畫面 | 建議 300 個節點以內 | B.2；寫在 skill 裡，不是驗證的上限 |
+
