@@ -5,7 +5,7 @@
 // "the internet".
 import { join, normalize, sep } from "node:path";
 
-export type Mode = "sandboxed" | "self" | "header-only" | "attr-only" | "control" | "webview";
+export type Mode = "sandboxed" | "self" | "own-connect" | "header-only" | "attr-only" | "control" | "webview";
 export interface Hit { via: string; cookie: boolean; origin: string | null; referer: string | null; site: string | null }
 
 const TYPES: Record<string, string> = { html: "text/html; charset=utf-8", js: "text/javascript; charset=utf-8", css: "text/css; charset=utf-8", svg: "image/svg+xml", json: "application/json", png: "image/png" };
@@ -13,7 +13,7 @@ const TYPES: Record<string, string> = { html: "text/html; charset=utf-8", js: "t
 const CONSOLE_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 /** The policy the host puts on every file of an app. `base` is the app's own folder as the browser names it. */
-export function viewCsp(base: string, self = false): string {
+export function viewCsp(base: string, self = false, ownConnect = false): string {
   const own = self ? "'self'" : base;
   return [
     "sandbox allow-scripts",                 // an opaque origin: no cookies, no storage, not same-origin with anything
@@ -23,7 +23,8 @@ export function viewCsp(base: string, self = false): string {
     `img-src ${own} data: blob:`,
     `font-src ${own}`,
     `media-src ${own}`,
-    "connect-src 'none'",                    // no fetch / XHR / WebSocket / EventSource / beacon anywhere
+    // no fetch / XHR / WebSocket / EventSource / beacon anywhere; `ownConnect`: but to the app's own files
+    `connect-src ${ownConnect ? base : "'none'"}`,
     "form-action 'none'",
     "base-uri 'none'",
     "frame-src 'none'",
@@ -90,7 +91,7 @@ export async function start(appsDir: string, ports: { main?: number; external?: 
         const headers: Record<string, string> = { "content-type": TYPES[file.split(".").pop() ?? ""] ?? "application/octet-stream", "x-content-type-options": "nosniff", "cache-control": "no-store", "referrer-policy": "no-referrer" };
         // The folder as the browser asked for it (behind a proxy this must be the address the browser used).
         const base = `${url.protocol}//${req.headers.get("host")}/api/apps/${t.app}/view/${view[2]}/`;
-        if (t.mode !== "control" && t.mode !== "attr-only") headers["content-security-policy"] = viewCsp(base, t.mode === "self");
+        if (t.mode !== "control" && t.mode !== "attr-only") headers["content-security-policy"] = viewCsp(base, t.mode === "self", t.mode === "own-connect");
         // A document with an opaque origin asks for module scripts and fonts "with CORS": they need this to load.
         if (t.cors) headers["access-control-allow-origin"] = "*";
         return new Response(f, { headers });

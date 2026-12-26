@@ -174,6 +174,17 @@ describe("details of the policy", () => {
     await r.context.close();
   });
 
+  test("connect-src with the folder's address: the app can fetch its own files, and still nothing else", async () => {
+    const r = await inFrame("own-connect");
+    const p = r.state.report!.probes;
+    expect(p.fetchOwnFile).toEqual({ ok: true, value: { states: { "light.living": "on" } } });
+    for (const k of ["fetchApi", "fetchApiNoCors", "xhr", "webSocket", "eventSource", "fetchExternal"]) expect([k, (p[k] as { ok: boolean }).ok]).toEqual([k, false]);
+    expect(api(r.hits)).toEqual([]);
+    // The file is asked for as any other of the folder: no cookie, from the opaque origin.
+    expect(r.hits.find((h) => h.via === "view:data.json")).toMatchObject({ cookie: false, origin: "null" });
+    await r.context.close();
+  });
+
   test("without Access-Control-Allow-Origin on the view route, a module script does not load", async () => {
     const r = await inFrame("sandboxed", false, 2500);
     expect(r.state.report).toBeNull();
