@@ -4,9 +4,10 @@
 // the console shares (packages/console/src/app/apps-*.ts), so this file only draws. It follows the console's
 // renderer (apps-render.tsx) case by case, and its look (styles.css from "Apps: the look"): the sizes are LOOK's,
 // what flows as a grid of cards and what a button is drawn as are app-logic.ts's.
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Alert, AppState as PhoneState, Image, Linking, Modal as Sheet, Platform, Pressable, ScrollView, StyleSheet, Switch as Toggle, Text, TextInput, View, type GestureResponderEvent, type ImageStyle, type LayoutChangeEvent, type ViewStyle } from "react-native";
-import Svg, { Circle, Defs, G, Line, LinearGradient, Path, Rect, Stop, Text as SvgText } from "react-native-svg";
+import { createContext, createElement, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactElement, type ReactNode } from "react";
+import { Alert, AppState as PhoneState, Image, Linking, Modal as Sheet, Platform, Pressable, ScrollView, StyleSheet, Switch as Toggle, Text, TextInput, View, useWindowDimensions, type GestureResponderEvent, type ImageStyle, type LayoutChangeEvent, type ViewStyle } from "react-native";
+import Svg, { Circle, ClipPath, Defs, G, Image as SvgImage, Line, LinearGradient, Path, RadialGradient, Rect, Stop, Text as SvgText } from "react-native-svg";
+import { File, Paths } from "expo-file-system";
 import Slider from "@react-native-community/slider";
 import DateTimePicker, { DateTimePickerAndroid } from "@react-native-community/datetimepicker";
 import * as DocumentPicker from "expo-document-picker";
@@ -15,6 +16,8 @@ import { useAudioPlayer, useAudioPlayerStatus } from "expo-audio";
 import { VideoView, useVideoPlayer } from "expo-video";
 import { buildTree, type Json, type Obj, type TreeNode } from "../../../packages/console/src/app/apps-model.ts";
 import { appSchemas } from "../../../packages/console/src/app/apps-catalog.ts";
+import { DRAG_SLOP, DragGate, Gesture, LONG_PRESS_MS, Tween, canvasScene, canvasSize, hitTest, isLocalAction, pointerParams, sceneImages, toViewBox, transitionOf, viewBoxOf, type CanvasEvent, type GestureStep, type Palette } from "../../../packages/console/src/app/apps-canvas.ts";
+import { defEls, nodeEl, pictureName, type SvgEl } from "./app-canvas.ts";
 import { LOOK, OSM_CREDIT, OSM_TILES, addMonths, calendarMarks, calendarWeeks, chartGeometry, dayKey, dialValueAt, gaugeGeometry, grouped, hexToHsv, hsvToHex, hueAt, hueRing, initials, isHex, mapPan, mapView, monthKey, monthOf, pinPath, ringGeometry, snap, starPath,
   tileUrl, timelineItems, weekdayOrder, TILE, type ChartType, type LatLon } from "../../../packages/console/src/app/apps-geometry.ts";
 import { iconPath } from "../../../packages/console/src/app/apps-icons.ts";
@@ -67,7 +70,7 @@ const Room = createContext(0);
 function useTile(): string { const c = useColors(), inCard = useContext(InCard); return inCard ? surfaces(c).tile : blend(c.fg, c.bg, c.dark ? 0.09 : 0.07); }
 /** The same, tinted with the accent: something that is on. */
 function useTint(): string { const c = useColors(), inCard = useContext(InCard); return inCard ? surfaces(c).tint : blend(c.accent, c.bg, c.dark ? 0.2 : 0.14); }
-const WIDE = new Set(["Tile", "TextField", "Slider", "Search", "Chart", "Table", "Map", "Calendar", "Markdown", "Card", "Column", "List", "Grid", "Tabs", "Accordion", "Banner", "Video", "AudioPlayer", "Timeline", "ChoicePicker", "DateTimeInput", "DateRange", "ColorPicker"]);
+const WIDE = new Set(["Tile", "TextField", "Slider", "Search", "Chart", "Table", "Map", "Canvas", "Calendar", "Markdown", "Card", "Column", "List", "Grid", "Tabs", "Accordion", "Banner", "Video", "AudioPlayer", "Timeline", "ChoicePicker", "DateTimeInput", "DateRange", "ColorPicker"]);
 
 /** The whole app: its tree from "root". */
 export function AppSurface({ host }: { host: AppHost }) {
@@ -144,6 +147,7 @@ function Draw({ n, host, top }: P & { top: boolean }) {
     case "FilePicker": return <FilePicker n={n} host={host} />;
     case "Calendar": return <Calendar n={n} host={host} />;
     case "Map": return <MapBox n={n} host={host} />;
+    case "Canvas": return <CanvasBox n={n} host={host} />;
   }
   return <Placeholder text={t("Unknown component: {component}", { component: n.type })} />;
 }
@@ -940,3 +944,113 @@ const s = StyleSheet.create({
   pinLabel: { position: "absolute", fontSize: 12, color: "#111", backgroundColor: "#fffc", paddingHorizontal: 4, borderRadius: 4, maxWidth: 160, overflow: "hidden" },
   credit: { position: "absolute", right: 0, bottom: 0, fontSize: 10, color: "#333", backgroundColor: "#fffc", paddingHorizontal: 4, paddingVertical: 1 },
 });
+
+// ---- Canvas (design §4.10): the scene as react-native-svg's elements; what a touch is on comes from the shared module.
+
+const SVG_ELS: Record<SvgEl["el"], ComponentType<any>> = { G, Path, Text: SvgText, Image: SvgImage, LinearGradient, RadialGradient, ClipPath, Stop };
+function svgEl(e: SvgEl, key: string | number): ReactElement {
+  return createElement(SVG_ELS[e.el], { ...e.props, key }, e.text !== undefined ? e.text : e.kids?.map((k, i) => svgEl(k, i)));
+}
+/** Pictures a canvas shows, on this phone: react-native-svg takes an address without the token the daemon asks
+ *  for, so the daemon's are fetched into the cache first. href → file, "" while it is on its way or has failed. */
+const CANVAS_PICTURES = new Map<string, string>();
+function useCanvasPictures(host: AppHost, hrefs: string[]): (href: string) => string | undefined {
+  const [, loaded] = useState(0), alive = useRef(true);
+  useEffect(() => () => { alive.current = false; }, []);
+  useEffect(() => {
+    for (const href of hrefs) {
+      const src = host.source("image", href);
+      if (!src || !src.headers || CANVAS_PICTURES.has(src.uri)) continue;
+      CANVAS_PICTURES.set(src.uri, "");
+      const file = new File(Paths.cache, pictureName(src.uri));
+      void (async () => {
+        try { if (file.exists) file.delete(); const got = await File.downloadFileAsync(src.uri, file, { headers: src.headers! }); CANVAS_PICTURES.set(src.uri, got.uri); if (alive.current) loaded((x) => x + 1); }
+        catch { /* left out of the picture */ }
+      })();
+    }
+  }, [hrefs.join("\n")]);
+  return (href) => { const src = host.source("image", href); return !src ? undefined : src.headers ? CANVAS_PICTURES.get(src.uri) || undefined : src.uri; };
+}
+
+function CanvasBox({ n, host }: P) {
+  const c = useColors(), ink = useContext(Ink) ?? c.fg, o = n.component, [room, onLayout] = useWidth(), win = useWindowDimensions();
+  const palette = useMemo<Palette>(() => ({ fg: ink, neutral: toneColor("neutral", c), info: toneColor("info", c), success: toneColor("success", c), warning: toneColor("warning", c), error: toneColor("error", c) }), [ink, c]);
+  const input = { viewBox: o.viewBox, nodes: host.state.value(n, "nodes"), defs: o.defs }, key = JSON.stringify(input);
+  const scene = useMemo(() => canvasScene(input, palette), [key, palette]);
+  const box = viewBoxOf(o.viewBox) ?? [0, 0, 100, 100], size = canvasSize(box, room || 1, o.width, Math.round(win.height * 0.8));
+  const tween = useRef(new Tween()), frame = useRef(0), [, tick] = useState(0), last = useRef<unknown>(undefined);
+  const gesture = useRef(new Gesture()), gate = useRef(new DragGate()), long = useRef<ReturnType<typeof setTimeout> | undefined>(undefined), from = useRef({ px: 0, py: 0, x: 0, y: 0 });
+  const live = useRef({ n, host, scene, size });
+  live.current = { n, host, scene, size };
+  // A new scene: there at once, or over the transition's time from what was showing.
+  if (last.current !== scene) { last.current = scene; tween.current.set(scene, transitionOf(o.transition), Date.now()); }
+  const now = Date.now(), shown = tween.current.frame(now) ?? scene, moving = tween.current.moving(now);
+  useEffect(() => { if (!moving) return; frame.current = requestAnimationFrame(() => tick((x) => x + 1)); return () => cancelAnimationFrame(frame.current); });
+  useEffect(() => () => { clearTimeout(long.current); if (gesture.current.active) host.hold(false); }, []);
+  const picture = useCanvasPictures(host, useMemo(() => sceneImages(scene), [scene]));
+
+  // An element is made again only when its node changed: a finger moving one piece leaves the others as they are.
+  const made = useRef(new Map<string, ReactElement>());
+  const els = useMemo(() => {
+    const next = new Map<string, ReactElement>(), out: ReactElement[] = [], ids = new Set<string>();
+    shown.nodes.forEach((node, i) => {
+      const spec = nodeEl(node, picture);
+      if (!spec) return;
+      // A node with an id keeps its view when the list around it changes.
+      const own = node.id !== undefined && !ids.has(node.id), k = own ? `#${node.id}` : String(i), at = `${k}|${JSON.stringify(spec)}`;
+      if (own) ids.add(node.id!);
+      const el = made.current.get(at) ?? svgEl(spec, k);
+      next.set(at, el);
+      out.push(el);
+    });
+    made.current = next;
+    return out;
+  }, [shown, picture]);
+  const defs = useMemo(() => defEls(scene).map((d, i) => svgEl(d, i)), [scene]);
+
+  const bound = isObj(o.pointer) && typeof o.pointer["@path"] === "string";
+  const drags = bound || o.onDragStart !== undefined || o.onDrag !== undefined || o.onDragEnd !== undefined, any = drags || o.onTap !== undefined || o.onLongPress !== undefined;
+  const run = (step: GestureStep | undefined): void => {
+    if (!step) return;
+    const { n: node, host: h } = live.current, oo = node.component;
+    if (isObj(oo.pointer) && typeof oo.pointer["@path"] === "string") h.write(node, "pointer", step.pointer);
+    for (const name of step.events as CanvasEvent[]) {
+      const action = oo[name];
+      if (action === undefined) continue;
+      // What only changes this screen runs every time; what goes to the daemon while dragging is held to a pace.
+      if (name === "onDrag" && !isLocalAction(action)) { if (gate.current.pass(Date.now())) void h.act(node, action, pointerParams(step.pointer)).finally(() => gate.current.done()); }
+      else void h.act(node, action, pointerParams(step.pointer));
+    }
+  };
+  const at = (e: GestureResponderEvent) => { const s = live.current.size; return toViewBox(box, s.width, s.height, from.current.x + e.nativeEvent.pageX - from.current.px, from.current.y + e.nativeEvent.pageY - from.current.py); };
+  const end = (step: GestureStep | undefined): void => { clearTimeout(long.current); if (drags) host.hold(false); run(step); };
+  const touch = any ? {
+    onStartShouldSetResponder: () => true,
+    onMoveShouldSetResponder: () => drags,
+    // A canvas that is only tapped lets the page scroll over it; one that is dragged on keeps the finger.
+    onResponderTerminationRequest: () => !drags,
+    onResponderGrant: (e: GestureResponderEvent) => {
+      from.current = { px: e.nativeEvent.pageX, py: e.nativeEvent.pageY, x: e.nativeEvent.locationX, y: e.nativeEvent.locationY };
+      if (drags) host.hold(true);
+      const p = at(e);
+      run(gesture.current.down(p.x, p.y, hitTest(live.current.scene, p.x, p.y)));
+      clearTimeout(long.current);
+      long.current = setTimeout(() => run(gesture.current.long()), LONG_PRESS_MS);
+      return drags;
+    },
+    onResponderMove: (e: GestureResponderEvent) => { const p = at(e); run(gesture.current.move(p.x, p.y, DRAG_SLOP / p.scale)); },
+    onResponderRelease: (e: GestureResponderEvent) => { const p = at(e); end(gesture.current.up(p.x, p.y)); },
+    onResponderTerminate: () => end(gesture.current.cancel()),
+  } : {};
+  const label = a11y(n, host);
+  return <View onLayout={onLayout} style={{ alignSelf: "stretch", alignItems: "center" }}>
+    {room > 0 ? <View {...touch} accessible accessibilityRole="image" accessibilityLabel={label} style={{ width: size.width, height: size.height }}>
+      <View pointerEvents="none">
+        <Svg width={size.width} height={size.height} viewBox={box.join(" ")}>
+          {defs.length ? <Defs>{defs}</Defs> : null}
+          {els}
+        </Svg>
+      </View>
+    </View> : null}
+  </View>;
+}
