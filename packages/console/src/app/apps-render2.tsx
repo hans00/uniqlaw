@@ -4,7 +4,9 @@
 // the numbers come from the shared modules and this file only draws.
 import type { JSX } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { Obj, TreeNode } from "./apps-model.ts";
+import type { Json, Obj, TreeNode } from "./apps-model.ts";
+import { DRAG_SLOP, DragGate, Gesture, LONG_PRESS_MS, Tween, canvasScene, hitTest, isLocalAction, pointerParams, toViewBox, transitionOf, viewBoxOf, type CanvasEvent, type GestureStep, type Palette, type Scene, Pictures } from "./apps-canvas.ts";
+import { paintScene, sceneText, type Ctx2D } from "./apps-canvas-web.ts";
 import { MAX_ZOOM, addMonths, calendarMarks, calendarWeeks, dayKey, initials, isHex, mapPan, mapView, monthKey, monthOf, pinPath, starPath, tileUrl, timelineItems, weekdayOrder, type LatLon } from "./apps-geometry.ts";
 import { iconPath } from "./apps-icons.ts";
 import { qrCode, qrPath } from "./apps-qr.ts";
@@ -32,6 +34,7 @@ export function drawLater(n: TreeNode, host: AppHost): JSX.Element | undefined {
     case "FilePicker": return <FilePicker n={n} host={host} />;
     case "Calendar": return <Calendar n={n} host={host} />;
     case "Map": return <MapView n={n} host={host} />;
+    case "Canvas": return <CanvasView n={n} host={host} />;
   }
   return undefined;
 }
@@ -203,3 +206,110 @@ function MapView({ n, host }: P) {
   </div>;
 }
 
+// ---- Canvas (design §4.10): the scene painted on a 2D context; what a point is on comes from the shared module.
+
+const FALLBACK: Palette = { fg: "#1f2937", neutral: "#6b7280", info: "#1d4ed8", success: "#15803d", warning: "#b45309", error: "#b91c1c" };
+/** The theme's colours where the canvas stands, as the browser works them out. */
+function paletteOf(el: Element): Palette {
+  const cs = getComputedStyle(el), v = (name: string, or: string): string => cs.getPropertyValue(name).trim() || or;
+  return { fg: cs.color || FALLBACK.fg, neutral: v("--muted", FALLBACK.neutral), info: v("--info", FALLBACK.info), success: v("--ok", FALLBACK.success), warning: v("--warn", FALLBACK.warning), error: v("--danger", FALLBACK.error) };
+}
+const PICTURES = new Pictures<{ source: HTMLImageElement; width: number; height: number }>();
+
+function CanvasView({ n, host }: P) {
+  const c = n.component, ref = useRef<HTMLCanvasElement>(null), spare = useRef<HTMLCanvasElement | undefined>(undefined);
+  const [palette, setPalette] = useState<Palette>(FALLBACK), [, loaded] = useState(0);
+  const input = { viewBox: c.viewBox, nodes: host.state.value(n, "nodes"), defs: c.defs }, key = JSON.stringify(input) + JSON.stringify(palette);
+  const scene = useMemo(() => canvasScene(input, palette), [key]);
+  const tween = useRef(new Tween()), frame = useRef(0), gesture = useRef(new Gesture()), gate = useRef(new DragGate()), long = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const live = useRef({ n, host, scene });
+  live.current = { n, host, scene };
+  const box = viewBoxOf(c.viewBox) ?? [0, 0, 100, 100];
+
+  const paint = (): void => {
+    const el = ref.current, now = performance.now(), shown = tween.current.frame(now);
+    if (!el || !shown) return;
+    const ratio = window.devicePixelRatio || 1, w = Math.max(1, Math.round(el.clientWidth * ratio)), h = Math.max(1, Math.round(el.clientHeight * ratio));
+    if (el.width !== w || el.height !== h) { el.width = w; el.height = h; }
+    const ctx = el.getContext("2d");
+    if (!ctx) return;
+    paintScene(ctx as unknown as Ctx2D, shown, { width: w, height: h, ratio, font: getComputedStyle(el).fontFamily || "sans-serif",
+      image: (href) => {
+        // By where it is really fetched from: this instance's and this app's address for it.
+        const src = live.current.host.image(href);
+        return src === undefined ? undefined : PICTURES.get(src, () => new Promise((ok, no) => {
+          const img = new Image();
+          img.onload = () => ok({ source: img, width: img.naturalWidth, height: img.naturalHeight });
+          img.onerror = () => no(new Error("no picture"));
+          img.src = src;
+        }));
+      },
+      layer: () => {
+        const s = (spare.current ??= document.createElement("canvas"));
+        if (s.width !== w || s.height !== h) { s.width = w; s.height = h; }
+        const sctx = s.getContext("2d");
+        return sctx ? { ctx: sctx as unknown as Ctx2D, source: s } : undefined;
+      } });
+    if (tween.current.moving(now)) frame.current = requestAnimationFrame(paint);
+  };
+  // A new scene: there at once, or over the transition's time from what was showing.
+  useEffect(() => {
+    cancelAnimationFrame(frame.current);
+    // The same scene again (the screen was drawn for another reason) leaves a transition on its way as it is.
+    tween.current.set(scene, transitionOf(c.transition), performance.now());
+    paint();
+  });
+  // A picture that arrived, whichever canvas asked for it first.
+  useEffect(() => PICTURES.watch(() => loaded((x) => x + 1)), []);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const look = (): void => { const p = paletteOf(el); setPalette((old) => (JSON.stringify(old) === JSON.stringify(p) ? old : p)); };
+    look();
+    const ro = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => paint());
+    ro?.observe(el);
+    // The theme is a class or an attribute of the page, or the system's.
+    const mo = new MutationObserver(look), mq = window.matchMedia?.("(prefers-color-scheme: dark)");
+    mo.observe(document.documentElement, { attributes: true });
+    mq?.addEventListener?.("change", look);
+    return () => { ro?.disconnect(); mo.disconnect(); mq?.removeEventListener?.("change", look); cancelAnimationFrame(frame.current); clearTimeout(long.current); };
+  }, []);
+
+  const bound = isBinding(c.pointer), handlers: CanvasEvent[] = ["onTap", "onLongPress", "onDragStart", "onDrag", "onDragEnd"];
+  const drags = bound || c.onDragStart !== undefined || c.onDrag !== undefined || c.onDragEnd !== undefined, any = drags || c.onTap !== undefined || c.onLongPress !== undefined;
+  const run = (step: GestureStep | undefined): void => {
+    if (!step) return;
+    const { n: node, host: h } = live.current, cc = node.component;
+    if (isBinding(cc.pointer)) h.write(node, "pointer", step.pointer);
+    for (const name of step.events) {
+      const action = cc[name];
+      if (action === undefined) continue;
+      // What only changes this screen runs every time; what goes to the daemon while dragging is held to a pace.
+      if (name === "onDrag" && !isLocalAction(action)) { if (gate.current.pass(performance.now())) void h.act(node, action, pointerParams(step.pointer)).finally(() => gate.current.done()); }
+      else void h.act(node, action, pointerParams(step.pointer));
+    }
+  };
+  const at = (e: PointerEvent): { x: number; y: number; scale: number } => { const r = (e.currentTarget as Element).getBoundingClientRect(); return toViewBox(box, r.width, r.height, e.clientX - r.left, e.clientY - r.top); };
+  const pointer = any ? {
+    onPointerDown: (e: PointerEvent) => {
+      if (gesture.current.active || (e.pointerType === "mouse" && e.button !== 0)) return;
+      (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+      const p = at(e);
+      run(gesture.current.down(p.x, p.y, hitTest(live.current.scene, p.x, p.y)));
+      clearTimeout(long.current);
+      long.current = setTimeout(() => run(gesture.current.long()), LONG_PRESS_MS);
+    },
+    onPointerMove: (e: PointerEvent) => { if (!gesture.current.active) return; const p = at(e); run(gesture.current.move(p.x, p.y, DRAG_SLOP / p.scale)); },
+    onPointerUp: (e: PointerEvent) => { clearTimeout(long.current); const p = at(e); run(gesture.current.up(p.x, p.y)); },
+    onPointerCancel: () => { clearTimeout(long.current); run(gesture.current.cancel()); },
+    onContextMenu: (e: Event) => { if (c.onLongPress !== undefined) e.preventDefault(); },
+  } : {};
+  const width = typeof c.width === "number" ? c.width : undefined, name = accessibleName(n, host);
+  return <canvas ref={ref} class={`a-canvas${any ? " can" : ""}`} role="img" aria-label={name || sceneText(scene) || undefined} {...pointer}
+    style={`aspect-ratio:${box[2]}/${box[3]};${width ? `max-width:${width}px;` : ""}${drags ? "touch-action:none;" : ""}`}>{sceneText(scene)}</canvas>;
+}
+const isBinding = (v: Json | undefined): boolean => typeof v === "object" && v !== null && !Array.isArray(v) && typeof v["@path"] === "string";
+function accessibleName(n: TreeNode, host: AppHost): string {
+  const a = host.state.value(n, "@accessibility");
+  return typeof a === "object" && a !== null && !Array.isArray(a) && typeof a.label === "string" ? a.label : "";
+}

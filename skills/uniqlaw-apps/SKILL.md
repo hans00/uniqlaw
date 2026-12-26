@@ -1,6 +1,6 @@
 ---
 name: uniqlaw-apps
-description: Make and change the owner's UniQlaw apps — small screens they open in the Apps tab of the web console, the phone app and the desktop app: a remote for their devices, a tracker, a dashboard, a form. Read this before `app_save`, `app_patch` or `app_data`: it has the components (catalog `uniqlaw:apps/v1`), how bindings work, how actions (`state`, `http`, `command`, `tool`, `agent`) and sources (`poll`) are written, and worked examples.
+description: Make and change the owner's UniQlaw apps — small screens they open in the Apps tab of the web console, the phone app and the desktop app: a remote for their devices, a tracker, a dashboard, a form, a drawing they can touch (a board, a dial, a plan). Read this before `app_save`, `app_patch` or `app_data`: it has the components (catalog `uniqlaw:apps/v1`), how bindings work, how actions (`state`, `http`, `command`, `tool`, `agent`) and sources (`poll`) are written, how to draw with `Canvas`, and worked examples.
 ---
 
 # UniQlaw apps
@@ -18,7 +18,7 @@ The screen only draws, and sends "action X with these parameters". What X does i
 | tool | for |
 |---|---|
 | `app_list()` | what apps there are |
-| `app_get(id, path?)` | read one: manifest, ui (or `html`), data (large data comes as its shape; `path` reads one place), and its other `files` by name |
+| `app_get(id, path?)` | read one: manifest, ui, data (large data comes as its shape; `path` reads one place), and its other `files` by name |
 | `app_save(id, manifest, ui, data?, files?)` | create, or replace the definition. `data` omitted = the current data stays. `files`: other text files of the app's folder (`{"actions/read.sh": "…"}`; `null` removes one) |
 | `app_patch(id, file, ops)` | change part of `ui.json` or `app.json` with JSON Patch. In `ui.json` a path starts with a component id: `/temp/label`, add `/newId`, remove `/oldId` |
 | `app_data(id, ops)` | change the data model with JSON Patch; every open screen updates at once |
@@ -33,11 +33,11 @@ To put new information into an app later (from a chat, or from a cron job of you
 
 Every component: `{"id": "...", "component": "Name", ...properties}`. Ids are letters, digits and `_` (no `-`), unique in the app. A parent names its children by id. Optional on any: `weight` (share of a Row/Column), `@accessibility: {label}`.
 
-**A value** is a literal, or `{"@path": "/pointer"}` (read from the data model; inside a List template a path without a leading `/` is relative to the item), or `{"@call": "formatString", "args": {"value": "${/a} of ${/b}"}}`. Other functions: `formatNumber {value, decimals?}`, `formatCurrency {value, currency}`, `formatDate {value, format}`, `pluralize {value, one, other}`. A plain string is never interpolated: `"${/a}"` as text shows literally.
+**A value** is a literal, or `{"@path": "/pointer"}` (read from the data model; inside a List template a path without a leading `/` is relative to the item), or `{"@call": "formatString", "args": {"value": "${/a} of ${/b}"}}`. Other functions: `formatNumber {value, decimals?}`, `formatCurrency {value, currency}`, `formatDate {value, format}`, `pluralize {value, one, other}`, and the ones that work a value out (under **Functions**). A plain string is never interpolated: `"${/a}"` as text shows literally.
 
 **Children**: `["id1", "id2"]`, or a template `{"componentId": "row", "path": "/items"}` that repeats `row` for every item of the list at `/items`.
 
-**An action on a component** is `{"event": {"name": "<an action of the manifest>", "context": {...}}}`. The context's values (literals or `{"@path"}`) become the action's `params`. Inputs with an `action` also send their new value as `params.value`. To open a link: `{"functionCall": {"call": "openUrl", "args": {"url": "https://…"}}}`.
+**An action on a component** is `{"event": {"name": "<an action of the manifest>", "context": {...}}}`. The context's values (literals or `{"@path"}`) become the action's `params`. Inputs with an `action` also send their new value as `params.value`. An action can also be a function run on the screen itself, with nothing sent: `{"functionCall": {"@call": "openUrl", "args": {"url": "https://…"}}}` opens a link, and `setValue`, `toggleValue` and `adjustValue` change the screen's copy of the data (under **Functions**).
 
 Inputs change the screen's own copy of the data at once (so the switch moves), then run their `action` if they have one; if it fails, the value goes back. An input **without** an action only changes the screen — read it from a Button's context (`{"@path": "/form/name"}`) when the form is sent.
 
@@ -177,7 +177,7 @@ Secrets: never write a token into the manifest or the data. Ask the owner to put
 A `command` action or source names a program and its arguments, `argv`. There is **no shell**: no `|`, `$VAR`, `;` or globbing, and nothing in `argv` is a template — what the screen sent can never become part of a command line. What the program gets instead:
 
 - **its input**: one JSON object, `{"params": {…what the screen sent…}, "data": {…the data model…}}` (an action; a source gets none).
-- **where it runs**: the app's own folder, so `"argv": ["actions/set.sh"]` is a script you saved with the app (`files` of `app_save`; give it a `#!` line, it is saved runnable) and `"argv": ["python3", "actions/read.py"]` works too. Keep scripts under `actions/`: an HTML app's page can't read that folder.
+- **where it runs**: the app's own folder, so `"argv": ["actions/set.sh"]` is a script you saved with the app (`files` of `app_save`; give it a `#!` line, it is saved runnable) and `"argv": ["python3", "actions/read.py"]` works too.
 - **its environment**: a small one (`PATH`, `HOME`, `LANG`, …, and `UNIQLAW_APP`), not the daemon's. A secret it needs: `"env": ["MQTT_PASS"]` passes those names from the settings' `env`.
 - **its answer** (an action): what it prints, as JSON, goes to `into` (`pick`: only that part); printing nothing is fine. It has 30 s (`timeoutMs`, at most 300 000) and may print 1 MiB. Ending with a code other than 0 is a failure the owner sees, with the last of what it wrote to its error output.
 
@@ -190,36 +190,88 @@ A `command` action or source names a program and its arguments, `argv`. There is
 
 Running programs is more than the other actions can do, so it follows the chat: where you have no shell tool, a save that adds or changes a command (or a file of an app that has commands) is refused, and says so. Tell the owner; they can ask from a chat where you do. Prefer `http` when the thing has an HTTP API.
 
-## A page of your own (HTML apps)
+## Functions
 
-When the components can't draw what is wanted (a game, a drawing surface, an animation, a chart nothing here has), the app can be a web page instead: `"tier": "html"` in the manifest, and `html` (the page, `index.html`) in place of `ui`:
+A function call is a value: `{"@call": "<name>", "args": {…}}`, and its arguments are values too (literals, `{"@path"}`, other calls). These work a value out of the data, on the screen, every time the data changes:
 
-`app_save(id, {"name": "Focus", "tier": "html", "actions": {…}}, html: "<!doctype html>…", files: {"app.js": "…", "style.css": "…"}, data: {…})`
+| function | gives |
+|---|---|
+| `add {a, b}`, `subtract {a, b}`, `multiply {a, b}`, `divide {a, b}` | a number (dividing by 0 gives 0) |
+| `round {value, decimals?}`, `clamp {value, min?, max?}` | a number |
+| `aggregate {items, op, field?}` | `op`: sum, count, avg, min, max over a list (`field`: the part of each item to take) |
+| `equals {a, b}`, `compare {a, b, op}` | true or false. `op`: gt, gte, lt, lte, eq, neq |
+| `and {values}`, `or {values}`, `not {value}` | true or false |
+| `select {condition, then, else}` | one of two values |
 
-Choose it only then: a page is more work, looks like nothing else the owner has unless you style it, and each one open in the desktop app is a browser of its own (about 300 MB). Lists, forms, remotes and dashboards are better as components. `examples/focus.json` is a whole one to start from.
+So a total is `{"@call": "aggregate", "args": {"items": {"@path": "/bills"}, "op": "sum", "field": "amount"}}`, and a colour that depends on a value is `{"@call": "select", "args": {"condition": {"@call": "compare", "args": {"a": {"@path": "/temp"}, "b": 28, "op": "gt"}}, "then": "error", "else": "success"}}`. Keep to what the data already holds or a line of arithmetic; anything longer, work out yourself and write with `app_data`.
 
-The page lives in a box. It can load files of its own folder (relative addresses: `./app.js`, `img/a.png`) and nothing else: **no network** (no CDN scripts, web fonts, remote images or `fetch` to anywhere), no cookies or `localStorage`, no forms that post, no popups, no other pages. Inline `<script>` and `<style>` work. Whatever it needs from outside comes through the bridge, which is MCP Apps' `App` class, served to every app at `./_uniqlaw/ext-apps.js` (don't save a copy):
+Three functions are **actions**: put in `{"functionCall": …}` they change the data on the screen that ran them, at once, and send nothing (as an input without an `action` does). `setValue {path, value}`, `toggleValue {path}`, `adjustValue {path, delta, min?, max?}`. `path` is a plain string. Use them for what only the screen needs (which tab is open, a value while it is being dragged); what must be kept, or must reach a device, is an `event` (an action of the manifest).
 
-```js
-import { App } from "./_uniqlaw/ext-apps.js";
-const app = new App({ name: "focus", version: "1" });
-// Set the handlers before connect(). The data model arrives once at the start and again on every change:
-app.ontoolresult = (r) => render(r.structuredContent.data);
-app.onhostcontextchanged = (c) => { if (c.theme) setTheme(c.theme); };
-await app.connect();
-app.getHostContext();                                   // { theme: "light" | "dark", locale, platform: "web" | "mobile" | "desktop", … }
-const r = await app.callServerTool({ name: "log", arguments: { minutes: 25 } });   // an action of the manifest; the arguments are its {{params…}}
-if (r.isError) show(r.content[0].text);                 // why it failed; else r.structuredContent.data is the data after it
-await app.setViewState({ ...data, draft: text });       // replace the whole data model (keep what the page wants to find again)
-await app.sendMessage({ role: "user", content: [{ type: "text", text: "Which of these should I do first?" }] });   // to you, in the app's session, as data
-await app.openLink({ url: "https://example.com" });     // in the owner's browser
+## Drawing (`Canvas`)
+
+When the components can't draw what is wanted — a board, a dial, a floor plan, a diagram, a gauge of your own, something the owner drags — draw it: a `Canvas` is a list of shapes, written like SVG, that every screen draws the same way.
+
+| component | properties |
+|---|---|
+| `Canvas` | `viewBox`* ([x, y, width, height], as in SVG: the coordinates everything inside is written in), `nodes`* (the shapes, back to front), `defs` (gradients and clip paths), `pointer` (a path that is told where the finger is), `onTap`, `onLongPress`, `onDragStart`, `onDrag`, `onDragEnd` (actions), `transition` ({duration, easing}), `width` (the most it grows to, in the screen's unit) |
+
+It is as wide as its place, keeps the viewBox's shape, and scales what is inside. Leave `width` out unless it should stay small.
+
+**Nodes.** Each is `{"type": …}` with SVG's own attribute names:
+
+| `type` | attributes |
+|---|---|
+| `rect` | `x`, `y`, `width`*, `height`*, `rx`, `ry` |
+| `circle` | `cx`, `cy`, `r`* |
+| `ellipse` | `cx`, `cy`, `rx`*, `ry`* |
+| `line` | `x1`, `y1`, `x2`, `y2` |
+| `polyline`, `polygon` | `points`* (`"0,0 10,5 20,0"`) |
+| `path` | `d`* (SVG path data: `"M10 10 L50 10 A20 20 0 0 1 50 50 Z"`) |
+| `text` | `text`*, `x`, `y` (the baseline), `font-size`, `font-weight` (`"bold"` or 100–900), `text-anchor` (start, middle, end). One line, one style, the screen's own font |
+| `image` | `href`* (`https://…`, fetched by the daemon as an `Image` is, or `data:image/…`), `width`*, `height`*, `x`, `y`, `preserveAspectRatio` (`"xMidYMid meet"`, `"xMidYMid slice"`, `"none"`) |
+| `g` | `children` (nodes). What is set on a group (`fill`, `stroke`, …) is what its children get unless they say otherwise |
+
+On any node: `id`, `transform` (`"translate(10 20) rotate(45 50 50) scale(2)"`, also `skewX`, `skewY`, `matrix`), `opacity`, `clip-path` (`"url(#id)"`). On shapes and text: `fill`, `stroke`, `stroke-width`, `fill-opacity`, `stroke-opacity`, `stroke-linecap` (butt, round, square), `stroke-linejoin` (miter, round, bevel), `stroke-dasharray` (`"4 2"`), `stroke-dashoffset`, `fill-rule` (nonzero, evenodd). As in SVG, a shape is filled black and has no outline unless you say so: give a `line` or a `polyline` a `stroke`, and `"fill": "none"` to a `path` that is only a line.
+
+**Colours**: a CSS colour (`"#0ea5e9"`, `"rgb(…)"`, a name), `"none"`, `"currentColor"` (the text colour of the place the canvas is in), or a tone — `neutral`, `info`, `success`, `warning`, `error` — which follows the theme and light or dark. Use tones and `currentColor` for lines and text, so the drawing reads in both; a fixed colour is right for what has a colour of its own (a red piece, a wooden board).
+
+**`defs`**: `{"type": "linearGradient", "id": "warm", "gradientUnits": "userSpaceOnUse", "x1": 0, "y1": 0, "x2": 300, "y2": 0, "stops": [{"offset": 0, "stop-color": "#fde68a"}, {"offset": 1, "stop-color": "#d97706"}]}`; `radialGradient` with `cx`, `cy`, `r`; `{"type": "clipPath", "id": "round", "children": [<one shape>]}`. Used as `"fill": "url(#warm)"` and `"clip-path": "url(#round)"`. `gradientUnits` is always `"userSpaceOnUse"`: a gradient's coordinates are the viewBox's.
+
+Not there: CSS and `style`, filters, masks, patterns, text on several lines or along a path, animation elements. Up to 2000 nodes, groups 12 deep.
+
+**Values from the data.** Any attribute can be `{"@path": …}` or a function call, so a drawing follows the data: `"cx": {"@path": "/ball/x"}`, `"fill": {"@call": "select", …}`, `"transform": {"@call": "formatString", "args": {"value": "rotate(${/angle} 50 50)"}}`. `nodes` itself can be `{"@path": "/scene"}`: then the list is in the data (plain values, no bindings inside), and `app_data` — yours, or a source's — redraws it.
+
+**Touch.** Give the nodes that can be touched an `id`, and the canvas a `pointer`:
+
+- `"pointer": {"@path": "/pointer"}` — while a finger (or the mouse) is on the canvas, the screen keeps `{x, y, startX, startY, phase, kind, target}` there, on that screen only. `x`, `y` are in the viewBox's coordinates; `kind` is `tap`, `drag` (it moved) or `longpress`; `target` is the `id` of the topmost node under the start of the touch (a child without an `id` counts as the nearest group around it that has one; nothing with an `id` there: `null`). It needs no entry in `data`.
+- `onTap`, `onLongPress`, `onDragStart`, `onDrag`, `onDragEnd` are actions. An `event` gets `params.x`, `params.y`, `params.startX`, `params.startY` and `params.target` by itself, besides its `context`. So "the owner tapped a cell" is `"onTap": {"event": {"name": "play"}}` and the action uses `{{params.target}}`.
+- **While dragging, change the screen; at the end, keep it.** An `onDrag` that is a `functionCall` runs on every move and is smooth. An `onDrag` that is an `event` goes to the daemon and is held to about 20 a second: use it only when something outside must follow the finger (a light's brightness). The usual shape: `onDrag` → `setValue`, `onDragEnd` → an `event` that stores the result.
+
+A level the owner drags (0 to 100 along a 260-wide track that starts at 20):
+
+```json
+{"id": "level", "component": "Canvas", "viewBox": [0, 0, 300, 70], "pointer": {"@path": "/touch"},
+ "onDrag": {"functionCall": {"@call": "setValue", "args": {"path": "/level", "value":
+   {"@call": "clamp", "args": {"min": 0, "max": 100, "value": {"@call": "round", "args": {"value":
+     {"@call": "divide", "args": {"a": {"@call": "subtract", "args": {"a": {"@path": "/touch/x"}, "b": 20}}, "b": 2.6}}}}}}}}},
+ "onDragEnd": {"event": {"name": "set", "context": {"value": {"@path": "/level"}}}},
+ "nodes": [
+   {"type": "line", "x1": 20, "y1": 40, "x2": 280, "y2": 40, "stroke": "neutral", "stroke-opacity": 0.35, "stroke-width": 10, "stroke-linecap": "round"},
+   {"type": "circle", "id": "knob", "cy": 40, "r": 13, "fill": "#ffffff", "stroke": "warning", "stroke-width": 3,
+    "cx": {"@call": "add", "args": {"a": 20, "b": {"@call": "multiply", "args": {"a": {"@path": "/level"}, "b": 2.6}}}}}]}
 ```
 
-Everything that reaches a device or a secret is still an **action** in the manifest (`http`, `command`, `tool`, `agent`): the page calls it by name and never sees a token. Follow the theme (`light` / `dark`) and make the page work at a phone's width; its height follows its content. To change a page later, `app_save` it again with the new `html` (an `app_patch` of `app.json` changes its actions); `app_get` shows what is there.
+with `"set": {"type": "state", "patch": [{"op": "add", "path": "/level", "value": "{{params.value}}"}]}` in the manifest (or an `http` action that sends it to the device). `examples/board.json` is this whole, next to a board whose pieces are dragged: a piece is drawn where the finger is while it is the `target` of a drag (`select` on `/pointer/kind` and `/pointer/target`), and where the data says otherwise; `onDragEnd` stores the new place under `/pieces/{{params.target}}`.
+
+**`transition`**: `{"duration": 200, "easing": "ease-out"}` (milliseconds; linear, ease, ease-in, ease-out, ease-in-out). When the data changes, nodes that have an `id` move, resize, turn and change colour to their new values over that time instead of jumping. For what changes by itself (a piece that was moved by you, a gauge that a source updates). Leave it out on a canvas whose nodes follow the finger: they would lag behind it.
+
+**How much.** A drawing that only shows something can be large. One that moves under a finger should stay small on a phone: up to about 300 nodes it follows the finger smoothly; at 1000 it is slow (about 20 pictures a second when one node moves, fewer when many do). Put what moves together in few nodes (one `g` with a `transform`, not a `transform` on each of its children), and keep nodes that don't change next to each other in the list. The web console and the desktop app draw 2000 without trouble.
+
+Everything that reaches a device or a secret is still an **action** in the manifest: the drawing only says which one. Screen readers get the canvas as a picture: give it `@accessibility: {label}` saying what it shows.
 
 ## Making it look good
 
-An app should look like a control panel or a dashboard, not like a form. The renderers do the styling; what you decide is the **structure**. Two whole apps to copy from are next to this file: `examples/living-room.json` (a room's remote: scenes, readings, lights, air, music, a TV pad, a chart) and `examples/bills.json` (a tracker: numbers at a glance, a table, a chart, a timeline, a form in a modal, a receipt for you to read). Read the one that is closer to what was asked before you write.
+An app should look like a control panel or a dashboard, not like a form. The renderers do the styling; what you decide is the **structure**. Whole apps to copy from are next to this file: `examples/living-room.json` (a room's remote: scenes, readings, lights, air, music, a TV pad, a chart), `examples/bills.json` (a tracker: numbers at a glance, a table, a chart, a timeline, a form in a modal, a receipt for you to read) and `examples/board.json` (drawings the owner drags, in cards). Read the one that is closer to what was asked before you write.
 
 - **The root is a `Column` of `Card`s.** A column at the top of the app (or of a tab) that holds two or more cards becomes a grid of cards: one column on a phone, two to four on a wide screen. What is not a card in it (a heading, a row of scenes, a grid of numbers) takes the whole width. Never one long column of bare inputs.
 - **One thing per card**: a device, a number, a list, a chart. A card with a `Table`, `Chart`, `Map` or `Calendar` in it is given two columns where there is room.
@@ -234,7 +286,7 @@ An app should look like a control panel or a dashboard, not like a form. The ren
 
 ## Examples
 
-The two small ones below show the mechanics. For how an app should look, the showcases: `examples/living-room.json` and `examples/bills.json`.
+The two small ones below show the mechanics. For how an app should look, the showcases: `examples/living-room.json`, `examples/bills.json` and `examples/board.json`.
 
 ### A remote for one light (a device with an HTTP API)
 
@@ -289,4 +341,4 @@ A control must be bound to the place the real state arrives at (here the poll's 
 - Keep the data model the single place a value lives: bind every component that shows it to the same path.
 - The owner may write to you from the app ("About my app `<id>` …"): read it with `app_get`, change it, and say in a line what you changed.
 - Tell the owner where to find it: the **Apps** tab.
-- Components first; an HTML page only for what they can't draw. `http` first; a `command` only for what has no HTTP API.
+- Components first; a `Canvas` for what they can't draw, inside a `Card` like anything else. `http` first; a `command` only for what has no HTTP API.

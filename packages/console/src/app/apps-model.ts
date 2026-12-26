@@ -291,9 +291,9 @@ export class Schemas {
 
     if (Array.isArray(schema.allOf)) for (const s of schema.allOf) this.check(s as Schema, data, path, doc, issues, mine);
     if (Array.isArray(schema.anyOf)) {
-      const tries = schema.anyOf.map((s) => { const into = new Set<string>(); return { ...quiet(s as Schema, data, path, doc, into), into }; });
+      const tries = schema.anyOf.map((s) => { const into = new Set<string>(); return { ...(this.other(s as Schema, data, path, doc) ?? quiet(s as Schema, data, path, doc, into)), into }; });
       const good = tries.filter((t) => t.ok);
-      if (!good.length) issues.push(...closest(tries.map((t) => t.issues), path));
+      if (!good.length) issues.push(...closest(real(tries), path));
       for (const t of good) for (const k of t.into) mine.add(k);
     }
     if (Array.isArray(schema.oneOf)) {
@@ -307,12 +307,12 @@ export class Schemas {
         else if (!match.length) { say(`"${String(data[by])}" is not a known ${by}`, `${path}/${by}`); branches = []; picked = true; }
       }
       if (branches.length) {
-        const tries = branches.map((s) => { const into = new Set<string>(); return { ...quiet(s, data, path, doc, into), into }; });
+        const tries = branches.map((s) => { const into = new Set<string>(); return { ...(this.other(s, data, path, doc) ?? quiet(s, data, path, doc, into)), into }; });
         const good = tries.filter((t) => t.ok);
         if (good.length === 1) for (const k of good[0]!.into) mine.add(k);
         else if (good.length > 1) say(`matches ${good.length} of the forms it may take, must match one`);
         else if (picked) issues.push(...tries[0]!.issues);
-        else issues.push(...closest(tries.map((t) => t.issues), path));
+        else issues.push(...closest(real(tries), path));
       }
     }
     if (schema.not !== undefined && quiet(schema.not as Schema, data, path, doc, null).ok) say("has a form that is not allowed here");
@@ -337,6 +337,30 @@ export class Schemas {
     return ok;
   }
 
+  /** A form that is plainly another one: it fixes a property (`"@call": {"const": "add"}`) that the value has with
+   *  another value. It fails whatever else is in it, so nothing below it is looked at. Without this, forms that
+   *  hold values of the same forms again (a function call whose arguments are function calls) are checked once per
+   *  form at every level: twenty functions, five deep, is millions of checks. */
+  private other(schema: Schema, data: Json, path: string, doc: string): { ok: false; issues: Issue[]; other: true } | undefined {
+    if (!isObj(data) || !isObj(schema)) return undefined;
+    for (const [k, v] of this.fixed(schema, doc)) if (own(data, k) && !equal(data[k]!, v)) return { ok: false, other: true, issues: [{ path: `${path}/${escape(k)}`, message: `must be ${JSON.stringify(v)}` }] };
+    return undefined;
+  }
+  private readonly consts = new WeakMap<object, [string, Json][]>();
+  /** The properties a schema fixes the value of (through $ref and allOf). */
+  private fixed(schema: Obj, doc: string, depth = 0): [string, Json][] {
+    const known = this.consts.get(schema);
+    if (known) return known;
+    const out: [string, Json][] = [];
+    if (depth <= 8) {
+      if (isObj(schema.properties)) for (const [k, v] of Object.entries(schema.properties)) if (isObj(v) && own(v, "const")) out.push([k, v.const as Json]);
+      if (typeof schema.$ref === "string") { const [d, s] = this.resolve(schema.$ref, doc); if (isObj(s)) out.push(...this.fixed(s, d, depth + 1)); }
+      if (Array.isArray(schema.allOf)) for (const s of schema.allOf) if (isObj(s)) out.push(...this.fixed(s, doc, depth + 1));
+    }
+    if (depth === 0) this.consts.set(schema, out);
+    return out;
+  }
+
   /** The value a schema fixes for one property (through $ref and allOf), for a discriminator. */
   private constOf(schema: Schema, prop: string, doc: string, depth = 0): Json | undefined {
     if (!isObj(schema) || depth > 8) return undefined;
@@ -345,6 +369,12 @@ export class Schemas {
     if (Array.isArray(schema.allOf)) for (const s of schema.allOf) { const c = this.constOf(s as Schema, prop, doc, depth + 1); if (c !== undefined) return c; }
     return undefined;
   }
+}
+
+/** What each form that was tried said; the forms that were plainly other ones (`Schemas.other`) only when there is none. */
+function real(tries: { issues: Issue[]; other?: boolean }[]): Issue[][] {
+  const looked = tries.filter((t) => !t.other);
+  return (looked.length ? looked : tries).map((t) => t.issues);
 }
 
 /** Of several forms that all failed, the issues of the one that came closest (the deepest path, then the fewest). */
@@ -533,7 +563,30 @@ export const BASIC_FUNCTIONS: Record<string, Fn> = {
     try { if (typeof Intl !== "undefined" && Intl.PluralRules) category = new Intl.PluralRules(LOCALE.tag).select(n); } catch { /* "other" */ }
     return text(a[category] ?? a.other);
   },
+  // A2UI's Foundation catalog (docs/design/apps.md §4.12): arithmetic and choosing, with no loop. What is not a
+  // number counts as 0, as a missing place in the data does.
+  add: ({ a, b }) => n(a) + n(b),
+  subtract: ({ a, b }) => n(a) - n(b),
+  multiply: ({ a, b }) => n(a) * n(b),
+  divide: ({ a, b }) => (n(b) === 0 ? 0 : n(a) / n(b)),
+  round: ({ value, decimals }) => { const k = 10 ** Math.max(0, Math.min(12, Math.floor(n(decimals)))); return Math.round(n(value) * k) / k; },
+  clamp: ({ value, min, max }) => Math.min(typeof max === "number" ? max : Infinity, Math.max(typeof min === "number" ? min : -Infinity, n(value))),
+  aggregate: ({ items, op, field, weightField }) => {
+    const list = Array.isArray(items) ? items : [], at = (item: Json, key: Json | undefined): Json | undefined => (typeof key === "string" ? getAt(item, absolute(key)) : item);
+    if (op === "count") return list.filter((item) => (typeof field === "string" ? !!at(item, field) : true)).length;
+    const values = list.map((item) => n(at(item, field)) * (typeof weightField === "string" ? n(at(item, weightField)) : 1));
+    if (!values.length) return 0;
+    const sum = values.reduce((x, y) => x + y, 0);
+    return op === "sum" ? sum : op === "avg" ? sum / values.length : op === "min" ? Math.min(...values) : op === "max" ? Math.max(...values) : 0;
+  },
+  equals: ({ a, b }) => equal(a ?? null, b ?? null),
+  compare: ({ a, b, op }) => { const x = n(a), y = n(b); return op === "gt" ? x > y : op === "gte" ? x >= y : op === "lt" ? x < y : op === "lte" ? x <= y : op === "eq" ? x === y : op === "neq" ? x !== y : false; },
+  select: (a) => (truthy(a.condition) ? a.then : a.else),
 };
+/** A number for arithmetic: a number, true as 1, a text that is a number; anything else 0. */
+function n(v: Json | undefined): number {
+  return typeof v === "number" && Number.isFinite(v) ? v : v === true ? 1 : typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v)) ? Number(v) : 0;
+}
 
 /** The language numbers and dates are written in (an end sets it once; undefined = the platform's own). */
 export const LOCALE: { tag: string | undefined } = { tag: undefined };

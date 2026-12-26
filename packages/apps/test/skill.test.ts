@@ -3,8 +3,10 @@
 import { expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { CATALOG, COMPONENT_NAMES, NOT_DRAWN } from "@uniqlaw/console/apps-catalog";
+import { CANVAS_NODE_TYPES, CATALOG, COMPONENT_NAMES, NOT_DRAWN } from "@uniqlaw/console/apps-catalog";
+import { MAX_CANVAS_NODES } from "@uniqlaw/console/apps-canvas";
 import { BASIC_ICON_NAMES, EXTRA_ICON_NAMES } from "../../console/src/app/apps-icons.ts";
+import { A2UI_FOUNDATION_FUNCTIONS } from "../../console/src/app/apps-a2ui.ts";
 import type { Json } from "@uniqlaw/console/apps-model";
 import { AppStore } from "../src/index.ts";
 import { expand } from "@uniqlaw/console/apps-catalog";
@@ -27,8 +29,8 @@ test("the skill's examples are apps that save without a problem or a warning", (
 // The showcases the skill points at: whole apps, laid out the way the skill says looks good.
 test("the skill's showcase apps save, use the layout the skill teaches, and the skill names each of them", () => {
   const dir = join(import.meta.dir, "../../../skills/uniqlaw-apps/examples");
-  const files = readdirSync(dir).filter((f) => f.endsWith(".json") && f !== "focus.json").sort();
-  expect(readdirSync(dir).sort()).toEqual(["bills.json", "focus.json", "living-room.json"]);
+  const files = readdirSync(dir).filter((f) => f.endsWith(".json")).sort();
+  expect(files).toEqual(["bills.json", "board.json", "living-room.json"]);
   const store = new AppStore({ projectDir: tempDir() });
   for (const f of files) {
     expect(SKILL).toContain(`examples/${f}`);
@@ -97,28 +99,29 @@ test("the actions and sources the skill writes out in a line are ones a manifest
   }
 });
 
-// The HTML showcase: saved as it is, and its page uses only what the box allows and the bridge has.
-test("the skill's HTML example saves, stays inside its folder, and calls the bridge the way the skill says", () => {
-  const b = JSON.parse(readFileSync(join(import.meta.dir, "../../../skills/uniqlaw-apps/examples/focus.json"), "utf8")) as { id: string; manifest: { actions: Record<string, unknown> }; html: string; data: Json };
-  expect(SKILL).toContain("examples/focus.json");
+// Drawing is taught with Canvas; a page of one's own (an HTML app) is no longer taught (docs/design/apps.md §4.4).
+test("the skill teaches Canvas and the functions, with a snippet that saves, and no longer HTML apps", () => {
+  expect(SKILL).not.toMatch(/"tier": "html"|ext-apps|index\.html|HTML app/);
+  expect(SKILL).not.toContain('"call":');
+  const section = SKILL.slice(SKILL.indexOf("## Drawing (`Canvas`)"), SKILL.indexOf("## Making it look good"));
+  // Every node type and every function of the Foundation catalog is named.
+  for (const type of CANVAS_NODE_TYPES) expect(section).toContain(`\`${type}\``);
+  for (const name of Object.keys(A2UI_FOUNDATION_FUNCTIONS)) expect(SKILL).toMatch(new RegExp(`\`${name}[\` ]`));
+  expect(section).toContain(String(MAX_CANVAS_NODES));
+  const snippet = JSON.parse(/```json\n(\{"id": "level"[\s\S]*?)```/.exec(section)![1]!) as Record<string, unknown>;
+  const set = JSON.parse(/`"set": (\{.*?\})` in the manifest/.exec(section)![1]!) as Json;
   const store = new AppStore({ projectDir: tempDir() });
-  expect(store.save(b.id, { manifest: b.manifest, html: b.html, data: b.data }, "test")).toMatchObject({ rev: 1, created: true, warnings: [] });
-  expect(store.list()[0]).toMatchObject({ id: "focus", tier: "html", status: "25 min" });
-  expect([...BASIC_ICON_NAMES, ...EXTRA_ICON_NAMES] as string[]).toContain((b.manifest as { icon?: string }).icon!);
-  // Nothing from anywhere else: the policy would refuse it, and the page would be broken.
-  expect(b.html).not.toMatch(/(src|href|action)\s*=\s*["']?(https?:)?\/\//i);
-  expect(b.html).not.toMatch(/\bfetch\(|localStorage|document\.cookie|XMLHttpRequest|WebSocket/);
-  expect(b.html).toContain('import { App } from "./_uniqlaw/ext-apps.js"');
-  // Every action it calls is one its manifest has.
-  const called = [...b.html.matchAll(/callServerTool\(\{ name: "([\w-]+)"/g)].map((m) => m[1]!);
-  expect(called.length).toBeGreaterThan(0);
-  for (const name of called) expect(Object.keys(b.manifest.actions)).toContain(name);
-  // What the skill shows of the bridge is what the SDK has.
-  const sdk = readFileSync(join(import.meta.dir, "../node_modules/@modelcontextprotocol/ext-apps/dist/src/app.d.ts"), "utf8");
-  const section = SKILL.slice(SKILL.indexOf("## A page of your own"), SKILL.indexOf("## Making it look good"));
-  const used = [...new Set([...section.matchAll(/\bapp\.([a-zA-Z]+)(?= = |\()/g)].map((m) => m[1]!))];
-  expect(used.sort()).toEqual(["callServerTool", "connect", "getHostContext", "onhostcontextchanged", "ontoolresult", "openLink", "sendMessage", "setViewState"]);
-  for (const name of used) expect(sdk).toMatch(new RegExp(`\\b${name}\\b`));
+  const r = store.save("level", { manifest: { name: "Level", actions: { set } }, ui: [{ ...snippet, id: "root" }] as never, data: { level: 50 } }, "test");
+  expect(r).toMatchObject({ rev: 1, warnings: [] });
+  // The showcase does what the skill says of it: a level changed on the screen while dragged and kept at the end,
+  // pieces drawn at the pointer while dragged.
+  const b = JSON.parse(readFileSync(join(import.meta.dir, "../../../skills/uniqlaw-apps/examples/board.json"), "utf8")) as { manifest: { icon: string; actions: Record<string, unknown> }; ui: Record<string, any>[] };
+  expect([...BASIC_ICON_NAMES, ...EXTRA_ICON_NAMES] as string[]).toContain(b.manifest.icon);
+  const canvases = b.ui.filter((c) => c.component === "Canvas");
+  expect(canvases.map((c) => c.id)).toEqual(["level", "board"]);
+  expect(canvases[0]!.onDrag.functionCall["@call"]).toBe("setValue");
+  for (const c of canvases) expect(Object.keys(b.manifest.actions)).toContain(c.onDragEnd.event.name);
+  expect(JSON.stringify(canvases[1]!.nodes)).toContain('"/pointer/target"');
 });
 
 test("the tools the skill says an app can run are the ones the daemon gives it", () => {

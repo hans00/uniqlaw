@@ -26,7 +26,7 @@ test("the renderer has a case for every component of the catalog, and for none i
   const expected = COMPONENT_NAMES.filter((n) => !COMPOSITES.includes(n) && !NOT_DRAWN.web.includes(n));
   expect([...drawn].sort()).toEqual([...expected].sort());
   expect(NOT_DRAWN.web).toEqual([]);
-  expect(expected.length + COMPOSITES.length).toBe(50);
+  expect(expected.length + COMPOSITES.length).toBe(51);
 });
 
 test("one of everything draws: values from the data, no component left as unknown", () => {
@@ -93,4 +93,86 @@ test("icons: every name the catalog has is path data and nothing else", () => {
   expect(iconPath("constructor")).toBeUndefined();
   expect(iconPath({ svgPath: "M0 0L10 10z" })).toBe("M0 0L10 10z");
   expect(iconPath({ svgPath: "url(#x)" })).toBeUndefined();
+});
+
+// ---- Canvas
+
+import { canvasScene, type Palette } from "../src/app/apps-canvas.ts";
+import { paintScene, sceneText, type Ctx2D } from "../src/app/apps-canvas-web.ts";
+import { GALLERY_CANVAS } from "./apps-fixtures.ts";
+
+/** A 2D context that writes down what it is asked to do. */
+function recorder(): { ctx: Ctx2D; log: string[] } {
+  const log: string[] = [], r = (v: unknown): string => (typeof v === "number" ? String(Math.round(v * 100) / 100) : typeof v === "string" ? v : Array.isArray(v) ? `[${v.join(",")}]` : v && typeof v === "object" && "name" in v ? String((v as { name: string }).name) : String(v));
+  let m = [1, 0, 0, 1, 0, 0];
+  const stack: number[][] = [];
+  const target: Record<string, unknown> = {
+    save: () => { stack.push(m); log.push("save"); }, restore: () => { m = stack.pop() ?? m; log.push("restore"); },
+    setTransform: (...a: number[]) => { m = a; log.push(`setTransform ${a.map(r).join(" ")}`); },
+    transform: (a: number, b: number, c: number, d: number, e: number, f: number) => { m = [m[0]! * a + m[2]! * b, m[1]! * a + m[3]! * b, m[0]! * c + m[2]! * d, m[1]! * c + m[3]! * d, m[0]! * e + m[2]! * f + m[4]!, m[1]! * e + m[3]! * f + m[5]!]; log.push(`transform ${[a, b, c, d, e, f].map(r).join(" ")}`); },
+    getTransform: () => ({ a: m[0], b: m[1], c: m[2], d: m[3], e: m[4], f: m[5] }),
+    createLinearGradient: (...a: number[]) => { return { name: `linear(${a.map(r).join(" ")})`, addColorStop: (o: number, c: string) => { log.push(`stop ${o} ${c}`); } }; },
+    createRadialGradient: (...a: number[]) => ({ name: `radial(${a.map(r).join(" ")})`, addColorStop: (o: number, c: string) => { log.push(`stop ${o} ${c}`); } }),
+  };
+  const ctx = new Proxy(target, {
+    get: (t, k: string) => (k in t ? t[k] : (...a: unknown[]) => { log.push(`${k} ${a.map(r).join(" ")}`.trim()); }),
+    set: (t, k: string, v) => { log.push(`${k}=${r(v)}`); t[`_${k}`] = v; return true; },
+  }) as unknown as Ctx2D;
+  return { ctx, log };
+}
+const PALETTE: Palette = { fg: "#111111", neutral: "#777777", info: "#0000ff", success: "#00ff00", warning: "#ffaa00", error: "#ff0000" };
+
+test("a canvas is one picture to a reader of the screen, and takes a pointer when the app wants one", () => {
+  const out = html(GALLERY_UI, GALLERY_DATA);
+  expect(out).toMatch(/<canvas class="a-canvas can" role="img" aria-label="Canvas text" style="aspect-ratio:200\/100;max-width:320px;touch-action:none;">Canvas text<\/canvas>/);
+  // One that only shows: no pointer, the page scrolls over it.
+  expect(out).toMatch(/<canvas class="a-canvas" role="img" style="aspect-ratio:200\/100;"><\/canvas>/);
+});
+
+test("the scene is painted with the 2D context's own words: paths, gradients, a clip, dashes, text in the page's font", () => {
+  const scene = canvasScene({ viewBox: [0, 0, 200, 100], defs: GALLERY_CANVAS.defs, nodes: [
+    { type: "g", "clip-path": "url(#frame)", children: [{ type: "rect", width: 200, height: 100, fill: "url(#sky)" }] },
+    { type: "line", x1: 10, y1: 50, x2: 190, y2: 50, stroke: "neutral", "stroke-width": 2, "stroke-dasharray": "4 3", "stroke-linecap": "round" },
+    { type: "g", transform: "translate(60 50)", opacity: 0.5, children: [{ type: "circle", r: 12, fill: "url(#glow)" }] },
+    { type: "text", x: 100, y: 94, text: "Canvas text", "font-size": 10, "font-weight": "bold", "text-anchor": "middle", fill: "currentColor" },
+    { type: "image", href: "pic", x: 0, y: 0, width: 20, height: 10 },
+    { type: "image", href: "not loaded", x: 0, y: 0, width: 20, height: 10 },
+  ] }, PALETTE);
+  expect(scene.issues).toEqual([]);
+  const { ctx, log } = recorder();
+  // 400 by 300 pixels for a 2:1 viewBox: twice the size, 50 down (in the middle).
+  paintScene(ctx, scene, { width: 400, height: 300, ratio: 2, font: "Inter, sans-serif", image: (href) => (href === "pic" ? { source: { name: "PIC" }, width: 40, height: 40 } : undefined) });
+  const text = log.join("\n");
+  expect(log.slice(0, 7)).toEqual(["setTransform 1 0 0 1 0 0", "clearRect 0 0 400 300", "setTransform 2 0 0 2 0 50", "save", "beginPath", "rect 0 0 200 100", "clip"]);
+  // The clip path's outline, then the background in its gradient.
+  expect(text).toContain("moveTo 10 2\nlineTo 190 2\nbezierCurveTo 194.42 2 198 5.58 198 10");
+  expect(text).toContain("clip nonzero");
+  expect(text).toContain("stop 0 rgba(219,234,254,1)\nstop 1 rgba(239,246,255,1)\nbeginPath\nmoveTo 0 0\nlineTo 200 0\nlineTo 200 100\nlineTo 0 100\nclosePath\nfillStyle=linear(0 0 0 100)\nfill nonzero");
+  expect(text).toContain("strokeStyle=rgba(119,119,119,1)\nlineWidth=2\nlineCap=round\nlineJoin=miter\nmiterLimit=4\nsetLineDash [4,3]\nlineDashOffset=0\nstroke");
+  // A see-through group with one child: the child is made see-through (nothing overlaps in it).
+  expect(text).toContain("transform 1 0 0 1 60 50");
+  expect(text).toContain("stop 0 rgba(255,255,255,0.5)\nstop 1 rgba(0,0,255,0.5)\nbeginPath");
+  expect(text).toContain("fillStyle=radial(0 0 0 0 0 12)\nfill nonzero");
+  expect(text).toContain("font=700 10px Inter, sans-serif\ntextAlign=center\ntextBaseline=alphabetic\nfillStyle=rgba(17,17,17,1)\nfillText Canvas text 100 94");
+  // A square picture in a 20 by 10 box: as large as fits, in the middle.
+  expect(text).toContain("drawImage PIC 5 0 10 10");
+  expect((text.match(/drawImage/g) ?? []).length).toBe(1);
+  expect(log.filter((l) => l === "save").length).toBe(log.filter((l) => l === "restore").length);
+  expect(sceneText(scene)).toBe("Canvas text");
+});
+
+test("a see-through group whose children overlap is painted whole, then laid over as one", () => {
+  const scene = canvasScene({ viewBox: [0, 0, 10, 10], nodes: [{ type: "g", opacity: 0.5, children: [{ type: "rect", width: 6, height: 6, fill: "red" }, { type: "rect", x: 3, y: 3, width: 6, height: 6, fill: "blue" }] },
+    { type: "rect", width: 4, height: 4, fill: "red", stroke: "blue", opacity: 0.5 }, { type: "rect", width: 4, height: 4, fill: "red", opacity: 0.5 }] }, PALETTE);
+  const main = recorder(), spare = recorder();
+  paintScene(main.ctx, scene, { width: 10, height: 10, ratio: 1, font: "x", image: () => undefined, layer: () => ({ ctx: spare.ctx, source: { name: "LAYER" } }) });
+  // On the spare surface at full strength…
+  expect(spare.log.filter((l) => l.startsWith("fillStyle="))).toEqual(["fillStyle=rgba(255,0,0,1)", "fillStyle=rgba(0,0,255,1)", "fillStyle=rgba(255,0,0,1)"]);
+  // …and over the canvas at half, twice (the group, and the shape with a fill under its own line). The plain shape is just half as strong.
+  expect(main.log.filter((l) => l.startsWith("drawImage") || l === "globalAlpha=0.5")).toEqual(["globalAlpha=0.5", "drawImage LAYER 0 0 10 10", "globalAlpha=0.5", "drawImage LAYER 0 0 10 10"]);
+  expect(main.log.filter((l) => l.startsWith("fillStyle="))).toEqual(["fillStyle=rgba(255,0,0,0.5)"]);
+  // Without a spare surface each child is made see-through: close, and never an error.
+  const plain = recorder();
+  paintScene(plain.ctx, scene, { width: 10, height: 10, ratio: 1, font: "x", image: () => undefined });
+  expect(plain.log.filter((l) => l.startsWith("fillStyle=")).length).toBe(4);
 });

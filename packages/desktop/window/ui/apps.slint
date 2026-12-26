@@ -94,6 +94,9 @@ export global AppTree {
     callback pick(key: string, what: string, index: int, value: string);
     /// A place inside a row (a dial, a hue ring), in the row's own units.
     callback point(key: string, x: float, y: float, phase: string);
+    /// A pointer on a Canvas, in the canvas's own coordinates (its viewBox); scale: how many pixels one of them is.
+    /// phase: down, move, up, cancel.
+    callback canvas-point(key: string, x: float, y: float, scale: float, phase: string);
 }
 
 export global Tones {
@@ -1128,6 +1131,38 @@ export component Opener inherits TouchArea {
     clicked => { AppTree.pick(n.key, "open", 0, ""); }
 }
 
+// A Canvas (docs/design/apps.md §4.10): the app's scene comes as an SVG document (src/app-view.ts), drawn as one
+// picture. w, h: the viewBox's size; min, step: its origin; max: the widest it is drawn (0: as wide as there is
+// room); value: the tallest. flag: the app wants the pointer.
+component CanvasLeaf inherits HorizontalLayout {
+    in property <Node> n;
+    alignment: center;
+    box := Rectangle {
+        // As wide as there is room, the viewBox's shape, no taller than the most: then the picture is as large as
+        // fits, in the middle (as on the other screens).
+        horizontal-stretch: 1;
+        min-width: 16px;
+        max-width: min(n.max > 0 ? n.max * 1px : 100000px, n.value * 1px * n.w / max(n.h, 0.001));
+        preferred-width: self.max-width;
+        height: min(n.value * 1px, self.width * n.h / max(n.w, 0.001));
+        property <float> k: max(0.0001, min(self.width / 1px / max(n.w, 0.001), self.height / 1px / max(n.h, 0.001)));
+        pure function vx(at: length) -> float { return n.min + (at / 1px - (self.width / 1px - n.w * k) / 2) / k; }
+        pure function vy(at: length) -> float { return n.step + (at / 1px - (self.height / 1px - n.h * k) / 2) / k; }
+        accessible-role: AccessibleRole.image;
+        accessible-label: n.label;
+        if n.has-image: Image { source: n.image; width: 100%; height: 100%; image-fit: contain; }
+        if n.flag: cta := TouchArea {
+            mouse-cursor: pointer;
+            moved => { if (self.pressed) { AppTree.canvas-point(n.key, box.vx(self.mouse-x), box.vy(self.mouse-y), box.k, "move"); } }
+            pointer-event(e) => {
+                if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) { AppTree.canvas-point(n.key, box.vx(self.mouse-x), box.vy(self.mouse-y), box.k, "down"); }
+                if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) { AppTree.canvas-point(n.key, box.vx(self.mouse-x), box.vy(self.mouse-y), box.k, "up"); }
+                if (e.kind == PointerEventKind.cancel) { AppTree.canvas-point(n.key, box.vx(self.mouse-x), box.vy(self.mouse-y), box.k, "cancel"); }
+            }
+        }
+    }
+}
+
 export component Leaf inherits VerticalLayout {
     in property <Node> n;
     if n.kind == "text": TextLeaf { n: root.n; }
@@ -1167,6 +1202,7 @@ export component Leaf inherits VerticalLayout {
     if n.kind == "calendar": CalendarLeaf { n: root.n; }
     if n.kind == "file": FileLeaf { n: root.n; }
     if n.kind == "map": MapLeaf { n: root.n; }
+    if n.kind == "canvas": CanvasLeaf { n: root.n; }
     if n.kind == "media": MediaLeaf { n: root.n; }
     if n.kind == "note": Text { text: n.text; color: n.tone == "error" ? Theme.danger : Theme.muted; font-size: Theme.s; wrap: word-wrap; accessible-role: text; accessible-label: n.text; }
 }

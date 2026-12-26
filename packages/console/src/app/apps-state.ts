@@ -79,9 +79,15 @@ export class AppState {
     const bound = node.component[prop];
     if (typeof bound !== "object" || bound === null || Array.isArray(bound) || typeof bound["@path"] !== "string") return undefined;
     const path = absolute(bound["@path"], node.scope);
+    this.put(path, value);
+    return path;
+  }
+
+  /** A value set here. It is the newest: it goes over what was set here at the same place, in it or around it. */
+  private put(path: string, value: Json): void {
+    for (const k of [...this.local.keys()]) if (k === path || k.startsWith(`${path}/`)) this.local.delete(k);
     this.local.set(path, { value });
     this.redraw();
-    return path;
   }
 
   /** The action a change at this place was for has worked. It keeps showing until the daemon says something about
@@ -98,12 +104,26 @@ export class AppState {
 
   /** What to send for a component's action: the action's name in the manifest and its parameters (the context,
    *  resolved against the data as it is on this screen, plus `more`, e.g. an input's new value). */
-  request(node: TreeNode, action: Json | undefined, more: Obj = {}): { name: string; params: Obj; agent: boolean } | { openUrl: string } | undefined {
+  request(node: TreeNode, action: Json | undefined, more: Obj = {}): { name: string; params: Obj; agent: boolean } | { openUrl: string } | { local: string } | undefined {
     if (typeof action === "object" && action !== null && !Array.isArray(action) && typeof action.functionCall === "object" && action.functionCall !== null) {
-      const f = action.functionCall as Obj;
-      const args = resolve(f.args, this.ctx(node));
-      const url = f.call === "openUrl" && typeof args === "object" && args !== null && !Array.isArray(args) ? args.url : undefined;
-      return typeof url === "string" && /^https?:\/\//i.test(url) ? { openUrl: url } : undefined;
+      // A function of the catalog, run here (A2UI's functionCall): nothing goes to the daemon.
+      const f = action.functionCall as Obj, name = f["@call"];
+      const resolved = resolve(f.args, this.ctx(node)), args: Obj = typeof resolved === "object" && resolved !== null && !Array.isArray(resolved) ? resolved : {};
+      if (name === "openUrl") return typeof args.url === "string" && /^https?:\/\//i.test(args.url) ? { openUrl: args.url } : undefined;
+      if (typeof args.path !== "string" || (name !== "setValue" && name !== "toggleValue" && name !== "adjustValue")) return undefined;
+      // The Foundation catalog's three that write the data model: on this screen, as an input's value is.
+      const path = absolute(args.path, node.scope), now = this.at(path);
+      let value: Json;
+      if (name === "setValue") { if (args.value === undefined) return undefined; value = args.value; }
+      else if (name === "toggleValue") value = now !== true;
+      else {
+        if (typeof args.delta !== "number") return undefined;
+        value = (typeof now === "number" ? now : 0) + args.delta;
+        if (typeof args.min === "number") value = Math.max(args.min, value);
+        if (typeof args.max === "number") value = Math.min(args.max, value);
+      }
+      this.put(path, value);
+      return { local: path };
     }
     const m = actionMessage(this.surface, node, action, new Date());
     if (!m) return undefined;

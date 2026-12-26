@@ -245,6 +245,7 @@ function AppScreen({ id }: { id: string }) {
       const req = state.request(node, action, more);
       if (!req) return false;
       if ("openUrl" in req) { window.open(req.openUrl, "_blank", "noopener,noreferrer"); return true; }
+      if ("local" in req) { redraw(); return true; }
       let r: RunResult;
       try { r = await api<RunResult>(`/api/apps/${id}/actions/${encodeURIComponent(req.name)}`, { params: req.params }); }
       catch (e) { r = { ok: false, error: message(e) }; }

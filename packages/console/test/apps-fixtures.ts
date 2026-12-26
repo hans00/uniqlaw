@@ -58,8 +58,31 @@ export const GALLERY_DATA: Json = {
   marks: [{ date: "2026-12-24", label: "Rent", tone: "warning" }, "2026-12-24", { date: "2026-12-31" }],
   places: [{ id: "home", label: "Home", lat: 25.033, lon: 121.5654 }, { id: "work", label: "Work", lat: 25.0478, lon: 121.5319, tone: "success" }],
   way: [[25.033, 121.5654], [25.04, 121.55], [25.0478, 121.5319]],
+  knob: 60, pieces: [{ type: "rect", id: "p1", x: 150, y: 60, width: 20, height: 20, fill: "warning" }],
 };
+/** A Canvas with one of every kind of node, a gradient, a clip path, a pointer and actions. */
+export const GALLERY_CANVAS: Component = { id: "canvas", component: "Canvas", viewBox: [0, 0, 200, 100], width: 320, pointer: { "@path": "/pointer" }, transition: { duration: 150, easing: "ease-out" },
+  onTap: { event: { name: "press", context: { on: { "@path": "/pointer/target" } } } },
+  onDrag: { functionCall: { "@call": "setValue", args: { path: "/knob", value: { "@call": "clamp", args: { value: { "@path": "/pointer/x" }, min: 10, max: 190 } } } } },
+  onDragEnd: { event: { name: "set", context: { what: "knob", value: { "@path": "/knob" } } } },
+  defs: [
+    { type: "linearGradient", id: "sky", gradientUnits: "userSpaceOnUse", x1: 0, y1: 0, x2: 0, y2: 100, stops: [{ offset: 0, "stop-color": "#dbeafe" }, { offset: 1, "stop-color": "#eff6ff" }] },
+    { type: "radialGradient", id: "glow", gradientUnits: "userSpaceOnUse", cx: 0, cy: 0, r: 12, stops: [{ offset: 0, "stop-color": "white" }, { offset: 1, "stop-color": "info" }] },
+    { type: "clipPath", id: "frame", children: [{ type: "rect", x: 2, y: 2, width: 196, height: 96, rx: 8 }] },
+  ],
+  nodes: [
+    { type: "g", "clip-path": "url(#frame)", children: [{ type: "rect", width: 200, height: 100, fill: "url(#sky)" }, { type: "ellipse", cx: 170, cy: 100, rx: 60, ry: 20, fill: "success", opacity: 0.4 }] },
+    { type: "line", x1: 10, y1: 50, x2: 190, y2: 50, stroke: "neutral", "stroke-width": 2, "stroke-dasharray": "4 3", "stroke-linecap": "round" },
+    { type: "polyline", points: "10,80 40,70 70,76 100,62", fill: "none", stroke: "info", "stroke-width": 1.5 },
+    { type: "polygon", id: "tri", points: [20, 30, 40, 30, 30, 12], fill: "error", transform: "rotate(15 30 22)" },
+    { type: "path", id: "wave", d: "M120 20 q10 -12 20 0 t20 0", fill: "none", stroke: "currentColor", "stroke-width": 2 },
+    { type: "g", id: "knob", transform: { "@call": "formatString", args: { value: "translate(${/knob} 50)" } }, children: [{ type: "circle", r: 12, fill: "url(#glow)", stroke: "info" }, { type: "rect", x: -2, y: -2, width: 4, height: 4, fill: "white" }] },
+    { type: "text", x: 100, y: 94, text: "Canvas text", "font-size": 10, "text-anchor": "middle", fill: "currentColor" },
+    { type: "image", href: { "@path": "/pic" }, x: 176, y: 6, width: 16, height: 16 },
+  ] };
 export const GALLERY_UI: Component[] = [
+  GALLERY_CANVAS,
+  { id: "canvas_data", component: "Canvas", viewBox: [0, 0, 200, 100], nodes: { "@path": "/pieces" } },
   { id: "root", component: "Column", children: ["banner", "tabs", "modal", "list", "acc"] },
   { id: "banner", component: "Banner", text: "Heads up", title: "Note", tone: "warning", dismissible: true },
   { id: "tabs", component: "Tabs", tabs: [{ title: "Inputs", child: "inputs" }, { title: "Shows", child: "shows" }] },
@@ -101,7 +124,7 @@ export const GALLERY_UI: Component[] = [
   { id: "list", component: "List", children: { componentId: "item", path: "/items" } },
   { id: "item", component: "Text", text: { "@call": "formatString", args: { value: "${name} (${@index(offset: 1)})" } } },
   { id: "acc", component: "Accordion", items: [{ title: "More", child: "later", open: true }] },
-  { id: "later", component: "Column", children: ["qr", "avatars", "rating", "range", "colour", "file", "timeline", "cal", "map", "video", "audio"] },
+  { id: "later", component: "Column", children: ["qr", "avatars", "rating", "range", "colour", "file", "timeline", "cal", "map", "video", "audio", "canvas", "canvas_data"] },
   { id: "qr", component: "QRCode", value: "https://example.com", size: 120 },
   { id: "avatars", component: "Row", children: ["avatar", "avatar_pic"] },
   { id: "avatar", component: "Avatar", name: { "@path": "/name" } },

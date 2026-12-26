@@ -137,6 +137,7 @@ export function AppScreen({ navigation, route }: ScreenProps<"App">) {
       const req = state.request(node, action, more);
       if (!req) return false;
       if ("openUrl" in req) { void Linking.openURL(req.openUrl).catch((e) => toast(errorText(e), "error")); return true; }
+      if ("local" in req) { redraw(); return true; }
       let r: RunResult;
       try { r = await call<RunResult>(server, `${base}/actions/${encodeURIComponent(req.name)}`, { params: req.params }); }
       catch (e) { r = { ok: false, error: errorText(e) }; }

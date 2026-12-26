@@ -54,6 +54,20 @@ test("nothing is saved when anything is wrong, and every problem is said", () =>
   expect(failure(() => store.save("big", { manifest: { name: "x" }, ui: ROOT, data: { blob: "x".repeat(1024 * 1024) } }))).toContain("the most is 1048576");
 });
 
+// A function call's arguments are function calls: checking one must not check every function's form at every level
+// (it took 20 s for calls five deep).
+test("function calls inside function calls are checked in no time, and a wrong one inside is still found", () => {
+  const { store } = fresh();
+  const nest = (depth: number, inner: unknown): unknown => (depth ? { "@call": depth % 2 ? "round" : "clamp", args: { value: nest(depth - 1, inner), ...(depth % 2 ? {} : { min: 0 }) } } : inner);
+  const ui = (inner: unknown) => [{ id: "root", component: "Text", text: { "@call": "formatNumber", args: { value: nest(12, inner) } } }];
+  const t0 = performance.now();
+  expect(store.save("deep", { manifest: { name: "Deep" }, ui: ui({ "@path": "/n" }) as never, data: { n: 1 } }, "test")).toMatchObject({ rev: 1, warnings: [] });
+  let error: unknown;
+  try { store.save("deep2", { manifest: { name: "Deep" }, ui: ui({ "@call": "add", args: { a: 1 } }) as never, data: {} }, "test"); } catch (e) { error = e; }
+  expect(performance.now() - t0).toBeLessThan(2000);
+  expect((error as AppError).issues.map((i) => `${i.path}: ${i.message}`)).toEqual([`/ui/root/text/args/value${"/args/value".repeat(12)}/args: "b" is missing`]);
+});
+
 test("warnings come back with a save that went through", () => {
   const { store } = fresh();
   const r = store.save("map", { manifest: { name: "Map" }, ui: [{ id: "root", component: "Column", children: ["m", "t"] }, { id: "m", component: "Map" }, TEXT("t", { "@path": "/missing" })] });
