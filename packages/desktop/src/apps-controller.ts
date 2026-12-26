@@ -298,7 +298,7 @@ export class AppsController {
       if (s?.state) {
         const day = this.now(), pad = (n: number) => String(n).padStart(2, "0");
         this.view = appRows(s.state, s.ui, { t: this.t, lang: this.d.lang(), today: `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`,
-          image: (url) => this.pictures.get(`${s.id}\n${url}`)?.file, tile: (url) => this.tiles.get(url)?.file, ...(this.width ? { width: this.width } : {}) });
+          image: (url) => this.pictures.get(`${s.link ?? ""}\n${s.id}\n${url}`)?.file, tile: (url) => this.tiles.get(url)?.file, ...(this.width ? { width: this.width } : {}) });
         rows = this.view.rows;
         for (const url of this.view.images) this.fetchPicture(s, url);
         for (const url of this.view.tiles) this.fetchTile(url);
@@ -329,7 +329,7 @@ export class AppsController {
   /** A picture an app shows: fetched once (by the main daemon, through the link), or decoded when the app carries
    *  it in its data. `again`: a camera's snapshot, fetched anew. */
   private fetchPicture(s: Shown, url: string, again = false) {
-    const key = `${s.id}\n${url}`, had = this.pictures.get(key);
+    const key = `${s.link ?? ""}\n${s.id}\n${url}`, had = this.pictures.get(key); // per main agent: two can have an app of one name
     if (had && (had.state === "loading" || !again)) return;
     const tick = (had?.tick ?? 0) + 1, name = (type: string) => `${createHash("sha1").update(key).digest("hex").slice(0, 24)}-${tick}.${EXT[type.split(";")[0]!.trim()] ?? "img"}`;
     this.pictures.set(key, { ...(had?.file ? { file: had.file } : {}), state: "loading", tick });
@@ -652,6 +652,8 @@ export class AppsController {
         this.drawRows();
         try {
           const sent = await c.appFile(s.id, path, s.link);
+          // Another app was chosen meanwhile: its action of the same name must not get this file.
+          if (this.shown !== s) { ui.files.set(key, { name, phase: "error" }); return; }
           const ok = await this.act(node, cmp.action, { value: sent as unknown as Json });
           ui.files.set(key, { name, phase: ok ? "done" : "error" });
         } catch (e) { ui.files.set(key, { name, phase: "error", error: msg(e) }); }

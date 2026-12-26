@@ -49,7 +49,7 @@ function setup(app: AppDoc = doc(), more: Partial<AppsDeps> = {}) {
     appPin: async (id: string, pinned: boolean) => { x.calls.push(`pin ${id} ${pinned}`); x.app = { ...x.app, pinned }; return { pinned }; },
     appDelete: async (id: string) => { x.calls.push(`delete ${id}`); return {}; },
     appImage: async (_id: string, url: string) => { x.calls.push(`image ${url}`); return { type: "image/png", body: new Uint8Array([1, 2, 3]) }; },
-    appFile: async (id: string, path: string) => { x.calls.push(`file ${id} ${path}`); return { file: "f1", name: "bill.pdf", size: 3, type: "application/pdf" }; },
+    appFile: async (id: string, path: string) => { x.calls.push(`file ${id} ${path}`); await (x as { onFile?: () => Promise<void> }).onFile?.(); return { file: "f1", name: "bill.pdf", size: 3, type: "application/pdf" }; },
   } as unknown as NodeClient;
   const c = new AppsController({
     client: () => client, link: () => x.link, linked: () => x.linked, agent: () => "Mo", t: () => EN, lang: () => "en",
@@ -295,6 +295,18 @@ test("a file for a FilePicker goes to the main daemon, and the action gets what 
   expect(x.calls).toContain("file g /home/me/bill.pdf");
   expect(x.actions).toEqual([{ name: "set", params: { what: "file", value: { file: "f1", name: "bill.pdf", size: 3, type: "application/pdf" } }, link: "" }]);
   expect(row("f").note).toBe("bill.pdf sent");
+  c.stop();
+});
+
+test("a file still on its way when the owner leaves the app runs no action in whatever is shown then", async () => {
+  const { c, x, say, open } = setup(doc({ ui: ui({ id: "f", component: "FilePicker", label: "Add a receipt", action: { event: { name: "set" } } }) }),
+    { pickFiles: async () => ["/home/me/bill.pdf"] });
+  await open();
+  (x as { onFile?: () => Promise<void> }).onFile = () => c.handle({ t: "selectApp", id: "" }) as Promise<void>;
+  await say.pick("f", "file");
+  await tick();
+  expect(x.calls).toContain("file g /home/me/bill.pdf");
+  expect(x.actions).toEqual([]);
   c.stop();
 });
 
