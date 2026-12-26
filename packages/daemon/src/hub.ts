@@ -10,6 +10,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, wri
 import { hostname } from "node:os";
 import { join } from "node:path";
 import type { Logger } from "@uniqlaw/core";
+import { VIEW_BASE_HEADER, VIEW_HEADERS } from "@uniqlaw/apps";
 import { claimsDir, listInstances, type RuntimeInfo } from "./instance.ts";
 
 export const HUB_HEADER = "x-uniqlaw-hub";
@@ -190,6 +191,20 @@ export class Hub {
     const out = new Headers();
     up.headers.forEach((v, k) => { if (!NODE_DROP_RES.has(k)) out.set(k, v); });
     return new Response(up.body, { status: up.status, headers: out });
+  }
+
+  /** A file of an HTML app (docs §23): asked without a credential, since the ticket in its address is one. The
+   *  instance is told which host the browser used, and its policy headers go back as they are: they are what keeps
+   *  the page in its box. */
+  async view(req: Request, id: string, apiPath: string, base: string): Promise<Response> {
+    let up: Response;
+    try { up = await this.forward(id, apiPath, { method: req.method, headers: { [VIEW_BASE_HEADER]: base, [VIA_ID_HEADER]: "view" }, signal: req.signal }); }
+    catch { return new Response("not found", { status: 404 }); }
+    const out = new Headers({ "cache-control": "no-store" });
+    for (const h of ["content-type", ...VIEW_HEADERS]) { const v = up.headers.get(h); if (v) out.set(h, v); }
+    // Whatever the instance said, nothing of this route is ever served without a policy.
+    if (!out.has("content-security-policy")) return new Response("not found", { status: 404, headers: { "x-content-type-options": "nosniff" } });
+    return new Response(up.status === 200 ? up.body : "not found", { status: up.status === 200 ? 200 : 404, headers: out });
   }
 
   /** Proxy a browser request (already authenticated by this hub) to instance `id`. */

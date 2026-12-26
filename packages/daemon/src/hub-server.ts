@@ -14,6 +14,7 @@ import { consoleAssets } from "@uniqlaw/console";
 import { isAlive, type RuntimeInfo } from "./instance.ts";
 import { Hub, hubApi, hubStateDir } from "./hub.ts";
 import { startA2AProxy, type A2AHubOptions, type A2AProxy } from "./a2a-hub.ts";
+import { viewPath } from "@uniqlaw/apps";
 import { DEVICE_COOKIE_AGE, PAGE_HEADERS, cookieOf, crossSiteRefusal, fromBrowser, isHttps, isLoopback } from "./api.ts";
 
 /** Not `uq_dev`: cookies are per host, not per port, so a daemon's console on the same host would share it. */
@@ -111,6 +112,13 @@ export async function startHubServer(o: HubServerOptions): Promise<{ port: numbe
     }
     const proxied = path.match(/^\/i\/([\w-]{1,64})(\/api\/.*)$/);
     if (!path.startsWith("/api/") && !proxied) return json({ ok: false, error: "not found" }, 404);
+    // An HTML app's own files (docs §23): the ticket in the address is the right to read them, the page asks from an
+    // origin of its own and sends no cookie. So: before the cross-site check, and without signing in.
+    if (proxied && (req.method === "GET" || req.method === "HEAD") && viewPath(proxied[2]!)) {
+      const host = req.headers.get("host");
+      if (!host) return new Response("not found", { status: 404 });
+      return hub.view(req, proxied[1]!, proxied[2]!, `${host}/i/${proxied[1]}`);
+    }
     const refused = crossSiteRefusal(req);
     if (refused) return json({ ok: false, error: refused }, 403);
 

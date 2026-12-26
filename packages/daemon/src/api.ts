@@ -21,7 +21,7 @@ import type { ChatReply, NodeLinkConfig } from "./node-uplink.ts";
 import type { NodePairing } from "./node-pair.ts";
 import { deliveryOf, type PhoneAlerts, type PhoneUploads, type FcmSender } from "./phone.ts";
 import { checkPermissions, readPermissionsDoc, writePermissionsDoc } from "./permissions-file.ts";
-import { appsRoute, type AppsApi } from "./apps-api.ts";
+import { appsRoute, viewRoute, type AppsApi } from "./apps-api.ts";
 import { MASK, maskSettings, readSettingsFile, readSettingsHistory, riskyChanges, settingsHistory, unmaskSettings, validateSettings, writeSettingsFile, type SchemaCheck } from "./settings-file.ts";
 
 export interface ApiOptions {
@@ -349,6 +349,13 @@ export function startApi(o: ApiOptions) {
               ...(asset.scriptHashes?.length ? { "content-security-policy": page["content-security-policy"].replace("script-src 'self'", `script-src 'self' ${asset.scriptHashes.join(" ")}`) } : {}) } });
           }
           if (!path.startsWith("/api/")) return json({ ok: false, error: "not found" }, 404);
+          // An HTML app's own files (docs §23): the ticket in the address is the whole right to read them. No cookie
+          // is looked at, and the page asks from an origin of its own, so this comes before the cross-site check.
+          // Only a hub may say which host the browser used.
+          if (o.apps) {
+            const view = viewRoute(o.apps, req, path, () => { const who = identify(req); return who?.kind === "hub" || (who?.kind === "device" && req.headers.has(VIA_ID_HEADER)); });
+            if (view) return view;
+          }
           const refused = crossSiteRefusal(req);
           if (refused) return json({ ok: false, error: refused }, 403);
           // ── computer nodes (docs §18): pairing is open like the console's; the link needs a node token, checked
