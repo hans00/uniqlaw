@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { canvasScene, type Palette } from "../../../packages/console/src/app/apps-canvas.ts";
 import { GALLERY_CANVAS } from "../../../packages/console/test/apps-fixtures.ts";
-import { defEls, nodeEl, pictureName, type SvgEl } from "../src/app-canvas.ts";
+import { canvasLayers, defEls, nodeEl, pictureName, type SvgEl } from "../src/app-canvas.ts";
 
 const P: Palette = { fg: "#111111", neutral: "#777777", info: "#0000ff", success: "#00ff00", warning: "#ffaa00", error: "#ff0000" };
 const scene = (nodes: unknown, defs?: unknown) => canvasScene({ viewBox: [0, 0, 200, 100], nodes: nodes as never, ...(defs ? { defs: defs as never } : {}) }, P);
@@ -50,4 +50,13 @@ test("a picture is kept under a name of its address", () => {
   expect(pictureName("https://a/b?url=1")).toMatch(/^canvas-[0-9a-f]{16}$/);
   expect(pictureName("https://a/b?url=1")).toBe(pictureName("https://a/b?url=1"));
   expect(pictureName("https://a/b?url=1")).not.toBe(pictureName("https://a/b?url=2"));
+});
+
+test("a scene is drawn in a few parts, in order", () => {
+  expect(canvasLayers([])).toEqual([]);
+  expect(canvasLayers([1, 2, 3])).toEqual([[1, 2, 3]]);
+  const many = Array.from({ length: 1000 }, (_, i) => i), parts = canvasLayers(many);
+  expect(parts.length).toBe(8);
+  expect(parts.flat()).toEqual(many);
+  expect(canvasLayers(Array.from({ length: 50 }, (_, i) => i)).map((p) => p.length)).toEqual([24, 24, 2]);
 });

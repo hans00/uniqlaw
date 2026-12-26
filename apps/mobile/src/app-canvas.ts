@@ -63,3 +63,11 @@ export function pictureName(uri: string): string {
   for (let i = 0; i < uri.length; i++) { a = Math.imul(a ^ uri.charCodeAt(i), 0x01000193) >>> 0; b = Math.imul(b + uri.charCodeAt(i), 0x85ebca6b) >>> 0; }
   return `canvas-${a.toString(16).padStart(8, "0")}${b.toString(16).padStart(8, "0")}`;
 }
+
+/** A scene's top nodes in a few parts, in order: each part is drawn as a picture of its own (see `CanvasLayer`), so
+ *  the parts a change is not in are not painted again. Few parts, since each one is a picture as large as the canvas. */
+export function canvasLayers<T>(items: T[], most = 8, least = 24): T[][] {
+  const size = Math.max(least, Math.ceil(items.length / most)), out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}

@@ -4,7 +4,7 @@
 // the console shares (packages/console/src/app/apps-*.ts), so this file only draws. It follows the console's
 // renderer (apps-render.tsx) case by case, and its look (styles.css from "Apps: the look"): the sizes are LOOK's,
 // what flows as a grid of cards and what a button is drawn as are app-logic.ts's.
-import { createContext, createElement, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactElement, type ReactNode } from "react";
+import { createContext, createElement, memo, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactElement, type ReactNode } from "react";
 import { Alert, AppState as PhoneState, Image, Linking, Modal as Sheet, Platform, Pressable, ScrollView, StyleSheet, Switch as Toggle, Text, TextInput, View, useWindowDimensions, type GestureResponderEvent, type ImageStyle, type LayoutChangeEvent, type ViewStyle } from "react-native";
 import Svg, { Circle, ClipPath, Defs, G, Image as SvgImage, Line, LinearGradient, Path, RadialGradient, Rect, Stop, Text as SvgText } from "react-native-svg";
 import { File, Paths } from "expo-file-system";
@@ -17,7 +17,7 @@ import { VideoView, useVideoPlayer } from "expo-video";
 import { buildTree, type Json, type Obj, type TreeNode } from "../../../packages/console/src/app/apps-model.ts";
 import { appSchemas } from "../../../packages/console/src/app/apps-catalog.ts";
 import { DRAG_SLOP, DragGate, Gesture, LONG_PRESS_MS, Tween, canvasScene, canvasSize, hitTest, isLocalAction, pointerParams, sceneImages, toViewBox, transitionOf, viewBoxOf, type CanvasEvent, type GestureStep, type Palette } from "../../../packages/console/src/app/apps-canvas.ts";
-import { defEls, nodeEl, pictureName, type SvgEl } from "./app-canvas.ts";
+import { canvasLayers, defEls, nodeEl, pictureName, type SvgEl } from "./app-canvas.ts";
 import { LOOK, OSM_CREDIT, OSM_TILES, addMonths, calendarMarks, calendarWeeks, chartGeometry, dayKey, dialValueAt, gaugeGeometry, grouped, hexToHsv, hsvToHex, hueAt, hueRing, initials, isHex, mapPan, mapView, monthKey, monthOf, pinPath, ringGeometry, snap, starPath,
   tileUrl, timelineItems, weekdayOrder, TILE, type ChartType, type LatLon } from "../../../packages/console/src/app/apps-geometry.ts";
 import { iconPath } from "../../../packages/console/src/app/apps-icons.ts";
@@ -972,6 +972,17 @@ function useCanvasPictures(host: AppHost, hrefs: string[]): (href: string) => st
   return (href) => { const src = host.source("image", href); return !src ? undefined : src.headers ? CANVAS_PICTURES.get(src.uri) || undefined : src.uri; };
 }
 
+/** One part of a scene, a picture of its own on top of the parts before it. react-native-svg paints a whole `Svg`
+ *  again when anything in it changes, so a scene in parts paints only the part a moving node is in. */
+const CanvasLayer = memo(function CanvasLayer({ els, defs, width, height, viewBox }: { els: ReactElement[]; defs: ReactElement[]; width: number; height: number; viewBox: string }) {
+  return <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+    <Svg width={width} height={height} viewBox={viewBox}>
+      {defs.length ? <Defs>{defs}</Defs> : null}
+      {els}
+    </Svg>
+  </View>;
+}, (a, b) => a.defs === b.defs && a.width === b.width && a.height === b.height && a.viewBox === b.viewBox && a.els.length === b.els.length && a.els.every((e, i) => e === b.els[i]));
+
 function CanvasBox({ n, host }: P) {
   const c = useColors(), ink = useContext(Ink) ?? c.fg, o = n.component, [room, onLayout] = useWidth(), win = useWindowDimensions();
   const palette = useMemo<Palette>(() => ({ fg: ink, neutral: toneColor("neutral", c), info: toneColor("info", c), success: toneColor("success", c), warning: toneColor("warning", c), error: toneColor("error", c) }), [ink, c]);
@@ -1004,7 +1015,7 @@ function CanvasBox({ n, host }: P) {
       out.push(el);
     });
     made.current = next;
-    return out;
+    return canvasLayers(out);
   }, [shown, picture]);
   const defs = useMemo(() => defEls(scene).map((d, i) => svgEl(d, i)), [scene]);
 
@@ -1045,12 +1056,7 @@ function CanvasBox({ n, host }: P) {
   const label = a11y(n, host);
   return <View onLayout={onLayout} style={{ alignSelf: "stretch", alignItems: "center" }}>
     {room > 0 ? <View {...touch} accessible accessibilityRole="image" accessibilityLabel={label} style={{ width: size.width, height: size.height }}>
-      <View pointerEvents="none">
-        <Svg width={size.width} height={size.height} viewBox={box.join(" ")}>
-          {defs.length ? <Defs>{defs}</Defs> : null}
-          {els}
-        </Svg>
-      </View>
+      {els.map((layer, i) => <CanvasLayer key={i} els={layer} defs={defs} width={size.width} height={size.height} viewBox={box.join(" ")} />)}
     </View> : null}
   </View>;
 }
