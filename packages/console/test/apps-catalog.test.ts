@@ -65,6 +65,8 @@ describe("Canvas and the functions", () => {
   test("a canvas with one of every node is a valid app", () => {
     const r = checkApp([{ ...GALLERY_CANVAS, id: "root" }], ["press", "set"], GALLERY_DATA);
     expect(r.errors).toEqual([]);
+    // What it reads of its own pointer (/pointer/x, /pointer/target) is written by the screen: nothing is missing.
+    expect(r.warnings).toEqual([]);
     expect(CANVAS_NODE_TYPES).toEqual(["path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "text", "image", "g"]);
     for (const type of CANVAS_NODE_TYPES) expect(JSON.stringify(GALLERY_CANVAS.nodes)).toContain(`"type":"${type}"`);
   });

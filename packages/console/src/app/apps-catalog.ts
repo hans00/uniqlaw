@@ -463,7 +463,9 @@ export function checkApp(components: Json | undefined, actions: string[], data: 
   const found = { actions: new Set<string>(), paths: new Set<string>() };
   for (const c of valid) collect(c, found);
   for (const name of found.actions) if (!actions.includes(name)) errors.push({ path: "/ui", message: `the action "${name}" is not defined in the manifest's "actions"${actions.length ? ` (defined: ${actions.join(", ")})` : ""}` });
-  const missing = [...found.paths].filter((p) => p.startsWith("/") && getAt(data, p) === undefined);
+  // Where a Canvas writes its pointer is filled in by the screen: not something the data has to hold.
+  const written = valid.filter((c) => c.component === "Canvas" && isObj(c.pointer) && typeof c.pointer["@path"] === "string").map((c) => String((c.pointer as Obj)["@path"]));
+  const missing = [...found.paths].filter((p) => p.startsWith("/") && getAt(data, p) === undefined && !written.some((w) => p === w || p.startsWith(`${w}/`)));
   if (missing.length) warnings.push({ path: "/data", message: `bound, but not in the data yet: ${missing.slice(0, 20).join(", ")}` });
   for (const c of valid) if (c.component === "Canvas") {
     const found = checkCanvas(c, data);

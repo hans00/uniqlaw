@@ -1,0 +1,1038 @@
+{
+  "id": "board",
+  "manifest": {
+    "name": "Board",
+    "icon": "star",
+    "description": "Things to drag: a level and three pieces",
+    "accent": "#d97706",
+    "status": "Level {{data.level}}",
+    "actions": {
+      "set": {
+        "type": "state",
+        "patch": [
+          {
+            "op": "add",
+            "path": "/level",
+            "value": "{{params.value}}"
+          }
+        ],
+        "toast": "Set"
+      },
+      "put": {
+        "type": "state",
+        "patch": [
+          {
+            "op": "add",
+            "path": "/pieces/{{params.target}}",
+            "value": {
+              "x": "{{params.x}}",
+              "y": "{{params.y}}"
+            }
+          },
+          {
+            "op": "add",
+            "path": "/last",
+            "value": "{{params.target}}"
+          },
+          {
+            "op": "add",
+            "path": "/pointer",
+            "value": {
+              "kind": "none",
+              "target": ""
+            }
+          }
+        ]
+      },
+      "home": {
+        "type": "state",
+        "patch": [
+          {
+            "op": "add",
+            "path": "/pieces",
+            "value": {
+              "a": {
+                "x": 60,
+                "y": 60
+              },
+              "b": {
+                "x": 140,
+                "y": 100
+              },
+              "c": {
+                "x": 220,
+                "y": 140
+              }
+            }
+          },
+          {
+            "op": "add",
+            "path": "/last",
+            "value": ""
+          }
+        ],
+        "toast": "Back in place"
+      }
+    }
+  },
+  "ui": [
+    {
+      "id": "root",
+      "component": "Column",
+      "children": [
+        "level_card",
+        "board_card"
+      ]
+    },
+    {
+      "id": "level_card",
+      "component": "Card",
+      "child": "level_col"
+    },
+    {
+      "id": "level_col",
+      "component": "Column",
+      "children": [
+        "level_title",
+        "level"
+      ]
+    },
+    {
+      "id": "level_title",
+      "component": "Text",
+      "text": "#### Level"
+    },
+    {
+      "id": "level",
+      "component": "Canvas",
+      "viewBox": [
+        0,
+        0,
+        300,
+        70
+      ],
+      "pointer": {
+        "@path": "/touch"
+      },
+      "onDrag": {
+        "functionCall": {
+          "@call": "setValue",
+          "args": {
+            "path": "/level",
+            "value": {
+              "@call": "clamp",
+              "args": {
+                "value": {
+                  "@call": "round",
+                  "args": {
+                    "value": {
+                      "@call": "divide",
+                      "args": {
+                        "a": {
+                          "@call": "subtract",
+                          "args": {
+                            "a": {
+                              "@path": "/touch/x"
+                            },
+                            "b": 20
+                          }
+                        },
+                        "b": 2.6
+                      }
+                    }
+                  }
+                },
+                "min": 0,
+                "max": 100
+              }
+            }
+          }
+        }
+      },
+      "onTap": {
+        "event": {
+          "name": "set",
+          "context": {
+            "value": {
+              "@call": "clamp",
+              "args": {
+                "value": {
+                  "@call": "round",
+                  "args": {
+                    "value": {
+                      "@call": "divide",
+                      "args": {
+                        "a": {
+                          "@call": "subtract",
+                          "args": {
+                            "a": {
+                              "@path": "/touch/x"
+                            },
+                            "b": 20
+                          }
+                        },
+                        "b": 2.6
+                      }
+                    }
+                  }
+                },
+                "min": 0,
+                "max": 100
+              }
+            }
+          }
+        }
+      },
+      "onDragEnd": {
+        "event": {
+          "name": "set",
+          "context": {
+            "value": {
+              "@path": "/level"
+            }
+          }
+        }
+      },
+      "defs": [
+        {
+          "type": "linearGradient",
+          "id": "warm",
+          "gradientUnits": "userSpaceOnUse",
+          "x1": 20,
+          "y1": 0,
+          "x2": 280,
+          "y2": 0,
+          "stops": [
+            {
+              "offset": 0,
+              "stop-color": "#fde68a"
+            },
+            {
+              "offset": 1,
+              "stop-color": "#d97706"
+            }
+          ]
+        }
+      ],
+      "nodes": [
+        {
+          "type": "line",
+          "x1": 20,
+          "y1": 40,
+          "x2": 280,
+          "y2": 40,
+          "stroke": "neutral",
+          "stroke-opacity": 0.35,
+          "stroke-width": 10,
+          "stroke-linecap": "round"
+        },
+        {
+          "type": "line",
+          "x1": 20,
+          "y1": 40,
+          "x2": {
+            "@call": "add",
+            "args": {
+              "a": 20,
+              "b": {
+                "@call": "multiply",
+                "args": {
+                  "a": {
+                    "@path": "/level"
+                  },
+                  "b": 2.6
+                }
+              }
+            }
+          },
+          "y2": 40,
+          "stroke": "url(#warm)",
+          "stroke-width": 10,
+          "stroke-linecap": "round"
+        },
+        {
+          "type": "circle",
+          "id": "knob",
+          "cx": {
+            "@call": "add",
+            "args": {
+              "a": 20,
+              "b": {
+                "@call": "multiply",
+                "args": {
+                  "a": {
+                    "@path": "/level"
+                  },
+                  "b": 2.6
+                }
+              }
+            }
+          },
+          "cy": 40,
+          "r": 13,
+          "fill": "#ffffff",
+          "stroke": "#d97706",
+          "stroke-width": 3
+        },
+        {
+          "type": "text",
+          "x": {
+            "@call": "add",
+            "args": {
+              "a": 20,
+              "b": {
+                "@call": "multiply",
+                "args": {
+                  "a": {
+                    "@path": "/level"
+                  },
+                  "b": 2.6
+                }
+              }
+            }
+          },
+          "y": 16,
+          "text": {
+            "@call": "formatNumber",
+            "args": {
+              "value": {
+                "@path": "/level"
+              },
+              "decimals": 0
+            }
+          },
+          "font-size": 13,
+          "font-weight": "bold",
+          "text-anchor": "middle",
+          "fill": "currentColor"
+        }
+      ]
+    },
+    {
+      "id": "board_card",
+      "component": "Card",
+      "child": "board_col"
+    },
+    {
+      "id": "board_col",
+      "component": "Column",
+      "children": [
+        "board_title",
+        "board",
+        "board_row"
+      ]
+    },
+    {
+      "id": "board_title",
+      "component": "Text",
+      "text": "#### Pieces"
+    },
+    {
+      "id": "board",
+      "component": "Canvas",
+      "viewBox": [
+        0,
+        0,
+        280,
+        200
+      ],
+      "pointer": {
+        "@path": "/pointer"
+      },
+      "onDragEnd": {
+        "event": {
+          "name": "put"
+        }
+      },
+      "nodes": [
+        {
+          "type": "rect",
+          "width": 280,
+          "height": 200,
+          "rx": 10,
+          "fill": "#fef3c7"
+        },
+        {
+          "type": "line",
+          "x1": 20,
+          "y1": 20,
+          "x2": 20,
+          "y2": 180,
+          "stroke": "neutral",
+          "stroke-width": 0.6
+        },
+        {
+          "type": "line",
+          "x1": 60,
+          "y1": 20,
+          "x2": 60,
+          "y2": 180,
+          "stroke": "neutral",
+          "stroke-width": 0.6
+        },
+        {
+          "type": "line",
+          "x1": 100,
+          "y1": 20,
+          "x2": 100,
+          "y2": 180,
+          "stroke": "neutral",
+          "stroke-width": 0.6
+        },
+        {
+          "type": "line",
+          "x1": 140,
+          "y1": 20,
+          "x2": 140,
+          "y2": 180,
+          "stroke": "neutral",
+          "stroke-width": 0.6
+        },
+        {
+          "type": "line",
+          "x1": 180,
+          "y1": 20,
+          "x2": 180,
+          "y2": 180,
+          "stroke": "neutral",
+          "stroke-width": 0.6
+        },
+        {
+          "type": "line",
+          "x1": 220,
+          "y1": 20,
+          "x2": 220,
+          "y2": 180,
+          "stroke": "neutral",
+          "stroke-width": 0.6
+        },
+        {
+          "type": "line",
+          "x1": 260,
+          "y1": 20,
+          "x2": 260,
+          "y2": 180,
+          "stroke": "neutral",
+          "stroke-width": 0.6
+        },
+        {
+          "type": "line",
+          "x1": 20,
+          "y1": 20,
+          "x2": 260,
+          "y2": 20,
+          "stroke": "neutral",
+          "stroke-width": 0.6
+        },
+        {
+          "type": "line",
+          "x1": 20,
+          "y1": 60,
+          "x2": 260,
+          "y2": 60,
+          "stroke": "neutral",
+          "stroke-width": 0.6
+        },
+        {
+          "type": "line",
+          "x1": 20,
+          "y1": 100,
+          "x2": 260,
+          "y2": 100,
+          "stroke": "neutral",
+          "stroke-width": 0.6
+        },
+        {
+          "type": "line",
+          "x1": 20,
+          "y1": 140,
+          "x2": 260,
+          "y2": 140,
+          "stroke": "neutral",
+          "stroke-width": 0.6
+        },
+        {
+          "type": "line",
+          "x1": 20,
+          "y1": 180,
+          "x2": 260,
+          "y2": 180,
+          "stroke": "neutral",
+          "stroke-width": 0.6
+        },
+        {
+          "type": "g",
+          "id": "a",
+          "children": [
+            {
+              "type": "circle",
+              "cx": {
+                "@call": "select",
+                "args": {
+                  "condition": {
+                    "@call": "and",
+                    "args": {
+                      "values": [
+                        {
+                          "@call": "equals",
+                          "args": {
+                            "a": {
+                              "@path": "/pointer/target"
+                            },
+                            "b": "a"
+                          }
+                        },
+                        {
+                          "@call": "equals",
+                          "args": {
+                            "a": {
+                              "@path": "/pointer/kind"
+                            },
+                            "b": "drag"
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  "then": {
+                    "@path": "/pointer/x"
+                  },
+                  "else": {
+                    "@path": "/pieces/a/x"
+                  }
+                }
+              },
+              "cy": {
+                "@call": "select",
+                "args": {
+                  "condition": {
+                    "@call": "and",
+                    "args": {
+                      "values": [
+                        {
+                          "@call": "equals",
+                          "args": {
+                            "a": {
+                              "@path": "/pointer/target"
+                            },
+                            "b": "a"
+                          }
+                        },
+                        {
+                          "@call": "equals",
+                          "args": {
+                            "a": {
+                              "@path": "/pointer/kind"
+                            },
+                            "b": "drag"
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  "then": {
+                    "@path": "/pointer/y"
+                  },
+                  "else": {
+                    "@path": "/pieces/a/y"
+                  }
+                }
+              },
+              "r": 16,
+              "fill": "#ef4444",
+              "stroke": "#00000055",
+              "stroke-width": 1.5
+            },
+            {
+              "type": "text",
+              "x": {
+                "@call": "select",
+                "args": {
+                  "condition": {
+                    "@call": "and",
+                    "args": {
+                      "values": [
+                        {
+                          "@call": "equals",
+                          "args": {
+                            "a": {
+                              "@path": "/pointer/target"
+                            },
+                            "b": "a"
+                          }
+                        },
+                        {
+                          "@call": "equals",
+                          "args": {
+                            "a": {
+                              "@path": "/pointer/kind"
+                            },
+                            "b": "drag"
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  "then": {
+                    "@path": "/pointer/x"
+                  },
+                  "else": {
+                    "@path": "/pieces/a/x"
+                  }
+                }
+              },
+              "y": {
+                "@call": "add",
+                "args": {
+                  "a": {
+                    "@call": "select",
+                    "args": {
+                      "condition": {
+                        "@call": "and",
+                        "args": {
+                          "values": [
+                            {
+                              "@call": "equals",
+                              "args": {
+                                "a": {
+                                  "@path": "/pointer/target"
+                                },
+                                "b": "a"
+                              }
+                            },
+                            {
+                              "@call": "equals",
+                              "args": {
+                                "a": {
+                                  "@path": "/pointer/kind"
+                                },
+                                "b": "drag"
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      "then": {
+                        "@path": "/pointer/y"
+                      },
+                      "else": {
+                        "@path": "/pieces/a/y"
+                      }
+                    }
+                  },
+                  "b": 5
+                }
+              },
+              "text": "A",
+              "font-size": 14,
+              "font-weight": "bold",
+              "text-anchor": "middle",
+              "fill": "#ffffff"
+            }
+          ]
+        },
+        {
+          "type": "g",
+          "id": "b",
+          "children": [
+            {
+              "type": "circle",
+              "cx": {
+                "@call": "select",
+                "args": {
+                  "condition": {
+                    "@call": "and",
+                    "args": {
+                      "values": [
+                        {
+                          "@call": "equals",
+                          "args": {
+                            "a": {
+                              "@path": "/pointer/target"
+                            },
+                            "b": "b"
+                          }
+                        },
+                        {
+                          "@call": "equals",
+                          "args": {
+                            "a": {
+                              "@path": "/pointer/kind"
+                            },
+                            "b": "drag"
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  "then": {
+                    "@path": "/pointer/x"
+                  },
+                  "else": {
+                    "@path": "/pieces/b/x"
+                  }
+                }
+              },
+              "cy": {
+                "@call": "select",
+                "args": {
+                  "condition": {
+                    "@call": "and",
+                    "args": {
+                      "values": [
+                        {
+                          "@call": "equals",
+                          "args": {
+                            "a": {
+                              "@path": "/pointer/target"
+                            },
+                            "b": "b"
+                          }
+                        },
+                        {
+                          "@call": "equals",
+                          "args": {
+                            "a": {
+                              "@path": "/pointer/kind"
+                            },
+                            "b": "drag"
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  "then": {
+                    "@path": "/pointer/y"
+                  },
+                  "else": {
+                    "@path": "/pieces/b/y"
+                  }
+                }
+              },
+              "r": 16,
+              "fill": "#0ea5e9",
+              "stroke": "#00000055",
+              "stroke-width": 1.5
+            },
+            {
+              "type": "text",
+              "x": {
+                "@call": "select",
+                "args": {
+                  "condition": {
+                    "@call": "and",
+                    "args": {
+                      "values": [
+                        {
+                          "@call": "equals",
+                          "args": {
+                            "a": {
+                              "@path": "/pointer/target"
+                            },
+                            "b": "b"
+                          }
+                        },
+                        {
+                          "@call": "equals",
+                          "args": {
+                            "a": {
+                              "@path": "/pointer/kind"
+                            },
+                            "b": "drag"
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  "then": {
+                    "@path": "/pointer/x"
+                  },
+                  "else": {
+                    "@path": "/pieces/b/x"
+                  }
+                }
+              },
+              "y": {
+                "@call": "add",
+                "args": {
+                  "a": {
+                    "@call": "select",
+                    "args": {
+                      "condition": {
+                        "@call": "and",
+                        "args": {
+                          "values": [
+                            {
+                              "@call": "equals",
+                              "args": {
+                                "a": {
+                                  "@path": "/pointer/target"
+                                },
+                                "b": "b"
+                              }
+                            },
+                            {
+                              "@call": "equals",
+                              "args": {
+                                "a": {
+                                  "@path": "/pointer/kind"
+                                },
+                                "b": "drag"
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      "then": {
+                        "@path": "/pointer/y"
+                      },
+                      "else": {
+                        "@path": "/pieces/b/y"
+                      }
+                    }
+                  },
+                  "b": 5
+                }
+              },
+              "text": "B",
+              "font-size": 14,
+              "font-weight": "bold",
+              "text-anchor": "middle",
+              "fill": "#ffffff"
+            }
+          ]
+        },
+        {
+          "type": "g",
+          "id": "c",
+          "children": [
+            {
+              "type": "circle",
+              "cx": {
+                "@call": "select",
+                "args": {
+                  "condition": {
+                    "@call": "and",
+                    "args": {
+                      "values": [
+                        {
+                          "@call": "equals",
+                          "args": {
+                            "a": {
+                              "@path": "/pointer/target"
+                            },
+                            "b": "c"
+                          }
+                        },
+                        {
+                          "@call": "equals",
+                          "args": {
+                            "a": {
+                              "@path": "/pointer/kind"
+                            },
+                            "b": "drag"
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  "then": {
+                    "@path": "/pointer/x"
+                  },
+                  "else": {
+                    "@path": "/pieces/c/x"
+                  }
+                }
+              },
+              "cy": {
+                "@call": "select",
+                "args": {
+                  "condition": {
+                    "@call": "and",
+                    "args": {
+                      "values": [
+                        {
+                          "@call": "equals",
+                          "args": {
+                            "a": {
+                              "@path": "/pointer/target"
+                            },
+                            "b": "c"
+                          }
+                        },
+                        {
+                          "@call": "equals",
+                          "args": {
+                            "a": {
+                              "@path": "/pointer/kind"
+                            },
+                            "b": "drag"
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  "then": {
+                    "@path": "/pointer/y"
+                  },
+                  "else": {
+                    "@path": "/pieces/c/y"
+                  }
+                }
+              },
+              "r": 16,
+              "fill": "#22c55e",
+              "stroke": "#00000055",
+              "stroke-width": 1.5
+            },
+            {
+              "type": "text",
+              "x": {
+                "@call": "select",
+                "args": {
+                  "condition": {
+                    "@call": "and",
+                    "args": {
+                      "values": [
+                        {
+                          "@call": "equals",
+                          "args": {
+                            "a": {
+                              "@path": "/pointer/target"
+                            },
+                            "b": "c"
+                          }
+                        },
+                        {
+                          "@call": "equals",
+                          "args": {
+                            "a": {
+                              "@path": "/pointer/kind"
+                            },
+                            "b": "drag"
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  "then": {
+                    "@path": "/pointer/x"
+                  },
+                  "else": {
+                    "@path": "/pieces/c/x"
+                  }
+                }
+              },
+              "y": {
+                "@call": "add",
+                "args": {
+                  "a": {
+                    "@call": "select",
+                    "args": {
+                      "condition": {
+                        "@call": "and",
+                        "args": {
+                          "values": [
+                            {
+                              "@call": "equals",
+                              "args": {
+                                "a": {
+                                  "@path": "/pointer/target"
+                                },
+                                "b": "c"
+                              }
+                            },
+                            {
+                              "@call": "equals",
+                              "args": {
+                                "a": {
+                                  "@path": "/pointer/kind"
+                                },
+                                "b": "drag"
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      "then": {
+                        "@path": "/pointer/y"
+                      },
+                      "else": {
+                        "@path": "/pieces/c/y"
+                      }
+                    }
+                  },
+                  "b": 5
+                }
+              },
+              "text": "C",
+              "font-size": 14,
+              "font-weight": "bold",
+              "text-anchor": "middle",
+              "fill": "#ffffff"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "board_row",
+      "component": "Row",
+      "children": [
+        "board_note",
+        "board_home"
+      ]
+    },
+    {
+      "id": "board_note",
+      "component": "Text",
+      "variant": "caption",
+      "weight": 1,
+      "text": {
+        "@call": "formatString",
+        "args": {
+          "value": "Last moved: ${/last}"
+        }
+      }
+    },
+    {
+      "id": "board_home",
+      "component": "Button",
+      "child": "board_home_text",
+      "variant": "borderless",
+      "action": {
+        "event": {
+          "name": "home"
+        }
+      }
+    },
+    {
+      "id": "board_home_text",
+      "component": "Text",
+      "text": "Back in place"
+    }
+  ],
+  "data": {
+    "level": 50,
+    "last": "",
+    "touch": {},
+    "pointer": {
+      "kind": "none",
+      "target": ""
+    },
+    "pieces": {
+      "a": {
+        "x": 60,
+        "y": 60
+      },
+      "b": {
+        "x": 140,
+        "y": 100
+      },
+      "c": {
+        "x": 220,
+        "y": 140
+      }
+    }
+  }
+}
