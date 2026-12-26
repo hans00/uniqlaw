@@ -251,3 +251,36 @@ msgstr "デスクトップに入力"
 
 msgid "Copy what was copied there"
 msgstr "デスクトップでコピーした内容を取得"
+
+msgid "Refresh"
+msgstr "更新"
+
+msgid "Tell {} what to change in this app"
+msgstr "このアプリで変えたいことを {} に伝える"
+
+msgid "Send"
+msgstr "送信"
+
+msgid "Tell {} what to change"
+msgstr "{} に変更点を伝える"
+
+msgid "Unpin"
+msgstr "固定を解除"
+
+msgid "Pin to the top"
+msgstr "一番上に固定"
+
+msgid "Delete"
+msgstr "削除"
+
+msgid "Chats"
+msgstr "チャット"
+
+msgid "Apps"
+msgstr "アプリ"
+
+msgid "Delete the app “{}”?"
+msgstr "アプリ「{}」を削除しますか？"
+
+msgid "It is kept in the project's apps/.history folder."
+msgstr "プロジェクトの apps/.history フォルダーに残ります。"

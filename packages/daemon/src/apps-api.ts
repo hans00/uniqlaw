@@ -8,6 +8,9 @@
 //   POST   /api/apps/<id>/actions/<name>   run an action  { params }
 //   POST   /api/apps/<id>/say              the owner's words about the app, to the session that looks after it
 //   GET    /api/apps/<id>/image?url=       a picture the app shows, fetched by the daemon
+//   GET    /api/apps/<id>/media?url=       a video or a sound it plays, passed through (Range too)
+//   POST   /api/apps/<id>/files?name=      a file picked in the app, its bytes as the body: { file: { file, name, size, type } },
+//                                          which an action then takes as a parameter
 //   GET    /api/apps/<id>/history          revisions that can be brought back
 //   POST   /api/apps/<id>/rollback         { rev }
 //   PUT    /api/apps/<id>/pin              { pinned?, order? }
@@ -17,7 +20,7 @@ import { APP_ID, ACTION_NAME, ActionError, AppError, type AppStore, type Apps } 
 export const APP_PARAMS_MAX = 64 * 1024;
 type Json = (v: unknown, status?: number) => Response;
 
-export interface AppsApi { apps: Apps; store: AppStore }
+export interface AppsApi { apps: Apps; store: AppStore; /** The settings' map tile source, for the page's CSP. */ tiles?: { url: string; credit: string } }
 
 /** The answer to an apps request, or undefined when the path is not one of these. */
 export async function appsRoute(o: AppsApi, req: Request, path: string, caller: { id: string; name: string }, json: Json): Promise<Response | undefined> {
@@ -56,6 +59,15 @@ export async function appsRoute(o: AppsApi, req: Request, path: string, caller: 
       if (!store.has(id)) return missing();
       const r = await apps.image(id, new URL(req.url).searchParams.get("url") ?? "");
       return new Response(r.body, { headers: { "content-type": r.type, "cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; sandbox" } });
+    }
+    if (req.method === "GET" && verb === "media") {
+      if (!store.has(id)) return missing();
+      const r = await apps.media(id, new URL(req.url).searchParams.get("url") ?? "", req.headers.get("range"));
+      return new Response(r.body, { status: r.status, headers: { ...r.headers, "cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; sandbox" } });
+    }
+    if (req.method === "POST" && verb === "files") {
+      if (!store.has(id)) return missing();
+      return json({ ok: true, file: await apps.keepFile(id, caller, new URL(req.url).searchParams.get("name") ?? "file", req.body) });
     }
     if (req.method !== "POST" && !(req.method === "PUT" && verb === "pin")) return json({ ok: false, error: "not found" }, 404);
     const b = await body();

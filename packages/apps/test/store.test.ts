@@ -1,5 +1,6 @@
 // Apps on disk: what is saved, what is refused, revisions, files changed by hand.
 import { expect, test } from "bun:test";
+import { notDrawnNote } from "@uniqlaw/console/apps-catalog";
 import { existsSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AppError, AppStore, HISTORY_KEEP, type AppChange } from "../src/index.ts";
@@ -57,7 +58,7 @@ test("nothing is saved when anything is wrong, and every problem is said", () =>
 test("warnings come back with a save that went through", () => {
   const { store } = fresh();
   const r = store.save("map", { manifest: { name: "Map" }, ui: [{ id: "root", component: "Column", children: ["m", "t"] }, { id: "m", component: "Map" }, TEXT("t", { "@path": "/missing" })] });
-  expect(r.warnings.map((w) => w.message)).toEqual(["bound, but not in the data yet: /missing", "shown as a placeholder for now, on every device: Map"]);
+  expect(r.warnings.map((w) => w.message)).toEqual(["bound, but not in the data yet: /missing", ...(notDrawnNote(["Map"]) ? [notDrawnNote(["Map"])!] : [])]);
 });
 
 test("each save keeps what was there; a revision can be brought back, and that can be undone too", () => {
@@ -171,4 +172,15 @@ test("a deleted app is moved away, not destroyed", () => {
   expect(changes.at(-1)).toEqual({ op: "removed", app: "a", rev: 1 });
   // The id is free again, and starts over.
   expect(store.save("a", { manifest: { name: "A again" }, ui: ROOT })).toMatchObject({ rev: 1, created: true });
+});
+
+test("an app's own colour and its status line: checked at save, filled from the data for the list", () => {
+  const { store } = fresh();
+  store.save("room", { manifest: { name: "Room", accent: "#F59E0B", status: "{{data.temp}} °C · light {{data.light}}" }, ui: ROOT, data: { title: "", temp: 24.5, light: "on" } });
+  expect(store.list()[0]).toMatchObject({ id: "room", accent: "#f59e0b", status: "24.5 °C · light on" });
+  store.data("room", [{ op: "replace", path: "/temp", value: 21 }]);
+  expect(store.list()[0]!.status).toBe("21 °C · light on");
+  expect(failure(() => store.save("bad", { manifest: { name: "x", accent: "red" }, ui: ROOT }))).toContain("a colour as #rrggbb");
+  // A status line goes to every screen, so the settings' env is not for it.
+  expect(failure(() => store.save("bad", { manifest: { name: "x", status: "{{env.TOKEN}}" }, ui: ROOT }))).toContain("/manifest/status");
 });

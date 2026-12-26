@@ -5,8 +5,9 @@
 import type { ComponentChildren, JSX } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { buildTree, type Json, type Obj, type TreeNode } from "./apps-model.ts";
-import { NOT_DRAWN_YET, appSchemas } from "./apps-catalog.ts";
-import { chartGeometry, dialValueAt, gaugeGeometry, ringGeometry, snap, type ChartType } from "./apps-geometry.ts";
+import { NOT_DRAWN, appSchemas } from "./apps-catalog.ts";
+import { drawLater } from "./apps-render2.tsx";
+import { chartGeometry, dialValueAt, gaugeGeometry, grouped, ringGeometry, snap, type ChartType } from "./apps-geometry.ts";
 import { iconPath } from "./apps-icons.ts";
 import { num, show, type AppState } from "./apps-state.ts";
 import { t } from "./i18n.ts";
@@ -21,6 +22,12 @@ export interface AppHost {
   write(node: TreeNode, prop: string, value: Json): string | undefined;
   /** Where an image is fetched from (the daemon fetches what is not its own), or undefined when it can't be shown. */
   image(url: string): string | undefined;
+  /** The same for a video or a sound. */
+  media(url: string): string | undefined;
+  /** Hand a picked file to the daemon; what comes back is the value its action takes. */
+  upload(file: File): Promise<Json>;
+  /** Where a map's pictures come from, and the credit to show. */
+  tiles: { url: string; credit: string };
 }
 interface P { n: TreeNode; host: AppHost }
 
@@ -57,7 +64,7 @@ function draw(n: TreeNode, host: AppHost): JSX.Element {
     case "Card": return <div class="card a-card">{kids(n, host)}</div>;
     case "Grid": {
       const gap = num(c.gap, 10), cols = Math.max(1, num(c.columns, 2)), min = num(c.minColumnWidth, 0);
-      return <div class="a-grid" style={`gap:${gap}px;grid-template-columns:repeat(auto-fit,minmax(max(${min}px,calc((100% - ${(cols - 1) * gap}px) / ${cols})),1fr))`}>{kids(n, host)}</div>;
+      return <div class={`a-grid ${c.look === "pad" ? "pad" : ""}`} style={`gap:${gap}px;grid-template-columns:repeat(auto-fit,minmax(max(${min}px,calc((100% - ${(cols - 1) * gap}px) / ${cols})),1fr))`}>{kids(n, host)}</div>;
     }
     case "Spacer": return <div class="a-spacer" style={typeof c.size === "number" ? `flex:0 0 ${c.size}px;width:${c.size}px;height:${c.size}px` : "flex:1 1 0"} aria-hidden="true" />;
     case "Divider": return c.axis === "vertical" ? <div class="a-vr" role="separator" aria-orientation="vertical" /> : <hr class="a-hr" />;
@@ -78,6 +85,7 @@ function draw(n: TreeNode, host: AppHost): JSX.Element {
     case "Slider": return <Slider n={n} host={host} />;
     case "DateTimeInput": return <DateTime n={n} host={host} />;
     case "Switch": return <Switch n={n} host={host} />;
+    case "Tile": return <Tile n={n} host={host} />;
     case "SegmentedControl": {
       const options = Array.isArray(c.options) ? c.options.filter(isObj) : [], now = v("value");
       return <Field label={show(v("label"))}><div class="a-segments" role="radiogroup">{options.map((o) => (
@@ -105,7 +113,9 @@ function draw(n: TreeNode, host: AppHost): JSX.Element {
     case "Table": return <Table n={n} host={host} />;
     case "Banner": return <Banner n={n} host={host} />;
   }
-  return <div class="a-placeholder muted small" role="note">{NOT_DRAWN_YET.includes(n.type) ? t("{component} can't be shown on this device yet.", { component: n.type }) : t("Unknown component: {component}", { component: n.type })}</div>;
+  const later = drawLater(n, host);
+  if (later) return later;
+  return <div class="a-placeholder muted small" role="note">{NOT_DRAWN.web.includes(n.type) ? t("{component} can't be shown on this device yet.", { component: n.type }) : t("Unknown component: {component}", { component: n.type })}</div>;
 }
 
 /** A value that sits inside a list of a component's property (an option's label, a tab's title). */
@@ -227,8 +237,9 @@ function Slider({ n, host }: P) {
   const step = typeof c.steps === "number" && c.steps > 0 ? (max - min) / c.steps : (max - min) / 100 < 1 && Number.isInteger(min) && Number.isInteger(max) && max - min >= 10 ? 1 : (max - min) / 100;
   const label = show(host.state.value(n, "label"));
   const at = useRef<string | undefined>(undefined);
-  return <div class="a-field"><div class="a-progress-head">{label && <span class="a-label">{label}</span>}<span class="muted small">{Math.round(value * 100) / 100}</span></div>
-    <input type="range" min={min} max={max} step={step || "any"} value={value} aria-label={label || a11y(n, host)}
+  const pct = max > min ? Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100)) : 0;
+  return <div class={`a-field a-slider ${c.track === "warmth" ? "warmth" : ""}`}>{label && <div class="a-progress-head"><span class="a-label">{label}</span><span class="a-slider-value">{Math.round(value * 100) / 100}</span></div>}
+    <input type="range" min={min} max={max} step={step || "any"} value={value} style={`--pct:${pct}%`} aria-label={label || a11y(n, host)}
       onInput={(e) => { at.current = host.write(n, "value", Number((e.target as HTMLInputElement).value)); }}
       onChange={(e) => { if (c.action !== undefined) void host.act(n, c.action, { value: Number((e.target as HTMLInputElement).value) }, at.current !== undefined ? { revert: at.current } : {}); }} /></div>;
 }
@@ -248,8 +259,23 @@ function Switch({ n, host }: P) {
   const [asking, setAsking] = useState(false);
   const on = host.state.value(n, "value") === true, label = show(host.state.value(n, "label")), confirm = show(host.state.value(n, "confirm"));
   if (asking) return <span class="a-confirm" role="alertdialog"><span>{confirm}</span><button type="button" class="primary" onClick={() => { setAsking(false); change(host, n, !on); }}>{t("Yes")}</button><button type="button" onClick={() => setAsking(false)}>{t("Cancel")}</button></span>;
-  return <div class="a-switch-row">{label && <span>{label}</span>}
+  const icon = n.component.icon, text = show(host.state.value(n, "text"));
+  return <div class={`a-switch-row ${on ? "on" : ""}`}>{icon !== undefined && <span class="a-bubble" aria-hidden="true"><Icon name={host.state.value(n, "icon")} size={22} /></span>}
+    {label && <span class="a-tile-text"><strong>{label}</strong><span class="muted small">{on ? t("On") : t("Off")}{text && ` · ${text}`}</span></span>}
     <button type="button" role="switch" aria-checked={on} aria-label={label || a11y(n, host)} class={`a-switch ${on ? "on" : ""}`} onClick={() => { if (confirm) setAsking(true); else change(host, n, !on); }}><i /></button></div>;
+}
+
+/** The head of a card: what it is, how it is; pressed as a whole when it has an action. */
+function Tile({ n, host }: P) {
+  const [asking, setAsking] = useState(false);
+  const v = (p: string) => show(host.state.value(n, p));
+  const c = n.component, on = host.state.value(n, "active") === true, confirm = v("confirm"), text = v("text"), value = v("value");
+  if (asking) return <span class="a-confirm" role="alertdialog"><span>{confirm}</span><button type="button" class="primary" onClick={() => { setAsking(false); void host.act(n, c.action); }}>{t("Yes")}</button><button type="button" onClick={() => setAsking(false)}>{t("Cancel")}</button></span>;
+  const inner = <>{c.icon !== undefined && <span class="a-bubble" aria-hidden="true"><Icon name={host.state.value(n, "icon")} size={22} /></span>}
+    <span class="a-tile-text"><strong>{v("label")}</strong>{text && <span class="muted small">{text}</span>}</span>
+    {value && <span class="a-tile-value">{value}</span>}</>;
+  const cls = `a-tile tone-${tone(c.tone)} ${on ? "on" : ""}`;
+  return c.action !== undefined ? <button type="button" class={`${cls} can`} aria-pressed={c.active !== undefined ? on : undefined} onClick={() => { if (confirm) setAsking(true); else void host.act(n, c.action); }}>{inner}</button> : <div class={cls}>{inner}</div>;
 }
 
 function NumberInput({ n, host }: P) {
@@ -329,12 +355,14 @@ function Stat({ n, host }: P) {
   // One line: a list of numbers. (A list of objects would draw one line a key, all alike.)
   const nums = Array.isArray(spark) ? spark.filter((x): x is number => typeof x === "number") : [];
   const g = nums.length > 1 ? chartGeometry({ type: "sparkline", data: nums }, 96, 28) : undefined;
+  const moved = trend === "up" || trend === "down" || trend === "flat" ? trend : undefined;
+  const ARROW = { up: "M7 14l5-5 5 5z", down: "M7 10l5 5 5-5z", flat: "M6 11h12v2H6z" };
   return <div class={`a-stat tone-${tone(n.component.tone)}`}>
-    {n.component.label !== undefined && <span class="a-label">{show(v("label"))}</span>}
-    <span class="a-stat-value">{show(v("value"))}{n.component.unit !== undefined && <span class="a-stat-unit">{show(v("unit"))}</span>}
-      {(trend === "up" || trend === "down" || trend === "flat") && <span class={`a-trend ${trend}`} aria-label={trend}>{trend === "up" ? "▲" : trend === "down" ? "▼" : "▬"}</span>}</span>
-    {delta && <span class="muted small">{delta}</span>}
-    {g && <svg class="a-spark" viewBox="0 0 96 28" width="96" height="28" aria-hidden="true">{g.paths.map((p) => <path d={p.d} fill="none" class="series s0" />)}</svg>}
+    <span class="a-stat-head">{n.component.label !== undefined && <span class="a-label">{show(v("label"))}</span>}
+      {n.component.icon !== undefined && <span class="a-bubble small" aria-hidden="true"><Icon name={v("icon")} size={16} /></span>}</span>
+    <span class="a-stat-value">{show(v("value"))}{n.component.unit !== undefined && <span class="a-stat-unit">{show(v("unit"))}</span>}</span>
+    {(moved || delta) && <span class={`a-trend ${moved ?? "flat"}`}>{moved && <svg viewBox="0 0 24 24" width="14" height="14" role="img" aria-label={moved}><path d={ARROW[moved]} fill="currentColor" /></svg>}{delta}</span>}
+    {g && <svg class="a-spark" viewBox="0 0 96 28" preserveAspectRatio="none" aria-hidden="true">{g.paths.map((p) => <><path d={`${p.d} L 96 28 L 0 28 Z`} class="spark-area" /><path d={p.d} fill="none" class="series s0" vector-effect="non-scaling-stroke" /></>)}</svg>}
   </div>;
 }
 
@@ -384,7 +412,7 @@ function Table({ n, host }: P) {
   const cell = (col: (typeof columns)[number], value: Json | undefined) => {
     if (col.kind === "badge") return value === undefined || value === null || value === "" ? null : <span class={`a-badge tone-${tone(isObj(col.tones) ? col.tones[show(value)] : undefined)}`}>{show(value)}</span>;
     if (col.kind === "progress") { const max = num(col.max, 100), pct = Math.round((Math.min(max, Math.max(0, num(value))) / max) * 100); return <div class="a-bar" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}><i style={`width:${pct}%`} /></div>; }
-    return show(value);
+    return col.kind === "number" && typeof value === "number" ? grouped(value) : show(value);
   };
   const clickable = c.action !== undefined;
   return <div class="table-wrap a-table"><table>

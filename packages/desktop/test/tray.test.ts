@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DBus, Variant, decode, encode } from "@uniqlaw/daemon";
-import { Tray, iconState, menuItems, type TrayActions } from "../src/tray.ts";
+import { TRAY_APPS_MAX, Tray, iconState, menuItems, type TrayActions } from "../src/tray.ts";
 import { trayIconSvg, watchPanelTone } from "../src/tray-icon.ts";
 
 const haveDbus = !!Bun.which("dbus-daemon") && !!Bun.which("gdbus");
@@ -57,6 +57,17 @@ test("the menu follows the state", () => {
   expect(labels({ connection: "unreachable", approvals: 0, workers: 0 })).toContain("Disconnect (off)");
 });
 
+test("pinned apps are in the menu, above Open window; at most ten", () => {
+  const apps = Array.from({ length: 12 }, (_, i) => ({ id: `a${i}`, name: `App ${i}`, link: "" }));
+  const items = menuItems({ connection: "connected", computer: "desk", approvals: 0, workers: 0, apps });
+  const shown = items.filter((m) => m.app);
+  expect(shown.map((m) => m.label)).toEqual(apps.slice(0, TRAY_APPS_MAX).map((a) => a.name));
+  expect(shown.map((m) => m.id)).toEqual(Array.from({ length: 10 }, (_, i) => 100 + i));
+  expect(new Set(items.map((m) => m.id)).size).toBe(items.length);
+  expect(items.findIndex((m) => m.app)).toBeLessThan(items.findIndex((m) => m.action === "open"));
+  expect(menuItems({ connection: "connected", approvals: 0, workers: 0 }).some((m) => m.app)).toBe(false);
+});
+
 test.skipIf(!haveDbus)("the tray registers with the watcher, and the desktop reads it and clicks its menu", async () => {
   // A stand-in StatusNotifierWatcher (what GNOME's AppIndicator extension or KDE provide).
   const watcher = await DBus.session(address);
@@ -65,7 +76,8 @@ test.skipIf(!haveDbus)("the tray registers with the watcher, and the desktop rea
   watcher.export("/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher", { methods: { RegisterStatusNotifierItem: { in: "s", fn: (s) => { registered.push(String(s)); } } } });
 
   const clicked: string[] = [];
-  const actions: TrayActions = { toggle: () => clicked.push("toggle"), stopAll: () => clicked.push("stopAll"), computerUse: () => clicked.push("computerUse"), open: () => clicked.push("open"), quit: () => clicked.push("quit") };
+  const actions: TrayActions = { toggle: () => clicked.push("toggle"), stopAll: () => clicked.push("stopAll"), computerUse: () => clicked.push("computerUse"), open: () => clicked.push("open"), quit: () => clicked.push("quit"),
+    openApp: (id, link) => clicked.push(`app ${id} of ${link || "the first"}`) };
   const tray = (await Tray.start(actions, { address, iconBase: dir, env: { UNIQLAW_TRAY_TONE: "light" } }))!;
   expect(registered).toEqual([tray.name]);
   tray.update({ connection: "connected", computer: "desk", approvals: 0, workers: 1, agent: "Jev" });
@@ -109,6 +121,11 @@ test.skipIf(!haveDbus)("the tray registers with the watcher, and the desktop rea
   await gdbus("call", ...dest, "--object-path", "/MenuBar", "--method", "com.canonical.dbusmenu.Event", "2", "clicked", "<0>", "0");
   await Bun.sleep(50);
   expect(clicked).toEqual(["toggle", "open"]);
+  // A pinned app in the menu: choosing it says which app, of which main agent.
+  tray.update({ connection: "connected", computer: "desk", approvals: 0, workers: 0, apps: [{ id: "living-room", name: "Living room", link: "" }, { id: "bills", name: "Bills", link: "k2" }] });
+  await gdbus("call", ...dest, "--object-path", "/MenuBar", "--method", "com.canonical.dbusmenu.Event", "101", "clicked", "<0>", "0");
+  await Bun.sleep(50);
+  expect(clicked.at(-1)).toBe("app bills of k2");
   tray.close();
   expect(existsSync(iconDir)).toBe(false);
   watcher.close();
@@ -153,9 +170,9 @@ test.skipIf(!haveDbus)("the panel tone: forced, GNOME (always a dark top bar), e
 
 test.skipIf(!haveDbus)("without a tray host the tray says so and the app goes on", async () => {
   const logs: string[] = [];
-  const tray = await Tray.start({ toggle() {}, stopAll() {}, computerUse() {}, open() {}, quit() {} }, { address, iconBase: dir, env: {}, log: (s) => logs.push(s) });
+  const tray = await Tray.start({ toggle() {}, stopAll() {}, computerUse() {}, open() {}, quit() {}, openApp() {} }, { address, iconBase: dir, env: {}, log: (s) => logs.push(s) });
   expect(tray).toBeDefined();
   expect(logs.join()).toMatch(/no tray host/);
   tray!.close();
-  expect(await Tray.start({ toggle() {}, stopAll() {}, computerUse() {}, open() {}, quit() {} }, { address: "unix:path=/nonexistent/bus", log: (s) => logs.push(s) })).toBeUndefined();
+  expect(await Tray.start({ toggle() {}, stopAll() {}, computerUse() {}, open() {}, quit() {}, openApp() {} }, { address: "unix:path=/nonexistent/bus", log: (s) => logs.push(s) })).toBeUndefined();
 });

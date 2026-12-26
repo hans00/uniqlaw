@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { PatchError, applyPatch, clone, equal, getAt, type Component, type Issue, type Json, type Obj, type PatchOp } from "@uniqlaw/console/apps-model";
 import { CATALOG_ID, MAX_DATA_BYTES, checkApp, componentsOf } from "@uniqlaw/console/apps-catalog";
+import { TemplateError, fillString } from "./template.ts";
 
 export const APP_ID = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 export const ACTION_NAME = /^[A-Za-z][\w-]{0,63}$/;
@@ -55,6 +56,7 @@ const LATER_SOURCES: Record<string, string> = { command: "sources are not availa
 /** What a tool may set. `id`, `rev`, `createdBy` are the store's; `pinned` and `order` are the owner's. */
 const manifestInput = z.object({
   name: z.string().trim().min(1).max(80), icon: z.string().max(16).optional(), description: z.string().max(300).optional(),
+  accent: z.string().regex(/^#[0-9a-fA-F]{6}$/, "a colour as #rrggbb").optional(), status: z.string().max(200).optional(),
   tier: z.enum(["ui", "html"]).default("ui"), catalog: z.literal(CATALOG_ID).default(CATALOG_ID),
   session: z.string().min(1).max(200).default("app"),
   actions: z.record(z.string().regex(ACTION_NAME, "action names are letters, digits, _ and -, starting with a letter"), z.unknown()).default({}),
@@ -63,10 +65,21 @@ const manifestInput = z.object({
 
 export interface Manifest {
   id: string; name: string; icon?: string; description?: string; tier: "ui" | "html"; catalog: string; session: string;
+  /** The app's own colour, and one line about how things are now: a template over its data. */
+  accent?: string; status?: string;
   actions: Record<string, AppAction>; sources: Record<string, AppSource>;
   pinned?: boolean; order?: number; createdBy?: string; rev: number;
 }
-export interface AppSummary { id: string; name: string; icon?: string; description?: string; tier: "ui" | "html"; rev: number; pinned: boolean; order?: number; error?: string }
+/** The line of a manifest's `status` as it reads now: its `{{data…}}` filled in from the app's data. */
+export function statusLine(template: string | undefined, data: Json): string | undefined {
+  if (!template) return undefined;
+  try { const s = fillString(template, { params: {}, data, now: new Date(), id: () => "" }); return (typeof s === "string" ? s : JSON.stringify(s)).replace(/\s+/g, " ").trim().slice(0, 200) || undefined; }
+  catch { return undefined; }
+}
+/** What a list of apps and an app's document say about how it looks. */
+export const looksOf = (m: Manifest, data: Json): { accent?: string; status?: string } => { const status = statusLine(m.status, data); return { ...(m.accent ? { accent: m.accent.toLowerCase() } : {}), ...(status ? { status } : {}) }; };
+
+export interface AppSummary { id: string; name: string; icon?: string; description?: string; accent?: string; status?: string; tier: "ui" | "html"; rev: number; pinned: boolean; order?: number; error?: string }
 export interface LoadedApp { manifest: Manifest; ui: Component[]; data: Json; seq: number;
   /** The files are there but can't be used as they are (changed by hand): what is wrong. Drawn as an error. */
   error?: string }
@@ -128,7 +141,7 @@ export class AppStore {
       const a = this.load(id);
       if (!a) continue;
       const m = a.manifest;
-      out.push({ id, name: m.name, ...(m.icon ? { icon: m.icon } : {}), ...(m.description ? { description: m.description } : {}), tier: m.tier, rev: m.rev, pinned: !!m.pinned,
+      out.push({ id, name: m.name, ...(m.icon ? { icon: m.icon } : {}), ...(m.description ? { description: m.description } : {}), ...looksOf(m, a.data), tier: m.tier, rev: m.rev, pinned: !!m.pinned,
         ...(m.order !== undefined ? { order: m.order } : {}), ...(a.error ? { error: a.error } : {}) });
     }
     return out.sort((a, b) => Number(b.pinned) - Number(a.pinned) || (a.order ?? 1e9) - (b.order ?? 1e9) || a.name.localeCompare(b.name));
@@ -228,6 +241,8 @@ export class AppStore {
     const data = input.data ?? (had ? had.data : got.data ?? {});
     const bytes = Buffer.byteLength(JSON.stringify(data));
     if (bytes > MAX_DATA_BYTES) issues.push({ path: "/data", message: `is ${bytes} bytes; the most is ${MAX_DATA_BYTES}. Keep large data in a file of the app's folder` });
+    // The status line is shown to every screen: the app's data may be in it, the settings' env may not.
+    if (typeof given.status === "string") try { fillString(given.status, { params: {}, data: data as Json, now: new Date(), id: () => "" }); } catch (e) { issues.push({ path: "/manifest/status", message: e instanceof TemplateError ? e.message : String(e) }); }
     const actions = Object.keys((given.actions as Obj | undefined) ?? {});
     const check = got.issues.length ? undefined : checkApp(got.components, actions, data);
     if (check) issues.push(...check.errors);

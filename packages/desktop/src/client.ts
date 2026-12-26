@@ -2,6 +2,7 @@
 // switch, approvals asked at this computer, and the chat with the main agent (relayed over the node link). The app
 // is a non-browser loopback caller, like the CLI, so it is trusted without a token unless web.token is set.
 import { resolveSecret, type SecretRef } from "@uniqlaw/core";
+import type { AppDoc, AppSummary } from "@uniqlaw/console/apps-state";
 import { isAlive, loadSettings, readRuntime } from "@uniqlaw/daemon";
 
 export interface NodeWorker { name: string; profile: string; cwd: string; state: string; heldBy?: string; /** The link whose main daemon started it. */ link?: string }
@@ -32,7 +33,10 @@ export interface Desks { desktop: DeskState | null; workers?: (DeskState & { wor
 /** Whose: a main daemon's (by link), or this computer's own; `desktop`: a worker's, else the one they share. */
 export interface DeskRef { link?: string; desktop?: string }
 
-/** A live event from the node's /api/events (only the chat session's are used). */
+/** A file sent for a FilePicker: what its action gets as `value`. */
+export interface AppFile { file: string; name: string; size: number; type: string }
+
+/** A live event from the node's /api/events (the chat session's, and the apps': `type: "app"`, with `link`). */
 export type LiveEvent = { type: string; channelKey?: string; [k: string]: unknown };
 
 export class NodeClient {
@@ -97,6 +101,33 @@ export class NodeClient {
       throw new Error(error);
     }
     return new Uint8Array(await res.arrayBuffer());
+  }
+  // ── the main agent's apps (docs/design/apps.md §5.3), through this computer's link; `link` picks the agent ──
+  private app<T>(what: string, args: Record<string, unknown>, link?: string) { return this.call<T>("/api/node/apps", { do: what, ...args, ...(link !== undefined ? { link } : {}) }); }
+  apps(link?: string) { return this.call<{ apps: AppSummary[] }>(`/api/node/apps${link !== undefined ? `?link=${encodeURIComponent(link)}` : ""}`); }
+  /** This screen shows the app (its sources run meanwhile); said again with `sub` before `ttlMs` is over. */
+  appOpen(id: string, sub?: string, link?: string) { return this.app<{ sub: string; ttlMs: number; app: AppDoc }>("open", { id, ...(sub ? { sub } : {}) }, link); }
+  appClose(id: string, sub: string, link?: string) { return this.app<object>("close", { id, sub }, link); }
+  appGet(id: string, link?: string) { return this.app<{ app: AppDoc }>("get", { id }, link); }
+  /** Runs an action as this computer. A run that failed throws what the daemon said. */
+  appAction(id: string, name: string, params: Record<string, unknown>, link?: string) { return this.app<{ run: string; toast?: string; session?: string }>("action", { id, name, params }, link); }
+  appSay(id: string, text: string, link?: string) { return this.app<object>("say", { id, text }, link); }
+  appPin(id: string, pinned: boolean, link?: string) { return this.app<{ pinned: boolean }>("pin", { id, pinned }, link); }
+  appDelete(id: string, link?: string) { return this.app<object>("delete", { id }, link); }
+  /** A picture an app shows, fetched by the main daemon. */
+  async appImage(id: string, url: string, link?: string): Promise<{ type: string; body: Uint8Array }> {
+    const q = new URLSearchParams({ id, url, ...(link !== undefined ? { link } : {}) });
+    const res = await this.fetchImpl(`${this.base}/api/node/apps/image?${q}`, this.token ? { headers: { authorization: `Bearer ${this.token}` } } : {});
+    if (!res.ok) {
+      let error = `HTTP ${res.status}`;
+      try { error = ((await res.json()) as { error?: string }).error ?? error; } catch { /* not JSON */ }
+      throw new Error(error);
+    }
+    return { type: res.headers.get("content-type") ?? "application/octet-stream", body: new Uint8Array(await res.arrayBuffer()) };
+  }
+  /** A file on this computer for a FilePicker: sent to the main daemon, which names it for the action. */
+  async appFile(id: string, path: string, link?: string) {
+    return (await this.call<{ file: AppFile }>("/api/node/apps/file", { id, path, ...(link !== undefined ? { link } : {}) })).file;
   }
   /** A session's transcript on this computer (a worker's: `worker:<name>`), entries after id `after`. */
   sessionTranscript(key: string, after = 0) { return this.call<{ key: string; entries: ChatEntry[] }>(`/api/sessions/${encodeURIComponent(key)}/transcript?after=${after}`); }

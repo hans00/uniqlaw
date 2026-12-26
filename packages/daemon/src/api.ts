@@ -130,10 +130,22 @@ function readTail(path: string, max = 256 * 1024): string {
   return t.length > max ? t.slice(-max) : t;
 }
 
-export const PAGE_HEADERS = {
-  "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
-  "x-frame-options": "DENY", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
-};
+/** The origin a map's tiles come from, as a CSP source: `https://{s}.tile.example/{z}/…` → `https://*.tile.example`. */
+export function tileSource(template: string): string | undefined {
+  const m = /^https:\/\/((?:\{s\}\.)?)([A-Za-z0-9.-]+(?::\d+)?)\//.exec(template);
+  return m ? `https://${m[1] ? "*." : ""}${m[2]}` : undefined;
+}
+export const DEFAULT_MAP_TILES = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+/** The console page's headers. The one other origin a page may load pictures from is where an app's Map gets its
+ *  tiles (docs §23): each screen fetches them itself, as the tile servers' policies ask. */
+export function pageHeaders(mapTiles: string = DEFAULT_MAP_TILES) {
+  const tiles = tileSource(mapTiles);
+  return {
+    "content-security-policy": `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:${tiles ? ` ${tiles}` : ""}; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`,
+    "x-frame-options": "DENY", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
+  };
+}
+export const PAGE_HEADERS = pageHeaders();
 
 export function isLoopback(host: string) {
   return host === "127.0.0.1" || host === "::1" || host === "localhost" || host.startsWith("127.") || host === "::ffff:127.0.0.1" || host.startsWith("::ffff:127.");
@@ -331,9 +343,10 @@ export function startApi(o: ApiOptions) {
             }
             const asset = (await consoleAssets()).get(path === "/index.html" ? "/" : path);
             if (!asset) return new Response("not found", { status: 404 });
+            const page = o.apps?.tiles ? pageHeaders(o.apps.tiles.url) : PAGE_HEADERS;
             return new Response(req.method === "HEAD" ? null : asset.body, { headers: { "content-type": asset.type,
-              "cache-control": asset.immutable ? "public, max-age=31536000, immutable" : "no-store", ...PAGE_HEADERS,
-              ...(asset.scriptHashes?.length ? { "content-security-policy": PAGE_HEADERS["content-security-policy"].replace("script-src 'self'", `script-src 'self' ${asset.scriptHashes.join(" ")}`) } : {}) } });
+              "cache-control": asset.immutable ? "public, max-age=31536000, immutable" : "no-store", ...page,
+              ...(asset.scriptHashes?.length ? { "content-security-policy": page["content-security-policy"].replace("script-src 'self'", `script-src 'self' ${asset.scriptHashes.join(" ")}`) } : {}) } });
           }
           if (!path.startsWith("/api/")) return json({ ok: false, error: "not found" }, 404);
           const refused = crossSiteRefusal(req);
@@ -783,6 +796,34 @@ export function startApi(o: ApiOptions) {
                 if (typeof b.id !== "string" || typeof b.index !== "number") return json({ ok: false, error: "id and index are required" }, 400);
                 return json(await live.pick(b.link)!.chatChoice(b.id, b.index));
               }
+            } catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 503); }
+          }
+          // ── a main agent's apps, for the person here (docs §23): `link` picks which main agent; their events
+          // stream on /api/events, tagged with the link ──
+          if (path === "/api/node/apps" || path.startsWith("/api/node/apps/")) {
+            if (!live) return json({ ok: false, error: "this computer is not paired" }, 404);
+            try {
+              if (req.method === "GET" && path === "/api/node/apps") { const u = live.pick(url.searchParams.get("link"))!; return json({ ok: true, link: u.id, ...await u.apps("list") }); }
+              if (req.method === "GET" && path === "/api/node/apps/image") {
+                const r = await live.pick(url.searchParams.get("link"))!.appImage(url.searchParams.get("id") ?? "", url.searchParams.get("url") ?? "");
+                return new Response(new Uint8Array(r.body), { headers: { "content-type": r.type, "cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; sandbox" } });
+              }
+              if (req.method === "POST" && path === "/api/node/apps/file") {
+                // A path on this computer: only from its own app or CLI.
+                const b = (await req.json()) as { id?: unknown; path?: unknown; name?: unknown; link?: string };
+                if (who.kind !== "local" && who.kind !== "admin") return json({ ok: false, error: "files can only be sent from this computer's own app" }, 403);
+                const p = typeof b.path === "string" ? b.path : "";
+                if (!isAbsolute(p) || !existsSync(p) || !statSync(p).isFile()) return json({ ok: false, error: `not a file: ${p || "(no path)"}` }, 400);
+                return json({ ok: true, file: await live.pick(b.link)!.appFile(String(b.id ?? ""), { path: p, name: typeof b.name === "string" && b.name.trim() ? b.name.trim() : basename(p) }) });
+              }
+              if (req.method === "POST" && path === "/api/node/apps") {
+                const b = (await req.json()) as Record<string, unknown> & { do?: unknown; link?: string };
+                const what = String(b.do ?? "");
+                if (!["ask", "get", "open", "close", "action", "say", "pin", "delete"].includes(what)) return json({ ok: false, error: "do: ask, get, open, close, action, say, pin or delete" }, 400);
+                const { do: _do, link, ...args } = b;
+                return json({ ok: true, ...await live.pick(link)!.apps(what, args) });
+              }
+              return json({ ok: false, error: "not found" }, 404);
             } catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 503); }
           }
           // ── the main agents' own desktop, for the person here (docs §18.6p) ──

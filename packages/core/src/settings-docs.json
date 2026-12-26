@@ -1,4 +1,5 @@
 {
+  "apps": "Apps (docs §23). `mapTiles`: where a Map component's pictures come from, an address with {z}, {x}, {y} (and {s} for a subdomain a, b, c), fetched by each screen itself; `credit` is shown on the map. Default: OpenStreetMap's public tiles, whose policy asks for the credit and forbids bulk or offline use.",
   "bindings.channels": "channelKey → profile name; matched by exact key, then shorter \":\" prefixes (\"a2a\" binds every inbound A2A conversation, \"a2a:<token name>\" one caller, \"slack:dm\" every Slack DM)",
   "bus.maxChainTasks": "agent_ask / agent_trigger / worker_start calls (waiting or not) one delegation chain may make in total, across every session it reaches. A chain starts with a human message (or a turn no human started).",
   "bus.maxPending": "Async agent_ask / agent_trigger / worker_start tasks one session may have outstanding at once (bounds fan-out).",

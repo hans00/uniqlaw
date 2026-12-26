@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import type { GatewayTool } from "@uniqlaw/core";
 import { getAt, type Json, type PatchOp } from "@uniqlaw/console/apps-model";
-import { NOT_DRAWN_YET } from "@uniqlaw/console/apps-catalog";
+import { NOT_DRAWN, type AppClient } from "@uniqlaw/console/apps-catalog";
 import type { AppStore } from "./store.ts";
 
 const id = z.string().describe("the app's id: lower-case letters, digits and \"-\"");
@@ -76,9 +76,12 @@ export function appTools(store: AppStore): GatewayTool[] {
 /** Where the uniqlaw-apps skill is in this install, for an agent whose provider has no skills: it reads the file. */
 export const APPS_SKILL_FILE = join(import.meta.dir, "..", "..", "..", "skills", "uniqlaw-apps", "SKILL.md");
 
+const CLIENT_NAMES: Record<AppClient, string> = { web: "The web console", phone: "The phone app", desktop: "The desktop app" };
+const notDrawnLines = (): string[] => (Object.keys(NOT_DRAWN) as AppClient[]).filter((c) => NOT_DRAWN[c].length).map((c) => `${CLIENT_NAMES[c]} shows a placeholder for: ${NOT_DRAWN[c].join(", ")}.`);
+
 export function appsPromptFragment(toolNames: string[], skillFile: string | undefined = existsSync(APPS_SKILL_FILE) ? APPS_SKILL_FILE : undefined): string | undefined {
   if (!toolNames.includes("app_save")) return undefined;
   return ["## Apps",
-    "You can make small apps for the owner: a remote for their devices, a list of bills, a dashboard, a form. They open them in the Apps tab of the web console and the phone app; an app's buttons run actions you defined (an HTTP request, a change of its data, one of your tools, or a prompt handed to you). `app_list`, `app_get`, `app_save`, `app_patch`, `app_data`, `app_history`, `app_rollback`, `app_delete`: use them, never write the files under `apps/` yourself. Read the `uniqlaw-apps` skill before making or changing an app: it has the components and how actions are written." + (skillFile ? ` If you have no such skill, read the file ${skillFile}.` : ""),
-    `Not drawn on any device yet (a placeholder is shown): ${NOT_DRAWN_YET.join(", ")}.`].join("\n");
+    "You can make small apps for the owner: a remote for their devices, a list of bills, a dashboard, a form. They open them in the Apps tab of the web console, the phone app and the desktop app; an app's buttons run actions you defined (an HTTP request, a change of its data, one of your tools, or a prompt handed to you). `app_list`, `app_get`, `app_save`, `app_patch`, `app_data`, `app_history`, `app_rollback`, `app_delete`: use them, never write the files under `apps/` yourself. Read the `uniqlaw-apps` skill before making or changing an app: it has the components and how actions are written." + (skillFile ? ` If you have no such skill, read the file ${skillFile}.` : ""),
+    ...notDrawnLines()].join("\n");
 }

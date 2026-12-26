@@ -251,3 +251,36 @@ msgstr "输入到桌面"
 
 msgid "Copy what was copied there"
 msgstr "取回桌面上复制的内容"
+
+msgid "Refresh"
+msgstr "刷新"
+
+msgid "Tell {} what to change in this app"
+msgstr "告诉 {} 这个 app 要改什么"
+
+msgid "Send"
+msgstr "发送"
+
+msgid "Tell {} what to change"
+msgstr "告诉 {} 要改什么"
+
+msgid "Unpin"
+msgstr "取消置顶"
+
+msgid "Pin to the top"
+msgstr "置顶"
+
+msgid "Delete"
+msgstr "删除"
+
+msgid "Chats"
+msgstr "聊天"
+
+msgid "Apps"
+msgstr "App"
+
+msgid "Delete the app “{}”?"
+msgstr "要删除 app“{}”吗？"
+
+msgid "It is kept in the project's apps/.history folder."
+msgstr "它会保留在项目的 apps/.history 文件夹里。"

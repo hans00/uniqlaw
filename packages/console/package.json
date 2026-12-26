@@ -8,7 +8,11 @@
     ".": "./src/build.ts",
     "./chat-model": "./src/app/chat-model.ts",
     "./apps-model": "./src/app/apps-model.ts",
-    "./apps-catalog": "./src/app/apps-catalog.ts"
+    "./apps-catalog": "./src/app/apps-catalog.ts",
+    "./apps-state": "./src/app/apps-state.ts",
+    "./apps-geometry": "./src/app/apps-geometry.ts",
+    "./apps-qr": "./src/app/apps-qr.ts",
+    "./apps-icons": "./src/app/apps-icons.ts"
   },
   "dependencies": {
     "@novnc/novnc": "1.7.0",
@@ -18,6 +22,7 @@
   },
   "devDependencies": {
     "@types/d3-force": "^3.0.10",
+    "jsqr": "^1.4.0",
     "preact-render-to-string": "^6.8.4"
   }
 }

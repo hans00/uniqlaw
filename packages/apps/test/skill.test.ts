@@ -1,12 +1,14 @@
 // The uniqlaw-apps skill is what agents write apps from: its examples must save as they are, and it must name every
 // component and icon the catalog has.
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { CATALOG, COMPONENT_NAMES, NOT_DRAWN_YET } from "@uniqlaw/console/apps-catalog";
+import { CATALOG, COMPONENT_NAMES, NOT_DRAWN } from "@uniqlaw/console/apps-catalog";
 import { BASIC_ICON_NAMES, EXTRA_ICON_NAMES } from "../../console/src/app/apps-icons.ts";
 import type { Json } from "@uniqlaw/console/apps-model";
 import { AppStore } from "../src/index.ts";
+import { expand } from "@uniqlaw/console/apps-catalog";
+import { flowsAsCards } from "@uniqlaw/console/apps-geometry";
 import { tempDir } from "./helpers.ts";
 
 const SKILL = readFileSync(join(import.meta.dir, "../../../skills/uniqlaw-apps/SKILL.md"), "utf8");
@@ -19,14 +21,39 @@ test("the skill's examples are apps that save without a problem or a warning", (
     const r = store.save(String(b.id), { manifest: b.manifest, ui: b.ui, data: b.data as Json }, "test");
     expect(r).toMatchObject({ rev: 1, created: true, warnings: [] });
   }
-  expect(store.list().map((a) => a.id)).toEqual(["bills", "desk-light"]);
+  expect(store.list().map((a) => a.id)).toEqual(["desk-light", "spending"]);
 });
 
-test("the skill names every component and every icon, and says which are not drawn yet", () => {
+// The showcases the skill points at: whole apps, laid out the way the skill says looks good.
+test("the skill's showcase apps save, use the layout the skill teaches, and the skill names each of them", () => {
+  const dir = join(import.meta.dir, "../../../skills/uniqlaw-apps/examples");
+  const files = readdirSync(dir).filter((f) => f.endsWith(".json")).sort();
+  expect(files).toEqual(["bills.json", "living-room.json"]);
+  const store = new AppStore({ projectDir: tempDir() });
+  for (const f of files) {
+    expect(SKILL).toContain(`examples/${f}`);
+    const b = JSON.parse(readFileSync(join(dir, f), "utf8")) as { id: string; manifest: { accent?: string; status?: string }; ui: { id: string; component: string; children?: unknown }[]; data: Json };
+    const r = store.save(b.id, { manifest: b.manifest, ui: b.ui, data: b.data }, "test");
+    // Only "this end shows a placeholder" may be said about them.
+    expect(r.warnings.filter((w) => !w.message.startsWith("shown as a placeholder"))).toEqual([]);
+    expect(b.manifest.accent).toMatch(/^#[0-9a-f]{6}$/);
+    // Its status line reads from the data it ships with.
+    expect(store.list().find((a) => a.id === b.id)!.status).toBeTruthy();
+    expect(store.list().find((a) => a.id === b.id)!.status).not.toContain("{{");
+    // The top is a column that holds two cards or more, so it is a grid of cards on every screen.
+    const kinds = expand(b.ui as never).reduce((m, c) => m.set(c.id, c.component), new Map<string, string>());
+    const root = b.ui.find((c) => c.id === "root")!;
+    expect(root.component).toBe("Column");
+    expect(flowsAsCards((root.children as string[]).map((id) => kinds.get(id)!), true)).toBe(true);
+  }
+});
+
+test("the skill names every component and every icon, and says which are not drawn everywhere", () => {
   for (const name of COMPONENT_NAMES) expect(SKILL).toContain(`\`${name}\``);
-  const notYet = SKILL.slice(SKILL.indexOf("### Not drawn yet"), SKILL.indexOf("## Manifest"));
-  for (const name of NOT_DRAWN_YET) expect(notYet).toContain(`\`${name}\``);
-  const icons = SKILL.slice(SKILL.indexOf("### Icons"), SKILL.indexOf("### Not drawn yet"));
+  const notAll = SKILL.slice(SKILL.indexOf("### Not everywhere"), SKILL.indexOf("## Manifest"));
+  expect(notAll.length).toBeGreaterThan(0);
+  for (const name of new Set(Object.values(NOT_DRAWN).flat())) expect(notAll).toContain(`\`${name}\``);
+  const icons = SKILL.slice(SKILL.indexOf("### Icons"), SKILL.indexOf("### Media, people"));
   for (const name of [...BASIC_ICON_NAMES, ...EXTRA_ICON_NAMES]) expect(icons).toMatch(new RegExp(`[\`\\s]${name}[\`\\s]`));
 });
 

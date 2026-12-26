@@ -4,6 +4,10 @@ import { sameTool, type ToolCall } from "@uniqlaw/console/chat-model";
 import type { NodeLink, NodeStatus } from "./client.ts";
 import { EN, tr, type Lang, type LangSetting, type T } from "./i18n.ts";
 import { chatBlocked, internalRow, linkLabel, rows, type ChatState, type Row, type RowReply } from "./model.ts";
+import { noApps, type AppsV } from "./app-view.ts";
+
+// An app's rows (the app shown in Apps) are made apart from the rest of the state: app-view.ts.
+export { appRows, emptyUi, ROW_KINDS, EXTRA_KINDS, type AppUi, type RowV } from "./app-view.ts";
 
 /** The app's own settings (the window's look, what the chat shows), kept by the app (prefs.ts). */
 export type ThemeSetting = "system" | "light" | "dark";
@@ -38,7 +42,7 @@ export interface DeskV { id: string; name: string; state: string; note: string }
 export interface DeskViewV extends DeskV { error: string; mine: boolean; held: string; socket: string }
 export interface AttachmentV { name: string; path: string; image: boolean }
 
-export interface ViewState {
+export interface ViewState extends AppsV {
   view: "app" | "setup" | "unavailable" | "pair";
   computer: string;
   error: string;
@@ -98,7 +102,7 @@ export const emptyView = (): ViewState => ({
   messages: [], asks: [], workers: [], working: false, blocked: "", links: [], atLogin: false, atLoginError: "", pairingCode: "",
   pairingError: "", pairReset: 0, setupDir: "", setupAgents: "", unavailableMessage: "", theme: "dark", themeSetting: "system", showInternal: false, attachments: [],
   replying: { key: "", who: "", text: "" }, jump: { key: "", index: -1, tick: 0 }, workerView: { name: "", state: "", detail: "" }, desks: [], deskHint: "", desk: NO_DESK, lang: "en", langSetting: "system",
-  fontFamily: "", fontSetting: "", fonts: [], fontSize: 14, sideWidth: 300, infoWidth: 300,
+  fontFamily: "", fontSetting: "", fonts: [], fontSize: 14, sideWidth: 300, infoWidth: 300, ...noApps(),
 });
 
 /** What the app knows besides the status: each main agent's chat, which one is open, unread replies, avatars. */

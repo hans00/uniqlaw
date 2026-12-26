@@ -868,7 +868,9 @@ export class ChannelManager {
    *  permission prompts go to the device that pressed, as with the console's chat. */
   async appSend(o: { app: string; action: string; channelKey: string; text: string; deviceId: string; deviceName: string;
     /** The text has a block of the app's data: the turn's content sources say so (`app-data`). */
-    carriesData: boolean }): Promise<void> {
+    carriesData: boolean;
+    /** Files the owner picked in the app for this action. */
+    attachments?: Attachment[] }): Promise<void> {
     if (o.channelKey.startsWith(`${CONSOLE_PLATFORM}:`)) throw new Error("not a session");
     const own = o.channelKey === `app:${o.app}`;
     if (!own && !this.deps.store.getSession(o.channelKey) && !this.runtimes.has(o.channelKey)) throw new Error(`unknown session ${o.channelKey}`);
@@ -882,7 +884,7 @@ export class ChannelManager {
       origin: { kind: "human", platform: CONSOLE_PLATFORM, channelKey: o.channelKey, sender, replyTarget,
         ref: { ...replyTarget, messageId: `in${at.toString(36)}` }, trusted: true, ...(o.carriesData ? { app: { id: o.app, action: o.action } } : {}) },
       item: { text: o.text, receivedAt: at, sourceLine: renderSourceLine(CONSOLE_PLATFORM, sender) },
-      attachments: [],
+      attachments: o.attachments ?? [],
     });
   }
 

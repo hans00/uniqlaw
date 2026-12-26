@@ -27,6 +27,7 @@ function hub() {
     const u = new URL(req.url);
     seen.push({ method: req.method, path: u.pathname, auth: req.headers.get("authorization"), body: await req.text() });
     if (u.pathname === "/snap.jpg") return new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]), { headers: { "content-type": "image/jpeg" } });
+    if (u.pathname === "/clip.mp4") { const part = req.headers.get("range"); return new Response(part ? "01" : "0123", { status: part ? 206 : 200, headers: { "content-type": "video/mp4", ...(part ? { "content-range": "bytes 0-1/4" } : {}) } }); }
     if (u.pathname === "/page") return new Response("<script>alert(1)</script>", { headers: { "content-type": "text/html" } });
     if (req.headers.get("authorization") !== "Bearer hub-secret-token") return new Response("no", { status: 401 });
     if (req.method === "POST" && u.pathname === "/api/services/light/toggle") { on = !on; return Response.json([]); }
@@ -146,7 +147,6 @@ test("a console opens an app, presses, and every change comes as an event; the h
   const log = readFileSync(join(dir, ".uniqlaw", "apps", "desk", "actions.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
   expect(log.map((l) => [l.action, l.ok, l.device])).toEqual([["toggle", true, "Console (local)"], ["note", true, "Console (local)"]]);
   expect(JSON.stringify(log)).not.toContain("bulb flickers");
-  void d;
 }, 20_000);
 
 test("an agent action is a turn of the app's own session, answered in the console; the agent's app_data shows at once", async () => {
@@ -225,4 +225,35 @@ test("a picture an app shows is fetched by the daemon: only an address the app h
   // One it holds that is not a picture: refused, not passed on.
   expect((await call("GET", `/api/apps/cam/image?url=${encodeURIComponent(`${h.url}/page`)}`)).body).toEqual({ ok: false, error: "not a picture (text/html)" });
   expect((await call("GET", `/api/apps/nope/image?url=x`)).status).toBe(404);
+});
+
+test("a video is passed through, a picked file reaches the agent with its action, and the page may load the map's tiles", async () => {
+  const { tool, h, base, call, d } = await setup();
+  await tool("app_save", { id: "tv", manifest: { name: "TV", actions: { read: { type: "agent", prompt: "Read this." } } }, data: {},
+    ui: [{ id: "root", component: "Column", children: ["v", "f", "m"] }, { id: "v", component: "Video", url: `${h.url}/clip.mp4` },
+      { id: "f", component: "FilePicker", label: "Receipt", action: { event: { name: "read" } } }, { id: "m", component: "Map", markers: [{ lat: 25.03, lon: 121.56 }] }] });
+  const part = await fetch(`${base}/api/apps/tv/media?url=${encodeURIComponent(`${h.url}/clip.mp4`)}`, { headers: { range: "bytes=0-1" } });
+  expect(part.status).toBe(206);
+  expect(part.headers.get("content-range")).toBe("bytes 0-1/4");
+  expect(part.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
+  expect(await part.text()).toBe("01");
+  expect((await call("GET", `/api/apps/tv/media?url=${encodeURIComponent(`${h.url}/snap.jpg`)}`)).status).toBe(422);
+
+  const up = await fetch(`${base}/api/apps/tv/files?name=receipt.png`, { method: "POST", body: "png bytes" });
+  const file = ((await up.json()) as { file: { file: string; name: string; size: number; type: string } }).file;
+  expect(file).toEqual({ file: expect.any(String), name: "receipt.png", size: 9, type: "image/png" });
+  const ran = await call("POST", "/api/apps/tv/actions/read", { params: { value: file } });
+  expect(ran.body).toMatchObject({ ok: true, session: "app:tv" });
+  type Entry = { kind: string; meta?: { msgs?: { files?: { kind: string; name: string }[] }[] } };
+  let entries: Entry[] = [];
+  await until(async () => (entries = ((await call("GET", "/api/sessions/app%3Atv/transcript")).body.entries ?? []) as Entry[]).some((e) => e.kind === "prompt"));
+  // The message of that turn carries the file, as one sent in a chat would.
+  expect(entries.find((e) => e.kind === "prompt")!.meta!.msgs![0]!.files).toEqual([{ kind: "image", name: "receipt.png" }]);
+  expect((await fetch(`${base}/api/apps/nope/files?name=x`, { method: "POST", body: "x" })).status).toBe(404);
+
+  // The page's CSP names the tile server (OpenStreetMap unless the settings say otherwise), and nothing else new.
+  const page = await fetch(`${base}/`);
+  expect(page.headers.get("content-security-policy")).toContain("img-src 'self' data: blob: https://tile.openstreetmap.org;");
+  expect((await call("GET", "/api/apps/tv")).body.app.tiles).toBeUndefined();
+  void d;
 });

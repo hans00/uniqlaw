@@ -2,7 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parseAddress } from "../src/address.ts";
-import { appPage, appRow, changesApps } from "../src/apps.ts";
+import { appIcon, blend, buttonShape, cardGridColumns, clock, columnWeight, dateKind, dateOf, dateShown, dateText, fetched, fileName, fillsRow, flowRows, gridColumns, listColumns, mapsLink, nextSort, ownColors, pick, rangeReady, seriesColor, sliderAt, sliderShare, sliderStep, slides, sortRows, surfaces, tileAgent, toneColor, toneOf, uploadPath, zoomBy } from "../src/app-logic.ts";
+import { appPage, appRow, changesApps, drawnHere } from "../src/apps.ts";
+import { COMPONENT_NAMES, COMPOSITES, NOT_DRAWN } from "../../../packages/console/src/app/apps-catalog.ts";
+import { ICONS } from "../../../packages/console/src/app/apps-icons.ts";
 import { EMPTY, addEntries, onLive } from "../src/chat-state.ts";
 import { desktopsIn, desktopsOf } from "../src/desktops.ts";
 import { DICTS, pickLang } from "../src/i18n.ts";
@@ -106,12 +109,140 @@ test("desktopsIn: what there is to watch, with the page that shows it", () => {
 test("apps: what a row shows, the page that opens one, and the events that change the list", () => {
   const app = { id: "living-room", name: "living room", tier: "ui" as const, rev: 3, pinned: true };
   expect(appRow({ ...app, icon: "💡", description: "Lights and air" })).toEqual({ glyph: "💡", title: "living room", sub: "Lights and air", broken: false });
-  // A name of the icon set is drawn only where there is SVG: the first letter stands in.
-  expect(appRow({ ...app, icon: "light" })).toMatchObject({ glyph: "L", sub: "" });
+  // A name of the icon set is drawn; one the set doesn't have leaves the first letter.
+  expect(appRow({ ...app, icon: "light" })).toMatchObject({ glyph: "L", path: ICONS.light, sub: "" });
+  expect(appRow({ ...app, icon: "noSuchIcon" })).toEqual({ glyph: "L", title: "living room", sub: "", broken: false });
+  // The phone draws an app made of components; a page of its own, or one that can't be read, is the console's.
+  expect([drawnHere(app), drawnHere({ ...app, tier: "html" }), drawnHere({ ...app, error: "x" })]).toEqual([true, false, false]);
   expect(appRow({ ...app, name: "廚房", error: "ui.json: not JSON", description: "x" })).toEqual({ glyph: "廚", title: "廚房", sub: "ui.json: not JSON", broken: true });
+  // The one line: what is wrong, else how things are, else what the app is.
+  expect(appRow({ ...app, description: "Lights and air", status: "26.1 °C · 2 lights on" }).sub).toBe("26.1 °C · 2 lights on");
+  expect(appRow({ ...app, description: "Lights and air", status: "26.1 °C", error: "ui.json: not JSON" })).toMatchObject({ sub: "ui.json: not JSON", broken: true });
   expect(appPage("living-room")).toBe("apps/living-room");
   expect(changesApps({ type: "app", op: "def", app: "x" })).toBe(true);
   expect(changesApps({ type: "app", op: "removed", app: "x" })).toBe(true);
   expect(changesApps({ type: "app", op: "data", app: "x" })).toBe(false);
   expect(changesApps({ type: "state", channelKey: "a" })).toBe(false);
+});
+
+describe("the phone's own renderer of apps", () => {
+  interface K { type: string; children: K[] }
+  const k = (type: string, ...children: K[]): K => ({ type, children });
+  test("a column of cards at the top is a grid of cards: one side by side on a phone, more where there is room", () => {
+    const kids = [k("Row"), k("Card", k("Stat")), k("Card", k("Column", k("Chart"))), k("Card"), k("Button")];
+    // A phone held upright (380 points of room): every card a row of its own, as wide as the screen.
+    expect(flowRows(kids, true, 380)).toEqual([0, 1, 2, 3, 4].map((index) => [{ index, width: 380 }]));
+    // Lying down (two places): the card with a chart in it takes both, the narrow ones share a row; what is not a
+    // card keeps a row of its own.
+    expect(flowRows(kids, true, 800)).toEqual([[{ index: 0, width: 800 }], [{ index: 1, width: 393 }, { index: 3, width: 393 }], [{ index: 2, width: 800 }], [{ index: 4, width: 800 }]]);
+    // A tablet: three places.
+    expect(flowRows(kids, true, 1000)).toEqual([[{ index: 0, width: 1000 }], [{ index: 1, width: 324 }, { index: 2, width: 662 }], [{ index: 3, width: 324 }], [{ index: 4, width: 1000 }]]);
+    // Not at the top, fewer than two cards, or not laid out yet: a plain column.
+    expect([flowRows(kids, false, 800), flowRows([k("Card"), k("Text")], true, 800), flowRows(kids, true, 0)]).toEqual([undefined, undefined, undefined]);
+  });
+  test("a grid of cards folds on a narrow screen, except numbers alone in their cards", () => {
+    const stats = [k("Card", k("Stat")), k("Card", k("Stat")), k("Card", k("Stat")), k("Card", k("Stat"))];
+    const panels = [k("Card", k("Switch"), k("Slider")), k("Card", k("Tile"))];
+    expect([cardGridColumns(stats, 380), cardGridColumns(stats, 700), cardGridColumns(stats, 1000)]).toEqual([2, 2, undefined]);
+    expect([cardGridColumns(panels, 380), cardGridColumns(panels, 700), cardGridColumns(panels, 1000)]).toEqual([1, 2, undefined]);
+    // A grid of anything else is as it says; so is any grid before the app has a width.
+    expect([cardGridColumns([k("Button"), k("Button")], 380), cardGridColumns(stats, 0)]).toEqual([undefined, undefined]);
+    expect(gridColumns(380, cardGridColumns(stats, 380)!, 0, 10)).toEqual({ count: 2, width: 185 });
+    // Three numbers in two columns: the last one takes the row it would be alone on.
+    expect([0, 1, 2].map((i) => fillsRow(i, 3, 2))).toEqual([false, false, true]);
+    expect([fillsRow(3, 4, 2), fillsRow(0, 1, 1), fillsRow(3, 4, 3)]).toEqual([false, false, true]);
+  });
+  test("a table's columns: words get more of the width than numbers and marks", () => {
+    expect(["text", undefined, "number", "progress", "badge"].map(columnWeight)).toEqual([1.3, 1.3, 1, 1, 0.8]);
+  });
+  test("what a button is drawn as", () => {
+    expect([buttonShape(["Icon"], false), buttonShape(["Column"], false), buttonShape(["Text"], false), buttonShape(["Icon", "Text"], false), buttonShape([], true), buttonShape(["Icon"], true)])
+      .toEqual(["icon", "tile", "plain", "plain", "swatch", "swatch"]);
+  });
+  test("a slider's bar: where it is filled to, the value under a finger, and a finger that scrolls instead", () => {
+    expect([sliderShare(60, 0, 100), sliderShare(3200, 2700, 6500), sliderShare(5, 0, 0), sliderShare(120, 0, 100)]).toEqual([0.6, 500 / 3800, 0, 1]);
+    expect([sliderAt(150, 300, 0, 100, 1), sliderAt(-20, 300, 0, 100, 1), sliderAt(400, 300, 0, 100, 1), sliderAt(100, 300, 16, 30, 0.5), sliderAt(10, 0, 0, 100, 1)]).toEqual([50, 0, 100, 20.5, 0]);
+    expect([slides(12, 3), slides(-12, 3), slides(6, 0), slides(12, 30)]).toEqual([true, true, false, false]);
+  });
+  test("the look's colours: mixed as the console mixes them, and an app's own accent", () => {
+    expect([blend("#000000", "#ffffff", 0.05), blend("#f00", "#0000ff", 0.5), blend("red", "#123456", 0.5)]).toEqual(["#f2f2f2", "#800080", "#123456"]);
+    const c = { fg: "#1c1917", card: "#ffffff", accent: "#0f766e", accentFg: "#ffffff", dark: false };
+    expect(surfaces(c)).toEqual({ tile: blend(c.fg, c.card, 0.05), tint: blend(c.accent, c.card, 0.14) });
+    // An amber app: darkened to be read on a light page, kept bright on a dark one; what is written on it follows.
+    expect(ownColors(c, "#f59e0b").accent).not.toBe("#f59e0b");
+    expect(ownColors({ ...c, dark: true }, "#f59e0b")).toMatchObject({ accent: "#f59e0b", accentFg: "#111111" });
+    expect([ownColors(c, undefined), ownColors(c, "amber")]).toEqual([c, c]);
+  });
+  test("the list of apps: two tiles side by side on a phone, more on a wide screen", () => {
+    expect([listColumns(380), listColumns(300), listColumns(860), listColumns(1200).count]).toEqual([{ count: 2, width: 184 }, { count: 2, width: 144 }, { count: 4, width: 206 }, 6]);
+  });
+  test("draws every component of the catalog it doesn't list as a placeholder", () => {
+    const src = readFileSync(join(import.meta.dir, "../src/app-render.tsx"), "utf8");
+    const drawn = new Set([...src.matchAll(/^\s*case "(\w+)":/gm)].map((m) => m[1]!));
+    const due = COMPONENT_NAMES.filter((n) => !COMPOSITES.includes(n) && !NOT_DRAWN.phone.includes(n));
+    expect(due.filter((n) => !drawn.has(n))).toEqual([]);
+    // And no case for a name the catalog doesn't have (a typo would hide a component).
+    expect([...drawn].filter((n) => !COMPONENT_NAMES.includes(n))).toEqual([]);
+    expect(NOT_DRAWN.phone).toEqual([]);
+  });
+  test("an app's icon: an emoji, a drawing of the set, or the first letter", () => {
+    expect(appIcon({ icon: "💡", name: "living room" })).toEqual({ emoji: "💡", letter: "L" });
+    expect(appIcon({ icon: "tv", name: "living room" })).toEqual({ path: ICONS.tv!, letter: "L" });
+    expect(appIcon({ icon: "toString", name: " 廚房" })).toEqual({ letter: "廚" });
+    expect(appIcon({ name: "" })).toEqual({ letter: "?" });
+  });
+  test("tones and series colours", () => {
+    const c = { muted: "#m", accent: "#a", warn: "#w", danger: "#d", dark: false };
+    expect(["success", "warning", "error", "neutral", "info"].map((x) => toneColor(toneOf(x), c))).toEqual(["#15803d", "#w", "#d", "#m", "#1d4ed8"]);
+    expect(toneColor("success", { ...c, dark: true })).toBe("#4ade80");
+    expect([toneOf("loud"), toneOf(3)]).toEqual(["neutral", "neutral"]);
+    expect([seriesColor(0, "#a"), seriesColor(8, "#a"), seriesColor(1, "#a")]).toEqual(["#a", "#a", "#3b82f6"]);
+  });
+  test("a grid's columns fit the room", () => {
+    expect(gridColumns(330, 3, 0, 10)).toEqual({ count: 3, width: 103 });
+    expect(gridColumns(330, 4, 150, 10)).toEqual({ count: 2, width: 160 });
+    expect(gridColumns(100, 4, 150, 10)).toEqual({ count: 1, width: 100 });
+    expect(gridColumns(0, 2, 0, 10).width).toBe(0);
+  });
+  test("a slider's step, a picker's value, a table's order", () => {
+    expect([sliderStep(0, 100, undefined), sliderStep(0, 1, undefined), sliderStep(0, 100, 4), sliderStep(0.5, 20.5, undefined)]).toEqual([1, 0.01, 25, 0.2]);
+    expect([pick(["a"], "b", false), pick(["a"], "b", true), pick(["a", "b"], "a", true)]).toEqual([["b"], ["a", "b"], ["b"]]);
+    const rows = [{ n: "b", v: 10 }, { n: "a", v: 9 }, { n: "c" }];
+    expect(sortRows(rows, undefined).map((r) => r.index)).toEqual([0, 1, 2]);
+    expect(sortRows(rows, { key: "v", down: false }).map((r) => r.index)).toEqual([2, 1, 0]);
+    expect(sortRows(rows, { key: "n", down: true }).map((r) => r.row.n)).toEqual(["c", "b", "a"]);
+    expect(sortRows(["x", 3], { key: "n", down: false }).length).toBe(2);
+    const up = nextSort(undefined, "v"), down = nextSort(up, "v");
+    expect([up, down, nextSort(down, "v"), nextSort(down, "n")]).toEqual([{ key: "v", down: false }, { key: "v", down: true }, undefined, { key: "n", down: false }]);
+  });
+  test("dates as the console's inputs write them", () => {
+    expect([dateKind(undefined, undefined), dateKind(true, true), dateKind(false, true), dateKind(false, false)]).toEqual(["date", "datetime", "time", "date"]);
+    const d = new Date(2026, 11, 26, 8, 5, 40);
+    expect([dateText("date", d), dateText("time", d), dateText("datetime", d)]).toEqual(["2026-12-26", "08:05", "2026-12-26T08:05"]);
+    for (const kind of ["date", "time", "datetime"] as const) expect(dateText(kind, dateOf(kind, dateText(kind, d), new Date(2000, 0, 1, 23, 59)))).toBe(dateText(kind, d));
+    // What can't be read starts the picker at now.
+    expect(dateText("datetime", dateOf("datetime", "soon", d))).toBe("2026-12-26T08:05");
+    expect([dateShown("date", "2026-12-26T08:05"), dateShown("time", "2026-12-26T08:05"), dateShown("time", "08:05"), dateShown("datetime", "2026-12-26T08:05"), dateShown("date", "")]).toEqual(["2026-12-26", "08:05", "08:05", "2026-12-26 08:05", ""]);
+    expect([rangeReady({ start: "2026-12-01", end: "2026-12-26" }), rangeReady({ start: "2026-12-27", end: "2026-12-26" }), rangeReady({ start: "", end: "2026-12-26" })]).toEqual([true, false, false]);
+  });
+  test("pictures and media come through the daemon, with this phone's token; files go to it", () => {
+    const o = { base: "https://h.example", prefix: "/i/a", app: "living-room", token: "uqd_t" };
+    expect(fetched("image", "https://cam.example/now.jpg?a=1&b=2", { ...o, tick: 3 })).toEqual({ uri: "https://h.example/i/a/api/apps/living-room/image?url=https%3A%2F%2Fcam.example%2Fnow.jpg%3Fa%3D1%26b%3D2&t=3", headers: { authorization: "Bearer uqd_t" } });
+    expect(fetched("media", "http://nas.example/a.mp4", { ...o, prefix: "" })?.uri).toBe("https://h.example/api/apps/living-room/media?url=http%3A%2F%2Fnas.example%2Fa.mp4");
+    expect(fetched("image", "data:image/png;base64,AAAA", o)).toEqual({ uri: "data:image/png;base64,AAAA" });
+    // Nothing else is fetched: not a file of the phone, not a script, not a picture that could carry one.
+    expect(["file:///sdcard/x.png", "javascript:alert(1)", "data:image/svg+xml,<svg/>", "/api/sessions"].map((u) => fetched("image", u, o))).toEqual([undefined, undefined, undefined, undefined]);
+    expect(fetched("media", "data:image/png;base64,AAAA", o)).toBeUndefined();
+    expect(uploadPath("/i/a", "living-room", "my photo #1.jpg")).toBe("/i/a/api/apps/living-room/files?name=my%20photo%20%231.jpg");
+    expect([fileName("a/b\\c.png", "file:///x"), fileName(null, "file:///cache/IMG%201.jpg"), fileName(" ", "")]).toEqual(["a_b_c.png", "IMG 1.jpg", "file"]);
+  });
+  test("a map: the maps app's address, zoom within what tiles there are, and who asks for the tiles", () => {
+    expect(mapsLink({ lat: 25.033, lon: 121.5654 })).toBe("geo:25.033,121.5654?q=25.033,121.5654");
+    expect(mapsLink({ lat: 25.033, lon: 121.5654 }, "Taipei 101 (tower)")).toBe("geo:25.033,121.5654?q=25.033,121.5654(Taipei%20101%20(tower))");
+    expect([zoomBy(13, 1), zoomBy(1, -1), zoomBy(99, 1) === zoomBy(99, 0), zoomBy(12.4, 1)]).toEqual([14, 1, true, 13]);
+    expect(tileAgent("0.1.0")).toBe("UniQlaw/0.1.0 (phone app)");
+  });
+  test("a player's clock", () => {
+    expect([clock(0), clock(65.9), clock(3725), clock(NaN), clock(-3)]).toEqual(["0:00", "1:05", "1:02:05", "0:00", "0:00"]);
+  });
 });

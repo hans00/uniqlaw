@@ -1,0 +1,91 @@
+{
+  "id": "bills",
+  "manifest": {
+    "name": "Bills",
+    "icon": "receipt",
+    "description": "What is due, what was paid",
+    "accent": "#6366f1",
+    "status": "{{data.summary.dueCount}} due · {{data.summary.monthText}} this month",
+    "actions": {
+      "add": { "type": "agent", "prompt": "Add this bill to the app's /bills (newest first), then bring /summary and /months up to date.", "data": ["/form"] },
+      "paid": { "type": "agent", "prompt": "I paid the bill in this row. Mark it as paid and bring /summary up to date." },
+      "scan": { "type": "agent", "prompt": "Read this receipt or bill, add it to the app's /bills, and bring /summary and /months up to date." },
+      "review": { "type": "agent", "prompt": "Look at my bills and tell me what stands out this month.", "data": ["/bills", "/months"] }
+    }
+  },
+  "ui": [
+    { "id": "root", "component": "Column", "children": ["stats", "list_card", "months_card", "next_card", "tools"] },
+
+    { "id": "stats", "component": "Grid", "columns": 3, "minColumnWidth": 160, "children": ["month_card", "due_card", "year_card"] },
+    { "id": "month_card", "component": "Card", "child": "month" },
+    { "id": "month", "component": "Stat", "label": "This month", "icon": "payment", "value": { "@path": "/summary/monthText" },
+      "trend": { "@path": "/summary/trend" }, "delta": { "@path": "/summary/delta" }, "sparkline": { "@path": "/summary/spark" } },
+    { "id": "due_card", "component": "Card", "child": "due" },
+    { "id": "due", "component": "Stat", "label": "Due soon", "icon": "schedule", "tone": "warning", "value": { "@path": "/summary/dueText" }, "delta": { "@path": "/summary/dueNext" } },
+    { "id": "year_card", "component": "Card", "child": "year" },
+    { "id": "year", "component": "Stat", "label": "Paid this year", "icon": "check", "tone": "success", "value": { "@path": "/summary/yearText" }, "delta": { "@path": "/summary/yearNote" } },
+
+    { "id": "list_card", "component": "Card", "child": "list_col" },
+    { "id": "list_col", "component": "Column", "children": ["list_head", "table"] },
+    { "id": "list_head", "component": "Row", "align": "center", "justify": "spaceBetween", "children": ["list_title", "add_modal"] },
+    { "id": "list_title", "component": "Text", "text": "#### Bills" },
+    { "id": "table", "component": "Table", "rows": { "@path": "/bills" }, "empty": "No bills yet", "action": { "event": { "name": "paid" } },
+      "columns": [
+        { "key": "due", "label": "Due" }, { "key": "what", "label": "What" },
+        { "key": "amount", "label": "Amount", "kind": "number", "align": "end", "sortable": true },
+        { "key": "state", "label": "", "kind": "badge", "tones": { "paid": "success", "due": "warning", "late": "error" } } ] },
+
+    { "id": "add_modal", "component": "Modal", "trigger": "add_open", "content": "add_form" },
+    { "id": "add_open", "component": "Button", "variant": "primary", "child": "add_open_t" },
+    { "id": "add_open_t", "component": "Text", "text": "Add a bill" },
+    { "id": "add_form", "component": "Column", "children": ["add_title", "f_what", "f_row", "f_send"] },
+    { "id": "add_title", "component": "Text", "text": "### A new bill" },
+    { "id": "f_what", "component": "TextField", "label": "What", "value": { "@path": "/form/what" } },
+    { "id": "f_row", "component": "Row", "children": ["f_amount", "f_due"] },
+    { "id": "f_amount", "component": "NumberInput", "weight": 1, "label": "Amount", "min": 0, "step": 100, "value": { "@path": "/form/amount" } },
+    { "id": "f_due", "component": "DateTimeInput", "weight": 1, "label": "Due", "enableDate": true, "value": { "@path": "/form/due" } },
+    { "id": "f_send", "component": "Button", "variant": "primary", "child": "f_send_t", "action": { "event": { "name": "add" } } },
+    { "id": "f_send_t", "component": "Text", "text": "Add" },
+
+    { "id": "months_card", "component": "Card", "child": "months_col" },
+    { "id": "months_col", "component": "Column", "children": ["months_title", "months"] },
+    { "id": "months_title", "component": "Text", "text": "#### By month" },
+    { "id": "months", "component": "Chart", "type": "bar", "data": { "@path": "/months" }, "x": "month",
+      "series": [{ "key": "home", "label": "Home" }, { "key": "other", "label": "Other" }], "height": 220 },
+
+    { "id": "next_card", "component": "Card", "child": "next_col" },
+    { "id": "next_col", "component": "Column", "children": ["next_title", "next"] },
+    { "id": "next_title", "component": "Text", "text": "#### Coming up" },
+    { "id": "next", "component": "Timeline", "items": { "@path": "/coming" } },
+
+    { "id": "tools", "component": "Row", "align": "center", "children": ["scan", "review"] },
+    { "id": "scan", "component": "FilePicker", "label": "Scan a receipt", "accept": "image/*,.pdf", "action": { "event": { "name": "scan" } } },
+    { "id": "review", "component": "Button", "variant": "borderless", "child": "review_t", "action": { "event": { "name": "review" } } },
+    { "id": "review_t", "component": "Text", "text": "What stands out this month?" }
+  ],
+  "data": {
+    "summary": {
+      "monthText": "$18,420", "trend": "down", "delta": "8% under November", "spark": [16200, 21400, 19800, 17500, 20100, 18420],
+      "dueCount": 2, "dueText": "2 bills", "dueNext": "Rent on 1 January",
+      "yearText": "$224,300", "yearNote": "61 bills"
+    },
+    "bills": [
+      { "due": "2027-01-01", "what": "Rent", "amount": 12000, "state": "due" },
+      { "due": "2026-12-30", "what": "Electricity", "amount": 2140, "state": "due" },
+      { "due": "2026-12-20", "what": "Internet", "amount": 899, "state": "paid" },
+      { "due": "2026-12-15", "what": "Water", "amount": 412, "state": "paid" },
+      { "due": "2026-12-10", "what": "Phone", "amount": 699, "state": "paid" },
+      { "due": "2026-12-05", "what": "Insurance", "amount": 2270, "state": "paid" }
+    ],
+    "months": [
+      { "month": "Jul", "home": 14100, "other": 2100 }, { "month": "Aug", "home": 15900, "other": 5500 }, { "month": "Sep", "home": 14800, "other": 5000 },
+      { "month": "Oct", "home": 14300, "other": 3200 }, { "month": "Nov", "home": 15200, "other": 4900 }, { "month": "Dec", "home": 14552, "other": 3868 }
+    ],
+    "coming": [
+      { "time": "30 Dec", "title": "Electricity", "text": "$2,140", "tone": "warning" },
+      { "time": "1 Jan", "title": "Rent", "text": "$12,000", "tone": "warning" },
+      { "time": "10 Jan", "title": "Phone", "text": "about $699" }
+    ],
+    "form": { "what": "", "amount": 0, "due": "" }
+  }
+}
