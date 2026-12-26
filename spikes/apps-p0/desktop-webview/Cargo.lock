@@ -211,7 +211,9 @@ name = "app-webview"
 version = "0.0.0"
 dependencies = [
  "gtk",
+ "gtk-sys",
  "serde_json",
+ "webkit2gtk",
  "wry",
 ]
 

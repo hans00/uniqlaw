@@ -1,0 +1,19 @@
+{
+  "name": "apps-p0-rn-probe",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "description": "P0 spike (3) on a phone: the sample HTML app in a React Native WebView, its findings posted back over adb reverse",
+  "main": "index.ts",
+  "dependencies": {
+    "expo": "~58.1.5",
+    "expo-build-properties": "~58.0.12",
+    "react": "19.3.0",
+    "react-native": "0.88.2",
+    "react-native-webview": "14.0.1"
+  },
+  "devDependencies": {
+    "@types/react": "~19.3.0",
+    "typescript": "~6.0.3"
+  }
+}

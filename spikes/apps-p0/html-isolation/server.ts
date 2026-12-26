@@ -30,7 +30,8 @@ export function viewCsp(base: string, self = false): string {
   ].join("; ");
 }
 
-export async function start(appsDir: string): Promise<{ url: string; external: string; hits: Hit[]; actions: { name: string; params: unknown }[]; messages: string[]; tickets: Map<string, { app: string; mode: Mode; cors: boolean; expires: number }>; stop(): void }> {
+/** `ports`: fixed ports instead of free ones (a phone reaches them through `adb reverse`). */
+export async function start(appsDir: string, ports: { main?: number; external?: number } = {}): Promise<{ url: string; external: string; hits: Hit[]; actions: { name: string; params: unknown }[]; messages: string[]; tickets: Map<string, { app: string; mode: Mode; cors: boolean; expires: number }>; stop(): void }> {
   const hits: Hit[] = [], actions: { name: string; params: unknown }[] = [], messages: string[] = [];
   const tickets = new Map<string, { app: string; mode: Mode; cors: boolean; expires: number }>();
   const hostJs = await Bun.build({ entrypoints: [join(import.meta.dir, "host/host.ts")], target: "browser", format: "esm" }).then((b) => b.outputs[0]!.text());
@@ -38,10 +39,10 @@ export async function start(appsDir: string): Promise<{ url: string; external: s
   const hit = (req: Request, via: string): void => { hits.push({ via, cookie: authed(req), origin: req.headers.get("origin"), referer: req.headers.get("referer"), site: req.headers.get("sec-fetch-site") }); };
   const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
-  const external = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch(req) { hit(req, new URL(req.url).searchParams.get("via") ?? "external"); return new Response("ok", { headers: { "access-control-allow-origin": "*" } }); } });
+  const external = Bun.serve({ port: ports.external ?? 0, hostname: "127.0.0.1", fetch(req) { hit(req, new URL(req.url).searchParams.get("via") ?? "external"); return new Response("ok", { headers: { "access-control-allow-origin": "*" } }); } });
 
   const server = Bun.serve({
-    port: 0, hostname: "127.0.0.1",
+    port: ports.main ?? 0, hostname: "127.0.0.1",
     async fetch(req) {
       const url = new URL(req.url), path = url.pathname;
       if (path === "/login") return new Response(null, { status: 302, headers: [["location", "/blank"], ["set-cookie", "uq_dev=secret; HttpOnly; SameSite=Strict; Path=/"], ["set-cookie", "visible=1; SameSite=Strict; Path=/"]] });

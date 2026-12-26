@@ -1,0 +1,10 @@
+{
+  "expo": {
+    "name": "UQ Spike Probe",
+    "slug": "uniqlaw-spike-probe",
+    "version": "0.0.0",
+    "platforms": ["android"],
+    "android": { "package": "me.hans00.uniqlaw.spike", "allowBackup": false },
+    "plugins": [["expo-build-properties", { "android": { "usesCleartextTraffic": true } }]]
+  }
+}
