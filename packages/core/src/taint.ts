@@ -12,7 +12,9 @@ import { extractRaw, type SessionLedger } from "./targets.ts";
 export type TaintKind =
   | "web" | "network" | "remote-output" | "third-party-tool" | "subagent-output"
   | "file-outside-scope" | "untracked-file" | "project-file" | "derived-file" | "human-attachment"
-  | "peer-message" | "cron-message" | "a2a-message" | "unlisted-sender";
+  | "peer-message" | "cron-message" | "a2a-message" | "unlisted-sender"
+  /** What an app's action carried into the turn: values of its data model and the action's parameters (docs/design/apps.md §4.5). */
+  | "app-data";
 
 export interface TaintSource {
   kind: TaintKind;

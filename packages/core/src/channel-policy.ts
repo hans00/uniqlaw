@@ -29,6 +29,9 @@ export const TOOL_GROUPS: Record<ToolGroup, ToolGroupDef> = {
   agents: { mcp: [], claude: ["Task", "Agent", "Workflow", "Skill"] },
   // Scheduling: UniQlaw cron and the heartbeat agenda, plus Claude Code's own schedulers / remote agents.
   cron: { mcp: ["cron_list", "cron_save", "cron_delete", "agenda_add", "agenda_update", "agenda_done", "agenda_list", "heartbeat_next"], claude: ["CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger"] },
+  // Apps (docs/design/apps.md): the small programs the agent makes for the owner. An app's actions run in the daemon
+  // with the owner's standing (HTTP requests with the settings' env, UniQlaw's own tools), so this is cron's level.
+  apps: { mcp: ["app_list", "app_get", "app_save", "app_patch", "app_data", "app_history", "app_rollback", "app_delete"], claude: [] },
   worker: { mcp: ["worker_start", "worker_stop"], claude: [] },
   // Talking to other sessions (ListAgents / SendMessage are always disallowed by claude-common).
   xsession: { mcp: ["agents_list", "agent_ask", "agent_trigger", "task_status", "a2a_discover", "a2a_connect", "a2a_disconnect"], claude: ["SendToProject", "SendToProjectContext", "ListAgents", "SendMessage"] },
