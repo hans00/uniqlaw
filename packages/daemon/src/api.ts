@@ -17,11 +17,12 @@ import type { ComputerUse, ScreenSocketData } from "./computer.ts";
 import { mainScreen, type MainScreenData, type NodeScreenData, type RemoteViewerData } from "./remote-screens.ts";
 import type { NodeHub, NodeSocketData } from "./nodes.ts";
 import type { NodeLinks } from "./node-links.ts";
-import type { ChatReply, NodeLinkConfig } from "./node-uplink.ts";
+import { viewHeaders } from "@uniqlaw/apps";
+import { nodeViewFolders, nodeViewPath, type ChatReply, type NodeLinkConfig, type NodeUplink } from "./node-uplink.ts";
 import type { NodePairing } from "./node-pair.ts";
 import { deliveryOf, type PhoneAlerts, type PhoneUploads, type FcmSender } from "./phone.ts";
 import { checkPermissions, readPermissionsDoc, writePermissionsDoc } from "./permissions-file.ts";
-import { appsRoute, type AppsApi } from "./apps-api.ts";
+import { appsRoute, viewRoute, type AppsApi } from "./apps-api.ts";
 import { MASK, maskSettings, readSettingsFile, readSettingsHistory, riskyChanges, settingsHistory, unmaskSettings, validateSettings, writeSettingsFile, type SchemaCheck } from "./settings-file.ts";
 
 export interface ApiOptions {
@@ -349,6 +350,25 @@ export function startApi(o: ApiOptions) {
               ...(asset.scriptHashes?.length ? { "content-security-policy": page["content-security-policy"].replace("script-src 'self'", `script-src 'self' ${asset.scriptHashes.join(" ")}`) } : {}) } });
           }
           if (!path.startsWith("/api/")) return json({ ok: false, error: "not found" }, 404);
+          // An HTML app's own files (docs §23): the ticket in the address is the whole right to read them. No cookie
+          // is looked at, and the page asks from an origin of its own, so this comes before the cross-site check.
+          // Only a hub may say which host the browser used.
+          if (o.apps) {
+            const view = viewRoute(o.apps, req, path, () => { const who = identify(req); return who?.kind === "hub" || (who?.kind === "device" && req.headers.has(VIA_ID_HEADER)); });
+            if (view) return view;
+          }
+          // The same at a computer, for its desktop app's webview (docs §23): the files come over the link, by the
+          // ticket alone; the policy names this route's own folder on this host. Anything else is "not found".
+          if (path.startsWith("/api/node/apps/view/")) {
+            const none = () => new Response("not found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
+            const v = nodeViewPath(path), folders = v && nodeViewFolders(req.headers.get("host") ?? "", v.link, v.id, v.ticket);
+            if (!v || !folders || (req.method !== "GET" && req.method !== "HEAD")) return none();
+            let link: NodeUplink | undefined;
+            try { link = o.links?.()?.pick(v.link); } catch { /* no such link */ }
+            const f = await link?.appView(v.id, v.ticket, v.rel);
+            if (!f) return none();
+            return new Response(req.method === "HEAD" ? null : new Uint8Array(f.body), { headers: viewHeaders(folders, f.type) });
+          }
           const refused = crossSiteRefusal(req);
           if (refused) return json({ ok: false, error: refused }, 403);
           // ── computer nodes (docs §18): pairing is open like the console's; the link needs a node token, checked
@@ -819,7 +839,7 @@ export function startApi(o: ApiOptions) {
               if (req.method === "POST" && path === "/api/node/apps") {
                 const b = (await req.json()) as Record<string, unknown> & { do?: unknown; link?: string };
                 const what = String(b.do ?? "");
-                if (!["ask", "get", "open", "close", "action", "say", "pin", "delete"].includes(what)) return json({ ok: false, error: "do: ask, get, open, close, action, say, pin or delete" }, 400);
+                if (!["ask", "get", "open", "close", "action", "say", "message", "state", "pin", "delete"].includes(what)) return json({ ok: false, error: "do: ask, get, open, close, action, say, message, state, pin or delete" }, 400);
                 const { do: _do, link, ...args } = b;
                 return json({ ok: true, ...await live.pick(link)!.apps(what, args) });
               }

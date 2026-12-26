@@ -485,6 +485,8 @@ html[data-embed] main { padding: 10px; }
 @media (min-width: 1000px) { .app-screen.with-panel { grid-template-columns: minmax(0, 1fr) minmax(300px, 380px); } .app-panel { position: sticky; top: 64px; } }
 .app-main { width: 100%; max-width: 920px; margin: 0 auto; min-width: 0; }
 .app-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+/* An HTML app's page: a frame of its own, as wide as the app area; as high as the page says, or the rest of the window. */
+.app-frame { display: block; width: 100%; height: calc(100vh - 190px); min-height: 160px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
 .app-bar h2 { margin: 0; font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-bar .app-icon { width: 30px; height: 30px; font-size: 17px; border-radius: 8px; }
 .app-bar button.on { color: var(--accent); }

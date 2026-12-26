@@ -1,5 +1,6 @@
-// One app, drawn by the phone itself (docs/design/apps.md §5.4): its title bar, its components (app-render.tsx),
-// what an action said, and the way to the chat where the agent answers. As the console's page (pages/apps.tsx):
+// One app, drawn by the phone itself (docs/design/apps.md §5.4): its title bar, its components (app-render.tsx) or,
+// for an app made of a page of its own, that page in a web view (app-webview.tsx), what an action said, and the
+// way to the chat where the agent answers. As the console's page (pages/apps.tsx):
 // the daemon is told while the screen shows the app, the app's events change it in place, and an input that was
 // not accepted goes back to what it was.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -13,8 +14,10 @@ import type { ScreenProps } from "../app.tsx";
 import { ApiError, call } from "../api.ts";
 import { fetched, ownColors, uploadPath } from "../app-logic.ts";
 import { AppSurface, type AppHost } from "../app-render.tsx";
+import { pageHost, viewAddress, type AppView } from "../app-web.ts";
+import { AppWebView, type AppPage } from "../app-webview.tsx";
 import { appPage } from "../apps.ts";
-import { t } from "../i18n.ts";
+import { locale, t } from "../i18n.ts";
 import { useSession } from "../session.ts";
 import { AppState, OSM_CREDIT, OSM_TILES, renewEvery, type AppDoc, type AppEvent, type Json, type RunResult } from "../shared.ts";
 import { ThemeContext, useColors } from "../theme.ts";
@@ -45,14 +48,22 @@ export function AppScreen({ navigation, route }: ScreenProps<"App">) {
   const [held, setHeld] = useState(false);
   const [pulling, setPulling] = useState(false);
   const ref = useRef<AppState | null>(null);
+  // An app made of a page: where the page is for this screen (the daemon's ticket is in it), and the page itself.
+  const [view, setView] = useState<string>();
+  const [reopen, setReopen] = useState(0);
+  const page = useRef<AppPage>(null);
+  // The ticket this screen had: given back after the phone's app was away, so the page it shows stays good.
+  const ticket = useRef<string | undefined>(undefined);
   const redraw = () => setTick((x) => x + 1);
   const toast = useCallback((text: string, tone: Toast["tone"] = "info") => {
     const mine = ++toastId;
     setToasts((l) => [...l.slice(-3), { id: mine, text, tone }]);
     setTimeout(() => setToasts((l) => l.filter((x) => x.id !== mine)), tone === "error" ? 7000 : 3500);
   }, []);
-  const take = useCallback((doc: AppDoc) => { if (ref.current) ref.current.load(doc); else { ref.current = new AppState(doc); setState(ref.current); } setErr(""); redraw(); }, []);
+  const take = useCallback((doc: AppDoc) => { if (ref.current) ref.current.load(doc); else { ref.current = new AppState(doc); setState(ref.current); } setErr(""); redraw(); page.current?.data(); }, []);
   const fetchApp = useCallback(() => call<{ app: AppDoc }>(server, base).then((r) => take(r.app), (e) => { if (gone404(e)) setGone(true); else setErr(errorText(e)); }), [server, base, take]);
+  // The app as it is now and, for one made of a page, the page loaded again.
+  const refresh = useCallback(() => fetchApp().then(() => page.current?.reload()), [fetchApp]);
 
   // In front: this screen is the one shown, and the phone's app is the one in use.
   const focused = useIsFocused();
@@ -68,9 +79,12 @@ export function AppScreen({ navigation, route }: ScreenProps<"App">) {
     const open = async () => {
       if (stopped) return;
       try {
-        const r = await call<{ sub: string; ttlMs: number; app: AppDoc }>(server, `${base}/open`, sub ? { sub } : {});
+        const r = await call<{ sub: string; ttlMs: number; app: AppDoc; view?: AppView }>(server, `${base}/open`, sub ? { sub } : ticket.current ? { ticket: ticket.current } : {});
         if (stopped) { void call(server, `${base}/close`, { sub: r.sub }).catch(() => {}); return; }
         sub = r.sub;
+        // The page's files are served to this open only: a new open, a new address, and the page loads from it.
+        ticket.current = r.view?.ticket;
+        if (r.view) setView(viewAddress(server.base, instance.prefix, r.view.url));
         // The answer is the app as it is now: catches up with anything the event stream missed.
         if (!ref.current || r.app.seq !== ref.current.doc.seq || r.app.rev !== ref.current.doc.rev) take(r.app);
         timer = setTimeout(() => void open(), renewEvery(r.ttlMs));
@@ -83,7 +97,7 @@ export function AppScreen({ navigation, route }: ScreenProps<"App">) {
     };
     void open();
     return () => { stopped = true; clearTimeout(timer); if (sub) void call(server, `${base}/close`, { sub }).catch(() => {}); };
-  }, [shown, server, base, take]);
+  }, [shown, server, base, instance.prefix, take, reopen]);
 
   const chat = useCallback((to?: string) => {
     const doc = ref.current?.doc;
@@ -98,11 +112,11 @@ export function AppScreen({ navigation, route }: ScreenProps<"App">) {
       if (ev.op === "action") { setRunning((n) => (ev.state === "start" ? n + 1 : Math.max(0, n - 1))); return; }
       if (!s) return;
       const r = s.apply(ev as unknown as AppEvent);
-      if (r === "data") redraw(); else if (r === "reload") void fetchApp(); else if (r === "removed") setGone(true);
+      if (r === "data") { redraw(); page.current?.data(); } else if (r === "reload") void refresh(); else if (r === "removed") setGone(true);
     }
     // The agent asks something about this app (a permission, a choice): show where it can be answered.
     if (s && ev.type === "console" && ev.op === "choice" && ev.channelKey === s.doc.session) setAsked(s.doc.session);
-  }), [onEvent, id, fetchApp]);
+  }), [onEvent, id, refresh]);
   // The stream came back: what it missed is not coming again.
   useEffect(() => { if (live && ref.current) { setRunning(0); void fetchApp(); } }, [live, fetchApp]);
 
@@ -142,9 +156,19 @@ export function AppScreen({ navigation, route }: ScreenProps<"App">) {
   const doc = state?.doc, name = doc?.name ?? route.params.title;
   // The app's own colour is the accent of everything drawn inside it.
   const inApp = useMemo(() => ownColors(c, doc?.accent), [c, doc?.accent]);
-  // An app made of a page of its own is the console's to show.
+  // An app made of a page of its own: what the page asks for over the bridge.
   const html = doc?.tier === "html";
-  useEffect(() => { if (html) navigation.replace("Console", { page: appPage(id), title: name, instance: instance.id }); }, [html, navigation, id, name, instance.id]);
+  const dark = useRef(c.dark);
+  dark.current = c.dark;
+  const web = useMemo(() => pageHost({
+    post: (path, body) => call(server, `${base}/${path}`, body),
+    data: () => ref.current?.doc.data ?? null,
+    dark: () => dark.current,
+    locale,
+    open: (url) => Linking.openURL(url),
+    toast,
+    words: errorText,
+  }), [server, base, toast]);
   useLayoutEffect(() => {
     const icon = (glyph: keyof typeof Ionicons.glyphMap, label: string, onPress: () => void, dot = false) => (
       <Pressable accessibilityRole="button" accessibilityLabel={label} hitSlop={8} onPress={onPress} style={{ padding: 6 }}>
@@ -152,14 +176,14 @@ export function AppScreen({ navigation, route }: ScreenProps<"App">) {
     navigation.setOptions({ title: name, headerRight: () => (
       <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
         {running > 0 ? <ActivityIndicator accessibilityLabel={t("running")} size="small" color={c.accent} /> : null}
-        {icon("refresh", t("Refresh"), () => void fetchApp())}
+        {icon("refresh", t("Refresh"), () => void refresh())}
         {doc ? icon("chatbubble-ellipses-outline", t("{name}'s replies", { name: identity.name }), () => chat(), !!asked) : null}
         {doc ? icon("ellipsis-horizontal", t("More"), () => setMenu(true)) : null}
       </View>) });
-  }, [navigation, name, c.fg, c.accent, running, !!doc, asked, identity.name, fetchApp, chat]);
+  }, [navigation, name, c.fg, c.accent, running, !!doc, asked, identity.name, refresh, chat]);
 
   if (gone) return <View style={[s.center, { backgroundColor: c.bg }]}><Note>{t("This app is not there any more.")}</Note><Button title={t("All apps")} onPress={() => navigation.goBack()} /></View>;
-  if (!state || !host || !doc || html) return <View style={[s.center, { backgroundColor: c.bg }]}>{err ? <><Note tone="danger">{err}</Note><Button title={t("Retry")} onPress={() => void fetchApp()} /></> : <ActivityIndicator color={c.accent} />}</View>;
+  if (!state || !host || !doc) return <View style={[s.center, { backgroundColor: c.bg }]}>{err ? <><Note tone="danger">{err}</Note><Button title={t("Retry")} onPress={() => void fetchApp()} /></> : <ActivityIndicator color={c.accent} />}</View>;
 
   const item = (text: string, onPress: () => void, danger = false) => (
     <Pressable accessibilityRole="menuitem" onPress={() => { setMenu(false); onPress(); }} android_ripple={{ color: c.line }} style={s.item}><Text style={{ color: danger ? c.danger : c.fg, fontSize: 16 }}>{text}</Text></Pressable>);
@@ -188,10 +212,10 @@ export function AppScreen({ navigation, route }: ScreenProps<"App">) {
           <Text style={{ color: c.fg, fontSize: 15, flex: 1 }}>{t("{name} asks something about this app.", { name: identity.name })}</Text>
           <Text style={{ color: c.accent, fontSize: 15, fontWeight: "600" }}>{t("Answer")}</Text>
         </Pressable>) : null}
-      <ScrollView scrollEnabled={!held} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 24, paddingLeft: insets.left + 16, paddingRight: insets.right + 16 }}
+      {html ? <AppWebView ref={page} view={view} host={web} dark={c.dark} onExpired={() => { ticket.current = undefined; setReopen((n) => n + 1); }} insets={insets} /> : <ScrollView scrollEnabled={!held} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 24, paddingLeft: insets.left + 16, paddingRight: insets.right + 16 }}
         refreshControl={<RefreshControl enabled={!held} refreshing={pulling} tintColor={c.accent} onRefresh={() => { setPulling(true); void fetchApp().finally(() => setPulling(false)); }} />}>
         <ThemeContext.Provider value={inApp}><AppSurface host={host} /></ThemeContext.Provider>
-      </ScrollView>
+      </ScrollView>}
       <View pointerEvents="none" accessibilityLiveRegion="polite" style={[s.toasts, { bottom: insets.bottom + 16 }]}>
         {toasts.map((x) => <View key={x.id} style={[s.toast, x.tone === "error" ? { backgroundColor: c.danger, borderRadius: 10 } : { backgroundColor: c.fg }]}><Text style={{ color: x.tone === "error" ? "#fff" : c.bg, fontSize: 14 }}>{x.text}</Text></View>)}
       </View>

@@ -3,6 +3,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parseAddress } from "../src/address.ts";
 import { appIcon, blend, buttonShape, cardGridColumns, clock, columnWeight, dateKind, dateOf, dateShown, dateText, fetched, fileName, fillsRow, flowRows, gridColumns, listColumns, mapsLink, nextSort, ownColors, pick, rangeReady, seriesColor, sliderAt, sliderShare, sliderStep, slides, sortRows, surfaces, tileAgent, toneColor, toneOf, uploadPath, zoomBy } from "../src/app-logic.ts";
+import { PAGE_SHIM, PageLink, deliverScript, mayLoad, pageHost, ticketGone, viewAddress, type BridgeJson, type Rpc } from "../src/app-web.ts";
 import { appPage, appRow, changesApps, drawnHere } from "../src/apps.ts";
 import { COMPONENT_NAMES, COMPOSITES, NOT_DRAWN } from "../../../packages/console/src/app/apps-catalog.ts";
 import { ICONS } from "../../../packages/console/src/app/apps-icons.ts";
@@ -11,7 +12,7 @@ import { desktopsIn, desktopsOf } from "../src/desktops.ts";
 import { DICTS, pickLang } from "../src/i18n.ts";
 import zhTW from "../src/i18n/zh-TW.ts";
 import { pollPairing, startPairing } from "../src/pairing.ts";
-import type { Entry } from "../src/shared.ts";
+import { AppState, type AppDoc, type Entry } from "../src/shared.ts";
 import { sseParser, type Frame } from "../src/sse.ts";
 
 describe("parseAddress", () => {
@@ -112,8 +113,8 @@ test("apps: what a row shows, the page that opens one, and the events that chang
   // A name of the icon set is drawn; one the set doesn't have leaves the first letter.
   expect(appRow({ ...app, icon: "light" })).toMatchObject({ glyph: "L", path: ICONS.light, sub: "" });
   expect(appRow({ ...app, icon: "noSuchIcon" })).toEqual({ glyph: "L", title: "living room", sub: "", broken: false });
-  // The phone draws an app made of components; a page of its own, or one that can't be read, is the console's.
-  expect([drawnHere(app), drawnHere({ ...app, tier: "html" }), drawnHere({ ...app, error: "x" })]).toEqual([true, false, false]);
+  // The phone shows an app itself, of components or of a page of its own; one that can't be read is the console's.
+  expect([drawnHere(app), drawnHere({ ...app, tier: "html" }), drawnHere({ ...app, error: "x" })]).toEqual([true, true, false]);
   expect(appRow({ ...app, name: "廚房", error: "ui.json: not JSON", description: "x" })).toEqual({ glyph: "廚", title: "廚房", sub: "ui.json: not JSON", broken: true });
   // The one line: what is wrong, else how things are, else what the app is.
   expect(appRow({ ...app, description: "Lights and air", status: "26.1 °C · 2 lights on" }).sub).toBe("26.1 °C · 2 lights on");
@@ -244,5 +245,116 @@ describe("the phone's own renderer of apps", () => {
   });
   test("a player's clock", () => {
     expect([clock(0), clock(65.9), clock(3725), clock(NaN), clock(-3)]).toEqual(["0:00", "1:05", "1:02:05", "0:00", "0:00"]);
+  });
+});
+
+describe("an app made of a page of its own", () => {
+  const view = "http://127.0.0.1:4180/api/apps/probe/view/TICKET/index.html";
+  test("the page's address: after the phone's own, a hub's instance included", () => {
+    const url = "/api/apps/probe/view/TICKET/index.html";
+    expect(viewAddress("http://127.0.0.1:4180", "", url)).toBe(view);
+    expect(viewAddress("https://hub.example/uq/", "/i/home", url)).toBe("https://hub.example/uq/i/home/api/apps/probe/view/TICKET/index.html");
+  });
+  test("the web view loads the page's own folder and nothing else", () => {
+    const folder = "http://127.0.0.1:4180/api/apps/probe/view/TICKET/";
+    for (const ok of [view, `${folder}js/app.js`, `${folder}_uniqlaw/ext-apps.js`, `${folder}index.html?x=1#top`, "about:blank"]) expect([ok, mayLoad(ok, view)]).toEqual([ok, true]);
+    for (const no of ["http://127.0.0.1:4180/api/apps", "http://127.0.0.1:4180/api/apps/probe", "http://127.0.0.1:4180/api/apps/probe/view/OTHER/index.html", `${folder}../../../../apps`, `${folder}%2e%2e/%2e%2e/x`, `${folder}..%2f..%2fx`,
+      "http://127.0.0.1:4180/", "https://example.com/", "http://127.0.0.1:4180.evil.example/api/apps/probe/view/TICKET/index.html", "file:///data/x", "javascript:alert(1)", "intent://x#Intent;end", "data:text/html,x", ""]) expect([no, mayLoad(no, view)]).toEqual([no, false]);
+    // No address yet: nothing is let through, not even a blank page's neighbours.
+    expect(mayLoad("http://127.0.0.1:4180/api/apps", "")).toBe(false);
+    expect(PAGE_SHIM).toContain("window.ReactNativeWebView.postMessage(text)");
+    expect(PAGE_SHIM.trimEnd().endsWith("true;")).toBe(true);
+  });
+  test("a message for the page is a script that cannot be broken out of", () => {
+    const s = deliverScript({ jsonrpc: "2.0", method: "x", params: { a: "</script>\u2028\u2029\"'\\" } });
+    expect(s.startsWith("window.__uniqlawDeliver && window.__uniqlawDeliver({")).toBe(true);
+    expect(/[\u2028\u2029]/.test(s)).toBe(false);
+    let got: unknown;
+    new Function("window", s)({ __uniqlawDeliver: (m: unknown) => { got = m; } });
+    expect(got).toEqual({ jsonrpc: "2.0", method: "x", params: { a: "</script>\u2028\u2029\"'\\" } });
+  });
+  test("which answers mean the ticket is no longer good", () => {
+    expect([404, 403, 410, 500, 200].map(ticketGone)).toEqual([true, true, true, false, false]);
+  });
+
+  const world = (answers: Record<string, unknown> = {}) => {
+    const posts: [string, unknown][] = [], toasts: [string, string?][] = [], opened: string[] = [], sent: Rpc[] = [];
+    let data: BridgeJson = { n: 1 }, dark = false;
+    const host = pageHost({
+      post: async (path, body) => { posts.push([path, body]); const a = answers[path]; if (a instanceof Error) throw a; return a ?? { ok: true }; },
+      data: () => data, dark: () => dark, locale: "zh-TW", open: (u) => { opened.push(u); }, toast: (text, tone) => { toasts.push(tone ? [text, tone] : [text]); }, words: (e) => (e as Error).message });
+    let at = view;
+    const link = new PageLink({ host, view: () => view, at: () => at, inject: (js) => { new Function("window", js)({ __uniqlawDeliver: (m: Rpc) => { sent.push(m); } }); } });
+    const say = (m: Rpc, from = view) => { at = from; return link.heard(JSON.stringify(m)); };
+    const ask = async (id: number, method: string, params: Record<string, unknown> = {}) => { say({ jsonrpc: "2.0", id, method, params }); for (let i = 0; i < 5; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); return sent.find((m) => m.id === id)!; };
+    return { posts, toasts, opened, sent, link, say, ask, set: (d: BridgeJson) => { data = d; }, night: () => { dark = true; } };
+  };
+
+  test("what the page asks for becomes the daemon's calls", async () => {
+    const w = world({ "actions/lamp%2Fon": { ok: true, run: "r1", toast: "On" }, "actions/broken": new Error("no such action") });
+    const init = await w.ask(1, "ui/initialize") as { result: { hostContext: Record<string, unknown> } };
+    expect(init.result.hostContext).toMatchObject({ theme: "light", locale: "zh-TW", platform: "mobile", viewState: { n: 1 } });
+    expect(w.link.ready).toBe(false);
+    w.say({ jsonrpc: "2.0", method: "ui/notifications/initialized" });
+    expect(w.link.ready).toBe(true);
+    expect(w.sent.at(-1)).toMatchObject({ method: "ui/notifications/tool-result", params: { structuredContent: { data: { n: 1 } } } });
+
+    expect(await w.ask(2, "tools/call", { name: "lamp/on", arguments: { level: 3 } })).toMatchObject({ result: { content: [{ type: "text", text: "On" }] } });
+    expect(w.posts.at(-1)).toEqual(["actions/lamp%2Fon", { params: { level: 3 } }]);
+    expect(w.toasts).toEqual([["On"]]);
+    // An action that fails is an answer the page reads, and the person is told.
+    expect(await w.ask(3, "tools/call", { name: "broken" })).toMatchObject({ result: { isError: true, content: [{ type: "text", text: "no such action" }] } });
+    expect(w.toasts.at(-1)).toEqual(["no such action", "error"]);
+
+    await w.ask(4, "ui/message", { role: "user", content: [{ type: "text", text: "water the plants" }] });
+    expect(w.posts.at(-1)).toEqual(["message", { text: "water the plants" }]);
+    await w.ask(5, "ui/set-view-state", { state: { tab: 2 } });
+    expect(w.posts.at(-1)).toEqual(["state", { data: { tab: 2 } }]);
+
+    expect(await w.ask(6, "ui/open-link", { url: "https://example.com/a" })).toMatchObject({ result: {} });
+    expect(await w.ask(7, "ui/open-link", { url: "intent://x#Intent;end" })).toMatchObject({ result: { isError: true } });
+    expect(await w.ask(8, "ui/open-link", { url: "file:///data/x" })).toMatchObject({ result: { isError: true } });
+    expect(w.opened).toEqual(["https://example.com/a"]);
+  });
+
+  test("the page hears of new data and of the theme once it is ready, and a page loaded again starts over", async () => {
+    const w = world();
+    w.set({ n: 2 });
+    w.link.data();
+    expect(w.sent).toEqual([]);
+    w.say({ jsonrpc: "2.0", method: "ui/notifications/initialized" });
+    w.sent.length = 0;
+    // A data event: AppState takes the patch, the page is told what the data is now.
+    const doc = { id: "probe", name: "Probe", tier: "html", rev: 1, pinned: false, catalog: "", session: "app:probe", actions: {}, ui: [], data: { n: 2 }, seq: 4 } as unknown as AppDoc;
+    const state = new AppState(doc);
+    expect(state.apply({ type: "app", op: "data", app: "probe", seq: 5, patch: [{ op: "replace", path: "/n", value: 3 }], at: 0 })).toBe("data");
+    w.set(state.doc.data as BridgeJson);
+    w.link.data();
+    expect(w.sent.map((m) => m.method)).toEqual(["ui/notifications/host-context-changed", "ui/notifications/tool-result"]);
+    expect(w.sent[1]).toMatchObject({ params: { structuredContent: { data: { n: 3 } } } });
+    w.night();
+    w.link.theme();
+    expect(w.sent.at(-1)).toMatchObject({ method: "ui/notifications/host-context-changed", params: { theme: "dark" } });
+    // A new definition: the screen fetches the app and loads the page again; the new page is told nothing until
+    // it says it is ready.
+    expect(state.apply({ type: "app", op: "def", app: "probe", rev: 2, at: 0 })).toBe("reload");
+    w.link.started();
+    w.sent.length = 0;
+    expect(w.link.ready).toBe(false);
+    w.link.data();
+    expect(w.sent).toEqual([]);
+  });
+
+  test("only the app's own page is heard", async () => {
+    const w = world();
+    const m: Rpc = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "x" } };
+    expect(w.say(m, "https://example.com/")).toBe(false);
+    expect(w.say(m, "http://127.0.0.1:4180/api/apps/other/view/T/index.html")).toBe(false);
+    expect(w.say(m, "about:blank")).toBe(false);
+    expect(w.say(m, "")).toBe(false);
+    expect(w.link.heard("not json")).toBe(false);
+    await new Promise((r) => setTimeout(r, 0));
+    expect([w.posts, w.sent]).toEqual([[], []]);
+    expect(w.say(m)).toBe(true);
   });
 });

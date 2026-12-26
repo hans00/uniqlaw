@@ -41,8 +41,7 @@ test("nothing is saved when anything is wrong, and every problem is said", () =>
   const two = failure(() => store.save("remote", { manifest: { name: "Remote", actions: { go: { type: "launch" }, run: { type: "command", argv: ["ls"] }, ask: { type: "agent", prompt: "hi" } },
     sources: { tick: { type: "poll", every: 1, action: "gone" }, think: { type: "poll", every: 5, action: "ask" }, live: { type: "ws", url: "ws://x" } } }, ui: [{ id: "root", component: "Gauge" }, ...BUTTON("b", "nope")] }));
   expect(two.split("\n").slice(1)).toEqual([
-    '- /manifest/actions/go/type: must be "state", "http", "tool" or "agent"',
-    '- /manifest/actions/run: "command" actions are not available yet: use "http", or ask the owner',
+    '- /manifest/actions/go/type: must be "state", "http", "command", "tool" or "agent"',
     "- /manifest/sources/tick/every: Too small: expected number to be >=2",
     '- /manifest/sources/think/action: a source can\'t run an "agent" action: use a cron job, whose agent calls app_data',
     '- /manifest/sources/live: "ws" sources are not available yet: use "poll"',
@@ -51,7 +50,7 @@ test("nothing is saved when anything is wrong, and every problem is said", () =>
   ]);
   expect(failure(() => store.save("Bad_Id", { manifest: { name: "x" }, ui: ROOT }))).toContain("is not an app id");
   expect(failure(() => store.save("../etc", { manifest: { name: "x" }, ui: ROOT }))).toContain("is not an app id");
-  expect(failure(() => store.save("web", { manifest: { name: "x", tier: "html" }, ui: ROOT }))).toContain("HTML apps are not available yet");
+  expect(failure(() => store.save("web", { manifest: { name: "x", tier: "html" }, ui: ROOT }))).toContain("an HTML app has no components");
   expect(failure(() => store.save("big", { manifest: { name: "x" }, ui: ROOT, data: { blob: "x".repeat(1024 * 1024) } }))).toContain("the most is 1048576");
 });
 

@@ -3,7 +3,7 @@
 // link carries requests both ways. The node's task table is the source of truth: on every (re)connect the hub asks
 // it about each task still open here, so a dropped link or a restart of either side loses no result.
 import type { ServerWebSocket } from "bun";
-import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
+import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +12,7 @@ import {
 } from "@uniqlaw/core";
 import { randomUUID } from "node:crypto";
 import { ACTION_NAME, APP_ID, type Apps } from "@uniqlaw/apps";
+import { APP_VIEW_FILE_MAX } from "./node-uplink.ts";
 import { APP_PARAMS_MAX, type AppsApi } from "./apps-api.ts";
 import type { ComputerUse, ScreenSocketData } from "./computer.ts";
 import { RemoteScreens } from "./remote-screens.ts";
@@ -304,7 +305,7 @@ class NodeLink implements ComputerLink {
     switch (what) {
       case "get": return { app: apps.view(id) };
       case "open": {
-        const r = apps.open(id, typeof a.sub === "string" ? a.sub : undefined);
+        const r = apps.open(id, typeof a.sub === "string" ? a.sub : undefined, typeof a.ticket === "string" ? a.ticket : undefined);
         if (!r) throw new Error(`there is no app "${id}"`);
         this.appLeases.set(id, Date.now() + r.ttlMs + 5000);
         return r;
@@ -318,6 +319,27 @@ class NodeLink implements ComputerLink {
         return apps.run(id, name, params as Parameters<Apps["run"]>[2], { device });
       }
       case "say": return apps.say(id, text(), device);
+      // An HTML app (docs/design/apps.md §4.4): what its page says to the agent, and the data it keeps itself.
+      case "message": return apps.message(id, text(), device);
+      case "state": {
+        if (!("data" in a)) throw new Error("data is required");
+        return apps.setState(id, a.data as Parameters<Apps["setState"]>[1]);
+      }
+      case "view": {
+        // A file of an HTML app for the computer's own window, by the ticket `open` gave it: read from the disk a
+        // piece at a time (a frame holds 8 MB at most), and the ticket is looked at again for every piece.
+        const index = Number(a.index) || 0, f = apps.viewFile(id, String(a.ticket ?? ""), typeof a.path === "string" ? a.path : "");
+        if (!f || index < 0 || !Number.isInteger(index)) throw new Error("not found");
+        const size = statSync(f.file).size;
+        if (size > APP_VIEW_FILE_MAX) throw new Error("not found (the file is too large to show at a computer)");
+        if (index * LINK_FILE_CHUNK > size) throw new Error("not found");
+        const fh = await open(f.file, "r");
+        try {
+          const buf = Buffer.alloc(Math.min(LINK_FILE_CHUNK, size - index * LINK_FILE_CHUNK));
+          const { bytesRead } = await fh.read(buf, 0, buf.length, index * LINK_FILE_CHUNK);
+          return { type: f.type, size, last: (index + 1) * LINK_FILE_CHUNK >= size, data: buf.subarray(0, bytesRead).toString("base64") };
+        } finally { await fh.close(); }
+      }
       case "pin": {
         if (typeof a.pinned !== "boolean") throw new Error("pinned is required");
         return { pinned: !!store.pin(id, { pinned: a.pinned }).pinned };

@@ -5,14 +5,18 @@
 // What the person does comes back as intents about a row: this file does what the console's renderer does in its
 // components (packages/console/src/app/apps-render.tsx, pages/apps.tsx): write the value on this screen, run the
 // component's action with `{value}`, keep it when that worked and take it back when it did not.
+// An HTML app (§4.4) is not drawn here: its page shows in a window of its own (app-webview.ts), and this file is
+// the host of its bridge; the app's place in the window says so, with a way to bring that window back.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { accentFor, addMonths, dialValueAt, hexToHsv, hsvToHex, hueAt, isHex, monthKey, monthOf, snap } from "@uniqlaw/console/apps-geometry";
+import { createBridge, type Bridge, type BridgeHost, type BridgeJson } from "@uniqlaw/console/apps-bridge";
 import { iconPath } from "@uniqlaw/console/apps-icons";
 import type { Json, Obj, TreeNode } from "@uniqlaw/console/apps-model";
 import { AppState, num, renewEvery, show, type AppDoc, type AppEvent, type AppSummary } from "@uniqlaw/console/apps-state";
 import { appRows, dateShape, emptyUi, DIAL, HUE, NO_APP, type AppHeadV, type AppItemV, type AppRowsView, type AppsV, type AppUi, type RowV } from "./app-view.ts";
+import type { OpenWebview, WebviewOut, WebviewWindow } from "./app-webview.ts";
 import type { NodeClient } from "./client.ts";
 import type { Lang, T } from "./i18n.ts";
 
@@ -46,6 +50,11 @@ export interface AppsDeps {
   fetchTile?(url: string): Promise<Uint8Array>;
   /** Opens an address with the system (http, https or geo only get here). False: nothing took it. */
   openUrl?(url: string): Promise<boolean>;
+  /** Opens an HTML app's own window (app-webview.ts). Without it, or when it gives none, such an app can only be
+   *  opened in the browser. */
+  openWebview?: OpenWebview;
+  /** The address of the main daemon the window is on (its console is there), when this computer knows one. */
+  main?(): string;
   now?(): Date;
 }
 
@@ -61,8 +70,26 @@ const SLIDER_SETTLE_MS = 700;
 const LIST_EVERY_MS = 30_000;
 const EXT: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/bmp": "bmp", "image/svg+xml": "svg" };
 
+/** An HTML app's own window. phase: "opening" until its process says it is up; "closed": the person closed it, or
+ *  left Apps; "none": this computer can't show one (no binary, or it ended before it was up). */
+interface Html {
+  /** Whether the window should be up. While it should not, the app is not held open at the main daemon either. */
+  want: boolean;
+  phase: "opening" | "shown" | "closed" | "none";
+  ticket?: string; win?: WebviewWindow; bridge?: Bridge;
+  /** The window's title as it was last set, and the theme its page was last told. */
+  title?: string; dark?: boolean;
+  /** The page as it was last loaded (its rev), and when a refused address was last said. */
+  rev?: number; refusedAt: number;
+}
+const newHtml = (): Html => ({ want: true, phase: "opening", refusedAt: 0 });
+/** The app's window as it opens. */
+const HTML_WINDOW = { width: 520, height: 720 };
+
 interface Shown {
   id: string; link: string; name: string;
+  /** Set for an HTML app. */
+  html?: Html;
   state?: AppState; sub?: string; renew?: Timer; ui: AppUi;
   error?: string; loading: boolean; note?: string;
   /** Where an input's value went on this screen, by row: taken back if its action fails. */
@@ -107,7 +134,10 @@ export class AppsController {
 
   stop() {
     this.stopped = true;
+    // On the way out there is no time to wait for an app's window: ended at once (by its own handle).
+    const win = this.shown?.html?.win;
     this.leave();
+    win?.kill();
     for (const x of this.toasts) clearTimeout(x.timer);
   }
 
@@ -143,7 +173,7 @@ export class AppsController {
       this.list = [...r.apps.filter((a) => a.pinned), ...r.apps.filter((a) => !a.pinned)];
       this.listError = "";
       const s = this.shown;
-      if (s && s.link === link) { const a = this.list.find((x) => x.id === s.id); if (a) s.name = a.name; }
+      if (s && s.link === link) { const a = this.list.find((x) => x.id === s.id); if (a) { s.name = a.name; if (s.html) this.titleHtml(s, s.html); } }
     } catch (e) { if (this.d.link() === link) this.listError = msg(e); }
     finally {
       this.listLoading = false;
@@ -183,13 +213,20 @@ export class AppsController {
     for (const x of s.refresh.values()) clearInterval(x.timer);
     s.refresh.clear();
     if (s.sub) { const sub = s.sub; s.sub = undefined; void this.d.client()?.appClose(s.id, sub, s.link).catch(() => undefined); }
+    this.closeHtml(s);
   }
 
   async select(id: string) {
     const link = this.d.link();
     // None: back to all of them.
     if (!id) { this.leave(); this.shown = undefined; this.chosen.delete(link); this.view = undefined; this.drawRows(); this.d.render(); return; }
-    if (this.shown?.id === id && this.shown.link === link) { if (!this.shown.sub && !this.shown.loading) await this.open(this.shown); return; }
+    if (this.shown?.id === id && this.shown.link === link) {
+      const s = this.shown;
+      // Chosen again: an HTML app's window comes back (or to the front).
+      if (s.html && !s.html.want) { s.html.want = true; s.html.phase = "opening"; this.drawRows(); }
+      if (!s.sub && !s.loading) await this.open(s); else s.html?.win?.send({ t: "raise" });
+      return;
+    }
     this.leave();
     const a = this.list.find((x) => x.id === id);
     const s: Shown = { id, link, name: a?.name ?? id, ui: emptyUi(), loading: true, at: new Map(), timers: new Map(), refresh: new Map(), dirty: new Set() };
@@ -198,7 +235,7 @@ export class AppsController {
     this.view = undefined;
     this.drawRows();
     this.d.render();
-    if (a?.tier === "html") { s.loading = false; s.error = this.t("This app is a web page of its own, which this window can't show. Open it in the web console or on the phone."); this.d.render(); return; }
+    if (a?.tier === "html") s.html = newHtml();
     await this.open(s);
   }
 
@@ -208,14 +245,20 @@ export class AppsController {
     const c = this.d.client();
     clearTimeout(s.renew); s.renew = undefined;
     if (this.shown !== s || this.mode !== "apps" || this.stopped) return;
+    // An HTML app whose window is closed is shown by no screen: nothing to hold open.
+    if (s.html && !s.html.want) return;
     // No node to ask yet (the window has just started): asked again shortly.
     if (!c) { s.renew = setTimeout(() => void this.open(s), 1000); return; }
     try {
-      const r = await c.appOpen(s.id, s.sub, s.link);
-      if (this.shown !== s || this.mode !== "apps" || this.stopped) { void c.appClose(s.id, r.sub, s.link).catch(() => undefined); return; }
+      const r = await c.appOpen(s.id, s.sub, s.link, s.html?.ticket);
+      if (this.shown !== s || this.mode !== "apps" || this.stopped || (s.html && !s.html.want)) { void c.appClose(s.id, r.sub, s.link).catch(() => undefined); return; }
       s.sub = r.sub; s.loading = false; s.error = undefined;
       if (!s.state || r.app.seq !== s.state.doc.seq || r.app.rev !== s.state.doc.rev) this.take(s, r.app);
       s.renew = setTimeout(() => void this.open(s), renewEvery(r.ttlMs));
+      // An HTML app: its page, in a window of its own, read with the ticket this open gave. (An app can become
+      // one, or stop being one, when its agent rewrites it.)
+      if (r.view) { s.html ??= newHtml(); this.showHtml(s, s.html, r.view.ticket); }
+      else if (s.html) { this.closeHtml(s); s.html = undefined; this.drawRows(); }
     } catch (e) {
       if (this.shown !== s) return;
       s.loading = false;
@@ -228,14 +271,28 @@ export class AppsController {
 
   private take(s: Shown, doc: AppDoc) {
     if (s.state) s.state.load(doc); else s.state = new AppState(doc);
+    const h = s.html;
     s.name = doc.name;
+    if (h) {
+      this.titleHtml(s, h);
+      // A page that was rewritten is loaded again; data that changed is told to the page that is there.
+      if (h.win && h.rev !== undefined && h.rev !== doc.rev) h.win.send({ t: "reload" }); else h.bridge?.dataChanged();
+      h.rev = doc.rev;
+    }
     this.drawRows();
   }
 
   private async reload(s: Shown) {
     const c = this.d.client();
     if (!c) return;
-    try { const r = await c.appGet(s.id, s.link); if (this.shown === s) { s.error = undefined; this.take(s, r.app); } }
+    try {
+      const r = await c.appGet(s.id, s.link);
+      if (this.shown === s) {
+        s.error = undefined; this.take(s, r.app);
+        // It became an HTML app, or stopped being one: opened again as what it is now.
+        if ((r.app.tier === "html") !== !!s.html) { if (s.html) { this.closeHtml(s); s.html = undefined; } else s.html = newHtml(); this.drawRows(); void this.open(s); }
+      }
+    }
     catch (e) { if (this.shown !== s) return; if (/there is no app/.test(msg(e))) this.gone(s); else s.error = msg(e); }
     this.d.render();
   }
@@ -259,9 +316,130 @@ export class AppsController {
     if (e.op === "def" || e.op === "removed") void this.loadList();
     if (!s || !s.state || e.app !== s.id || e.op === "action") return;
     const r = s.state.apply(e);
-    if (r === "data") this.drawRows();
+    if (r === "data") { this.drawRows(); s.html?.bridge?.dataChanged(); }
     else if (r === "reload") void this.reload(s);
     else if (r === "removed") this.gone(s);
+  }
+
+  // ── an HTML app's own window ──
+
+  /** The page's window for this ticket: started if it is not up, started again if the ticket is another. */
+  private showHtml(s: Shown, h: Html, ticket: string) {
+    if (h.win && h.ticket === ticket) return;
+    if (h.win) { const old = h.win; h.win = undefined; h.bridge = undefined; void old.close(); }
+    h.ticket = ticket; h.rev = s.state?.doc.rev;
+    const c = this.d.client();
+    let win: WebviewWindow | undefined;
+    try { win = c && this.d.openWebview?.({ url: c.appViewUrl(s.id, ticket, s.link), title: s.name, ...HTML_WINDOW, on: (m) => this.fromPage(s, h, win, m) }); } catch { win = undefined; }
+    if (!win) { this.noHtml(s, h); return; }
+    const w = win;
+    h.win = w; h.phase = "opening"; h.title = s.name; h.dark = this.d.dark?.() ?? true;
+    h.bridge = createBridge(this.hostOf(s), (m) => w.send({ t: "deliver", data: m }), { name: "uniqlaw-desktop", version: "1" });
+    void w.exited.then(() => {
+      if (h.win !== w) return; // closed from here, or by the person
+      h.win = undefined; h.bridge = undefined;
+      // It ended by itself: before it was up, this computer can't show one (no WebKitGTK, no display).
+      if (h.phase === "opening") { this.noHtml(s, h); return; }
+      if (this.shown === s) { this.leave(); this.toast(this.t("The app's window closed unexpectedly."), "error"); this.drawRows(); }
+    });
+    this.drawRows();
+    this.d.render();
+  }
+
+  /** The window is named after the app, also once the app is renamed. */
+  private titleHtml(s: Shown, h: Html) {
+    if (!h.win || h.title === s.name) return;
+    h.title = s.name;
+    h.win.send({ t: "title", text: s.name });
+  }
+
+  /** No window can show the page here: the app is not held open, and its place says where else it opens. */
+  private noHtml(s: Shown, h: Html) {
+    h.phase = "none";
+    if (this.shown === s) this.leave();
+    this.drawRows();
+    this.d.render();
+  }
+
+  /** The app's window goes (another app is chosen, Apps is left, the app is deleted, this window closes). */
+  private closeHtml(s: Shown) {
+    const h = s.html;
+    if (!h) return;
+    const win = h.win;
+    h.win = undefined; h.bridge = undefined; h.want = false;
+    if (h.phase !== "none") h.phase = "closed";
+    if (win) void win.close();
+    this.drawRows();
+  }
+
+  private fromPage(s: Shown, h: Html, win: WebviewWindow | undefined, m: WebviewOut) {
+    if (!win || h.win !== win) return;
+    switch (m.t) {
+      case "ready": h.phase = "shown"; this.drawRows(); this.d.render(); return;
+      case "message": h.bridge?.receive(m.data); return;
+      case "refused": {
+        // A page is kept inside its own folder; said once in a while, not for every try.
+        if (Date.now() - h.refusedAt < 5000) return;
+        h.refusedAt = Date.now();
+        this.toast(this.t("The app tried to open {url}, which is outside it. That was not opened.", { url: m.url.length > 80 ? `${m.url.slice(0, 79)}…` : m.url }), "error");
+        return;
+      }
+      case "closed": if (this.shown === s) { this.leave(); this.drawRows(); this.d.render(); } else { h.win = undefined; h.bridge = undefined; void win.close(); } return;
+    }
+  }
+
+  /** What the page may ask of its host (the shared bridge, packages/console/src/app/apps-bridge.ts): its own
+   *  actions, words for its agent, its own data, an address opened outside. All of it as this computer. */
+  private hostOf(s: Shown): BridgeHost {
+    const client = (): NodeClient => { const c = this.d.client(); if (!c) throw new Error(this.t("Not connected.")); return c; };
+    return {
+      context: () => ({ theme: (this.d.dark?.() ?? true) ? "dark" : "light", locale: this.d.lang(), platform: "desktop", timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+      data: () => (s.state?.doc.data ?? {}) as BridgeJson,
+      action: async (name, args) => {
+        try { const r = await client().appAction(s.id, name, args, s.link); return { ok: true, ...(r.toast ? { toast: r.toast } : {}) }; }
+        catch (e) { return { ok: false, error: msg(e) }; }
+      },
+      message: async (text) => { await client().appMessage(s.id, text, s.link); },
+      setState: async (data) => { await client().appState(s.id, data, s.link); },
+      openLink: async (url) => { if (!(await this.openUrl(url))) throw new Error(this.t("Nothing on this computer opens it.")); },
+    };
+  }
+
+  /** The main daemon's console at this app, for the browser: where an HTML app opens when no window here can. */
+  private consoleUrl(s: Shown): string | undefined {
+    const main = this.d.main?.() ?? "";
+    return /^https?:\/\/[^/]/i.test(main) ? `${main.replace(/[?#].*$/, "").replace(/\/+$/, "")}/#apps/${encodeURIComponent(s.id)}` : undefined;
+  }
+
+  /** What the app's place in the window shows for an HTML app: where its page is, and a way to it. */
+  private htmlRows(s: Shown, h: Html): RowV[] {
+    const t = this.t, rows: RowV[] = [{ key: "html#root", kind: "column", holds: true, enabled: true, row: 0, col: 0, gap: 12, children: [] }];
+    const add = (r: Omit<RowV, "row" | "col" | "enabled">) => { rows[0]!.children!.push(rows.length); rows.push({ enabled: true, row: rows[0]!.children!.length - 1, col: 0, ...r }); };
+    const line = (key: string, text: string) => add({ key, kind: "text", text, variant: "body" });
+    const button = (key: string, text: string) => {
+      add({ key, kind: "button", holds: true, variant: "primary", hint: "", label: text, step: 250, children: [rows.length + 1] });
+      rows.push({ key: `${key}#t`, kind: "text", enabled: true, row: 0, col: 0, valign: "center", text, variant: "body", plain: true, tone: "onAccent", align: "center" });
+    };
+    if (h.phase === "none") {
+      const url = this.consoleUrl(s);
+      line("html#none", `${t("This app is a web page of its own. This computer can't show it in a window: the web view (WebKitGTK) is missing or did not start.")} ${url ? t("It opens in the browser instead.") : t("Open it in the web console or on the phone.")}`);
+      if (url) button("html#browser", t("Open in the browser"));
+    } else if (h.phase === "closed") {
+      line("html#closed", t("Shown in its own window, which is closed now."));
+      button("html#open", t("Open it again"));
+    } else {
+      line("html#shown", h.phase === "opening" ? t("Opening its own window…") : t("Shown in its own window."));
+      if (h.phase === "shown") button("html#raise", t("Bring it back"));
+    }
+    return rows;
+  }
+
+  private async htmlPress(s: Shown, h: Html, key: string) {
+    switch (key.replace(/#t$/, "")) {
+      case "html#raise": h.win?.send({ t: "raise" }); return;
+      case "html#open": if (h.want) return; h.want = true; h.phase = "opening"; this.drawRows(); await this.open(s); return;
+      case "html#browser": { const url = this.consoleUrl(s); if (!url || !(await this.openUrl(url))) this.toast(this.t("Nothing on this computer opens it."), "error"); return; }
+    }
   }
 
   private toast(text: string, tone: "info" | "error" = "info") {
@@ -275,8 +453,11 @@ export class AppsController {
   viewState(): AppsV {
     const t = this.t, s = this.shown, agent = this.d.agent() || t("the agent");
     const dark = this.d.dark?.() ?? true;
+    // The theme changed: an HTML app's page is told.
+    if (s?.html?.win && s.html.dark !== dark) { s.html.dark = dark; s.html.bridge?.contextChanged(); }
+    // An HTML app is marked: it opens a window of its own, which is heavier than the others.
     const apps = this.list.map((a): AppItemV => ({ id: a.id, name: a.name, icon: iconPath(a.icon) ?? "", status: a.error ?? a.status ?? a.description ?? "", pinned: a.pinned, problem: !!a.error,
-      accent: accentFor(a.accent, dark)?.accent ?? "" }));
+      accent: accentFor(a.accent, dark)?.accent ?? "", tag: a.tier === "html" ? t("Web page") : "" }));
     const hint = !this.d.linked() ? t("Not connected to {name}: its apps show when the link is back.", { name: agent }) : this.listError ? this.listError
       : !this.list.length ? (this.listAt && !this.listLoading ? t("No apps yet. Ask {name} in the chat to make one.", { name: agent }) : t("Loading…")) : t("Choose an app on the left.");
     const doc = s?.state?.doc, own = s ? accentFor(doc?.accent ?? this.list.find((a) => a.id === s.id)?.accent, dark) : undefined;
@@ -295,7 +476,8 @@ export class AppsController {
       this.scheduled = false;
       const s = this.shown;
       let rows: RowV[] = [];
-      if (s?.state) {
+      if (s?.html) { rows = this.htmlRows(s, s.html); this.view = undefined; }
+      else if (s?.state) {
         const day = this.now(), pad = (n: number) => String(n).padStart(2, "0");
         this.view = appRows(s.state, s.ui, { t: this.t, lang: this.d.lang(), today: `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`,
           image: (url) => this.pictures.get(`${s.link ?? ""}\n${s.id}\n${url}`)?.file, tile: (url) => this.tiles.get(url)?.file, ...(this.width ? { width: this.width } : {}) });
@@ -429,6 +611,7 @@ export class AppsController {
       }
     }
     this.ack = Math.max(this.ack, i.n);
+    if (s?.html) { if (i.t === "appPress") await this.htmlPress(s, s.html, i.key); this.drawRows(); this.d.render(); return; }
     const st = s?.state, node = this.view?.nodes.get(i.key) ?? this.view?.nodes.get(i.key.replace(/#(tabs|close|\d+)$/, ""));
     if (!s || !st || !node) { this.drawRows(); return; }
     const ui = s.ui, key = node.key, cmp = node.component, v = (prop: string) => st.value(node, prop);

@@ -106,7 +106,17 @@ export class NodeClient {
   private app<T>(what: string, args: Record<string, unknown>, link?: string) { return this.call<T>("/api/node/apps", { do: what, ...args, ...(link !== undefined ? { link } : {}) }); }
   apps(link?: string) { return this.call<{ apps: AppSummary[] }>(`/api/node/apps${link !== undefined ? `?link=${encodeURIComponent(link)}` : ""}`); }
   /** This screen shows the app (its sources run meanwhile); said again with `sub` before `ttlMs` is over. */
-  appOpen(id: string, sub?: string, link?: string) { return this.app<{ sub: string; ttlMs: number; app: AppDoc }>("open", { id, ...(sub ? { sub } : {}) }, link); }
+  /** An HTML app also gets `view`: the ticket its files are read with (`appViewUrl`). `ticket`: the one this screen
+   *  had, to keep it (the main daemon forgot this screen when the link dropped). */
+  appOpen(id: string, sub?: string, link?: string, ticket?: string) {
+    return this.app<{ sub: string; ttlMs: number; app: AppDoc; view?: { ticket: string; url: string } }>("open", { id, ...(sub ? { sub } : {}), ...(ticket ? { ticket } : {}) }, link);
+  }
+  /** Where an HTML app's page is loaded from: this computer's own port, which brings the files over the link. No
+   *  token in it or with it: the ticket is the right to read. */
+  appViewUrl(id: string, ticket: string, link?: string) { return `${this.base}/api/node/apps/view/${link || "_"}/${id}/${ticket}/index.html`; }
+  /** What an HTML app's page says to the agent (as data), and the data it keeps itself. */
+  appMessage(id: string, text: string, link?: string) { return this.app<{ session: string }>("message", { id, text }, link); }
+  appState(id: string, data: unknown, link?: string) { return this.app<{ seq: number }>("state", { id, data }, link); }
   appClose(id: string, sub: string, link?: string) { return this.app<object>("close", { id, sub }, link); }
   appGet(id: string, link?: string) { return this.app<{ app: AppDoc }>("get", { id }, link); }
   /** Runs an action as this computer. A run that failed throws what the daemon said. */

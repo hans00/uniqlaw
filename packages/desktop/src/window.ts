@@ -7,6 +7,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { DBus, detectNodeAgents, isAlive, nodeSettingsPath, parseRoots, selfCommand, stateDirOf, writeNodeProject } from "@uniqlaw/daemon";
 import { takeOpenApp } from "./app-open.ts";
+import { startWebview, webviewBinary } from "./app-webview.ts";
 import { autostartEnabled, setAutostart } from "./autostart.ts";
 import { locateNode, type NodeClient } from "./client.ts";
 import { Controller, type Command, type Intent } from "./controller.ts";
@@ -114,6 +115,9 @@ const controller = new Controller({
     const p = Bun.spawn(["xdg-open", url], { stdio: ["ignore", "ignore", "ignore"] });
     return (await Promise.race([p.exited, Bun.sleep(4000).then(() => 0)])) === 0;
   },
+  // An HTML app's own window (the webview's binary, looked for each time: it may be installed later). Its fonts and
+  // display are this process's.
+  openWebview: (o) => { const webview = webviewBinary(); return webview ? startWebview([webview], o) : undefined; },
   send: sendLine,
 });
 /** The tray chose a pinned app (app-open.ts): show it. */

@@ -546,7 +546,7 @@ export default {
   "This app can't be shown as it is.": "このアプリは今の内容では表示できません。",
   "This app has nothing to show.": "このアプリには表示するものがありません。",
   "This app is not there any more.": "このアプリはもうありません。",
-  "This kind of app can't be shown here yet.": "この種類のアプリはまだここで表示できません。",
+  "This app's page could not be loaded.": "このアプリのページを読み込めませんでした。",
   "Unknown component: {component}": "不明なコンポーネント：{component}",
   "Unpin": "ピン留めを外す",
   "Version history": "バージョン履歴",

@@ -1,7 +1,7 @@
 // Computer nodes (docs §18): a node daemon pairs with a main daemon, dials in over the WebSocket link, and runs
 // workers the main daemon starts; approvals go back to the main daemon's human; results survive a dropped link.
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DBus, startDaemon, stateDirOf, writeNodeConfig, linkUrl, type Daemon } from "../src/index.ts";
@@ -1268,4 +1268,92 @@ test("apps over the link: the person at a computer lists, opens and presses the 
   expect((await api("POST", "/api/node/apps", { do: "delete", id: "desk" })).body.ok).toBe(true);
   await waitFor(() => seen.some((e) => e.op === "removed"), 5000, "removed here");
   expect((await api("GET", "/api/node/apps")).body.apps).toEqual([]);
+}, 60_000);
+
+test("an HTML app over the link: the computer serves its files by the ticket alone, in a box that names its own folder; the page's words and state reach the main daemon", async () => {
+  const p = await pair({ nodeWeb: true, nodeName: "Desk" });
+  const { AppStore } = await import("../../apps/src/store.ts");
+  const { viewCsp } = await import("../../apps/src/view.ts");
+  const store = new AppStore({ projectDir: p.mainDir });
+  const page = `<!doctype html><title>Plants</title><script type="module" src="./app.js"></script>`;
+  store.save("plants", { manifest: { name: "Plants", tier: "html", actions: { water: { type: "state", patch: [{ op: "replace", path: "/watered", value: true }] } } }, html: page,
+    files: { "app.js": "export {}", "img/leaf.svg": "<svg/>" }, data: { watered: false } });
+  // A file of more than one piece of the link (4 MiB each), and one too large to bring here: written by hand, as
+  // a build step would.
+  const dir = store.dirOf("plants"), big = Buffer.alloc(9 * 1024 * 1024 + 17, 7);
+  big[0] = 1; big[big.length - 1] = 2;
+  writeFileSync(join(dir, "big.bin"), big);
+  const fd = openSync(join(dir, "huge.bin"), "w"); ftruncateSync(fd, 32 * 1024 * 1024 + 1); closeSync(fd);
+  const api = async (method: string, path: string, body?: unknown) => {
+    const r = await fetch(`${p.nodeBase}${path}`, { method, ...(body !== undefined ? { headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : {}) });
+    return { status: r.status, body: (await r.json()) as Record<string, any> };
+  };
+  const open = await api("POST", "/api/node/apps", { do: "open", id: "plants" });
+  expect(open.body).toMatchObject({ ok: true, sub: expect.any(String), app: { id: "plants", tier: "html" }, view: { ticket: expect.stringMatching(/^[A-Za-z0-9_-]{32}$/) } });
+  const ticket = open.body.view.ticket as string, host = new URL(p.nodeBase).host, folder = `/api/node/apps/view/_/plants/${ticket}/`;
+
+  // The ticket is the whole right: no token, an Origin of the page's own kind ("null"), and still the file.
+  const index = await fetch(`${p.nodeBase}${folder}index.html`, { headers: { origin: "null" } });
+  expect([index.status, await index.text()]).toEqual([200, page]);
+  expect(Object.fromEntries(["content-type", "content-security-policy", "x-content-type-options", "cache-control", "referrer-policy", "access-control-allow-origin"].map((h) => [h, index.headers.get(h)]))).toEqual({
+    "content-type": "text/html; charset=utf-8", "content-security-policy": viewCsp([`http://${host}${folder}`, `https://${host}${folder}`]), "x-content-type-options": "nosniff", "cache-control": "no-store",
+    "referrer-policy": "no-referrer", "access-control-allow-origin": "*" });
+  // The policy lets the page reach its own folder here and nothing else of this computer's API.
+  const csp = index.headers.get("content-security-policy")!;
+  expect(csp).toContain("sandbox allow-scripts;");
+  expect(csp).toContain(`connect-src http://${host}${folder} https://${host}${folder};`);
+  expect(csp).not.toContain("'self'");
+  expect(await (await fetch(`${p.nodeBase}${folder}`)).text()).toBe(page);
+  const js = await fetch(`${p.nodeBase}${folder}app.js`);
+  expect([js.status, js.headers.get("content-type"), await js.text()]).toEqual([200, "text/javascript; charset=utf-8", "export {}"]);
+  expect([(await fetch(`${p.nodeBase}${folder}img/leaf.svg`)).headers.get("content-type"), (await fetch(`${p.nodeBase}${folder}_uniqlaw/ext-apps.js`)).status]).toEqual(["image/svg+xml", 200]);
+  const head = await fetch(`${p.nodeBase}${folder}app.js`, { method: "HEAD" });
+  expect([head.status, head.headers.get("content-security-policy") === csp, await head.text()]).toEqual([200, true, ""]);
+  // In pieces: every byte, in order.
+  const got = Buffer.from(await (await fetch(`${p.nodeBase}${folder}big.bin`)).arrayBuffer());
+  expect([got.length, got.equals(big)]).toEqual([big.length, true]);
+
+  // Everything else is "not found", and says no more: another ticket, another app, the manifest, a way up, a file
+  // too large, a link this computer doesn't have, another method.
+  const other = "A".repeat(32);
+  for (const [method, path] of [["GET", `/api/node/apps/view/_/plants/${other}/index.html`], ["GET", `/api/node/apps/view/_/other/${ticket}/index.html`], ["GET", `${folder}app.json`], ["GET", `${folder}missing.js`],
+    ["GET", `${folder}%2e%2e/%2e%2e/app.json`], ["GET", `${folder}..%2f..%2fsettings.json`], ["GET", `${folder}huge.bin`], ["GET", `/api/node/apps/view/nope/plants/${ticket}/index.html`], ["GET", `/api/node/apps/view/_/plants/short/index.html`],
+    ["GET", "/api/node/apps/view/"], ["POST", `${folder}index.html`], ["DELETE", `${folder}index.html`]] as const) {
+    const r = await fetch(`${p.nodeBase}${path}`, { method });
+    expect([method, path, r.status, await r.text(), r.headers.get("access-control-allow-origin")]).toEqual([method, path, 404, "not found", null]);
+  }
+  // A Host that is not one gets nothing (the policy could not name the folder).
+  const raw = await new Promise<string>((resolve, reject) => {
+    let text = "";
+    void Bun.connect({ hostname: "127.0.0.1", port: Number(new URL(p.nodeBase).port), socket: {
+      open(s) { s.write(`GET ${folder}index.html HTTP/1.1\r\nHost: a_b\r\nConnection: close\r\n\r\n`); },
+      data(_s, d) { text += d.toString(); }, close() { resolve(text); }, error(_s, e) { reject(e); } } }).catch(reject);
+  });
+  expect([raw.startsWith("HTTP/1.1 404"), raw.includes("content-security-policy"), raw.endsWith("not found")]).toEqual([true, false, true]);
+  // The page's own requests to this computer's API are refused as any other site's are (its origin is "null").
+  expect((await fetch(`${p.nodeBase}/api/node/apps`, { headers: { origin: "null" } })).status).toBe(403);
+
+  // What the page says to the agent, and the state it keeps: as this computer.
+  const sent: Record<string, any>[] = [];
+  const manager = p.main.manager as unknown as { appSend(m: Record<string, any>): Promise<unknown> };
+  manager.appSend = async (m) => { sent.push(m); return undefined; };
+  expect((await api("POST", "/api/node/apps", { do: "state", id: "plants", data: { watered: true, by: "page" } })).body).toMatchObject({ ok: true, seq: expect.any(Number) });
+  expect((await api("POST", "/api/node/apps", { do: "get", id: "plants" })).body.app.data).toEqual({ watered: true, by: "page" });
+  expect((await api("POST", "/api/node/apps", { do: "state", id: "plants" })).body).toMatchObject({ ok: false, error: "data is required" });
+  expect((await api("POST", "/api/node/apps", { do: "message", id: "plants", text: " " })).body).toMatchObject({ ok: false, error: "text is required" });
+  expect((await api("POST", "/api/node/apps", { do: "message", id: "plants", text: "water the fern" })).body).toMatchObject({ ok: true, session: expect.any(String) });
+  expect(sent).toMatchObject([{ app: "plants", action: "message", deviceName: "desk", carriesData: true, text: expect.stringContaining(JSON.stringify({ message: "water the fern" })) }]);
+
+  // Disconnect stops the main agent acting here, not the person here using its apps: the page still loads.
+  await fetch(`${p.nodeBase}/api/node`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "disconnect" }) });
+  expect((await fetch(`${p.nodeBase}${folder}app.js`)).status).toBe(200);
+  expect((await api("POST", "/api/node/apps", { do: "state", id: "plants", data: { watered: false } })).body.ok).toBe(true);
+
+  // The same screen again keeps its ticket; closed, the ticket opens nothing.
+  expect((await api("POST", "/api/node/apps", { do: "open", id: "plants", sub: open.body.sub })).body.view.ticket).toBe(ticket);
+  expect((await api("POST", "/api/node/apps", { do: "close", id: "plants", sub: open.body.sub })).body.ok).toBe(true);
+  expect((await fetch(`${p.nodeBase}${folder}index.html`)).status).toBe(404);
+  // …and a screen that comes back may ask for the ticket it had, to keep the page it shows.
+  expect((await api("POST", "/api/node/apps", { do: "open", id: "plants", ticket })).body.view.ticket).toBe(ticket);
+  expect((await fetch(`${p.nodeBase}${folder}index.html`)).status).toBe(200);
 }, 60_000);

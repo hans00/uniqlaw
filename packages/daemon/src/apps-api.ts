@@ -11,16 +11,35 @@
 //   GET    /api/apps/<id>/media?url=       a video or a sound it plays, passed through (Range too)
 //   POST   /api/apps/<id>/files?name=      a file picked in the app, its bytes as the body: { file: { file, name, size, type } },
 //                                          which an action then takes as a parameter
+//   GET    /api/apps/<id>/view/<ticket>/…  an HTML app's files, for whoever holds the ticket `open` gave (no cookie)
+//   POST   /api/apps/<id>/message          what an HTML app's page says to the agent  { text }
+//   POST   /api/apps/<id>/state            an HTML app's page keeps its state  { data }
 //   GET    /api/apps/<id>/history          revisions that can be brought back
 //   POST   /api/apps/<id>/rollback         { rev }
 //   PUT    /api/apps/<id>/pin              { pinned?, order? }
 //   DELETE /api/apps/<id>                  moved to apps/.history/
-import { APP_ID, ACTION_NAME, ActionError, AppError, type AppStore, type Apps } from "@uniqlaw/apps";
+import { APP_ID, ACTION_NAME, ActionError, AppError, MESSAGE_MAX, VIEW_BASE_HEADER, viewFolders, viewHeaders, viewPath, type AppStore, type Apps } from "@uniqlaw/apps";
 
 export const APP_PARAMS_MAX = 64 * 1024;
 type Json = (v: unknown, status?: number) => Response;
 
 export interface AppsApi { apps: Apps; store: AppStore; /** The settings' map tile source, for the page's CSP. */ tiles?: { url: string; credit: string } }
+
+const NOT_FOUND = () => new Response("not found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "x-content-type-options": "nosniff", "cache-control": "no-store" } });
+
+/** `GET /api/apps/<id>/view/<ticket>/<path>`: a file of an HTML app, with the policy that keeps its page in a box
+ *  of its own. Undefined when the path is not one of these. `fromHub`: whether the request is a hub's, which then
+ *  names the host the browser used (and its own prefix). */
+export function viewRoute(o: AppsApi, req: Request, path: string, fromHub: () => boolean): Response | undefined {
+  const v = viewPath(path);
+  if (!v) return /^\/api\/apps\/[^/]+\/view(\/|$)/.test(path) ? NOT_FOUND() : undefined;
+  if (req.method !== "GET" && req.method !== "HEAD") return NOT_FOUND();
+  const f = o.apps.viewFile(v.id, v.ticket, v.rel);
+  const said = req.headers.get(VIEW_BASE_HEADER);
+  const folders = viewFolders((said && fromHub() ? said : req.headers.get("host")) ?? "", v.id, v.ticket);
+  if (!f || !folders) return NOT_FOUND();
+  return new Response(req.method === "HEAD" ? null : Bun.file(f.file), { headers: viewHeaders(folders, f.type) });
+}
 
 /** The answer to an apps request, or undefined when the path is not one of these. */
 export async function appsRoute(o: AppsApi, req: Request, path: string, caller: { id: string; name: string }, json: Json): Promise<Response | undefined> {
@@ -74,7 +93,7 @@ export async function appsRoute(o: AppsApi, req: Request, path: string, caller: 
     if (!b) return json({ ok: false, error: `the body must be a JSON object of at most ${APP_PARAMS_MAX} bytes` }, 400);
     if (!store.has(id)) return missing();
     switch (verb) {
-      case "open": { const r = apps.open(id, typeof b.sub === "string" ? b.sub : undefined); return r ? json({ ok: true, ...r }) : missing(); }
+      case "open": { const r = apps.open(id, typeof b.sub === "string" ? b.sub : undefined, typeof b.ticket === "string" ? b.ticket : undefined); return r ? json({ ok: true, ...r }) : missing(); }
       case "close": if (typeof b.sub === "string") apps.close(id, b.sub); return json({ ok: true });
       case "actions": {
         if (!rest || !ACTION_NAME.test(rest)) return json({ ok: false, error: "not found" }, 404);
@@ -82,6 +101,16 @@ export async function appsRoute(o: AppsApi, req: Request, path: string, caller: 
         if (typeof params !== "object" || params === null || Array.isArray(params)) return json({ ok: false, error: "params must be an object" }, 400);
         const r = await apps.run(id, rest, params as Parameters<Apps["run"]>[2], { device: caller });
         return json(r, r.ok ? 200 : /^the app .* has no action /.test(r.error) ? 404 : 422);
+      }
+      case "message": {
+        // What an HTML app's page says to the agent: all of it is the page's, so all of it is data.
+        const text = typeof b.text === "string" ? b.text.trim().slice(0, MESSAGE_MAX) : "";
+        if (!text) return json({ ok: false, error: "text is required" }, 400);
+        return json({ ok: true, ...await apps.message(id, text, caller) });
+      }
+      case "state": {
+        if (!("data" in b)) return json({ ok: false, error: "data is required" }, 400);
+        return json({ ok: true, ...apps.setState(id, b.data as Parameters<Apps["setState"]>[1]) });
       }
       case "say": {
         const text = typeof b.text === "string" ? b.text.trim().slice(0, 20_000) : "";

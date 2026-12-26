@@ -1,6 +1,8 @@
 #!/bin/sh
 # An AppImage for Linux x64: the desktop app (uniqlaw-desktop and its window, uniqlaw-window) with the `uniqlaw` CLI
-# next to it. Needs cargo besides bun. Needs appimagetool (APPIMAGETOOL=/path/to/appimagetool, or on PATH).
+# next to it. Also uniqlaw-webview (an HTML app's own window) when this machine can build it; it uses the WebKitGTK
+# of the computer it runs on (libwebkit2gtk-4.1), which is not put into the image: where that is missing, the app
+# opens such apps in the browser. Needs cargo besides bun. Needs appimagetool (APPIMAGETOOL=/path/to/appimagetool, or on PATH).
 # Usage: scripts/package-appimage.sh [out-dir]   (default: dist/)
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -44,6 +46,7 @@ APPRUN
 find "$app" -type d -exec chmod 0755 {} +
 find "$app" -type f -exec chmod 0644 {} +
 chmod 0755 "$app/AppRun" "$app/usr/bin/uniqlaw" "$app/usr/bin/uniqlaw-desktop" "$app/usr/bin/uniqlaw-window"
+[ ! -f "$app/usr/bin/uniqlaw-webview" ] || chmod 0755 "$app/usr/bin/uniqlaw-webview"
 mkdir -p "$out"
 # No FUSE needed to build; the runtime is fetched by appimagetool.
 ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$tool" --no-appstream "$app" "$out/UniQlaw-${version}-x86_64.AppImage"

@@ -12,6 +12,7 @@ import { addEntries, applyEvent, emptyChat, updateEntries, linkLabel, rows, show
 import { clampWidth, FONT_SIZES, INFO_WIDTH, SIDE_WIDTH, type Prefs } from "./prefs.ts";
 import { isImage } from "./sent-files.ts";
 import { buildView, currentOf, emptyView, linksOf, NO_DESK, type DeskV, type DeskViewV, type ThemeSetting, type ViewState } from "./view.ts";
+import type { OpenWebview } from "./app-webview.ts";
 import { APPS_INTENTS, AppsController, type AppRowsCommand, type AppsIntent } from "./apps-controller.ts";
 
 /** What the window reports (window/src/lib.rs `wire`). */
@@ -83,6 +84,8 @@ export interface ControllerDeps {
   appCacheDir?: string;
   fetchTile?(url: string): Promise<Uint8Array>;
   openUrl?(url: string): Promise<boolean>;
+  /** Opens an HTML app's own window (app-webview.ts); none: such apps open in the browser only. */
+  openWebview?: OpenWebview;
   pollMs?: number;
   log?(s: string): void;
 }
@@ -171,6 +174,8 @@ export class Controller {
       agent: () => { const l = linksOf(this.status).find((x) => x.id === this.currentId()); return l ? linkLabel(l) : ""; },
       send: (c) => d.send(c), render: () => this.render(), cacheDir: d.appCacheDir ?? join(d.avatarDir, "apps"),
       ...(d.pickFiles ? { pickFiles: d.pickFiles } : {}), ...(d.fetchTile ? { fetchTile: d.fetchTile } : {}), ...(d.openUrl ? { openUrl: d.openUrl } : {}),
+      ...(d.openWebview ? { openWebview: d.openWebview } : {}),
+      main: () => linksOf(this.status).find((l) => l.id === this.currentId())?.main ?? "",
     });
   }
 

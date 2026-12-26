@@ -1,5 +1,5 @@
-// Apps on the phone (docs/design/apps.md §5.4): a native list; an app made of components is drawn by the phone
-// itself (screens/app.tsx), one made of a page of its own is the console's page in a web view.
+// Apps on the phone (docs/design/apps.md §5.4): a native list; an app is shown by the phone itself (screens/app.tsx),
+// its components drawn or its own page in a web view.
 import type { LiveEvent } from "./api.ts";
 import { appIcon } from "./app-logic.ts";
 import type { AppSummary } from "./shared.ts";
@@ -18,8 +18,9 @@ export function appRow(a: AppSummary): { glyph: string; path?: string; title: st
   const i = appIcon(a);
   return { glyph: i.emoji ?? i.letter, ...(i.path ? { path: i.path } : {}), title: a.name, sub: a.error ?? a.status ?? a.description ?? "", broken: !!a.error };
 }
-/** Whether the phone draws the app itself: one made of components that can be read. */
-export const drawnHere = (a: AppSummary): boolean => a.tier === "ui" && !a.error;
+/** Whether the phone shows the app itself: one that can be read, of components or of a page of its own. One that
+ *  cannot is the console's page to explain. */
+export const drawnHere = (a: AppSummary): boolean => !a.error;
 
 /** An event after which the list is not what it was. */
 export const changesApps = (ev: LiveEvent): boolean => ev.type === "app" && (ev.op === "def" || ev.op === "removed");

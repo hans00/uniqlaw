@@ -546,7 +546,7 @@ export default {
   "This app can't be shown as it is.": "这个 app 目前的内容无法显示。",
   "This app has nothing to show.": "这个 app 没有可显示的内容。",
   "This app is not there any more.": "这个 app 已经不在了。",
-  "This kind of app can't be shown here yet.": "这里还不能显示这种 app。",
+  "This app's page could not be loaded.": "这个 app 的页面加载失败。",
   "Unknown component: {component}": "未知的组件：{component}",
   "Unpin": "取消置顶",
   "Version history": "版本记录",

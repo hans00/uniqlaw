@@ -5,7 +5,7 @@ import { AppStore, Apps, appTools, appsPromptFragment, type AppTool } from "@uni
 import { z } from "zod";
 import { basename, join, resolve } from "node:path";
 import {
-  BRAND_PROMPT, ChannelManager, TOOL_GROUPS, settingsWarnings, A2A_SCOPE_PROMPT, a2aSessionKey, McpGateway, REACTION_PROMPT, SILENT_REPLY_PROMPT, StateStore, TranscriptStore, busToolsPrompt, internalSessionPrompt, expandHome, workerSessionPrompt, workersPrompt,
+  BRAND_PROMPT, ChannelManager, TOOL_GROUPS, groupAllowed, settingsWarnings, A2A_SCOPE_PROMPT, a2aSessionKey, McpGateway, REACTION_PROMPT, SILENT_REPLY_PROMPT, StateStore, TranscriptStore, busToolsPrompt, internalSessionPrompt, expandHome, workerSessionPrompt, workersPrompt,
   createLogger, dirScopePrompt, agentInbox, legacySettingsFields, memoryPrompt, rankCandidates, DEFAULT_DREAMING, parseSettings, settingsSchema, describeSchema, resolveEnvLayers, resolveSecret, MemoryStore, migrateMemoryProvenance, RecallHinter, RestartCoordinator, type MemoryOriginKind, type RestartKind,
   ApprovalAudit, type ApprovalJudge, type ApprovalJudgeConfig, loadPermissionsFile, permissionsWarnings, resolvePermissions, type PermissionsFile, ChannelSupervisor, withDeadline, type SupervisorOptions,
   HealthMonitor, type HealthOptions,
@@ -391,7 +391,8 @@ const ds = settings.computers.desktop!;
     });
     // ── apps (docs/design/apps.md): the store, the agents' tools, and the actions and sources run here ──
     const appStore = new AppStore({ projectDir });
-    gateway.addTools(appTools(appStore));
+    // A chat that may not run programs here (no `bash` tool group) can't get one run through an app's command either.
+    gateway.addTools(appTools(appStore, { mayRunCommands: (caller) => groupAllowed(manager.toolPolicy(caller), "bash") }));
     // What an app's `tool` action may call, as the app (`app:<id>`): tools that tell or schedule, and the memory. Not
     // the tools that change apps, start workers or restart the daemon.
     const appOwnTools: Record<string, AppTool> = {
