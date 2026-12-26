@@ -27,8 +27,8 @@ test("the skill's examples are apps that save without a problem or a warning", (
 // The showcases the skill points at: whole apps, laid out the way the skill says looks good.
 test("the skill's showcase apps save, use the layout the skill teaches, and the skill names each of them", () => {
   const dir = join(import.meta.dir, "../../../skills/uniqlaw-apps/examples");
-  const files = readdirSync(dir).filter((f) => f.endsWith(".json")).sort();
-  expect(files).toEqual(["bills.json", "living-room.json"]);
+  const files = readdirSync(dir).filter((f) => f.endsWith(".json") && f !== "focus.json").sort();
+  expect(readdirSync(dir).sort()).toEqual(["bills.json", "focus.json", "living-room.json"]);
   const store = new AppStore({ projectDir: tempDir() });
   for (const f of files) {
     expect(SKILL).toContain(`examples/${f}`);
@@ -87,13 +87,38 @@ test("every property the skill's tables name is one the component has, and the s
 
 test("the actions and sources the skill writes out in a line are ones a manifest takes", () => {
   const snippets = [...SKILL.matchAll(/`(\{"type": "[a-z]+",.*?\})`/g)].map((m) => JSON.parse(m[1]!) as { type: string });
-  expect(snippets.map((x) => x.type).sort()).toEqual(["agent", "http", "poll", "state", "tool"]);
+  expect(snippets.map((x) => x.type).sort()).toEqual(["agent", "command", "command", "http", "poll", "state", "tool"]);
   const store = new AppStore({ projectDir: tempDir() });
   const ui = [{ id: "root", component: "Text", text: "x" }];
   for (const [i, x] of snippets.entries()) {
-    const manifest = x.type === "poll" ? { name: "x", actions: { read: { type: "http", url: "http://127.0.0.1:1/" } }, sources: { s: x } } : { name: "x", actions: { a: x } };
+    const source = x.type === "poll" || (x.type === "command" && JSON.stringify(x).includes("listen.sh"));
+    const manifest = source ? { name: "x", actions: { read: { type: "http", url: "http://127.0.0.1:1/" } }, sources: { s: x } } : { name: "x", actions: { a: x } };
     expect(store.save(`s${i}`, { manifest, ui, data: {} }, "test")).toMatchObject({ rev: 1 });
   }
+});
+
+// The HTML showcase: saved as it is, and its page uses only what the box allows and the bridge has.
+test("the skill's HTML example saves, stays inside its folder, and calls the bridge the way the skill says", () => {
+  const b = JSON.parse(readFileSync(join(import.meta.dir, "../../../skills/uniqlaw-apps/examples/focus.json"), "utf8")) as { id: string; manifest: { actions: Record<string, unknown> }; html: string; data: Json };
+  expect(SKILL).toContain("examples/focus.json");
+  const store = new AppStore({ projectDir: tempDir() });
+  expect(store.save(b.id, { manifest: b.manifest, html: b.html, data: b.data }, "test")).toMatchObject({ rev: 1, created: true, warnings: [] });
+  expect(store.list()[0]).toMatchObject({ id: "focus", tier: "html", status: "25 min" });
+  expect([...BASIC_ICON_NAMES, ...EXTRA_ICON_NAMES] as string[]).toContain((b.manifest as { icon?: string }).icon!);
+  // Nothing from anywhere else: the policy would refuse it, and the page would be broken.
+  expect(b.html).not.toMatch(/(src|href|action)\s*=\s*["']?(https?:)?\/\//i);
+  expect(b.html).not.toMatch(/\bfetch\(|localStorage|document\.cookie|XMLHttpRequest|WebSocket/);
+  expect(b.html).toContain('import { App } from "./_uniqlaw/ext-apps.js"');
+  // Every action it calls is one its manifest has.
+  const called = [...b.html.matchAll(/callServerTool\(\{ name: "([\w-]+)"/g)].map((m) => m[1]!);
+  expect(called.length).toBeGreaterThan(0);
+  for (const name of called) expect(Object.keys(b.manifest.actions)).toContain(name);
+  // What the skill shows of the bridge is what the SDK has.
+  const sdk = readFileSync(join(import.meta.dir, "../node_modules/@modelcontextprotocol/ext-apps/dist/src/app.d.ts"), "utf8");
+  const section = SKILL.slice(SKILL.indexOf("## A page of your own"), SKILL.indexOf("## Making it look good"));
+  const used = [...new Set([...section.matchAll(/\bapp\.([a-zA-Z]+)(?= = |\()/g)].map((m) => m[1]!))];
+  expect(used.sort()).toEqual(["callServerTool", "connect", "getHostContext", "onhostcontextchanged", "ontoolresult", "openLink", "sendMessage", "setViewState"]);
+  for (const name of used) expect(sdk).toMatch(new RegExp(`\\b${name}\\b`));
 });
 
 test("the tools the skill says an app can run are the ones the daemon gives it", () => {

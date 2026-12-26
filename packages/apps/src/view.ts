@@ -2,7 +2,10 @@
 // writes, whose `sandbox` gives the page an origin of its own, so the console's cookie and API are out of reach
 // even though the address is the console's. The sources are the app's own folder by its full address, never
 // 'self': 'self' would let a picture or a script ask the API (without the cookie, but the request would arrive).
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { join } from "node:path";
+import { NATIVE_OUT, topDocumentShim } from "@uniqlaw/console/apps-bridge";
 
 /** The policy for every file of an app. `folder`: the app's own folder as the browser names it, ending in "/". */
 export function viewCsp(at: string | string[]): string {
@@ -53,3 +56,14 @@ export const viewType = (path: string): string => TYPES[/\.([A-Za-z0-9]+)$/.exec
 /** The official MCP Apps library, one copy for every app: `./_uniqlaw/ext-apps.js` under each app's address. */
 export const SDK_PATH = "_uniqlaw/ext-apps.js";
 export function sdkFile(): string { return createRequire(import.meta.url).resolve("@modelcontextprotocol/ext-apps/app-with-deps"); }
+/** What is served there: the library, after the few lines that make it work where the page is the top document
+ *  (a phone's WebView, the desktop app's window). In the file a page imports, so they have run before it can say
+ *  anything, whenever the app around it gets to add its own. Written once into `dir`, and again when it differs. */
+export function sdkServed(dir: string): string {
+  const text = `${topDocumentShim(NATIVE_OUT)}\n${readFileSync(sdkFile(), "utf8")}`;
+  const file = join(dir, "ext-apps.js");
+  let has: string | undefined;
+  try { has = readFileSync(file, "utf8"); } catch { /* not written yet */ }
+  if (has !== text) { mkdirSync(dir, { recursive: true }); const tmp = `${file}.${process.pid}.tmp`; writeFileSync(tmp, text); renameSync(tmp, file); }
+  return file;
+}

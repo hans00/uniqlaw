@@ -5,7 +5,7 @@
 //   apps/<id>/ui.json     the components          apps/.history/<time>-<id>/         a deleted app
 //   apps/<id>/data.json   the data model
 //   apps/<id>/index.html  an HTML app's page (tier "html"), with its other files beside it; actions/ holds scripts
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { PatchError, applyPatch, clone, equal, getAt, type Component, type Issue, type Json, type Obj, type PatchOp } from "@uniqlaw/console/apps-model";
@@ -347,7 +347,12 @@ export class AppStore {
     for (const [path, text] of files) {
       const file = join(f.dir, path);
       if (text === null) rmSync(file, { force: true });
-      else { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); }
+      else {
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, text);
+        // A script says what runs it in its first line: a command can then name it as its program.
+        chmodSync(file, text.startsWith("#!") ? 0o755 : 0o644);
+      }
     }
     if (input.data !== undefined || !existsSync(f.data)) writeJson(f.data, data);
     writeJson(f.manifest, manifest);

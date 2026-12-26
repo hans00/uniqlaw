@@ -26,7 +26,7 @@ function setup(more: Partial<BridgeHost> = {}) {
 test("a page says hello, gets where it is and the app's data, and is told when the data changes", async () => {
   const { x, b, ask } = setup();
   const init = await ask("ui/initialize", { protocolVersion: BRIDGE_PROTOCOL, appInfo: { name: "a", version: "1" }, appCapabilities: {} });
-  expect(init.result).toMatchObject({ protocolVersion: BRIDGE_PROTOCOL, hostInfo: { name: "uniqlaw" }, hostCapabilities: { serverTools: {}, message: { text: {} }, openLinks: {}, viewState: {} },
+  expect(init.result).toMatchObject({ protocolVersion: BRIDGE_PROTOCOL, hostInfo: { name: "uniqlaw" }, hostCapabilities: { serverTools: {}, message: { text: {} }, openLinks: {}, viewState: { maxBytes: 1_000_000 } },
     hostContext: { theme: "dark", locale: "zh-TW", platform: "web", displayMode: "inline", containerDimensions: { width: 640 }, viewState: { n: 1 } } });
   // Nothing is told before the page says it is ready.
   b.dataChanged();

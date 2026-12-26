@@ -8,7 +8,7 @@ import { safeFileName, type Attachment, type Logger } from "@uniqlaw/core";
 import { getAt, updateToPatch, type Component, type Json, type Obj, type PatchOp } from "@uniqlaw/console/apps-model";
 import { AppError, type AppAction, type AppStore, type AppSummary, type LoadedApp, MAX_COMMAND_MS, NEW_APP, appFilePath, looksOf } from "./store.ts";
 import { CommandError, commandEnv, runCommand, startStream } from "./commands.ts";
-import { SDK_PATH, sdkFile, viewType } from "./view.ts";
+import { SDK_PATH, sdkServed, viewType } from "./view.ts";
 import { TemplateError, envNames, fill, fillPointer, fillString, type TemplateContext } from "./template.ts";
 
 /** The `app` RuntimeEvent (core's transcript.ts), without importing its type here. */
@@ -89,6 +89,8 @@ export class Apps {
   private polls = new Map<string, { stop(): void }>();
   /** An HTML app's files are read with a ticket: one for each screen that has it open, gone when that screen is. */
   private tickets = new Map<string, { app: string; sub: string }>();
+  /** Where the library every HTML app imports is kept, once it was asked for. */
+  private sdk?: string;
   private failing = new Map<string, string>();
   private sweeper: unknown;
   private off: () => void;
@@ -138,8 +140,9 @@ export class Apps {
   // ── who has it open ──────────────────────────────────────────────────────
 
   /** A screen shows this app: its sources run from now on. The same call again with `sub` keeps it open; without
-   *  one for `ttlMs`, it counts as closed (a tab that went away says nothing). */
-  open(id: string, sub?: string): { sub: string; ttlMs: number; app: AppView; view?: AppViewAddress } | undefined {
+   *  one for `ttlMs`, it counts as closed (a tab that went away says nothing). A screen that closed an HTML app and
+   *  opens it again (a tab that was hidden) may give the ticket it had, to keep the page it already shows. */
+  open(id: string, sub?: string, had?: string): { sub: string; ttlMs: number; app: AppView; view?: AppViewAddress } | undefined {
     const a = this.d.store.load(id);
     if (!a) return undefined;
     let m = this.subs.get(id);
@@ -150,11 +153,12 @@ export class Apps {
     if (first) this.startSources(id);
     this.sweepLater();
     const now = this.d.store.load(id) ?? a;
-    return { sub: key, ttlMs: this.lease, app: this.viewOf(now), ...(now.manifest.tier === "html" ? { view: this.ticketFor(id, key) } : {}) };
+    return { sub: key, ttlMs: this.lease, app: this.viewOf(now), ...(now.manifest.tier === "html" ? { view: this.ticketFor(id, key, had) } : {}) };
   }
-  private ticketFor(id: string, sub: string): AppViewAddress {
+  private ticketFor(id: string, sub: string, had?: string): AppViewAddress {
     let ticket = [...this.tickets].find(([, t]) => t.app === id && t.sub === sub)?.[0];
-    if (!ticket) this.tickets.set((ticket = randomBytes(24).toString("base64url")), { app: id, sub });
+    // Only one of the daemon's own making, and not one another screen holds now.
+    if (!ticket) this.tickets.set((ticket = had && /^[A-Za-z0-9_-]{32}$/.test(had) && !this.tickets.has(had) ? had : randomBytes(24).toString("base64url")), { app: id, sub });
     return { ticket, url: `/api/apps/${id}/view/${ticket}/index.html` };
   }
   private dropTickets(id: string, sub?: string): void {
@@ -168,7 +172,7 @@ export class Apps {
     if (!t || t.app !== id || (this.subs.get(id)?.get(t.sub) ?? 0) <= this.now()) return undefined;
     const a = this.d.store.load(id);
     if (!a || a.manifest.tier !== "html") return undefined;
-    if (rel === SDK_PATH) { try { return { type: "text/javascript; charset=utf-8", file: sdkFile() }; } catch { return undefined; } }
+    if (rel === SDK_PATH) { try { return { type: "text/javascript; charset=utf-8", file: (this.sdk ??= sdkServed(join(this.d.stateDir, "apps", ".sdk"))) }; } catch { return undefined; } }
     const at = appFilePath(rel || "index.html");
     if ("error" in at || at.path === "app.json" || at.path.split("/")[0] === "actions") return undefined;
     try {

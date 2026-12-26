@@ -37,6 +37,8 @@ export interface BridgeHost {
 export const BRIDGE_PROTOCOL = "2026-01-26";
 /** The longest text of one ui/message, and the most a page may ask in a row without an answer. */
 export const BRIDGE_MESSAGE_MAX = 20_000;
+/** How much state a page may keep (the size of an app's data model, which the daemon checks again). */
+export const BRIDGE_STATE_MAX = 1_000_000;
 const PENDING_MAX = 32;
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -69,7 +71,8 @@ export function createBridge(host: BridgeHost, send: (message: Rpc) => void, hos
       let out: unknown;
       switch (method) {
         case "ui/initialize":
-          out = { protocolVersion: BRIDGE_PROTOCOL, hostInfo, hostCapabilities: { serverTools: {}, message: { text: {} }, openLinks: {}, viewState: {}, logging: {} }, hostContext: context() };
+          ready = false; // a page that loaded again starts over
+          out = { protocolVersion: BRIDGE_PROTOCOL, hostInfo, hostCapabilities: { serverTools: {}, message: { text: {} }, openLinks: {}, viewState: { maxBytes: BRIDGE_STATE_MAX }, logging: {} }, hostContext: context() };
           break;
         case "tools/call": {
           if (typeof params.name !== "string") { fail(-32602, "name is required"); return; }
@@ -143,6 +146,10 @@ export function insideFolder(url: string, folder: string): boolean {
 }
 /** The folder of a view address: up to its last slash. */
 export const folderOf = (url: string): string => url.slice(0, url.split(/[?#]/)[0]!.lastIndexOf("/") + 1);
+
+/** Where a page that is the top document of a WebView hands its messages: the phone app's WebView, or the desktop
+ *  app's webview window. In a browser's own tab neither is there, and nothing is sent. */
+export const NATIVE_OUT = "(window.ReactNativeWebView ? window.ReactNativeWebView.postMessage(text) : window.ipc && window.ipc.postMessage(text))";
 
 /** For a page that is the top document of a WebView: the official App posts to `window.parent`, which there is the
  *  window itself. Run before the page's own scripts: what the page posts goes to the native side through `out`

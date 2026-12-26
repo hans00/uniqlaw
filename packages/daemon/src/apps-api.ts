@@ -93,7 +93,7 @@ export async function appsRoute(o: AppsApi, req: Request, path: string, caller: 
     if (!b) return json({ ok: false, error: `the body must be a JSON object of at most ${APP_PARAMS_MAX} bytes` }, 400);
     if (!store.has(id)) return missing();
     switch (verb) {
-      case "open": { const r = apps.open(id, typeof b.sub === "string" ? b.sub : undefined); return r ? json({ ok: true, ...r }) : missing(); }
+      case "open": { const r = apps.open(id, typeof b.sub === "string" ? b.sub : undefined, typeof b.ticket === "string" ? b.ticket : undefined); return r ? json({ ok: true, ...r }) : missing(); }
       case "close": if (typeof b.sub === "string") apps.close(id, b.sub); return json({ ok: true });
       case "actions": {
         if (!rest || !ACTION_NAME.test(rest)) return json({ ok: false, error: "not found" }, 404);

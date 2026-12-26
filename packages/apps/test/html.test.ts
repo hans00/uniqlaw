@@ -1,7 +1,7 @@
 // The second kind of app (docs/design/apps.md §4.4): a page of its own, read with a ticket, kept in a box by the
 // headers the host writes. And programs: a command action and a command source, with real small scripts.
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AppError, MESSAGE_MAX, SDK_PATH, appFilePath, appTools, commandEnv, commandsOf, viewCsp, viewFolders, viewHeaders, viewPath } from "../src/index.ts";
 import { rig, settle, tempDir } from "./helpers.ts";
@@ -91,7 +91,13 @@ test("a ticket reads one app's files while its screen is open: not its manifest,
   expect(get("")).toMatchObject({ file: join(dir, "index.html") });
   expect(get("app.js")).toMatchObject({ type: "text/javascript; charset=utf-8" });
   expect(get("data.json")).toMatchObject({ type: "application/json" });
-  expect(readFileSync(get(SDK_PATH)!.file, "utf8")).toContain("ui/initialize");
+  // The library, with the lines for a page that is the top document of a WebView in front: a copy in the state dir.
+  const sdk = readFileSync(get(SDK_PATH)!.file, "utf8");
+  expect(get(SDK_PATH)!.file).toBe(join(r.dir, ".uniqlaw/apps/.sdk/ext-apps.js"));
+  expect(sdk).toContain("ui/initialize");
+  expect(sdk.startsWith("(() => {\n  if (window.top !== window || window.__uniqlawDeliver) return;")).toBe(true);
+  expect(sdk).toContain("window.ReactNativeWebView.postMessage(text)");
+  expect(sdk).toContain("window.ipc.postMessage(text)");
   for (const rel of ["app.json", "actions/read.ts", ".secret", ".history", "../other/index.html", "link.txt", "missing.js", "img", "../../outside.txt", "/etc/passwd"]) expect([rel, get(rel)]).toEqual([rel, undefined]);
   // Not another app's files, not with a made-up ticket.
   expect(get("index.html", "other")).toBeUndefined();
@@ -153,7 +159,12 @@ test("a command action: the program runs in the app's folder with the parameters
       gone: { type: "command", argv: ["no-such-program-uq"] },
       unset: { type: "command", argv: [BUN, "-e", "0"], env: ["NOT_SET"] },
       shell: { type: "command", argv: ["echo", "$(id)", ";", "ls"], into: "/echo" },
-    } }, ui: [{ id: "root", component: "Text", text: "a" }], files: { "actions/read.ts": READ }, data: { title: "T" } });
+      script: { type: "command", argv: ["actions/say.sh"], into: "/said", pick: "/word" },
+    } }, ui: [{ id: "root", component: "Text", text: "a" }], files: { "actions/read.ts": READ, "actions/say.sh": '#!/bin/sh\ncat > /dev/null\necho \'{"word": "hello"}\'\n' }, data: { title: "T" } });
+    // A script with a first line that says what runs it is a program by its name.
+    expect(await r.apps.run("mq", "script", {}, ME)).toMatchObject({ ok: true });
+    expect((r.store.load("mq")!.data as { said: unknown }).said).toBe("hello");
+    expect([statSync(join(r.store.dirOf("mq"), "actions/say.sh")).mode & 0o777, statSync(join(r.store.dirOf("mq"), "actions/read.ts")).mode & 0o777]).toEqual([0o755, 0o644]);
     expect(await r.apps.run("mq", "read", { topic: "home/light" }, ME)).toMatchObject({ ok: true, toast: "Read" });
     // The settings' env it named is there; the daemon's own environment is not.
     expect((r.store.load("mq")!.data as { last: unknown }).last).toEqual({ got: { topic: "home/light" }, title: "T", cwd: "mq", app: "mq", token: "p4ssw0rd", leaked: null });

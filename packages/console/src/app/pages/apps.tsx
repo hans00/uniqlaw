@@ -4,6 +4,7 @@
 // every call goes to the instance picked in the header (api.ts routes it).
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api, fmtTime, routed } from "../api.ts";
+import { AppFrame, type FrameHost } from "../apps-frame.tsx";
 import { AppSurface, Icon, type AppHost } from "../apps-render.tsx";
 import { AppState, renewEvery, type AppDoc, type AppSummary, type RunResult } from "../apps-state.ts";
 import { OSM_CREDIT, OSM_TILES, accentFor } from "../apps-geometry.ts";
@@ -171,6 +172,9 @@ function AppScreen({ id }: { id: string }) {
   const [running, setRunning] = useState(0);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [fill, setFill] = useState<{ text: string } | undefined>(undefined);
+  // An HTML app's page: its address while this screen has the app open, and a count that reloads it.
+  const [view, setView] = useState<{ ticket: string; url: string } | undefined>(undefined);
+  const [reloads, setReloads] = useState(0);
   const ref = useRef<AppState | null>(null);
   const redraw = () => setTick((x) => x + 1);
   const toast = (text: string, tone: Toast["tone"] = "info") => {
@@ -184,13 +188,16 @@ function AppScreen({ id }: { id: string }) {
   // The daemon runs the app's sources while a screen says it shows it: said again before the time is up, and taken
   // back when the page is left or hidden.
   useEffect(() => {
-    let sub: string | undefined, timer: ReturnType<typeof setTimeout> | undefined, stopped = false;
+    let sub: string | undefined, ticket: string | undefined, timer: ReturnType<typeof setTimeout> | undefined, stopped = false;
     const open = async () => {
       if (stopped || document.visibilityState === "hidden") return;
       try {
-        const r = await api<{ sub: string; ttlMs: number; app: AppDoc }>(`/api/apps/${id}/open`, sub ? { sub } : {});
+        const r = await api<{ sub: string; ttlMs: number; app: AppDoc; view?: { ticket: string; url: string } }>(`/api/apps/${id}/open`, { ...(sub ? { sub } : {}), ...(ticket ? { ticket } : {}) });
         if (stopped) { void api(`/api/apps/${id}/close`, { sub: r.sub }).catch(() => {}); return; }
         sub = r.sub;
+        // The same address as before keeps the page that is shown; another one loads it anew.
+        ticket = r.view?.ticket;
+        setView((v) => (v?.url === r.view?.url ? v : r.view));
         // The answer is the app as it is now: catches up with anything the event stream missed.
         if (!ref.current || r.app.seq !== ref.current.doc.seq || r.app.rev !== ref.current.doc.rev) take(r.app);
         timer = setTimeout(() => void open(), renewEvery(r.ttlMs));
@@ -214,7 +221,7 @@ function AppScreen({ id }: { id: string }) {
       if (ev.op === "action") { if (ev.state === "start") setRunning((n) => n + 1); else setRunning((n) => Math.max(0, n - 1)); return; }
       if (!s) return;
       const r = s.apply(ev);
-      if (r === "data") redraw(); else if (r === "reload") void fetchApp(); else if (r === "removed") setGone(true);
+      if (r === "data") redraw(); else if (r === "reload") { setReloads((n) => n + 1); void fetchApp(); } else if (r === "removed") setGone(true);
     }
     // The agent asks something about this app (a permission, a choice): show where it can be answered.
     if (s && ev.type === "console" && ev.op === "choice" && (ev.channelKey === s.doc.session || ev.channelKey === otherRef.current)) { if (ev.channelKey === s.doc.session) setOther(undefined); setPanel(true); }
@@ -254,8 +261,24 @@ function AppScreen({ id }: { id: string }) {
     },
   }, [state]);
 
+  const page = useMemo<FrameHost | null>(() => state && {
+    data: () => state.doc.data,
+    action: async (name, args) => {
+      let r: RunResult;
+      try { r = await api<RunResult>(`/api/apps/${id}/actions/${encodeURIComponent(name)}`, { params: args }); }
+      catch (e) { r = { ok: false, error: message(e) }; }
+      if (!r.ok) return { ok: false, error: r.error };
+      if (r.toast) toast(r.toast);
+      // An agent action: its reply and its questions are in the panel.
+      if (r.session) { const to = r.session !== state.doc.session ? r.session : undefined; setOther(to); otherRef.current = to; setPanel(true); }
+      return { ok: true, ...(r.toast ? { toast: r.toast } : {}) };
+    },
+    message: async (text) => { await api(`/api/apps/${id}/message`, { text }); setOther(undefined); otherRef.current = undefined; setPanel(true); },
+    setState: async (data) => { await api(`/api/apps/${id}/state`, { data }); },
+  }, [state]);
+
   if (gone) return <div class="center"><p class="muted">{t("This app is not there any more.")}</p>{!embedded() && <a href="#apps">{t("All apps")}</a>}</div>;
-  if (!state || !host) return <div class="center muted">{err ? <><p class="error">{err}</p><button onClick={() => void fetchApp()}>{t("Retry")}</button></> : t("Loading…")}</div>;
+  if (!state || !host || !page) return <div class="center muted">{err ? <><p class="error">{err}</p><button onClick={() => void fetchApp()}>{t("Retry")}</button></> : t("Loading…")}</div>;
   const doc = state.doc, agent = identity.value?.name ?? t("Agent");
   const tell = () => { setMenu(false); setOther(undefined); setPanel(true); setFill({ text: "" }); };
   const pin = () => { setMenu(false); void api(`/api/apps/${id}/pin`, { pinned: !doc.pinned }, "PUT").then(fetchApp).catch((e) => toast(message(e), "error")); };
@@ -266,14 +289,14 @@ function AppScreen({ id }: { id: string }) {
   };
   return (
     <div class={`app-screen ${panel ? "with-panel" : ""}`}>
-      <div class={`app-main ${doc.accent ? "app-accent" : ""}`} style={accentStyle(doc.accent)}>
+      <div class={`app-main ${doc.accent ? "app-accent" : ""} ${doc.tier === "html" ? "app-html" : ""}`} style={accentStyle(doc.accent)}>
         <header class="app-bar">
           {!embedded() && <a class="app-back" href="#apps" aria-label={t("All apps")} title={t("All apps")}>←</a>}
           <AppIcon app={doc} />
           <h2>{doc.name}</h2>
           {running > 0 && <span class="spinner" aria-label={t("running")} />}
           <span class="spacer" />
-          <button type="button" class="ghost" title={t("Refresh")} aria-label={t("Refresh")} onClick={() => void fetchApp()}>⟳</button>
+          <button type="button" class="ghost" title={t("Refresh")} aria-label={t("Refresh")} onClick={() => { setReloads((n) => n + 1); void fetchApp(); }}>⟳</button>
           <button type="button" class={`ghost ${panel ? "on" : ""}`} title={t("{name}'s replies", { name: agent })} aria-label={t("{name}'s replies", { name: agent })} aria-pressed={panel} onClick={() => { if (panel) setOther(undefined); setPanel(!panel); }}>💬</button>
           <span class="app-more">
             <button type="button" class="ghost" aria-haspopup="menu" aria-expanded={menu} aria-label={t("More")} onClick={() => setMenu(!menu)}>⋯</button>
@@ -287,7 +310,7 @@ function AppScreen({ id }: { id: string }) {
         </header>
         {err && <p class="error small">{err}</p>}
         {doc.error ? <div class="a-banner tone-error" role="alert"><div><strong>{t("This app can't be shown as it is.")}</strong><p>{doc.error}</p></div></div>
-          : doc.tier === "html" ? <p class="muted a-empty">{t("This kind of app can't be shown here yet.")}</p>
+          : doc.tier === "html" ? (view ? <AppFrame key={`${view.url} ${reloads}`} url={routed(view.url)} title={doc.name} host={page} seq={doc.seq} /> : <p class="muted a-empty">{t("Loading…")}</p>)
           : <AppSurface host={host} />}
       </div>
       {panel && (

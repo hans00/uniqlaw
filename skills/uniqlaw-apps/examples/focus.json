@@ -1,0 +1,32 @@
+{
+  "id": "focus",
+  "manifest": {
+    "name": "Focus",
+    "icon": "schedule",
+    "description": "A timer for one stretch of work",
+    "tier": "html",
+    "accent": "#7c3aed",
+    "status": "{{data.minutes}} min",
+    "actions": {
+      "log": {
+        "type": "state",
+        "patch": [
+          {
+            "op": "add",
+            "path": "/sessions/-",
+            "value": {
+              "at": "{{now}}",
+              "minutes": "{{params.minutes}}"
+            }
+          }
+        ],
+        "toast": "Logged"
+      }
+    }
+  },
+  "html": "<!doctype html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>Focus</title>\n<style>\n  :root { --bg: #ffffff; --fg: #1c1917; --muted: #78716c; --line: #e7e5e4; --accent: #7c3aed; }\n  [data-theme=\"dark\"] { --bg: #1b1917; --fg: #e7e5e4; --muted: #a8a29e; --line: #2c2826; --accent: #a78bfa; }\n  body { margin: 0; padding: 24px 16px; background: var(--bg); color: var(--fg); font: 15px system-ui, sans-serif; display: grid; justify-items: center; gap: 16px; }\n  svg { width: min(60vw, 240px); }\n  circle { fill: none; stroke-width: 10; }\n  #track { stroke: var(--line); }\n  #ring { stroke: var(--accent); stroke-linecap: round; transform: rotate(-90deg); transform-origin: 50% 50%; transition: stroke-dashoffset 1s linear; }\n  text { fill: var(--fg); font-size: 26px; font-variant-numeric: tabular-nums; }\n  button { font: inherit; padding: 10px 22px; border-radius: 999px; border: 0; background: var(--accent); color: var(--bg); cursor: pointer; }\n  p { margin: 0; color: var(--muted); }\n</style>\n<svg viewBox=\"0 0 120 120\" role=\"img\" aria-label=\"Time left\">\n  <circle id=\"track\" cx=\"60\" cy=\"60\" r=\"50\" />\n  <circle id=\"ring\" cx=\"60\" cy=\"60\" r=\"50\" stroke-dasharray=\"314.16\" stroke-dashoffset=\"0\" />\n  <text id=\"left\" x=\"60\" y=\"68\" text-anchor=\"middle\">25:00</text>\n</svg>\n<button id=\"go\">Start</button>\n<p id=\"done\"></p>\n<script type=\"module\">\n  import { App } from \"./_uniqlaw/ext-apps.js\";\n  const app = new App({ name: \"focus\", version: \"1\" });\n  let data = { minutes: 25, sessions: [] }, endsAt = 0, timer;\n  const $ = (id) => document.getElementById(id);\n  const show = () => {\n    const total = data.minutes * 60, left = endsAt ? Math.max(0, Math.round((endsAt - Date.now()) / 1000)) : total;\n    $(\"left\").textContent = `${String(Math.floor(left / 60)).padStart(2, \"0\")}:${String(left % 60).padStart(2, \"0\")}`;\n    $(\"ring\").style.strokeDashoffset = String(314.16 * (1 - left / total));\n    $(\"go\").textContent = endsAt ? \"Stop\" : \"Start\";\n    $(\"done\").textContent = `${data.sessions.length} done today`;\n    if (endsAt && left === 0) finish();\n  };\n  const finish = async () => {\n    clearInterval(timer); endsAt = 0;\n    // An action of the manifest: it runs in the daemon and changes the data, which comes back below.\n    const r = await app.callServerTool({ name: \"log\", arguments: { minutes: data.minutes } });\n    if (r.isError) $(\"done\").textContent = r.content[0].text;\n  };\n  // The data model: once at the start, and again whenever anything changes it (an action, the agent, another screen).\n  app.ontoolresult = (r) => { if (r.structuredContent?.data) { data = { ...data, ...r.structuredContent.data }; show(); } };\n  app.onhostcontextchanged = (c) => { if (c.theme) document.documentElement.dataset.theme = c.theme; };\n  await app.connect();\n  document.documentElement.dataset.theme = app.getHostContext()?.theme ?? \"light\";\n  $(\"go\").onclick = () => {\n    clearInterval(timer);\n    endsAt = endsAt ? 0 : Date.now() + data.minutes * 60_000;\n    if (endsAt) timer = setInterval(show, 1000);\n    show();\n  };\n  show();\n</script>\n</html>\n",
+  "data": {
+    "minutes": 25,
+    "sessions": []
+  }
+}
