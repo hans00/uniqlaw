@@ -110,9 +110,29 @@ One component each; they are built from the parts above.
 
 The manifest's `icon` is one of these names or an emoji.
 
-### Not drawn yet
+### Media, people, dates, files and places
 
-`Video`, `AudioPlayer`, `Timeline`, `Avatar`, `QRCode`, `Rating`, `DateRange`, `ColorPicker`, `FilePicker`, `Calendar`, `Map` are in the catalog and pass the check, but every device shows a placeholder for them for now. Don't build an app around them yet. Free-form HTML apps, `command` and `mcp` actions and `ws` / `sse` sources are not available yet either (a save that uses them says so).
+| component | properties |
+|---|---|
+| `Video` | `url`* (http or https; the daemon fetches it, so a camera on the home network works), `posterUrl` |
+| `AudioPlayer` | `url`*, `description` |
+| `Avatar` | `name` (its initials show when there is no picture), `url`, `size` |
+| `QRCode` | `value`* (up to about 990 bytes: an address, a Wi-Fi string), `size` |
+| `Timeline` | `items`*: `[{title, text?, time?, tone?}]`, newest wherever you put it |
+| `Rating` | `value`*, `max` (5), `label`, `action` (`params.value` = the stars, 0 when taken back) |
+| `DateRange` | `start`*, `end`* (`2026-12-28`), `label`, `action` (sent when both are set: `params.start`, `params.end`) |
+| `ColorPicker` | `value`* (`#rrggbb`), `swatches`, `label`, `action` (`params.value`) |
+| `FilePicker` | `action`*, `label`, `accept` (`image/*`, `.pdf`), `source`: file, camera |
+| `Calendar` | `month` (`2026-12`; this month without it), `marks`: `["2026-12-24", {date, label?, tone?}]`, `action` (a day pressed: `params.date`) |
+| `Map` | `markers`: `[{lat, lon, label?, id?, tone?}]`, `route`: `[[lat, lon], …]`, `center`: `{lat, lon}`, `zoom` (1–19), `height`, `action` (a marker pressed: `params.id`, `params.label`, `params.lat`, `params.lon`, `params.index`) |
+
+A `FilePicker` hands the file to the daemon first; its action then runs with `params.value` = `{file, name, size, type, path}`. An `agent` action gets the file itself, as if the owner had sent it in a chat ("read this receipt and add it to the table"); a `tool` action can pass `{{params.value.path}}` on (`send_file`). Up to 100 MB, kept for an hour if the action never runs.
+
+A `Map` fits its markers and its route when `center` and `zoom` are left out. Its pictures come from OpenStreetMap unless the owner's settings name another source (`apps.mapTiles`); the device fetches them itself, so a map does not work without the internet.
+
+### Not everywhere
+
+Free-form HTML apps, `command` and `mcp` actions and `ws` / `sse` sources are not available yet (a save that uses them says so).
 
 ## Manifest
 

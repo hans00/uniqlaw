@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { CATALOG, COMPONENT_NAMES, NOT_DRAWN_YET } from "@uniqlaw/console/apps-catalog";
+import { CATALOG, COMPONENT_NAMES, NOT_DRAWN } from "@uniqlaw/console/apps-catalog";
 import { BASIC_ICON_NAMES, EXTRA_ICON_NAMES } from "../../console/src/app/apps-icons.ts";
 import type { Json } from "@uniqlaw/console/apps-model";
 import { AppStore } from "../src/index.ts";
@@ -22,11 +22,12 @@ test("the skill's examples are apps that save without a problem or a warning", (
   expect(store.list().map((a) => a.id)).toEqual(["bills", "desk-light"]);
 });
 
-test("the skill names every component and every icon, and says which are not drawn yet", () => {
+test("the skill names every component and every icon, and says which are not drawn everywhere", () => {
   for (const name of COMPONENT_NAMES) expect(SKILL).toContain(`\`${name}\``);
-  const notYet = SKILL.slice(SKILL.indexOf("### Not drawn yet"), SKILL.indexOf("## Manifest"));
-  for (const name of NOT_DRAWN_YET) expect(notYet).toContain(`\`${name}\``);
-  const icons = SKILL.slice(SKILL.indexOf("### Icons"), SKILL.indexOf("### Not drawn yet"));
+  const notAll = SKILL.slice(SKILL.indexOf("### Not everywhere"), SKILL.indexOf("## Manifest"));
+  expect(notAll.length).toBeGreaterThan(0);
+  for (const name of new Set(Object.values(NOT_DRAWN).flat())) expect(notAll).toContain(`\`${name}\``);
+  const icons = SKILL.slice(SKILL.indexOf("### Icons"), SKILL.indexOf("### Media, people"));
   for (const name of [...BASIC_ICON_NAMES, ...EXTRA_ICON_NAMES]) expect(icons).toMatch(new RegExp(`[\`\\s]${name}[\`\\s]`));
 });
 

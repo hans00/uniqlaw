@@ -6,7 +6,9 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api, fmtTime, routed } from "../api.ts";
 import { AppSurface, Icon, type AppHost } from "../apps-render.tsx";
 import { AppState, renewEvery, type AppDoc, type AppSummary, type RunResult } from "../apps-state.ts";
+import { OSM_CREDIT, OSM_TILES } from "../apps-geometry.ts";
 import { iconPath } from "../apps-icons.ts";
+import type { Json } from "../apps-model.ts";
 import { t } from "../i18n.ts";
 import { identity } from "../identity.tsx";
 import { SessionChat } from "../session-chat.tsx";
@@ -211,6 +213,14 @@ function AppScreen({ id }: { id: string }) {
     state,
     write: (node, prop, value) => { const at = state.write(node, prop, value); redraw(); return at; },
     image: (url) => (/^data:image\/(png|jpeg|gif|webp|avif|bmp);/i.test(url) ? url : /^https?:\/\//i.test(url) ? routed(`/api/apps/${id}/image?url=${encodeURIComponent(url)}`) : undefined),
+    media: (url) => (/^https?:\/\//i.test(url) ? routed(`/api/apps/${id}/media?url=${encodeURIComponent(url)}`) : undefined),
+    upload: async (file) => {
+      const r = await fetch(routed(`/api/apps/${id}/files?name=${encodeURIComponent(file.name)}`), { method: "POST", credentials: "same-origin", headers: { "content-type": "application/octet-stream" }, body: file });
+      const b = (await r.json().catch(() => ({}))) as { ok?: boolean; file?: Json; error?: string };
+      if (!r.ok || !b.ok || b.file === undefined) throw new Error(b.error ?? `HTTP ${r.status}`);
+      return b.file;
+    },
+    tiles: state.doc.tiles ?? { url: OSM_TILES, credit: OSM_CREDIT },
     act: async (node, action, more, o) => {
       const req = state.request(node, action, more);
       if (!req) return false;

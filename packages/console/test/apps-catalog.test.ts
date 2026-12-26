@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { applyPatch, buildTree, depthOf, setAt, updateToPatch, type Component, type Json, type Obj, type TreeNode } from "../src/app/apps-model.ts";
-import { CATALOG, CATALOG_ID, COMPONENT_NAMES, COMPOSITES, MAX_DEPTH, NOT_DRAWN_YET, appSchemas, checkApp, componentsOf, expand, surfaceOf } from "../src/app/apps-catalog.ts";
+import { CATALOG, CATALOG_ID, COMPONENT_NAMES, COMPOSITES, MAX_DEPTH, NOT_DRAWN, notDrawnNote, appSchemas, checkApp, componentsOf, expand, surfaceOf } from "../src/app/apps-catalog.ts";
 import { arcPath, chartGeometry, dialValueAt, gaugeGeometry, niceScale, ringGeometry, shortNumber, snap } from "../src/app/apps-geometry.ts";
 import { LIVING_ROOM_ACTIONS, LIVING_ROOM_DATA, LIVING_ROOM_UI } from "./apps-fixtures.ts";
 
@@ -16,9 +16,8 @@ describe("the catalog", () => {
     expect(CATALOG.catalogId).toBe(CATALOG_ID);
     expect(COMPONENT_NAMES.length).toBe(49);
     expect(COMPONENT_NAMES.slice(0, 18)).toEqual(["Text", "Image", "Icon", "Video", "AudioPlayer", "Row", "Column", "List", "Card", "Tabs", "Modal", "Divider", "Button", "TextField", "CheckBox", "ChoicePicker", "Slider", "DateTimeInput"]);
-    for (const name of [...COMPOSITES, ...NOT_DRAWN_YET]) expect(COMPONENT_NAMES).toContain(name);
-    // 37 drawn in the first stage, and CoverControl with them: it is made of components that are.
-    expect(COMPONENT_NAMES.filter((n) => !NOT_DRAWN_YET.includes(n)).length).toBe(38);
+    for (const name of [...COMPOSITES, ...Object.values(NOT_DRAWN).flat()]) expect(COMPONENT_NAMES).toContain(name);
+    expect(NOT_DRAWN.web).toEqual([]); // the console draws the whole catalog
   });
 
   test("it is a catalog by A2UI's own definition", () => {
@@ -149,10 +148,12 @@ describe("what app_save checks", () => {
     expect(r.warnings).toEqual([]); // "name" is relative to an item: not checked against the data
   });
 
-  test("components no end draws yet are allowed, and named", () => {
+  test("a component some end does not draw is allowed, and the save says where it is a placeholder", () => {
+    expect(notDrawnNote(["Map", "Text", "Map", "Video"], { web: [], phone: ["Map"], desktop: ["Map", "Video"] })).toBe("shown as a placeholder: in the phone app: Map; in the desktop app: Map, Video");
+    expect(notDrawnNote(["Text"], { web: [], phone: ["Map"], desktop: ["Map"] })).toBeUndefined();
     const r = checkApp([{ id: "root", component: "Map", markers: [] }], [], {});
     expect(r.errors).toEqual([]);
-    expect(r.warnings).toEqual([{ path: "/ui", message: "shown as a placeholder: in the web console: Map; in the phone app: Map; in the desktop app: Map" }]);
+    expect(r.warnings).toEqual(notDrawnNote(["Map"]) ? [{ path: "/ui", message: notDrawnNote(["Map"])! }] : []);
   });
 });
 

@@ -118,16 +118,14 @@ const SECOND_STAGE = ["Video", "AudioPlayer", "Timeline", "Avatar", "QRCode", "R
 /** In the catalog, and so allowed in an app, but not drawn by that end: a placeholder says so (design §4.3). Each
  *  end's renderer has a test that it draws everything else. */
 export const NOT_DRAWN: Record<AppClient, string[]> = {
-  web: [...SECOND_STAGE],
-  phone: [...SECOND_STAGE],
+  web: [],
+  phone: [],
   desktop: [...SECOND_STAGE],
 };
-/** Not drawn by any end. */
-export const NOT_DRAWN_YET: string[] = COMPONENT_NAMES.filter((n) => NOT_DRAWN.web.includes(n) && NOT_DRAWN.phone.includes(n) && NOT_DRAWN.desktop.includes(n));
 /** For the agent, after a save: which of these components some end shows as a placeholder. */
-export function notDrawnNote(types: string[]): string | undefined {
+export function notDrawnNote(types: string[], table: Record<AppClient, string[]> = NOT_DRAWN): string | undefined {
   const names: Record<AppClient, string> = { web: "the web console", phone: "the phone app", desktop: "the desktop app" };
-  const parts = (Object.keys(NOT_DRAWN) as AppClient[]).map((c) => ({ c, list: [...new Set(types)].filter((t) => NOT_DRAWN[c].includes(t)) })).filter((x) => x.list.length);
+  const parts = (Object.keys(table) as AppClient[]).map((c) => ({ c, list: [...new Set(types)].filter((t) => table[c].includes(t)) })).filter((x) => x.list.length);
   return parts.length ? `shown as a placeholder: ${parts.map((x) => `in ${names[x.c]}: ${x.list.join(", ")}`).join("; ")}` : undefined;
 }
 

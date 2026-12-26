@@ -5,7 +5,8 @@
 import type { ComponentChildren, JSX } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { buildTree, type Json, type Obj, type TreeNode } from "./apps-model.ts";
-import { NOT_DRAWN_YET, appSchemas } from "./apps-catalog.ts";
+import { NOT_DRAWN, appSchemas } from "./apps-catalog.ts";
+import { drawLater } from "./apps-render2.tsx";
 import { chartGeometry, dialValueAt, gaugeGeometry, ringGeometry, snap, type ChartType } from "./apps-geometry.ts";
 import { iconPath } from "./apps-icons.ts";
 import { num, show, type AppState } from "./apps-state.ts";
@@ -21,6 +22,12 @@ export interface AppHost {
   write(node: TreeNode, prop: string, value: Json): string | undefined;
   /** Where an image is fetched from (the daemon fetches what is not its own), or undefined when it can't be shown. */
   image(url: string): string | undefined;
+  /** The same for a video or a sound. */
+  media(url: string): string | undefined;
+  /** Hand a picked file to the daemon; what comes back is the value its action takes. */
+  upload(file: File): Promise<Json>;
+  /** Where a map's pictures come from, and the credit to show. */
+  tiles: { url: string; credit: string };
 }
 interface P { n: TreeNode; host: AppHost }
 
@@ -105,7 +112,9 @@ function draw(n: TreeNode, host: AppHost): JSX.Element {
     case "Table": return <Table n={n} host={host} />;
     case "Banner": return <Banner n={n} host={host} />;
   }
-  return <div class="a-placeholder muted small" role="note">{NOT_DRAWN_YET.includes(n.type) ? t("{component} can't be shown on this device yet.", { component: n.type }) : t("Unknown component: {component}", { component: n.type })}</div>;
+  const later = drawLater(n, host);
+  if (later) return later;
+  return <div class="a-placeholder muted small" role="note">{NOT_DRAWN.web.includes(n.type) ? t("{component} can't be shown on this device yet.", { component: n.type }) : t("Unknown component: {component}", { component: n.type })}</div>;
 }
 
 /** A value that sits inside a list of a component's property (an option's label, a tab's title). */
