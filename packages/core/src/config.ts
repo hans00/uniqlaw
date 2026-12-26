@@ -396,6 +396,12 @@ export const settingsSchema = z.object({
       repeatAfterMinutes: z.number().int().min(0).default(240),
     }).prefault({}),
   }).prefault({}),
+  /** Apps (docs §23). `mapTiles`: where a Map component's pictures come from, an address with {z}, {x}, {y}
+   *  (and {s} for a subdomain a, b, c), fetched by each screen itself; `credit` is shown on the map. Default:
+   *  OpenStreetMap's public tiles, whose policy asks for the credit and forbids bulk or offline use. */
+  apps: z.object({
+    mapTiles: z.object({ url: z.string().regex(/^https:\/\/[^\s]+\{z\}[^\s]*$/, "an https address with {z}, {x} and {y}"), credit: z.string().max(200).default("") }).optional(),
+  }).prefault({}),
   mcpGateway: z.object({ host: z.string().default("127.0.0.1"), port: z.number().int().nonnegative().default(0) }).prefault({}),
   web: z.object({
     enabled: z.boolean().default(true),

@@ -1,10 +1,10 @@
 // Apps at work (docs/design/apps.md §4.5, §4.6): every action runs here, in the daemon, whichever screen asked; who
 // has an app open; and the sources that fill its data while somebody does. Clients send an app, an action's name
 // and parameters, nothing else: the definition, the settings' env and the tools stay on this side.
-import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
+import { appendFileSync, createWriteStream, existsSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import type { Logger } from "@uniqlaw/core";
+import { safeFileName, type Attachment, type Logger } from "@uniqlaw/core";
 import { getAt, updateToPatch, type Component, type Json, type Obj, type PatchOp } from "@uniqlaw/console/apps-model";
 import { AppError, type AppAction, type AppStore, type AppSummary, type LoadedApp, NEW_APP } from "./store.ts";
 import { TemplateError, envNames, fill, fillPointer, fillString, type TemplateContext } from "./template.ts";
@@ -31,10 +31,14 @@ export interface AppsDeps {
   tool(name: string): AppTool | undefined;
   toolNames(): string[];
   /** Hand a message to a session as the owner at this device (the manager's appSend). */
-  agentSend(o: { app: string; action: string; channelKey: string; text: string; deviceId: string; deviceName: string; carriesData: boolean }): Promise<void>;
+  agentSend(o: { app: string; action: string; channelKey: string; text: string; deviceId: string; deviceName: string; carriesData: boolean; attachments?: Attachment[] }): Promise<void>;
   /** Leave a line for the agent of a session (the manager's appNote). */
   note(channelKey: string, label: string, text: string): void;
   fetch?: typeof fetch;
+  /** Where a Map's pictures come from (the settings' `apps.mapTiles`); without, the clients' default. */
+  tiles?: () => { url: string; credit: string } | undefined;
+  /** The largest file a FilePicker may send. */
+  fileMax?: number;
   now?: () => number;
   /** How long an open lasts without being renewed. */
   leaseMs?: number;
@@ -45,6 +49,10 @@ export const LEASE_MS = 30_000;
 const HTTP_TIMEOUT_MS = 10_000;
 const HTTP_MAX_BYTES = 1024 * 1024;
 const IMAGE_MAX_BYTES = 8 * 1024 * 1024;
+/** A file from a FilePicker waits this long for the action it was picked for. */
+const FILE_TTL_MS = 3600_000;
+export const APP_FILE_MAX = 100 * 1024 * 1024;
+const FILES_WAITING_MAX = 16;
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp"]);
 const BLOCK_MAX = 100_000;
 const LOG_MAX_BYTES = 1024 * 1024;
@@ -56,6 +64,8 @@ export interface AppView {
   session: string;
   actions: Record<string, { type: AppAction["type"] }>;
   ui: Component[]; data: Json; seq: number; error?: string;
+  /** Where a Map's pictures come from, when the settings name a source. */
+  tiles?: { url: string; credit: string };
 }
 export type RunResult = { ok: true; run: string; toast?: string; session?: string } | { ok: false; run: string; error: string };
 type By = { device: Device } | { source: string; into?: string };
@@ -90,6 +100,7 @@ export class Apps {
     for (const id of [...this.polls.keys()]) this.polls.get(id)!.stop();
     this.polls.clear();
     this.subs.clear();
+    for (const file of [...this.waiting.keys()]) this.dropFile(file);
     if (this.sweeper !== undefined) this.timer.clear(this.sweeper);
     this.sweeper = undefined;
   }
@@ -104,10 +115,10 @@ export class Apps {
     return a && this.viewOf(a);
   }
   private viewOf(a: LoadedApp): AppView {
-    const m = a.manifest;
+    const m = a.manifest, tiles = this.d.tiles?.();
     return { id: m.id, name: m.name, ...(m.icon ? { icon: m.icon } : {}), ...(m.description ? { description: m.description } : {}), tier: m.tier, catalog: m.catalog, rev: m.rev,
       pinned: !!m.pinned, ...(m.order !== undefined ? { order: m.order } : {}), session: this.sessionOf(m.id, m.session),
-      actions: Object.fromEntries(Object.entries(m.actions).map(([k, v]) => [k, { type: v.type }])), ui: a.ui, data: a.data, seq: a.seq, ...(a.error ? { error: a.error } : {}) };
+      actions: Object.fromEntries(Object.entries(m.actions).map(([k, v]) => [k, { type: v.type }])), ui: a.ui, data: a.data, seq: a.seq, ...(a.error ? { error: a.error } : {}), ...(tiles ? { tiles } : {}) };
   }
 
   // ── who has it open ──────────────────────────────────────────────────────
@@ -184,7 +195,10 @@ export class Apps {
     if (device) this.d.emit({ type: "app", op: "action", app: id, name, run, state: "start", device: device.id, at: started });
     let secrets: string[] = [];
     try {
-      const done = await this.perform(a, name, action, params, by, (s) => { secrets = s; });
+      // Files picked for this action: the daemon's own record of each replaces what the client sent.
+      const files: Attachment[] = [];
+      if (device) params = this.withFiles(params, device, files) as Obj;
+      const done = await this.perform(a, name, action, params, by, (s) => { secrets = s; }, files);
       if (device) {
         this.d.emit({ type: "app", op: "action", app: id, name, run, state: "ok", device: device.id, ...(done.toast ? { toast: { text: done.toast } } : {}), at: this.now() });
         this.logAction(id, { device: device.name, action: name, type: action.type, ok: true, ms: this.now() - started });
@@ -212,7 +226,7 @@ export class Apps {
     this.logAction(id, { source, action, ok: error === undefined, ...(error !== undefined ? { error } : {}) });
   }
 
-  private async perform(a: LoadedApp, name: string, action: AppAction, params: Obj, by: By, usedSecrets: (s: string[]) => void): Promise<{ toast?: string; session?: string }> {
+  private async perform(a: LoadedApp, name: string, action: AppAction, params: Obj, by: By, usedSecrets: (s: string[]) => void, files: Attachment[] = []): Promise<{ toast?: string; session?: string }> {
     const id = a.manifest.id;
     const ctx: TemplateContext = { params, data: a.data, now: new Date(this.now()), id: () => this.newId() };
     const into = ("into" in by ? by.into : undefined) ?? ("into" in action ? action.into : undefined);
@@ -266,7 +280,7 @@ export class Apps {
         let json = carriesData ? JSON.stringify(block) : "";
         if (json.length > BLOCK_MAX) json = JSON.stringify({ ...(block.params ? { params: block.params } : {}), note: `the data was left out: ${json.length} characters. Read it with app_get.` });
         if (json.length > BLOCK_MAX) throw new ActionError("the parameters are too large to hand to the agent");
-        await this.d.agentSend({ app: id, action: name, channelKey: session, deviceId: by.device.id, deviceName: by.device.name, carriesData, text: agentText(id, name, action.prompt, json) });
+        await this.d.agentSend({ app: id, action: name, channelKey: session, deviceId: by.device.id, deviceName: by.device.name, carriesData, text: agentText(id, name, action.prompt, json), ...(files.length ? { attachments: files } : {}) });
         return { session };
       }
     }
@@ -280,6 +294,74 @@ export class Apps {
     await this.d.agentSend({ app: id, action: "say", channelKey: session, deviceId: device.id, deviceName: device.name, carriesData: false,
       text: `About my app "${id}" (app_get reads it; app_patch, app_save and app_data change it):\n${text}` });
     return { session };
+  }
+
+  // ── files from a FilePicker ──────────────────────────────────────────────
+
+  private waiting = new Map<string, { by: string; app: string; path: string; name: string; size: number; type: string; timer: unknown }>();
+
+  /** A file the owner picked in an app, kept until the action it was picked for runs (an hour at most). What comes
+   *  back is what the screen sends as the action's `value`; the daemon looks the file up again by `file`. */
+  async keepFile(id: string, by: Device, rawName: string, body: ReadableStream<Uint8Array> | null): Promise<AppFile> {
+    if (!this.d.store.has(id)) throw new AppError(`there is no app "${id}"`);
+    if ([...this.waiting.values()].filter((f) => f.by === by.id).length >= FILES_WAITING_MAX) throw new ActionError("too many files are waiting for an action");
+    const max = this.d.fileMax ?? APP_FILE_MAX, file = this.newId(), name = safeFileName(rawName), dir = join(this.d.stateDir, "attachments", "apps");
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, `${file}-${name}`), out = createWriteStream(path, { mode: 0o600 });
+    let size = 0;
+    try {
+      if (body) for await (const chunk of body as unknown as AsyncIterable<Uint8Array>) {
+        if ((size += chunk.length) > max) throw new ActionError(`the file is larger than ${Math.round(max / 1048576)} MB`);
+        if (!out.write(chunk)) await new Promise<void>((res, rej) => { out.once("drain", res); out.once("error", rej); });
+      }
+      if (!size) throw new ActionError("the file is empty");
+      await new Promise<void>((res, rej) => { out.once("error", rej); out.end(() => res()); });
+    } catch (e) { out.destroy(); rmSync(path, { force: true }); throw e; }
+    const type = mimeOf(name);
+    this.waiting.set(file, { by: by.id, app: id, path, name, size, type, timer: this.timer.set(() => this.dropFile(file), FILE_TTL_MS) });
+    return { file, name, size, type };
+  }
+  private dropFile(file: string): void {
+    const f = this.waiting.get(file);
+    if (!f) return;
+    this.timer.clear(f.timer);
+    this.waiting.delete(file);
+    rmSync(f.path, { force: true });
+  }
+  /** The parameters with every `{file: <id>}` in them replaced by the daemon's record of that file, its path
+   *  included (for a `tool` action such as send_file); `into` gets them as attachments (for an `agent` action). A
+   *  file is the device's that sent it, and stays once an action has taken it. */
+  private withFiles(v: Json, by: Device, into: Attachment[], depth = 0): Json {
+    if (Array.isArray(v)) return depth > 8 ? v : v.map((x) => this.withFiles(x, by, into, depth + 1));
+    if (!isObj(v) || depth > 8) return v;
+    if (typeof v.file === "string") {
+      const f = this.waiting.get(v.file);
+      if (!f || f.by !== by.id || !existsSync(f.path)) throw new ActionError("the file is no longer here (it is kept for an hour): pick it again");
+      this.timer.clear(f.timer);
+      this.waiting.delete(v.file);
+      into.push({ kind: kindOf(f.type), path: f.path, name: f.name, mime: f.type });
+      return { file: v.file, name: f.name, size: f.size, type: f.type, path: f.path };
+    }
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, this.withFiles(x, by, into, depth + 1)]));
+  }
+
+  /** A video or a sound an app plays, passed through from where it is: like `image`, only an address the app holds.
+   *  `range`: the part the player asks for. The body is not read here; the caller streams it on. */
+  async media(id: string, url: string, range?: string | null): Promise<{ status: number; headers: Record<string, string>; body: ReadableStream<Uint8Array> | null }> {
+    const a = this.d.store.load(id);
+    if (!a) throw new AppError(`there is no app "${id}"`);
+    if (!/^https?:\/\//i.test(url) || !(holds(a.ui as Json, url) || holds(a.data, url))) throw new ActionError("the app has nothing to play at that address");
+    const f = this.d.fetch ?? fetch, stop = new AbortController(), timer = setTimeout(() => stop.abort(), HTTP_TIMEOUT_MS);
+    let res: Response;
+    try { res = await f(url, { signal: stop.signal, redirect: "follow", headers: { accept: "video/*, audio/*", ...(range && /^bytes=[\d, -]+$/.test(range) ? { range } : {}) } }); }
+    catch (e) { throw new ActionError(stop.signal.aborted ? `no answer within ${HTTP_TIMEOUT_MS / 1000} s` : `the request failed: ${message(e)}`); }
+    finally { clearTimeout(timer); }
+    if (res.status !== 200 && res.status !== 206) { void res.body?.cancel().catch(() => {}); throw new ActionError(`HTTP ${res.status}`); }
+    const type = (res.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
+    if (!/^(video|audio)\/[\w.+-]+$/.test(type) && type !== "application/ogg") { void res.body?.cancel().catch(() => {}); throw new ActionError(`not a video or a sound (${type || "no content type"})`); }
+    const headers: Record<string, string> = { "content-type": type };
+    for (const h of ["content-length", "content-range", "accept-ranges"]) { const v = res.headers.get(h); if (v) headers[h] = v; }
+    return { status: res.status, headers, body: res.body };
   }
 
   /** A picture an app shows, fetched here: a screen's page may only load pictures from the daemon, and a camera on
@@ -334,6 +416,13 @@ export class Apps {
 
 /** An action that could not be done, in words for the owner and the agent. */
 export class ActionError extends Error {}
+
+/** What a FilePicker's action gets as its value. */
+export type AppFile = { file: string; name: string; size: number; type: string };
+const MIME: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", heic: "image/heic", pdf: "application/pdf", txt: "text/plain", csv: "text/csv", json: "application/json",
+  mp3: "audio/mpeg", m4a: "audio/mp4", ogg: "audio/ogg", wav: "audio/wav", mp4: "video/mp4", mov: "video/quicktime", webm: "video/webm", zip: "application/zip" };
+const mimeOf = (name: string): string => MIME[/\.([A-Za-z0-9]+)$/.exec(name)?.[1]?.toLowerCase() ?? ""] ?? "application/octet-stream";
+const kindOf = (type: string): Attachment["kind"] => (type.startsWith("image/") ? "image" : type.startsWith("audio/") ? "audio" : type.startsWith("video/") ? "video" : "file");
 
 /** What the agent is told when the owner presses an agent action (docs/design/apps.md §4.5). The first lines are the
  *  owner's: the daemon's own sentence and the action's prompt. Whatever comes from the app's data or from the
