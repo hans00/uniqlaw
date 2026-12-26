@@ -63,4 +63,6 @@ export default {
   "not started": "未啟動",
   "starting": "啟動中",
   "not working": "無法使用",
+  "Hold for more": "長按可看更多操作",
+  "New app": "新的 app",
 } as Record<string, string>;

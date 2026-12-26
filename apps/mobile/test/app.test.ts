@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parseAddress } from "../src/address.ts";
+import { appPage, appRow, changesApps } from "../src/apps.ts";
 import { EMPTY, addEntries, onLive } from "../src/chat-state.ts";
 import { desktopsIn, desktopsOf } from "../src/desktops.ts";
 import { DICTS, pickLang } from "../src/i18n.ts";
@@ -100,4 +101,17 @@ test("desktopsIn: what there is to watch, with the page that shows it", () => {
   expect(desktopsIn(i, s).map((d) => [d.page, d.state])).toEqual([["screen?", "running"], ["screen?desktop=agent-desktop%2Ffix", "stopped"], ["screen?driver=cua", undefined]]);
   expect(desktopsIn(i, s, "my pc").map((d) => d.page)).toEqual(["screen?computer=my%20pc", "screen?desktop=agent-desktop%2Ffix&computer=my%20pc"]);
   expect(desktopsIn(i, { desktop: null })).toEqual([]);
+});
+
+test("apps: what a row shows, the page that opens one, and the events that change the list", () => {
+  const app = { id: "living-room", name: "living room", tier: "ui" as const, rev: 3, pinned: true };
+  expect(appRow({ ...app, icon: "💡", description: "Lights and air" })).toEqual({ glyph: "💡", title: "living room", sub: "Lights and air", broken: false });
+  // A name of the icon set is drawn only where there is SVG: the first letter stands in.
+  expect(appRow({ ...app, icon: "light" })).toMatchObject({ glyph: "L", sub: "" });
+  expect(appRow({ ...app, name: "廚房", error: "ui.json: not JSON", description: "x" })).toEqual({ glyph: "廚", title: "廚房", sub: "ui.json: not JSON", broken: true });
+  expect(appPage("living-room")).toBe("apps/living-room");
+  expect(changesApps({ type: "app", op: "def", app: "x" })).toBe(true);
+  expect(changesApps({ type: "app", op: "removed", app: "x" })).toBe(true);
+  expect(changesApps({ type: "app", op: "data", app: "x" })).toBe(false);
+  expect(changesApps({ type: "state", channelKey: "a" })).toBe(false);
 });
