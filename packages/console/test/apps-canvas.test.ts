@@ -1,7 +1,7 @@
 // The Canvas component's shared part (docs/design/apps.md §4.10): SVG's syntaxes read into numbers, the scene every
 // end draws, what a point is on, transitions, a pointer from down to up, and the scene written out as SVG.
 import { describe, expect, test } from "bun:test";
-import { DragGate, Gesture, MAX_CANVAS_NODES, canvasSize, isLocalAction, pointerParams, Tween, applyTo, canvasScene, cssColor, ease, flatten, hitTest, inFill, invert, matrixOf, multiply, onStroke, parseColor, parsePath, parseTransform, pathString, sceneImages, sceneSvg,
+import { DragGate, Gesture, MAX_CANVAS_NODES, Pictures, canvasSize, isLocalAction, pointerParams, Tween, applyTo, canvasScene, cssColor, ease, flatten, hitTest, inFill, invert, matrixOf, multiply, onStroke, parseColor, parsePath, parseTransform, pathString, sceneImages, sceneSvg,
   textBox, textWidth, toViewBox, transitionOf, tween, type GroupNode, type Palette, type PathData, type Scene, type ShapeNode, type TextNode } from "../src/app/apps-canvas.ts";
 import type { Json } from "../src/app/apps-model.ts";
 
@@ -295,6 +295,45 @@ describe("transitions", () => {
     expect((mid.nodes[0] as ShapeNode).tf[0]!.f).toBe("matrix");
     expect(mid.nodes[1]).toMatchObject({ text: "new", x: 5 });
     expect((mid.nodes[2] as ShapeNode).fill).toEqual([0, 0, 255, 1]); // from none: no colour to start from
+  });
+  // The web console's canvas is drawn again whenever anything on the screen changes (a key typed elsewhere, its own
+  // pointer written): giving the scene it already has must not start the transition anew.
+  test("the same scene given again leaves a transition on its way as it is", () => {
+    const at = (x: number): Scene => scene([{ type: "rect", id: "r", x, width: 1, height: 1 }]), how = { duration: 100, easing: "linear" as const };
+    const tw = new Tween(), to = at(100);
+    tw.set(at(0), how, 0);
+    expect(tw.set(to, how, 1000)).toBe(true);
+    for (const now of [1020, 1040, 1060, 1080]) expect(tw.set(to, how, now)).toBe(true);
+    expect(shape(tw.frame(1090)!).d.pts[0]).toBe(90);     // where it would be had nothing been drawn in between
+    expect(tw.set(to, how, 1100)).toBe(false);            // there at the time it was given
+    expect(shape(tw.frame(1100)!).d.pts[0]).toBe(100);
+  });
+  // Two instances behind a hub can each have a picture at the same address; two canvases can show the same picture.
+  test("pictures are kept by where they are really fetched from, fetched once, and everyone watching is told", async () => {
+    const pics = new Pictures<string>(), told: string[] = [], loads: string[] = [];
+    const stopA = pics.watch(() => told.push("a")), stopB = pics.watch(() => told.push("b"));
+    let arrive!: (v: string) => void;
+    const load = (key: string) => () => { loads.push(key); return new Promise<string>((ok) => { arrive = ok; }); };
+    expect(pics.get("/i/one/api/apps/x/image?url=cam", load("one"))).toBeUndefined();
+    expect(pics.get("/i/one/api/apps/x/image?url=cam", load("one"))).toBeUndefined();   // the second canvas: no second fetch
+    arrive("pixels of one");
+    await Promise.resolve(); await Promise.resolve();
+    expect(told).toEqual(["a", "b"]);
+    expect(pics.peek("/i/one/api/apps/x/image?url=cam")).toBe("pixels of one");
+    // The same address written in the app, another instance: its own picture.
+    expect(pics.get("/i/two/api/apps/x/image?url=cam", load("two"))).toBeUndefined();
+    arrive("pixels of two");
+    await Promise.resolve(); await Promise.resolve();
+    expect(pics.get("/i/two/api/apps/x/image?url=cam", load("two"))).toBe("pixels of two");
+    expect(pics.get("/i/one/api/apps/x/image?url=cam", load("one"))).toBe("pixels of one");
+    expect(loads).toEqual(["one", "two"]);
+    // One that fails is left out, and is not asked for over and over.
+    expect(pics.get("gone", () => { loads.push("gone"); return Promise.reject(new Error("404")); })).toBeUndefined();
+    await Promise.resolve(); await Promise.resolve();
+    expect(pics.get("gone", () => { loads.push("gone"); return Promise.reject(new Error("404")); })).toBeUndefined();
+    expect(loads).toEqual(["one", "two", "gone"]);
+    stopA(); stopB();
+    expect(told).toEqual(["a", "b", "a", "b"]);
   });
   test("a new scene while one is on its way starts from what was showing", () => {
     const at = (x: number): Scene => scene([{ type: "rect", id: "r", x, width: 1, height: 1 }]), how = { duration: 100, easing: "linear" as const };

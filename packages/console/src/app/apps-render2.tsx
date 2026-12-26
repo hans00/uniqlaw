@@ -5,7 +5,7 @@
 import type { JSX } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Json, Obj, TreeNode } from "./apps-model.ts";
-import { DRAG_SLOP, DragGate, Gesture, LONG_PRESS_MS, Tween, canvasScene, hitTest, isLocalAction, pointerParams, toViewBox, transitionOf, viewBoxOf, type CanvasEvent, type GestureStep, type Palette, type Scene } from "./apps-canvas.ts";
+import { DRAG_SLOP, DragGate, Gesture, LONG_PRESS_MS, Tween, canvasScene, hitTest, isLocalAction, pointerParams, toViewBox, transitionOf, viewBoxOf, type CanvasEvent, type GestureStep, type Palette, type Scene, Pictures } from "./apps-canvas.ts";
 import { paintScene, sceneText, type Ctx2D } from "./apps-canvas-web.ts";
 import { MAX_ZOOM, addMonths, calendarMarks, calendarWeeks, dayKey, initials, isHex, mapPan, mapView, monthKey, monthOf, pinPath, starPath, tileUrl, timelineItems, weekdayOrder, type LatLon } from "./apps-geometry.ts";
 import { iconPath } from "./apps-icons.ts";
@@ -214,7 +214,7 @@ function paletteOf(el: Element): Palette {
   const cs = getComputedStyle(el), v = (name: string, or: string): string => cs.getPropertyValue(name).trim() || or;
   return { fg: cs.color || FALLBACK.fg, neutral: v("--muted", FALLBACK.neutral), info: v("--info", FALLBACK.info), success: v("--ok", FALLBACK.success), warning: v("--warn", FALLBACK.warning), error: v("--danger", FALLBACK.error) };
 }
-const PICTURES = new Map<string, { source: HTMLImageElement; width: number; height: number } | null>();
+const PICTURES = new Pictures<{ source: HTMLImageElement; width: number; height: number }>();
 
 function CanvasView({ n, host }: P) {
   const c = n.component, ref = useRef<HTMLCanvasElement>(null), spare = useRef<HTMLCanvasElement | undefined>(undefined);
@@ -235,15 +235,14 @@ function CanvasView({ n, host }: P) {
     if (!ctx) return;
     paintScene(ctx as unknown as Ctx2D, shown, { width: w, height: h, ratio, font: getComputedStyle(el).fontFamily || "sans-serif",
       image: (href) => {
-        const known = PICTURES.get(href);
-        if (known !== undefined) return known ?? undefined;
+        // By where it is really fetched from: this instance's and this app's address for it.
         const src = live.current.host.image(href);
-        PICTURES.set(href, null);
-        if (src === undefined) return undefined;
-        const img = new Image();
-        img.onload = () => { if (PICTURES.size > 200) PICTURES.clear(); PICTURES.set(href, { source: img, width: img.naturalWidth, height: img.naturalHeight }); loaded((x) => x + 1); };
-        img.src = src;
-        return undefined;
+        return src === undefined ? undefined : PICTURES.get(src, () => new Promise((ok, no) => {
+          const img = new Image();
+          img.onload = () => ok({ source: img, width: img.naturalWidth, height: img.naturalHeight });
+          img.onerror = () => no(new Error("no picture"));
+          img.src = src;
+        }));
       },
       layer: () => {
         const s = (spare.current ??= document.createElement("canvas"));
@@ -256,9 +255,12 @@ function CanvasView({ n, host }: P) {
   // A new scene: there at once, or over the transition's time from what was showing.
   useEffect(() => {
     cancelAnimationFrame(frame.current);
+    // The same scene again (the screen was drawn for another reason) leaves a transition on its way as it is.
     tween.current.set(scene, transitionOf(c.transition), performance.now());
     paint();
   });
+  // A picture that arrived, whichever canvas asked for it first.
+  useEffect(() => PICTURES.watch(() => loaded((x) => x + 1)), []);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;

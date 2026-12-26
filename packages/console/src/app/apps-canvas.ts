@@ -631,6 +631,8 @@ export class Tween {
   private how: Transition | undefined;
   /** A new scene. Returns whether frames have to be drawn until it is reached. */
   set(scene: Scene, how: Transition | undefined, now: number): boolean {
+    // The scene it already has: a screen drawn again for another reason must not start the way there anew.
+    if (scene === this.to) return this.moving(now);
     this.from = how && this.to ? this.frame(now) : undefined;
     this.to = scene; this.how = how; this.start = now;
     return this.moving(now);
@@ -661,6 +663,32 @@ export const LONG_PRESS_MS = 500;
 export const DRAG_SLOP = 8;
 /** The least time between two `onDrag` that go to the daemon (those that only change this screen are not held). */
 export const DRAG_SEND_MS = 50;
+
+/** Pictures fetched once and shared by every canvas of a screen. The key is the address the picture is really taken
+ *  from (the daemon's, with the instance and the app in it), never the address the app wrote: two instances behind a
+ *  hub can each have a `http://cam.local/snap.jpg` of their own. Everyone watching is told when one has arrived, so a
+ *  second canvas that shows the same picture draws it too. */
+export class Pictures<T> {
+  private readonly known = new Map<string, T | null>();
+  private readonly watchers = new Set<() => void>();
+  constructor(private readonly most = 200) {}
+  /** The picture, or undefined while it is on its way or after it failed. `load` is started once for a key. */
+  get(key: string, load: () => Promise<T>): T | undefined {
+    const have = this.known.get(key);
+    if (have !== undefined) return have ?? undefined;
+    this.known.set(key, null);
+    void load().then((value) => {
+      if (this.known.size > this.most) this.known.clear();
+      this.known.set(key, value);
+      for (const tell of [...this.watchers]) tell();
+    }, () => { /* left out of the drawing */ });
+    return undefined;
+  }
+  /** What is there now, without fetching. */
+  peek(key: string): T | undefined { return this.known.get(key) ?? undefined; }
+  /** `tell` is called when any picture arrives. Returns how to stop. */
+  watch(tell: () => void): () => void { this.watchers.add(tell); return () => { this.watchers.delete(tell); }; }
+}
 
 /** One pointer at a time. The end calls down, move, up or cancel with viewBox coordinates, and `long` when
  *  LONG_PRESS_MS have passed since down with the pointer still there. Each answers what to write to `pointer` and

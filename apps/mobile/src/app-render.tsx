@@ -16,7 +16,7 @@ import { useAudioPlayer, useAudioPlayerStatus } from "expo-audio";
 import { VideoView, useVideoPlayer } from "expo-video";
 import { buildTree, type Json, type Obj, type TreeNode } from "../../../packages/console/src/app/apps-model.ts";
 import { appSchemas } from "../../../packages/console/src/app/apps-catalog.ts";
-import { DRAG_SLOP, DragGate, Gesture, LONG_PRESS_MS, Tween, canvasScene, canvasSize, hitTest, isLocalAction, pointerParams, sceneImages, toViewBox, transitionOf, viewBoxOf, type CanvasEvent, type GestureStep, type Palette } from "../../../packages/console/src/app/apps-canvas.ts";
+import { DRAG_SLOP, DragGate, Gesture, LONG_PRESS_MS, Pictures, Tween, canvasScene, canvasSize, hitTest, isLocalAction, pointerParams, sceneImages, toViewBox, transitionOf, viewBoxOf, type CanvasEvent, type GestureStep, type Palette } from "../../../packages/console/src/app/apps-canvas.ts";
 import { canvasLayers, defEls, nodeEl, pictureName, type SvgEl } from "./app-canvas.ts";
 import { LOOK, OSM_CREDIT, OSM_TILES, addMonths, calendarMarks, calendarWeeks, chartGeometry, dayKey, dialValueAt, gaugeGeometry, grouped, hexToHsv, hsvToHex, hueAt, hueRing, initials, isHex, mapPan, mapView, monthKey, monthOf, pinPath, ringGeometry, snap, starPath,
   tileUrl, timelineItems, weekdayOrder, TILE, type ChartType, type LatLon } from "../../../packages/console/src/app/apps-geometry.ts";
@@ -953,23 +953,23 @@ function svgEl(e: SvgEl, key: string | number): ReactElement {
 }
 /** Pictures a canvas shows, on this phone: react-native-svg takes an address without the token the daemon asks
  *  for, so the daemon's are fetched into the cache first. href → file, "" while it is on its way or has failed. */
-const CANVAS_PICTURES = new Map<string, string>();
+const CANVAS_PICTURES = new Pictures<string>();
 function useCanvasPictures(host: AppHost, hrefs: string[]): (href: string) => string | undefined {
-  const [, loaded] = useState(0), alive = useRef(true);
-  useEffect(() => () => { alive.current = false; }, []);
+  const [, loaded] = useState(0);
+  // Told when any picture has arrived: another canvas may have asked for the one this one shows.
+  useEffect(() => CANVAS_PICTURES.watch(() => loaded((x) => x + 1)), []);
   useEffect(() => {
     for (const href of hrefs) {
       const src = host.source("image", href);
-      if (!src || !src.headers || CANVAS_PICTURES.has(src.uri)) continue;
-      CANVAS_PICTURES.set(src.uri, "");
-      const file = new File(Paths.cache, pictureName(src.uri));
-      void (async () => {
-        try { if (file.exists) file.delete(); const got = await File.downloadFileAsync(src.uri, file, { headers: src.headers! }); CANVAS_PICTURES.set(src.uri, got.uri); if (alive.current) loaded((x) => x + 1); }
-        catch { /* left out of the picture */ }
-      })();
+      if (!src || !src.headers) continue;
+      CANVAS_PICTURES.get(src.uri, async () => {
+        const file = new File(Paths.cache, pictureName(src.uri));
+        if (file.exists) file.delete();
+        return (await File.downloadFileAsync(src.uri, file, { headers: src.headers! })).uri;
+      });
     }
   }, [hrefs.join("\n")]);
-  return (href) => { const src = host.source("image", href); return !src ? undefined : src.headers ? CANVAS_PICTURES.get(src.uri) || undefined : src.uri; };
+  return (href) => { const src = host.source("image", href); return !src ? undefined : src.headers ? CANVAS_PICTURES.peek(src.uri) : src.uri; };
 }
 
 /** One part of a scene, a picture of its own on top of the parts before it. react-native-svg paints a whole `Svg`
