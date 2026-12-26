@@ -1,0 +1,24 @@
+[package]
+name = "canvas-spike"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "accessibility", "image-default-formats", "unstable-winit-030"] }
+tiny-skia = { version = "0.12", optional = true }
+
+[features]
+default = ["direct"]
+direct = ["dep:tiny-skia"]
+
+[build-dependencies]
+slint-build = "=1.19.1"
+
+[patch.crates-io]
+i-slint-core = { path = "../../../packages/desktop/window/vendor/i-slint-core" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

@@ -1,0 +1,14 @@
+export struct N { d: string, fill: color, stroke: color, sw: float }
+export component Spike inherits Window {
+    in property <[N]> nodes;
+    in property <image> img;
+    in property <int> mode;
+    in property <string> label;
+    width: 800px; height: 600px; background: #101418;
+    if mode == 0: Rectangle {
+        for n in nodes: Path { x: 0; y: 0; width: 800px; height: 600px; viewbox-width: 800; viewbox-height: 600; commands: n.d; fill: n.fill; stroke: n.stroke; stroke-width: n.sw * 1px; }
+    }
+    if mode != 0: Image { x: 0; y: 0; source: img; width: 800px; height: 600px; }
+    // The window's own text, to compare with the text an SVG draws.
+    if label != "": Text { x: 20px; y: 300px; text: label; color: white; font-size: 20px; }
+}
