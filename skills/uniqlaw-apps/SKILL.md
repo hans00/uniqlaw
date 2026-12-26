@@ -144,25 +144,29 @@ Secrets: never write a token into the manifest or the data. Ask the owner to put
 
 ## Examples
 
-### A remote for one light (Home Assistant over HTTP)
+### A remote for one light (a device with an HTTP API)
+
+The lamp answers `GET /state` with `{"on": true, "brightness": 60}`. The components show `/lamp`, which the `poll` source keeps fresh while the app is open; the switch moves at once and the next poll confirms it.
 
 ```json
 { "id": "desk-light",
   "manifest": { "name": "Desk light", "icon": "light",
     "actions": {
-      "toggle": { "type": "http", "method": "POST", "url": "{{env.HA_URL}}/api/services/light/toggle",
-        "headers": { "authorization": "Bearer {{env.HA_TOKEN}}" }, "body": { "entity_id": "light.desk" } },
-      "dim": { "type": "http", "method": "POST", "url": "{{env.HA_URL}}/api/services/light/turn_on",
-        "headers": { "authorization": "Bearer {{env.HA_TOKEN}}" }, "body": { "entity_id": "light.desk", "brightness_pct": "{{params.value}}" } },
-      "read": { "type": "http", "url": "{{env.HA_URL}}/api/states/light.desk",
-        "headers": { "authorization": "Bearer {{env.HA_TOKEN}}" }, "into": "/light" } },
+      "power": { "type": "http", "method": "POST", "url": "{{env.LAMP_URL}}/power",
+        "headers": { "authorization": "Bearer {{env.LAMP_TOKEN}}" }, "body": { "on": "{{params.value}}" } },
+      "dim": { "type": "http", "method": "POST", "url": "{{env.LAMP_URL}}/brightness",
+        "headers": { "authorization": "Bearer {{env.LAMP_TOKEN}}" }, "body": { "percent": "{{params.value}}" } },
+      "read": { "type": "http", "url": "{{env.LAMP_URL}}/state",
+        "headers": { "authorization": "Bearer {{env.LAMP_TOKEN}}" }, "into": "/lamp" } },
     "sources": { "state": { "type": "poll", "every": 5, "action": "read" } } },
   "ui": [
     { "id": "root", "component": "Card", "child": "light" },
-    { "id": "light", "component": "LightControl", "label": "Desk", "on": { "@path": "/on" }, "brightness": { "@path": "/brightness" },
-      "action": { "event": { "name": "toggle" } }, "brightnessAction": { "event": { "name": "dim" } } } ],
-  "data": { "on": false, "brightness": 50, "light": {} } }
+    { "id": "light", "component": "LightControl", "label": "Desk", "on": { "@path": "/lamp/on" }, "brightness": { "@path": "/lamp/brightness" },
+      "action": { "event": { "name": "power" } }, "brightnessAction": { "event": { "name": "dim" } } } ],
+  "data": { "lamp": { "on": false, "brightness": 50 } } }
 ```
+
+A control must be bound to the place the real state arrives at (here the poll's `into`). Bound to a place nothing ever updates, it shows only what was last set on that one screen.
 
 ### A list the owner adds to, with a question for you
 

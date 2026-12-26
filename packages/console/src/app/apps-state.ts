@@ -25,17 +25,26 @@ export const renewEvery = (ttlMs: number): number => Math.max(2000, Math.floor(t
 export class AppState {
   doc: AppDoc;
   surface: Surface;
-  /** What the person changed here and the daemon has not said otherwise about: pointer → value. */
-  private local = new Map<string, Json>();
+  /** What the person changed here and the daemon has not said otherwise about: pointer → value. `sent`: the
+   *  action it was for has worked, so the daemon knows; without, it is still on its way, or a form's field that
+   *  only a later button sends. */
+  private local = new Map<string, { value: Json; sent?: boolean }>();
 
   constructor(doc: AppDoc) { this.doc = doc; this.surface = surfaceOf(doc.ui, doc.data, doc.id); this.redraw(); }
 
-  /** A fresh copy from the daemon. What was typed here stays on top of it. */
-  load(doc: AppDoc): void { this.doc = doc; this.redraw(); }
+  /** A fresh copy from the daemon, after something was missed (a reconnect, a refresh, a new definition). What the
+   *  daemon was told and what it has changed since give way to it; what is still only here (a form being filled
+   *  in, a change on its way) stays on top. */
+  load(doc: AppDoc): void {
+    const before = this.doc.data;
+    for (const [path, o] of [...this.local]) if (o.sent || JSON.stringify(getAt(before, path) ?? null) !== JSON.stringify(getAt(doc.data, path) ?? null)) this.local.delete(path);
+    this.doc = doc;
+    this.redraw();
+  }
 
   private redraw(): void {
     let data = this.doc.data;
-    for (const [path, value] of this.local) data = setAt(data, path, value);
+    for (const [path, o] of this.local) data = setAt(data, path, o.value);
     this.surface = surfaceOf(this.doc.ui, data, this.doc.id);
   }
 
@@ -67,10 +76,14 @@ export class AppState {
     const bound = node.component[prop];
     if (typeof bound !== "object" || bound === null || Array.isArray(bound) || typeof bound["@path"] !== "string") return undefined;
     const path = absolute(bound["@path"], node.scope);
-    this.local.set(path, value);
+    this.local.set(path, { value });
     this.redraw();
     return path;
   }
+
+  /** The action a change at this place was for has worked. It keeps showing until the daemon says something about
+   *  the place, or sends a fresh copy. */
+  sent(path: string): void { const o = this.local.get(path); if (o) o.sent = true; }
 
   /** Take back what was set here at a place (the action it was for did not work): the daemon's value shows again. */
   revert(path: string): void { if (this.local.delete(path)) this.redraw(); }

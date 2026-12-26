@@ -46,6 +46,29 @@ test("what was typed stays on top of a fresh copy, until the daemon says somethi
   expect(s.at("/on")).toBe(false);
 });
 
+test("a fresh copy wins over what the daemon was already told, and over a field it has changed since", () => {
+  const G = GALLERY_DATA as Record<string, Json>;
+  const s = new AppState(doc({ data: { ...G, on: false } }));
+  // A switch whose action worked: it shows until the daemon sends a fresh copy, which may know better (the device
+  // went on and off again while this screen was not listening).
+  const at = s.write(node(s, "switch"), "value", true)!;
+  s.sent(at);
+  expect(s.at("/on")).toBe(true);
+  // A form's field, and a change still on its way: only here, so they stay.
+  s.write(node(s, "field"), "value", "Grace");
+  s.load(doc({ seq: 4, data: { ...G, on: false } }));
+  expect(s.at("/on")).toBe(false);
+  expect(s.at("/name")).toBe("Grace");
+  s.write(node(s, "switch"), "value", true); // not answered yet
+  s.load(doc({ seq: 5, data: { ...G, on: false, load: 9 } }));
+  expect(s.at("/on")).toBe(true);
+  expect(s.at("/name")).toBe("Grace");
+  // The daemon changed the field's place in the meantime: its value shows.
+  s.load(doc({ seq: 9, data: { ...G, on: false, name: "Linus" } }));
+  expect(s.at("/name")).toBe("Linus");
+  expect(s.at("/on")).toBe(true);
+});
+
 test("a failed action's value is taken back", () => {
   const s = new AppState(doc());
   const at = s.write(node(s, "switch"), "value", true)!;

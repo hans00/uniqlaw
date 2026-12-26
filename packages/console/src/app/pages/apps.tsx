@@ -147,6 +147,10 @@ function AppScreen({ id }: { id: string }) {
   const [err, setErr] = useState("");
   const [gone, setGone] = useState(false);
   const [panel, setPanel] = useState(false);
+  // The session the panel shows: the app's own, or the one an agent action was sent to instead.
+  const [other, setOther] = useState<string | undefined>(undefined);
+  const otherRef = useRef<string | undefined>(undefined);
+  otherRef.current = other;
   const [menu, setMenu] = useState(false);
   const [history, setHistory] = useState(false);
   const [running, setRunning] = useState(0);
@@ -198,7 +202,7 @@ function AppScreen({ id }: { id: string }) {
       if (r === "data") redraw(); else if (r === "reload") void fetchApp(); else if (r === "removed") setGone(true);
     }
     // The agent asks something about this app (a permission, a choice): show where it can be answered.
-    if (s && ev.type === "console" && ev.op === "choice" && ev.channelKey === s.doc.session) setPanel(true);
+    if (s && ev.type === "console" && ev.op === "choice" && (ev.channelKey === s.doc.session || ev.channelKey === otherRef.current)) { if (ev.channelKey === s.doc.session) setOther(undefined); setPanel(true); }
   }), [id]);
   // The stream came back: what it missed is not coming again.
   useEffect(() => { if (live.value && ref.current) { setRunning(0); void fetchApp(); } }, [live.value]);
@@ -214,7 +218,13 @@ function AppScreen({ id }: { id: string }) {
       let r: RunResult;
       try { r = await api<RunResult>(`/api/apps/${id}/actions/${encodeURIComponent(req.name)}`, { params: req.params }); }
       catch (e) { r = { ok: false, error: message(e) }; }
-      if (r.ok) { if (r.toast) toast(r.toast); if (req.agent) setPanel(true); return true; }
+      if (r.ok) {
+        if (r.toast) toast(r.toast);
+        if (o?.revert !== undefined) state.sent(o.revert);
+        // An agent action may name another session than the app's: its reply and its questions are there.
+        if (req.agent) { const to = r.session && r.session !== state.doc.session ? r.session : undefined; setOther(to); otherRef.current = to; setPanel(true); }
+        return true;
+      }
       if (o?.revert !== undefined) { state.revert(o.revert); redraw(); }
       toast(r.error, "error");
       return false;
@@ -224,7 +234,7 @@ function AppScreen({ id }: { id: string }) {
   if (gone) return <div class="center"><p class="muted">{t("This app is not there any more.")}</p>{!embedded() && <a href="#apps">{t("All apps")}</a>}</div>;
   if (!state || !host) return <div class="center muted">{err ? <><p class="error">{err}</p><button onClick={() => void fetchApp()}>{t("Retry")}</button></> : t("Loading…")}</div>;
   const doc = state.doc, agent = identity.value?.name ?? t("Agent");
-  const tell = () => { setMenu(false); setPanel(true); setFill({ text: "" }); };
+  const tell = () => { setMenu(false); setOther(undefined); setPanel(true); setFill({ text: "" }); };
   const pin = () => { setMenu(false); void api(`/api/apps/${id}/pin`, { pinned: !doc.pinned }, "PUT").then(fetchApp).catch((e) => toast(message(e), "error")); };
   const remove = () => {
     setMenu(false);
@@ -241,7 +251,7 @@ function AppScreen({ id }: { id: string }) {
           {running > 0 && <span class="spinner" aria-label={t("running")} />}
           <span class="spacer" />
           <button type="button" class="ghost" title={t("Refresh")} aria-label={t("Refresh")} onClick={() => void fetchApp()}>⟳</button>
-          <button type="button" class={`ghost ${panel ? "on" : ""}`} title={t("{name}'s replies", { name: agent })} aria-label={t("{name}'s replies", { name: agent })} aria-pressed={panel} onClick={() => setPanel(!panel)}>💬</button>
+          <button type="button" class={`ghost ${panel ? "on" : ""}`} title={t("{name}'s replies", { name: agent })} aria-label={t("{name}'s replies", { name: agent })} aria-pressed={panel} onClick={() => { if (panel) setOther(undefined); setPanel(!panel); }}>💬</button>
           <span class="app-more">
             <button type="button" class="ghost" aria-haspopup="menu" aria-expanded={menu} aria-label={t("More")} onClick={() => setMenu(!menu)}>⋯</button>
             {menu && <div class="card app-menu" role="menu">
@@ -259,9 +269,11 @@ function AppScreen({ id }: { id: string }) {
       </div>
       {panel && (
         <aside class="card app-panel" aria-label={t("{name}'s replies", { name: agent })}>
-          <div class="app-panel-head"><strong>{agent}</strong><span class="spacer" /><button type="button" class="ghost" aria-label={t("Close")} onClick={() => setPanel(false)}>✕</button></div>
-          <SessionChat channelKey={doc.session} compact fill={fill} placeholder={t("Tell {name} what to change in this app", { name: agent })}
-            sendText={(text) => api(`/api/apps/${id}/say`, { text })} />
+          <div class="app-panel-head"><strong>{agent}</strong><span class="spacer" /><button type="button" class="ghost" aria-label={t("Close")} onClick={() => { setPanel(false); setOther(undefined); }}>✕</button></div>
+          {other && other !== doc.session
+            ? <SessionChat key={other} channelKey={other} compact />
+            : <SessionChat key={doc.session} channelKey={doc.session} compact fill={fill} placeholder={t("Tell {name} what to change in this app", { name: agent })}
+                sendText={(text) => api(`/api/apps/${id}/say`, { text })} />}
         </aside>
       )}
       {history && <History app={doc} onClose={() => setHistory(false)} onChanged={() => void fetchApp()} />}
