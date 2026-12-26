@@ -1,0 +1,125 @@
+{
+  "id": "living-room",
+  "manifest": {
+    "name": "Living room",
+    "icon": "home",
+    "description": "Lights, air, music and the TV",
+    "accent": "#f59e0b",
+    "status": "{{data.room.climate.current}} °C · {{data.room.summary}}",
+    "actions": {
+      "set": { "type": "http", "method": "POST", "url": "{{env.HOME_URL}}/devices/{{params.device}}/{{params.set}}",
+        "headers": { "authorization": "Bearer {{env.HOME_TOKEN}}" }, "body": { "value": "{{params.value}}" } },
+      "media": { "type": "http", "method": "POST", "url": "{{env.HOME_URL}}/devices/speaker/{{params.do}}",
+        "headers": { "authorization": "Bearer {{env.HOME_TOKEN}}" } },
+      "key": { "type": "http", "method": "POST", "url": "{{env.HOME_URL}}/devices/tv/key",
+        "headers": { "authorization": "Bearer {{env.HOME_TOKEN}}" }, "body": { "key": "{{params.key}}" } },
+      "scene": { "type": "http", "method": "POST", "url": "{{env.HOME_URL}}/scenes/{{params.id}}",
+        "headers": { "authorization": "Bearer {{env.HOME_TOKEN}}" }, "toast": "Scene set" },
+      "read": { "type": "http", "url": "{{env.HOME_URL}}/rooms/living",
+        "headers": { "authorization": "Bearer {{env.HOME_TOKEN}}" }, "into": "/room" },
+      "ask": { "type": "agent", "prompt": "Look at the living room's readings and tell me if anything is unusual.", "data": ["/room"] }
+    },
+    "sources": { "room": { "type": "poll", "every": 5, "action": "read" } }
+  },
+  "ui": [
+    { "id": "root", "component": "Column", "children": ["scenes", "stats", "light", "lamp", "ac", "media", "blind", "tv", "today", "ask"] },
+
+    { "id": "scenes", "component": "ButtonGrid", "columns": 4, "buttons": [
+      { "label": "Movie", "icon": "movie", "active": { "@path": "/room/scenes/movie" }, "action": { "event": { "name": "scene", "context": { "id": "movie" } } } },
+      { "label": "Dinner", "icon": "kitchen", "active": { "@path": "/room/scenes/dinner" }, "action": { "event": { "name": "scene", "context": { "id": "dinner" } } } },
+      { "label": "Night", "icon": "nightlight", "active": { "@path": "/room/scenes/night" }, "action": { "event": { "name": "scene", "context": { "id": "night" } } } },
+      { "label": "All off", "icon": "power", "confirm": "Turn everything off?", "action": { "event": { "name": "scene", "context": { "id": "off" } } } } ] },
+
+    { "id": "stats", "component": "Grid", "columns": 4, "minColumnWidth": 150, "children": ["temp_card", "hum_card", "power_card", "air_card"] },
+    { "id": "temp_card", "component": "Card", "child": "temp" },
+    { "id": "temp", "component": "Stat", "label": "Temperature", "icon": "thermostat", "value": { "@path": "/room/climate/current" }, "unit": "°C",
+      "trend": { "@path": "/room/climate/trend" }, "delta": { "@path": "/room/climate/delta" }, "sparkline": { "@path": "/room/history/temp" } },
+    { "id": "hum_card", "component": "Card", "child": "hum" },
+    { "id": "hum", "component": "Stat", "label": "Humidity", "icon": "water", "value": { "@path": "/room/climate/humidity" }, "unit": "%", "tone": "info",
+      "sparkline": { "@path": "/room/history/humidity" } },
+    { "id": "power_card", "component": "Card", "child": "power" },
+    { "id": "power", "component": "Stat", "label": "Power now", "icon": "bolt", "value": { "@path": "/room/power/now" }, "unit": "W", "tone": "warning",
+      "trend": { "@path": "/room/power/trend" }, "delta": { "@path": "/room/power/delta" }, "sparkline": { "@path": "/room/history/power" } },
+    { "id": "air_card", "component": "Card", "child": "air" },
+    { "id": "air", "component": "Stat", "label": "Air", "icon": "fan", "value": { "@path": "/room/air/label" }, "tone": "success", "delta": { "@path": "/room/air/detail" } },
+
+    { "id": "light", "component": "LightControl", "label": "Ceiling light", "on": { "@path": "/room/light/on" }, "brightness": { "@path": "/room/light/brightness" },
+      "colorTemp": { "@path": "/room/light/colorTemp" }, "swatches": ["#ffb347", "#fff4e0", "#9ad1ff", "#ff7eb6", "#8be28b"],
+      "action": { "event": { "name": "set", "context": { "device": "ceiling", "set": "power" } } },
+      "brightnessAction": { "event": { "name": "set", "context": { "device": "ceiling", "set": "brightness" } } },
+      "colorTempAction": { "event": { "name": "set", "context": { "device": "ceiling", "set": "color-temp" } } },
+      "colorAction": { "event": { "name": "set", "context": { "device": "ceiling", "set": "color" } } } },
+
+    { "id": "lamp", "component": "LightControl", "label": "Floor lamp", "icon": "nightlight", "on": { "@path": "/room/lamp/on" }, "brightness": { "@path": "/room/lamp/brightness" },
+      "action": { "event": { "name": "set", "context": { "device": "lamp", "set": "power" } } },
+      "brightnessAction": { "event": { "name": "set", "context": { "device": "lamp", "set": "brightness" } } } },
+
+    { "id": "ac", "component": "Thermostat", "label": "Air conditioner", "target": { "@path": "/room/climate/target" }, "current": { "@path": "/room/climate/current" },
+      "humidity": { "@path": "/room/climate/humidity" }, "min": 18, "max": 30, "step": 0.5,
+      "mode": { "@path": "/room/climate/mode" }, "modes": [{ "label": "Cool", "value": "cool" }, { "label": "Dry", "value": "dry" }, { "label": "Fan", "value": "fan" }, { "label": "Off", "value": "off" }],
+      "action": { "event": { "name": "set", "context": { "device": "ac", "set": "target" } } },
+      "modeAction": { "event": { "name": "set", "context": { "device": "ac", "set": "mode" } } } },
+
+    { "id": "media", "component": "MediaControls", "title": { "@path": "/room/media/title" }, "subtitle": { "@path": "/room/media/artist" },
+      "position": { "@path": "/room/media/position" }, "duration": { "@path": "/room/media/duration" }, "volume": { "@path": "/room/media/volume" },
+      "previousAction": { "event": { "name": "media", "context": { "do": "previous" } } }, "playAction": { "event": { "name": "media", "context": { "do": "play" } } },
+      "pauseAction": { "event": { "name": "media", "context": { "do": "pause" } } }, "nextAction": { "event": { "name": "media", "context": { "do": "next" } } },
+      "seekAction": { "event": { "name": "set", "context": { "device": "speaker", "set": "position" } } },
+      "volumeAction": { "event": { "name": "set", "context": { "device": "speaker", "set": "volume" } } } },
+
+    { "id": "blind", "component": "CoverControl", "label": "Blind", "position": { "@path": "/room/blind/position" },
+      "openAction": { "event": { "name": "set", "context": { "device": "blind", "set": "move", "value": "open" } } },
+      "stopAction": { "event": { "name": "set", "context": { "device": "blind", "set": "move", "value": "stop" } } },
+      "closeAction": { "event": { "name": "set", "context": { "device": "blind", "set": "move", "value": "close" } } },
+      "positionAction": { "event": { "name": "set", "context": { "device": "blind", "set": "position" } } } },
+
+    { "id": "tv", "component": "Card", "child": "tv_col" },
+    { "id": "tv_col", "component": "Column", "children": ["tv_head", "tv_pad", "tv_keys"] },
+    { "id": "tv_head", "component": "Switch", "icon": "tv", "label": "TV", "text": { "@path": "/room/tv/input" }, "value": { "@path": "/room/tv/on" },
+      "action": { "event": { "name": "set", "context": { "device": "tv", "set": "power" } } } },
+    { "id": "tv_pad", "component": "DPad", "upAction": { "event": { "name": "key", "context": { "key": "up" } } }, "downAction": { "event": { "name": "key", "context": { "key": "down" } } },
+      "leftAction": { "event": { "name": "key", "context": { "key": "left" } } }, "rightAction": { "event": { "name": "key", "context": { "key": "right" } } },
+      "okAction": { "event": { "name": "key", "context": { "key": "ok" } } } },
+    { "id": "tv_keys", "component": "Row", "justify": "center", "children": ["tv_back", "tv_home", "tv_voldown", "tv_volup"] },
+    { "id": "tv_back", "component": "Button", "child": "tv_back_i", "action": { "event": { "name": "key", "context": { "key": "back" } } }, "@accessibility": { "label": "Back" } },
+    { "id": "tv_back_i", "component": "Icon", "name": "arrowBack" },
+    { "id": "tv_home", "component": "Button", "child": "tv_home_i", "action": { "event": { "name": "key", "context": { "key": "home" } } }, "@accessibility": { "label": "Home" } },
+    { "id": "tv_home_i", "component": "Icon", "name": "home" },
+    { "id": "tv_voldown", "component": "Button", "repeat": true, "child": "tv_voldown_i", "action": { "event": { "name": "key", "context": { "key": "volume-down" } } }, "@accessibility": { "label": "Quieter" } },
+    { "id": "tv_voldown_i", "component": "Icon", "name": "volumeDown" },
+    { "id": "tv_volup", "component": "Button", "repeat": true, "child": "tv_volup_i", "action": { "event": { "name": "key", "context": { "key": "volume-up" } } }, "@accessibility": { "label": "Louder" } },
+    { "id": "tv_volup_i", "component": "Icon", "name": "volumeUp" },
+
+    { "id": "today", "component": "Card", "child": "today_col" },
+    { "id": "today_col", "component": "Column", "children": ["today_title", "today_chart"] },
+    { "id": "today_title", "component": "Text", "text": "#### Today" },
+    { "id": "today_chart", "component": "Chart", "type": "line", "data": { "@path": "/room/history/hours" }, "x": "hour",
+      "series": [{ "key": "temp", "label": "Temperature °C" }, { "key": "target", "label": "Set to" }], "height": 200 },
+
+    { "id": "ask", "component": "Button", "variant": "borderless", "child": "ask_t", "action": { "event": { "name": "ask" } } },
+    { "id": "ask_t", "component": "Text", "text": "Anything unusual in this room?" }
+  ],
+  "data": {
+    "room": {
+      "summary": "2 lights on",
+      "scenes": { "movie": false, "dinner": true, "night": false },
+      "light": { "on": true, "brightness": 60, "colorTemp": 3200 },
+      "lamp": { "on": true, "brightness": 35 },
+      "climate": { "target": 24.5, "current": 26.1, "humidity": 55, "mode": "cool", "trend": "down", "delta": "0.4° in the last hour" },
+      "power": { "now": 342, "trend": "up", "delta": "AC running" },
+      "air": { "label": "Good", "detail": "PM2.5 8 µg/m³" },
+      "media": { "title": "Blue in Green", "artist": "Miles Davis", "position": 132, "duration": 337, "volume": 30 },
+      "blind": { "position": 40 },
+      "tv": { "on": false, "input": "HDMI 1" },
+      "history": {
+        "temp": [27.2, 27.4, 27.1, 26.9, 26.8, 26.5, 26.3, 26.1],
+        "humidity": [58, 58, 57, 57, 56, 56, 55, 55],
+        "power": [120, 118, 125, 310, 335, 350, 338, 342],
+        "hours": [
+          { "hour": "06", "temp": 24.8, "target": 26 }, { "hour": "08", "temp": 25.6, "target": 26 }, { "hour": "10", "temp": 26.7, "target": 26 },
+          { "hour": "12", "temp": 27.6, "target": 25 }, { "hour": "14", "temp": 27.9, "target": 25 }, { "hour": "16", "temp": 27.2, "target": 24.5 },
+          { "hour": "18", "temp": 26.5, "target": 24.5 }, { "hour": "20", "temp": 26.1, "target": 24.5 } ]
+      }
+    }
+  }
+}

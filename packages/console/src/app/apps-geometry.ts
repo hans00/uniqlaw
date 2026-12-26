@@ -420,3 +420,68 @@ export const OSM_CREDIT = "© OpenStreetMap contributors";
 /** A pin whose tip is at (x, y), to be filled. */
 export const pinPath = (x: number, y: number, r = 9): string =>
   `M ${n2(x)} ${n2(y)} C ${n2(x - r * 0.4)} ${n2(y - r * 1.1)} ${n2(x - r)} ${n2(y - r * 1.4)} ${n2(x - r)} ${n2(y - r * 2)} A ${r} ${r} 0 1 1 ${n2(x + r)} ${n2(y - r * 2)} C ${n2(x + r)} ${n2(y - r * 1.4)} ${n2(x + r * 0.4)} ${n2(y - r * 1.1)} ${n2(x)} ${n2(y)} Z`;
+
+// ---------------------------------------------------------------------------------------------------------------
+// How an app looks: the same numbers for every end (docs §23, "The look")
+
+/** Sizes every renderer uses, in its own unit (px, dp, logical px). */
+export const LOOK = {
+  /** Corners of a card, of a card inside a card, of a button; the space inside a card and between cards. */
+  cardRadius: 18, innerRadius: 14, buttonRadius: 12, cardPadding: 16, gap: 14,
+  /** The round patch behind a tile's icon. */
+  bubble: 42,
+  /** A slider's bar. */
+  sliderHeight: 30, sliderRadius: 10,
+  /** A card is not made narrower than this to fit one more column; and no more columns than that. */
+  minCard: 300, maxColumns: 4,
+} as const;
+
+/** How many columns of cards fit in a screen this wide. */
+export const cardColumns = (width: number, gap: number = LOOK.gap): number => Math.max(1, Math.min(LOOK.maxColumns, Math.floor((width + gap) / (LOOK.minCard + gap))));
+
+/** A column whose children are laid out as a grid of cards: at the top of an app or of a tab, with two cards or
+ *  more among them. `kinds` are its children's components, `top` whether it is at the top. */
+export const flowsAsCards = (kinds: readonly string[], top: boolean): boolean => top && kinds.filter((k) => k === "Card").length >= 2;
+
+/** What makes a card two columns wide when there is room: it needs the width to be read. */
+export const WIDE_IN_CARD: readonly string[] = ["Table", "Chart", "Map", "Calendar", "Video"];
+
+/** A number as a table shows it: thousands apart ("12,000"). */
+export function grouped(n: number): string {
+  if (!Number.isFinite(n)) return String(n);
+  const [whole, part] = String(Math.abs(n)).split(".");
+  return `${n < 0 ? "-" : ""}${whole!.replace(/\B(?=(\d{3})+(?!\d))/g, ",")}${part ? `.${part}` : ""}`;
+}
+
+export interface FlowItem { card: boolean; wide?: boolean }
+/** The rows of such a column: cards side by side, `columns` at most, a wide one taking two places; anything that
+ *  is not a card has a row of its own. A card goes into the first row of its run that still has room, so a wide
+ *  card leaves no hole when a narrow one follows. Each row lists the children's indexes with the places they take. */
+export function cardRows(items: readonly FlowItem[], columns: number): { index: number; span: number }[][] {
+  const rows: { index: number; span: number }[][] = [];
+  const n = Math.max(1, columns);
+  let from = 0; // where the rows of this run of cards start
+  const room = (row: { span: number }[]) => n - row.reduce((a, x) => a + x.span, 0);
+  items.forEach((it, index) => {
+    if (!it.card) { rows.push([{ index, span: n }]); from = rows.length; return; }
+    const span = it.wide ? Math.min(2, n) : 1;
+    const row = rows.slice(from).find((r) => room(r) >= span);
+    if (row) row.push({ index, span }); else rows.push([{ index, span }]);
+  });
+  return rows;
+}
+
+const channel = (v: number): number => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+/** Relative luminance of #rrggbb, 0 (black) to 1 (white). */
+export const luminance = (hex: string): number => 0.2126 * channel(parseInt(hex.slice(1, 3), 16)) + 0.7152 * channel(parseInt(hex.slice(3, 5), 16)) + 0.0722 * channel(parseInt(hex.slice(5, 7), 16));
+const mix = (hex: string, toward: number, by: number): string => `#${[1, 3, 5].map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) * (1 - by) + toward * by).toString(16).padStart(2, "0")).join("")}`;
+/** An app's own colour as a theme can use it: darkened until it reads on a light background, lightened until it
+ *  reads on a dark one; and black or white, whichever reads better on it. Undefined when it is no colour. */
+export function accentFor(hex: unknown, dark: boolean): { accent: string; fg: string } | undefined {
+  if (!isHex(hex)) return undefined;
+  let accent = hex.toLowerCase();
+  for (let i = 0; i < 20 && (dark ? luminance(accent) < 0.3 : luminance(accent) > 0.32); i++) accent = mix(accent, dark ? 255 : 0, 0.1);
+  const l = luminance(accent);
+  // White on it while that reads well enough for a button's words; black on the light ones.
+  return { accent, fg: 1.05 / (l + 0.05) >= 3 ? "#ffffff" : "#111111" };
+}

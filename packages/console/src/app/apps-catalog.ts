@@ -31,11 +31,11 @@ const def = (name: string, properties: Obj, required: string[] = []): Obj =>
 /** Our own components. What each property means is in skills/uniqlaw-apps/SKILL.md, which agents read. */
 const OWN: Record<string, Obj> = {
   // Layout
-  Grid: def("Grid", { children: CHILDREN, columns: { type: "integer", minimum: 1, maximum: 12 }, minColumnWidth: num({ minimum: 40 }), gap: num({ minimum: 0 }) }, ["children"]),
+  Grid: def("Grid", { children: CHILDREN, columns: { type: "integer", minimum: 1, maximum: 12 }, minColumnWidth: num({ minimum: 40 }), gap: num({ minimum: 0 }), look: { type: "string", enum: ["grid", "pad"] } }, ["children"]),
   Spacer: def("Spacer", { size: num({ minimum: 0 }) }),
   Accordion: def("Accordion", { items: { type: "array", minItems: 1, items: { type: "object", properties: { title: STR, child: CHILD, open: { type: "boolean" } }, required: ["title", "child"], additionalProperties: false } } }, ["items"]),
   // Display
-  Stat: def("Stat", { label: STR, value: ANY, unit: STR, trend: { oneOf: [{ type: "string", enum: ["up", "down", "flat"] }, ref("DataBinding")] }, delta: STR, tone: TONE, sparkline: ANY }, ["value"]),
+  Stat: def("Stat", { label: STR, value: ANY, unit: STR, icon: STR, trend: { oneOf: [{ type: "string", enum: ["up", "down", "flat"] }, ref("DataBinding")] }, delta: STR, tone: TONE, sparkline: ANY }, ["value"]),
   Badge: def("Badge", { text: STR, tone: { oneOf: [TONE, ref("DataBinding")] } }, ["text"]),
   Progress: def("Progress", { value: NUM, max: num({ exclusiveMinimum: 0 }), variant: { type: "string", enum: ["bar", "ring"] }, label: STR, tone: TONE }, ["value"]),
   Gauge: def("Gauge", { value: NUM, min: num(), max: num(), unit: STR, label: STR,
@@ -53,7 +53,9 @@ const OWN: Record<string, Obj> = {
   Avatar: def("Avatar", { url: STR, name: STR, size: num({ minimum: 16 }) }),
   QRCode: def("QRCode", { value: STR, size: num({ minimum: 64 }) }, ["value"]),
   // Input
-  Switch: def("Switch", { label: STR, value: BOOL, action: ACTION, confirm: STR }, ["value"]),
+  // The head of a card: an icon in a round patch, a name, a line about how things are, a value to the right.
+  Tile: def("Tile", { label: STR, text: STR, icon: STR, value: STR, active: BOOL, tone: TONE, action: ACTION, confirm: STR }, ["label"]),
+  Switch: def("Switch", { label: STR, value: BOOL, action: ACTION, confirm: STR, icon: STR, text: STR }, ["value"]),
   SegmentedControl: def("SegmentedControl", { label: STR, options: OPTIONS, value: STR, action: ACTION }, ["options", "value"]),
   NumberInput: def("NumberInput", { label: STR, value: NUM, min: num(), max: num(), step: num({ exclusiveMinimum: 0 }), unit: STR, action: ACTION }, ["value"]),
   Search: def("Search", { value: STR, placeholder: STR, action: ACTION, delayMs: num({ minimum: 0 }) }, ["value"]),
@@ -68,14 +70,14 @@ const OWN: Record<string, Obj> = {
   // Composites: rewritten into the components above by expand().
   Thermostat: def("Thermostat", { label: STR, target: NUM, current: NUM, humidity: NUM, min: num(), max: num(), step: num({ exclusiveMinimum: 0 }), unit: STR,
     mode: STR, modes: OPTIONS, action: ACTION, modeAction: ACTION, currentLabel: STR, humidityLabel: STR }, ["target"]),
-  LightControl: def("LightControl", { label: STR, on: BOOL, brightness: NUM, colorTemp: NUM, minColorTemp: num(), maxColorTemp: num(), swatches: { type: "array", items: { type: "string", pattern: "^#[0-9a-fA-F]{6}$" } },
+  LightControl: def("LightControl", { label: STR, icon: { type: "string" }, on: BOOL, brightness: NUM, colorTemp: NUM, minColorTemp: num(), maxColorTemp: num(), swatches: { type: "array", items: { type: "string", pattern: "^#[0-9a-fA-F]{6}$" } },
     action: ACTION, brightnessAction: ACTION, colorTempAction: ACTION, colorAction: ACTION, brightnessLabel: STR, colorTempLabel: STR }, ["on"]),
   MediaControls: def("MediaControls", { title: STR, subtitle: STR, cover: STR, position: NUM, duration: NUM, volume: NUM,
     playAction: ACTION, pauseAction: ACTION, previousAction: ACTION, nextAction: ACTION, seekAction: ACTION, volumeAction: ACTION }),
   ButtonGrid: def("ButtonGrid", { columns: { type: "integer", minimum: 1, maximum: 12 }, buttons: { type: "array", minItems: 1, items: { type: "object",
     properties: { label: STR, icon: { type: "string", enum: [...BASIC_ICON_NAMES, ...EXTRA_ICON_NAMES] }, active: BOOL, action: ACTION, confirm: STR }, required: ["label", "action"], additionalProperties: false } } }, ["buttons"]),
   DPad: def("DPad", { upAction: ACTION, downAction: ACTION, leftAction: ACTION, rightAction: ACTION, okAction: ACTION, okLabel: STR, repeat: { type: "boolean" } }),
-  CoverControl: def("CoverControl", { label: STR, position: NUM, openAction: ACTION, stopAction: ACTION, closeAction: ACTION, positionAction: ACTION, openLabel: STR, stopLabel: STR, closeLabel: STR }),
+  CoverControl: def("CoverControl", { label: STR, icon: { type: "string" }, position: NUM, openAction: ACTION, stopAction: ACTION, closeAction: ACTION, positionAction: ACTION, openLabel: STR, stopLabel: STR, closeLabel: STR }),
 };
 
 /** What we add to basic components: a button that asks first or repeats while held, an image that is fetched again
@@ -85,7 +87,7 @@ const ADDED: Record<string, Obj> = {
   Button: { confirm: STR, repeat: { type: "boolean" }, repeatMs: num({ minimum: 50 }), active: BOOL, color: { type: "string", pattern: "^#[0-9a-fA-F]{6}$" } },
   Image: { refresh: num({ minimum: 1 }) },
   TextField: { action: ACTION }, CheckBox: { action: ACTION }, ChoicePicker: { action: ACTION }, DateTimeInput: { action: ACTION },
-  Slider: { action: ACTION, min: NUM, max: NUM },
+  Slider: { action: ACTION, min: NUM, max: NUM, track: { type: "string", enum: ["fill", "warmth"] } },
 };
 
 /** The object of a component's schema that lists its properties (a checkable one is an allOf of two). */
@@ -120,7 +122,7 @@ const SECOND_STAGE = ["Video", "AudioPlayer", "Timeline", "Avatar", "QRCode", "R
 export const NOT_DRAWN: Record<AppClient, string[]> = {
   web: [],
   phone: [],
-  desktop: [...SECOND_STAGE],
+  desktop: [],
 };
 /** For the agent, after a save: which of these components some end shows as a placeholder. */
 export function notDrawnNote(types: string[], table: Record<AppClient, string[]> = NOT_DRAWN): string | undefined {
@@ -174,31 +176,62 @@ const ARROWS: Record<string, string> = {
   left: "M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z", right: "M8.59 16.59 10 18l6-6-6-6-1.41 1.41L13.17 12z",
 };
 
+/** A value with something after it ("60" + "%"), as a text the data keeps up to date; undefined when the value is
+ *  neither a plain one nor a place in the data. */
+function said(value: Json | undefined, after = ""): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value === "number" || typeof value === "string") return `${value}${after}`;
+  return isObj(value) && typeof value["@path"] === "string" ? `\${${value["@path"]}}${after}` : undefined;
+}
+/** Such texts as one line, as a component's property. */
+function sentence(parts: (string | undefined)[]): Json | undefined {
+  const have = parts.filter((p): p is string => p !== undefined);
+  if (!have.length) return undefined;
+  const text = have.join(" · ");
+  return text.includes("${") ? { "@call": "formatString", args: { value: text } } : text;
+}
+/** The ids a component names as its parts, wherever it names them. */
+function namedBy(c: Component): string[] {
+  const out: string[] = [];
+  const take = (v: Json | undefined): void => { if (typeof v === "string") out.push(v); };
+  for (const key of ["child", "content", "trigger"]) take(c[key]);
+  if (Array.isArray(c.children)) c.children.forEach(take); else if (isObj(c.children)) take(c.children.componentId);
+  for (const key of ["tabs", "items"]) if (Array.isArray(c[key])) for (const x of c[key] as Json[]) if (isObj(x)) take(x.child);
+  return out;
+}
+/** The ready-made controls that are a card of their own, unless the app already put them in one. */
+const OWN_CARD = new Set(["Thermostat", "LightControl", "MediaControls", "CoverControl", "DPad"]);
+
 type Expander = (c: Component, id: (suffix: string) => string) => Obj[];
 const EXPAND: Record<string, Expander> = {
   Thermostat: (c, id) => {
-    const range = some({ min: c.min ?? 16, max: c.max ?? 30, step: c.step ?? 0.5, unit: c.unit ?? "°C" });
-    const stats: Obj[] = [];
-    if (c.current !== undefined) stats.push({ id: id("cur"), component: "Stat", label: c.currentLabel ?? "Now", value: c.current, unit: c.unit ?? "°C" });
-    if (c.humidity !== undefined) stats.push({ id: id("hum"), component: "Stat", label: c.humidityLabel ?? "Humidity", value: c.humidity, unit: "%" });
+    const unit = c.unit ?? "°C";
+    const range = some({ min: c.min ?? 16, max: c.max ?? 30, step: c.step ?? 0.5, unit });
     const mode = Array.isArray(c.modes) && c.mode !== undefined;
+    // With a name it is a tile: the name, and what the room is at now, above the dial.
+    const now = [typeof unit === "string" ? said(c.current, ` ${unit}`) : undefined, said(c.humidity, "%")];
+    const head: Obj[] = c.label !== undefined ? [{ id: id("head"), component: "Tile", icon: "thermostat", label: c.label, ...some({ text: sentence(now) }) }] : [];
+    const stats: Obj[] = [];
+    if (!head.length && c.current !== undefined) stats.push({ id: id("cur"), component: "Stat", label: c.currentLabel ?? "Now", value: c.current, unit });
+    if (!head.length && c.humidity !== undefined) stats.push({ id: id("hum"), component: "Stat", label: c.humidityLabel ?? "Humidity", value: c.humidity, unit: "%" });
     const out: Obj[] = [
-      { id: c.id, component: "Column", align: "center", children: [id("dial"), ...(stats.length ? [id("info")] : []), id("set"), ...(mode ? [id("mode")] : [])] },
-      { id: id("dial"), component: "Dial", ...some({ label: c.label, action: c.action }), value: c.target!, ...range },
+      { id: c.id, component: "Column", align: "stretch", children: [...head.map((h) => h.id as string), id("dial"), ...(stats.length ? [id("info")] : []), id("setrow"), ...(mode ? [id("mode")] : [])] },
+      ...head,
+      { id: id("dial"), component: "Dial", ...some({ label: head.length ? undefined : c.label, action: c.action }), value: c.target!, ...range },
     ];
     if (stats.length) out.push({ id: id("info"), component: "Row", justify: "spaceEvenly", children: stats.map((s) => s.id!) }, ...stats);
-    out.push({ id: id("set"), component: "NumberInput", value: c.target!, ...range, ...some({ action: c.action }) });
+    out.push({ id: id("setrow"), component: "Row", justify: "center", children: [id("set")] }, { id: id("set"), component: "NumberInput", value: c.target!, ...range, ...some({ action: c.action }) });
     if (mode) out.push({ id: id("mode"), component: "SegmentedControl", options: c.modes!, value: c.mode!, ...some({ action: c.modeAction }) });
     return out;
   },
   LightControl: (c, id) => {
     const swatches = Array.isArray(c.swatches) && c.colorAction !== undefined ? c.swatches.filter((s): s is string => typeof s === "string") : [];
-    const parts: Obj[] = [{ id: id("on"), component: "Switch", value: c.on!, ...some({ label: c.label, action: c.action }) }];
+    const parts: Obj[] = [{ id: id("on"), component: "Switch", icon: c.icon ?? "light", value: c.on!, ...some({ label: c.label, action: c.action, text: sentence([said(c.brightness, "%")]) }) }];
     if (c.brightness !== undefined) parts.push({ id: id("bri"), component: "Slider", label: c.brightnessLabel ?? "Brightness", value: c.brightness, min: 0, max: 100, ...some({ action: c.brightnessAction }) });
-    if (c.colorTemp !== undefined) parts.push({ id: id("ct"), component: "Slider", label: c.colorTempLabel ?? "Colour temperature", value: c.colorTemp, min: c.minColorTemp ?? 2700, max: c.maxColorTemp ?? 6500, ...some({ action: c.colorTempAction }) });
+    if (c.colorTemp !== undefined) parts.push({ id: id("ct"), component: "Slider", label: c.colorTempLabel ?? "Colour temperature", track: "warmth", value: c.colorTemp, min: c.minColorTemp ?? 2700, max: c.maxColorTemp ?? 6500, ...some({ action: c.colorTempAction }) });
     const out: Obj[] = [{ id: c.id, component: "Column", children: [...parts.map((p) => p.id as string), ...(swatches.length ? [id("sw")] : [])] }, ...parts];
     if (swatches.length) {
-      out.push({ id: id("sw"), component: "Grid", columns: Math.min(8, swatches.length), children: swatches.map((_, i) => id(`sw${i}`)) });
+      out.push({ id: id("sw"), component: "Row", align: "center", children: swatches.map((_, i) => id(`sw${i}`)) });
       swatches.forEach((color, i) => out.push(
         { id: id(`sw${i}`), component: "Button", child: id(`sw${i}t`), color, action: withContext(c.colorAction, { color })!, "@accessibility": { label: color } },
         { id: id(`sw${i}t`), component: "Text", text: "" }));
@@ -217,7 +250,9 @@ const EXPAND: Record<string, Expander> = {
     if (texts.length) head.push({ id: id("text"), component: "Column", weight: 1, children: texts.map((t) => t.id!) }, ...texts);
     const rows: string[] = [];
     const out: Obj[] = [];
-    if (head.length) { rows.push(id("head")); out.push({ id: id("head"), component: "Row", align: "center", children: head.filter((h) => h.id === id("cover") || h.id === id("text")).map((h) => h.id as string) }, ...head); }
+    // No cover picture: the title is a tile's head, as a light's name is.
+    if (c.cover === undefined && c.title !== undefined) { rows.push(id("head")); out.push({ id: id("head"), component: "Tile", icon: "music", label: c.title, ...some({ text: c.subtitle }) }); }
+    else if (head.length) { rows.push(id("head")); out.push({ id: id("head"), component: "Row", align: "center", children: head.filter((h) => h.id === id("cover") || h.id === id("text")).map((h) => h.id as string) }, ...head); }
     if (c.position !== undefined) { rows.push(id("pos")); out.push({ id: id("pos"), component: "Slider", value: c.position, min: 0, max: c.duration ?? 100, ...some({ action: c.seekAction }) }); }
     if (buttons.length) { rows.push(id("keys")); out.push({ id: id("keys"), component: "Row", justify: "center", align: "center", children: buttons.filter((b) => b.component === "Button").map((b) => b.id as string) }, ...buttons); }
     if (c.volume !== undefined) {
@@ -246,15 +281,16 @@ const EXPAND: Record<string, Expander> = {
     const blank = (n: number): Obj => ({ id: id(`b${n}`), component: "Spacer" });
     const cells = [[blank(1)], arrow("up", c.upAction), [blank(2)], arrow("left", c.leftAction), cell("ok", c.okAction, { id: id("okt"), component: "Text", text: c.okLabel ?? "OK" }, { variant: "primary" }),
       arrow("right", c.rightAction), [blank(3)], arrow("down", c.downAction), [blank(4)]];
-    return [{ id: c.id, component: "Grid", columns: 3, children: cells.map((x) => x[0]!.id as string) }, ...cells.flat()];
+    // `look` is for the renderers: a round pad, not a table of buttons.
+    return [{ id: c.id, component: "Grid", columns: 3, look: "pad", children: cells.map((x) => x[0]!.id as string) }, ...cells.flat()];
   },
   CoverControl: (c, id) => {
-    const button = (key: string, label: Json, action: Json | undefined): Obj[] => action === undefined ? [] : [{ id: id(key), component: "Button", child: id(`${key}t`), action }, { id: id(`${key}t`), component: "Text", text: label }];
-    const buttons = [...button("open", c.openLabel ?? "Open", c.openAction), ...button("stop", c.stopLabel ?? "Stop", c.stopAction), ...button("close", c.closeLabel ?? "Close", c.closeAction)];
+    const button = (key: string, label: Json, icon: Json, action: Json | undefined): Obj[] => action === undefined ? [] : [{ id: id(key), component: "Button", child: id(`${key}i`), action, "@accessibility": { label } }, { id: id(`${key}i`), component: "Icon", name: icon }];
+    const buttons = [...button("open", c.openLabel ?? "Open", { svgPath: ARROWS.up! }, c.openAction), ...button("stop", c.stopLabel ?? "Stop", "stop", c.stopAction), ...button("close", c.closeLabel ?? "Close", { svgPath: ARROWS.down! }, c.closeAction)];
     const rows: string[] = [];
     const out: Obj[] = [];
-    if (c.label !== undefined) { rows.push(id("label")); out.push({ id: id("label"), component: "Text", text: c.label }); }
-    if (buttons.length) { rows.push(id("keys")); out.push({ id: id("keys"), component: "Row", justify: "spaceEvenly", children: buttons.filter((b) => b.component === "Button").map((b) => b.id as string) }, ...buttons); }
+    if (c.label !== undefined) { rows.push(id("label")); out.push({ id: id("label"), component: "Tile", icon: c.icon ?? "curtains", label: c.label, ...some({ text: sentence([said(c.position, "%")]) }) }); }
+    if (buttons.length) { rows.push(id("keys")); out.push({ id: id("keys"), component: "Row", justify: "center", children: buttons.filter((b) => b.component === "Button").map((b) => b.id as string) }, ...buttons); }
     if (c.position !== undefined) { rows.push(id("pos")); out.push({ id: id("pos"), component: "Slider", value: c.position, min: 0, max: 100, ...some({ action: c.positionAction }) }); }
     return [{ id: c.id, component: "Column", children: rows }, ...out];
   },
@@ -264,10 +300,17 @@ const EXPAND: Record<string, Expander> = {
  *  id, weight and accessibility text, so whatever names it as a child still does; the others are `<id>__<part>`. */
 export function expand(components: Component[]): Component[] {
   const out: Component[] = [];
+  // Everything inside a card, however deep.
+  const byId = new Map(components.filter((c) => isObj(c) && typeof c.id === "string").map((c) => [c.id, c]));
+  const inCard = new Set<string>();
+  const into = (id: string): void => { if (inCard.has(id)) return; inCard.add(id); const c = byId.get(id); if (c) for (const k of namedBy(c)) into(k); };
+  for (const c of byId.values()) if (c.component === "Card") for (const k of namedBy(c)) into(k);
   for (const c of components) {
     const f = isObj(c) && typeof c.component === "string" ? EXPAND[c.component] : undefined;
     if (!f) { out.push(c); continue; }
-    const parts = f(c, (suffix) => `${c.id}__${suffix}`) as Component[];
+    let parts = f(c, (suffix) => `${c.id}__${suffix}`) as Component[];
+    // A light, a thermostat, a player: a card of its own, so it is a tile wherever the app put it.
+    if (OWN_CARD.has(c.component) && !inCard.has(c.id)) parts = [{ id: c.id, component: "Card", child: `${c.id}__body` }, { ...parts[0]!, id: `${c.id}__body` }, ...parts.slice(1)];
     const first = parts[0]!;
     if (c.weight !== undefined) first.weight = c.weight;
     if (c["@accessibility"] !== undefined) first["@accessibility"] = c["@accessibility"];
@@ -332,9 +375,12 @@ export function checkApp(components: Json | undefined, actions: string[], data: 
   const schemas = appSchemas();
   const seen = new Set<string>();
   const valid: Component[] = [];
+  // A Modal's trigger only opens it: its own action never runs, so it needs none.
+  const triggers = new Set(components.filter((c): c is Obj => isObj(c) && c.component === "Modal" && typeof c.trigger === "string").map((c) => c.trigger as string));
   components.forEach((c, i) => {
     const at = isObj(c) && typeof c.id === "string" ? `/ui/${c.id}` : `/ui/${i}`;
-    const issues = schemas.validate("agent_to_renderer.json#/$defs/Component", c);
+    const opens = isObj(c) && c.component === "Button" && typeof c.id === "string" && triggers.has(c.id);
+    const issues = schemas.validate("agent_to_renderer.json#/$defs/Component", c).filter((x) => !(opens && x.message === '"action" is missing'));
     for (const issue of issues) errors.push({ path: `${at}${issue.path}`, message: issue.message.startsWith("must match ^[\\p{XID_Start}") ? "ids are letters, digits and _ (no \"-\", no space), not starting with a digit" : issue.message });
     if (!isObj(c) || typeof c.id !== "string" || typeof c.component !== "string") return;
     if (seen.has(c.id)) errors.push({ path: at, message: `the id "${c.id}" is used twice` });

@@ -26,7 +26,7 @@ test("the renderer has a case for every component of the catalog, and for none i
   const expected = COMPONENT_NAMES.filter((n) => !COMPOSITES.includes(n) && !NOT_DRAWN.web.includes(n));
   expect([...drawn].sort()).toEqual([...expected].sort());
   expect(NOT_DRAWN.web).toEqual([]);
-  expect(expected.length + COMPOSITES.length).toBe(49);
+  expect(expected.length + COMPOSITES.length).toBe(50);
 });
 
 test("one of everything draws: values from the data, no component left as unknown", () => {

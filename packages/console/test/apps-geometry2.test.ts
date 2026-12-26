@@ -1,6 +1,6 @@
 // The shared module's numbers for the later components: stars, colours, a month's weeks, map tiles.
 import { expect, test } from "bun:test";
-import { addMonths, calendarMarks, calendarWeeks, fitMap, hexToHsv, hsvToHex, hueAt, hueRing, initials, latLon, mapPan, mapView, monthOf, project, starPath, tileUrl, timelineItems, unproject, weekdayOrder, OSM_TILES } from "../src/app/apps-geometry.ts";
+import { LOOK, accentFor, cardColumns, cardRows, flowsAsCards, grouped, luminance, addMonths, calendarMarks, calendarWeeks, fitMap, hexToHsv, hsvToHex, hueAt, hueRing, initials, latLon, mapPan, mapView, monthOf, project, starPath, tileUrl, timelineItems, unproject, weekdayOrder, OSM_TILES } from "../src/app/apps-geometry.ts";
 
 test("colours go to hue, saturation and value and back", () => {
   for (const hex of ["#ff0000", "#00ff00", "#0000ff", "#ffb347", "#9ad1ff", "#000000", "#ffffff", "#808080", "#123456"]) expect(hsvToHex(hexToHsv(hex))).toBe(hex);
@@ -77,4 +77,45 @@ test("a map's tiles cover the picture, and its points are where the tiles put th
   expect(moved.lat).toBeCloseTo(taipei.lat, 6);
   expect(latLon({ latitude: "25.1", lng: 121 })).toEqual({ lat: 25.1, lon: 121 });
   expect(latLon([91, 0])).toBeUndefined();
+});
+
+// ── the look ────────────────────────────────────────────────────────────────
+
+test("how many columns of cards fit: one on a phone, four at most", () => {
+  expect([320, 412, 613, 614, 800, 928, 1180, 1600, 4000].map((w) => cardColumns(w))).toEqual([1, 1, 1, 2, 2, 3, 3, 4, 4]);
+  expect(LOOK.minCard).toBe(300);
+});
+
+test("a column is a grid of cards at the top of an app or a tab, when it holds two or more", () => {
+  expect(flowsAsCards(["Text", "Card", "Card"], true)).toBe(true);
+  expect(flowsAsCards(["Card", "Text"], true)).toBe(false);
+  expect(flowsAsCards(["Card", "Card"], false)).toBe(false);
+});
+
+test("cards side by side, anything else on a row of its own, a wide card on two places, no holes", () => {
+  const c = { card: true }, w = { card: true, wide: true }, x = { card: false };
+  const places = (items: { card: boolean; wide?: boolean }[], n: number) => cardRows(items, n).map((r) => r.map((p) => `${p.index}${p.span > 1 ? `×${p.span}` : ""}`).join(" "));
+  expect(places([x, c, c, c, c, x, c], 3)).toEqual(["0×3", "1 2 3", "4", "5×3", "6"]);
+  expect(places([c, c, c], 1)).toEqual(["0", "1", "2"]);
+  // The table takes two of three; the chart does not fit beside it, the short list after it does.
+  expect(places([w, w, c], 3)).toEqual(["0×2 2", "1×2"]);
+  expect(places([w, c], 1)).toEqual(["0", "1"]);
+  expect(places([c, w, c, c], 2)).toEqual(["0 2", "1×2", "3"]);
+});
+
+test("an app's own colour reads in both themes, and so does what is written on it", () => {
+  const contrast = (a: string, b: string) => { const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p); return (x! + 0.05) / (y! + 0.05); };
+  for (const hex of ["#f59e0b", "#6366f1", "#000000", "#ffffff", "#ffff00", "#0b1020", "#22c55e", "#EF4444"]) {
+    const light = accentFor(hex, false)!, dark = accentFor(hex, true)!;
+    expect(contrast(light.accent, "#ffffff")).toBeGreaterThan(2.5); // on a white card
+    expect(contrast(dark.accent, "#1b1917")).toBeGreaterThan(4);   // on a dark card
+    for (const a of [light, dark]) expect(contrast(a.accent, a.fg)).toBeGreaterThanOrEqual(3);
+  }
+  expect(accentFor("#6366f1", false)).toEqual({ accent: "#6366f1", fg: "#ffffff" }); // already fine: kept
+  expect(accentFor("red", false)).toBeUndefined();
+  expect(accentFor(undefined, true)).toBeUndefined();
+});
+
+test("a table's numbers have their thousands apart", () => {
+  expect([0, 999, 1000, 12000, 1234567.5, -4200, 0.25].map(grouped)).toEqual(["0", "999", "1,000", "12,000", "1,234,567.5", "-4,200", "0.25"]);
 });

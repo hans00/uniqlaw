@@ -607,3 +607,96 @@ html[data-embed="page"] .app-panel { position: static; }
 .a-map-pin.tone-neutral path { fill: #475569; } .a-map-pin text { font-size: 11px; font-weight: 600; fill: #111; paint-order: stroke; stroke: #fff; stroke-width: 3; }
 .a-map-zoom { position: absolute; top: 8px; right: 8px; display: flex; flex-direction: column; gap: 4px; } .a-map-zoom button { width: 30px; height: 30px; padding: 0; background: var(--card); }
 .a-map-credit { position: absolute; right: 0; bottom: 0; padding: 1px 6px; background: color-mix(in srgb, var(--card) 85%, transparent); border-top-left-radius: 6px; color: var(--muted); }
+/* Apps: the look (docs §23). Cards are tiles, a screen of cards is a grid, and an app may bring its own accent. */
+.app-main { max-width: 1180px; }
+.app-accent { --accent: var(--al); --accent-fg: var(--alf); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .app-accent { --accent: var(--ad); --accent-fg: var(--adf); } }
+:root[data-theme="dark"] .app-accent { --accent: var(--ad); --accent-fg: var(--adf); }
+/* The list of apps: a tile each, with its icon, its name and how things are. */
+.apps-grid { grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 14px; }
+.app-cell { flex-direction: column; align-items: flex-start; justify-content: space-between; gap: 18px; min-height: 132px; padding: 16px; border-radius: 20px; border-color: color-mix(in srgb, var(--line) 70%, transparent);
+  background: linear-gradient(160deg, color-mix(in srgb, var(--accent) 9%, var(--card)), var(--card) 70%); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 6px 20px rgba(0, 0, 0, 0.05); transition: transform 0.12s, box-shadow 0.12s; }
+.app-cell:hover { border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); transform: translateY(-2px); box-shadow: 0 2px 4px rgba(0, 0, 0, 0.05), 0 10px 28px rgba(0, 0, 0, 0.09); }
+.app-cell .app-icon { width: 46px; height: 46px; border-radius: 50%; font-size: 24px; background: color-mix(in srgb, var(--accent) 16%, var(--card)); }
+.app-cell-text { width: 100%; gap: 2px; } .app-cell-text strong { font-size: 15px; }
+.app-cell-more { top: 10px; right: 8px; border-radius: 50%; }
+.app-bar .app-icon { width: 38px; height: 38px; font-size: 20px; border-radius: 50%; background: color-mix(in srgb, var(--accent) 16%, var(--card)); } .app-bar h2 { font-size: 20px; letter-spacing: -0.01em; }
+.a-surface { container-type: inline-size; --tile: color-mix(in srgb, var(--fg) 5%, var(--card)); --tint: color-mix(in srgb, var(--accent) 14%, var(--card)); gap: 14px; }
+.a-surface .a-col { gap: 12px; } .a-surface .a-row { gap: 12px; }
+.a-card { padding: 16px; gap: 12px; border-radius: 18px; border-color: color-mix(in srgb, var(--line) 70%, transparent); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 6px 20px rgba(0, 0, 0, 0.05); }
+.a-card .a-card { box-shadow: none; background: var(--tile); border-color: transparent; border-radius: 14px; padding: 12px; }
+/* A column of cards, at the top of an app or of a tab, is a grid: as many columns as fit. What is not a card takes a whole row. */
+.a-surface > .a-col:has(> .a-card ~ .a-card), .a-tabs > [role="tabpanel"] > .a-col:has(> .a-card ~ .a-card) { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 14px; align-items: stretch; }
+.a-surface > .a-col:has(> .a-card ~ .a-card) > :not(.a-card), .a-tabs > [role="tabpanel"] > .a-col:has(> .a-card ~ .a-card) > :not(.a-card) { grid-column: 1 / -1; }
+.a-grid { gap: 12px; }
+@container (max-width: 860px) { .a-grid:has(> .a-card) { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; } }
+@container (max-width: 520px) { .a-grid:has(> .a-card):not(:has(> .a-card > .a-stat:only-child)) { grid-template-columns: minmax(0, 1fr) !important; } }
+.a-text .md h1 { font-size: 24px; margin: 0; letter-spacing: -0.01em; } .a-text .md h2 { font-size: 19px; margin: 0; } .a-text .md h3 { font-size: 16px; margin: 0; }
+.a-text .md h4, .a-text .md h5 { font-size: 12px; margin: 0; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 600; }
+.a-icon { color: inherit; }
+.a-bubble { flex: 0 0 auto; width: 42px; height: 42px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--tile); color: var(--muted); transition: background 0.2s, color 0.2s; }
+.a-bubble.small { width: 28px; height: 28px; background: var(--tint); color: var(--accent); }
+.on > .a-bubble { background: var(--tint); color: var(--accent); }
+/* Tabs and segments: one pill with the chosen part raised. */
+.a-tablist { align-self: flex-start; display: inline-flex; max-width: 100%; gap: 2px; padding: 3px; border: 0; border-radius: 12px; background: var(--tile); margin-bottom: 14px; }
+.a-tablist button { border: 0; border-radius: 9px; padding: 6px 16px; font-weight: 500; }
+.a-tablist button.on, .a-segments button.on { background: var(--card); color: var(--fg); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14); border-bottom-color: transparent; }
+.a-segments { border: 0; border-radius: 12px; background: var(--tile); padding: 3px; gap: 2px; overflow: visible; }
+.a-segments button { background: transparent; border-radius: 9px; padding: 6px 14px; color: var(--muted); font-weight: 500; flex: 1 1 auto; } .a-segments button + button { border-left: 0; }
+/* Buttons: filled for the main one, tinted for the rest; a lone icon is round. */
+.a-button { min-height: 40px; padding: 8px 16px; border-radius: 12px; border-color: transparent; background: var(--tile); font-weight: 500; transition: background 0.15s, transform 0.05s; }
+.a-button:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--fg) 9%, var(--card)); } .a-button:active:not(:disabled) { transform: scale(0.97); }
+.a-button.primary { background: var(--accent); color: var(--accent-fg); } .a-button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, var(--fg)); }
+.a-button.ghost { background: transparent; }
+.a-button.on { border-color: transparent; background: var(--tint); color: var(--accent); }
+.a-button:has(> .a-icon:only-child) { width: 44px; height: 44px; padding: 0; border-radius: 50%; } .a-button.primary:has(> .a-icon:only-child) { width: 52px; height: 52px; box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 35%, transparent); }
+.a-button:has(> .a-col) { padding: 14px 10px; border-radius: 16px; min-height: 76px; } .a-button:has(> .a-col) .a-col { gap: 6px; align-items: center; } .a-button:has(> .a-col) .a-icon { width: 24px; height: 24px; }
+.a-button.swatch { width: 34px; height: 34px; min-width: 34px; min-height: 34px; padding: 0; border-radius: 50%; justify-self: center; background: var(--swatch); border: 2px solid var(--card); box-shadow: 0 0 0 1px var(--line); }
+.a-button.swatch:hover:not(:disabled) { background: var(--swatch); } .a-button.swatch.on { outline: none; box-shadow: 0 0 0 2px var(--accent); }
+/* A switch with its name is the head of a tile. */
+.a-switch-row { gap: 12px; min-height: 42px; } .a-tile-text { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; line-height: 1.25; } .a-tile-text strong { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.a-switch { width: 48px; height: 28px; border: 0; background: color-mix(in srgb, var(--fg) 16%, var(--card)); padding: 3px; } .a-switch i { width: 22px; height: 22px; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3); }
+.a-switch.on { background: var(--accent); } .a-switch.on i { transform: translateX(20px); background: #fff; }
+/* A slider is a bar that fills. */
+.a-slider-value { font-weight: 600; font-variant-numeric: tabular-nums; }
+.a-surface input[type="range"] { -webkit-appearance: none; appearance: none; height: 30px; border: 0; border-radius: 10px; cursor: pointer; background: linear-gradient(to right, var(--accent) 0 var(--pct, 0%), var(--tile) var(--pct, 0%) 100%); }
+.a-surface input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 6px; height: 20px; border-radius: 3px; background: #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.3); }
+.a-surface input[type="range"]::-moz-range-thumb { width: 6px; height: 20px; border: 0; border-radius: 3px; background: #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.3); }
+.a-surface input[type="range"]::-moz-range-track { background: transparent; }
+.a-surface input[type="range"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* A number with − and +: one pill. */
+.a-number { background: var(--tile); border-radius: 99px; padding: 4px; gap: 2px; } .a-number input { width: 64px; border: 0; background: transparent; font-weight: 600; font-size: 15px; padding: 2px; -moz-appearance: textfield; }
+.a-number input::-webkit-inner-spin-button { -webkit-appearance: none; } .a-number button { width: 34px; height: 34px; min-width: 34px; padding: 0; border: 0; border-radius: 50%; background: var(--card); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12); font-size: 17px; }
+.a-number > .muted { margin-right: 6px; }
+/* Numbers to read at a glance. */
+.a-stat { gap: 4px; } .a-stat-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 18px; }
+.a-stat .a-label { text-transform: uppercase; letter-spacing: 0.06em; font-size: 11px; font-weight: 600; }
+.a-stat-value { font-size: 34px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.1; font-variant-numeric: tabular-nums; } .a-stat-unit { font-size: 15px; font-weight: 500; letter-spacing: 0; }
+.a-trend { align-self: flex-start; display: inline-flex; align-items: center; gap: 2px; font-size: 12px; font-weight: 600; padding: 1px 8px 1px 4px; border-radius: 99px; color: var(--c); background: color-mix(in srgb, var(--c) 14%, var(--card)); }
+.a-trend.up { --c: var(--ok); } .a-trend.down { --c: var(--danger); } .a-trend.flat { --c: var(--muted); padding-left: 8px; } .a-trend:has(svg) { padding-left: 4px; }
+.a-stat:not(.tone-neutral) .a-trend { --c: var(--tone); }
+.a-spark { width: 100%; height: 36px; margin-top: 6px; } .a-spark .series { stroke: var(--tone, var(--accent)); stroke-width: 2; } .a-stat.tone-neutral .a-spark .series { stroke: var(--accent); }
+.a-spark .spark-area { fill: var(--tone, var(--accent)); opacity: 0.12; stroke: none; } .a-stat.tone-neutral .spark-area { fill: var(--accent); }
+.a-dial-value { font-size: 34px; font-weight: 700; letter-spacing: -0.02em; } .a-surface svg .track { stroke: var(--tile); } .a-surface svg .knob { fill: #fff; stroke: none; filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.35)); }
+.a-badge { font-weight: 600; padding: 2px 10px; } .a-bar { height: 10px; background: var(--tile); }
+.a-table th { text-transform: uppercase; letter-spacing: 0.05em; font-size: 11px; } .a-table tr:last-child td { border-bottom: 0; }
+.a-banner { border-radius: 14px; } .a-surface input:not([type]), .a-surface input[type="text"], .a-surface input[type="search"], .a-surface input[type="date"], .a-surface input[type="datetime-local"], .a-surface input[type="time"], .a-surface input[type="password"], .a-surface textarea, .a-surface select { border-radius: 10px; padding: 8px 11px; background: var(--tile); border-color: transparent; }
+.a-surface input:focus-visible, .a-surface textarea:focus-visible, .a-surface select:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+.a-tile { display: flex; align-items: center; gap: 12px; min-height: 42px; min-width: 0; text-align: left; color: inherit; }
+button.a-tile { width: 100%; border: 0; background: none; padding: 0; border-radius: 12px; font: inherit; cursor: pointer; } button.a-tile:hover:not(:disabled) .a-bubble { filter: brightness(0.95); }
+.a-tile:not(.tone-neutral) .a-bubble { background: color-mix(in srgb, var(--tone) 16%, var(--card)); color: var(--tone); }
+.a-tile-value { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; } .a-tile:not(.tone-neutral) .a-tile-value { color: var(--tone); }
+/* Colour temperature: the bar shows what it does, the handle where it is. */
+.a-slider.warmth input[type="range"] { background: linear-gradient(to right, #ffb057, #fff1dc 55%, #cfe4ff); }
+.a-slider.warmth input[type="range"]::-webkit-slider-thumb { width: 10px; height: 26px; border-radius: 5px; } .a-slider.warmth input[type="range"]::-moz-range-thumb { width: 10px; height: 26px; border-radius: 5px; }
+/* A remote's arrows: a round pad. */
+.a-grid.pad { width: 196px; max-width: 100%; margin: 4px auto; padding: 10px; gap: 6px !important; border-radius: 50%; aspect-ratio: 1; background: var(--tile); align-items: center; justify-items: center; grid-template-columns: repeat(3, 1fr) !important; }
+.a-grid.pad .a-button { width: 48px; height: 48px; min-height: 0; padding: 0; border-radius: 50%; background: transparent; } .a-grid.pad .a-button:hover:not(:disabled) { background: color-mix(in srgb, var(--fg) 9%, var(--card)); }
+.a-grid.pad .a-button.primary { width: 56px; height: 56px; background: var(--accent); box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 35%, transparent); }
+/* A card with a table, a chart or a map in it takes two places where there are two. */
+@container (min-width: 640px) { .a-surface > .a-col:has(> .a-card ~ .a-card) > .a-card:has(.a-table, .a-chart, .a-map, .a-calendar, .a-video), .a-tabs > [role="tabpanel"] > .a-col:has(> .a-card ~ .a-card) > .a-card:has(.a-table, .a-chart, .a-map, .a-calendar, .a-video) { grid-column: span 2; } }
+.a-surface > .a-col:has(> .a-card ~ .a-card), .a-tabs > [role="tabpanel"] > .a-col:has(> .a-card ~ .a-card) { grid-auto-flow: dense; }
+/* Which way a number went says nothing about good or bad: the tone does. */
+.a-trend.up, .a-trend.down, .a-trend.flat { --c: var(--muted); color: var(--c); } .a-stat:not(.tone-neutral) .a-trend { --c: var(--tone); }
+.a-stat:not(.tone-neutral) .a-bubble.small { background: color-mix(in srgb, var(--tone) 16%, var(--card)); color: var(--tone); }
+.a-file .a-button { gap: 8px; }

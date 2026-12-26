@@ -569,8 +569,11 @@ export default {
   "Rating": "评分",
   "Sending {name}…": "正在发送 {name}…",
   "Take a photo": "拍照",
-  "To": "到",
   "Too long for a QR code": "内容太长，无法生成二维码",
   "Zoom in": "放大",
   "Zoom out": "缩小",
+  "On": "开",
+  "Off": "关",
+  "Start date": "开始日期",
+  "End date": "结束日期",
 } satisfies Record<string, string> as Record<string, string>;

@@ -569,8 +569,11 @@ export default {
   "Rating": "評価",
   "Sending {name}…": "{name} を送信中…",
   "Take a photo": "写真を撮る",
-  "To": "終了",
   "Too long for a QR code": "QR コードにするには長すぎます",
   "Zoom in": "拡大",
   "Zoom out": "縮小",
+  "On": "オン",
+  "Off": "オフ",
+  "Start date": "開始日",
+  "End date": "終了日",
 } satisfies Record<string, string> as Record<string, string>;

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { safeFileName, type Attachment, type Logger } from "@uniqlaw/core";
 import { getAt, updateToPatch, type Component, type Json, type Obj, type PatchOp } from "@uniqlaw/console/apps-model";
-import { AppError, type AppAction, type AppStore, type AppSummary, type LoadedApp, NEW_APP } from "./store.ts";
+import { AppError, type AppAction, type AppStore, type AppSummary, type LoadedApp, NEW_APP, looksOf } from "./store.ts";
 import { TemplateError, envNames, fill, fillPointer, fillString, type TemplateContext } from "./template.ts";
 
 /** The `app` RuntimeEvent (core's transcript.ts), without importing its type here. */
@@ -116,7 +116,7 @@ export class Apps {
   }
   private viewOf(a: LoadedApp): AppView {
     const m = a.manifest, tiles = this.d.tiles?.();
-    return { id: m.id, name: m.name, ...(m.icon ? { icon: m.icon } : {}), ...(m.description ? { description: m.description } : {}), tier: m.tier, catalog: m.catalog, rev: m.rev,
+    return { id: m.id, name: m.name, ...(m.icon ? { icon: m.icon } : {}), ...(m.description ? { description: m.description } : {}), ...looksOf(m, a.data), tier: m.tier, catalog: m.catalog, rev: m.rev,
       pinned: !!m.pinned, ...(m.order !== undefined ? { order: m.order } : {}), session: this.sessionOf(m.id, m.session),
       actions: Object.fromEntries(Object.entries(m.actions).map(([k, v]) => [k, { type: v.type }])), ui: a.ui, data: a.data, seq: a.seq, ...(a.error ? { error: a.error } : {}), ...(tiles ? { tiles } : {}) };
   }

@@ -6,6 +6,7 @@ import type { JSX } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Obj, TreeNode } from "./apps-model.ts";
 import { MAX_ZOOM, addMonths, calendarMarks, calendarWeeks, dayKey, initials, isHex, mapPan, mapView, monthKey, monthOf, pinPath, starPath, tileUrl, timelineItems, weekdayOrder, type LatLon } from "./apps-geometry.ts";
+import { iconPath } from "./apps-icons.ts";
 import { qrCode, qrPath } from "./apps-qr.ts";
 import { num, show } from "./apps-state.ts";
 import type { AppHost } from "./apps-render.tsx";
@@ -94,9 +95,9 @@ function DateRange({ n, host }: P) {
     if (n.component.action !== undefined && now.start && now.end && now.start <= now.end) void host.act(n, n.component.action, { ...now, value: now }, at !== undefined ? { revert: at } : {});
   };
   return <Labelled text={label(n, host)}><div class="a-daterange">
-    <input type="date" value={start} max={end || undefined} aria-label={t("From")} onChange={(e) => set("start", (e.target as HTMLInputElement).value)} />
+    <input type="date" value={start} max={end || undefined} aria-label={t("Start date")} onChange={(e) => set("start", (e.target as HTMLInputElement).value)} />
     <span class="muted" aria-hidden="true">–</span>
-    <input type="date" value={end} min={start || undefined} aria-label={t("To")} onChange={(e) => set("end", (e.target as HTMLInputElement).value)} /></div></Labelled>;
+    <input type="date" value={end} min={start || undefined} aria-label={t("End date")} onChange={(e) => set("end", (e.target as HTMLInputElement).value)} /></div></Labelled>;
 }
 
 function ColorPicker({ n, host }: P) {
@@ -127,7 +128,7 @@ function FilePicker({ n, host }: P) {
   const camera = n.component.source === "camera", text = label(n, host) || (camera ? t("Take a photo") : t("Choose a file"));
   return <div class="a-file">
     <input ref={input} type="file" hidden accept={typeof n.component.accept === "string" ? n.component.accept : camera ? "image/*" : undefined} {...(camera ? { capture: "environment" } : {})} onChange={(e) => void pick((e.target as HTMLInputElement).files?.[0])} />
-    <button type="button" disabled={state?.phase === "sending"} onClick={() => input.current?.click()}>{text}</button>
+    <button type="button" class="a-button" disabled={state?.phase === "sending"} onClick={() => input.current?.click()}><svg class="a-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d={iconPath(camera ? "camera" : "attachFile") ?? ""} fill="currentColor" /></svg>{text}</button>
     {state && <span class={`small ${state.phase === "error" ? "error" : "muted"}`} role="status">{state.phase === "sending" ? t("Sending {name}…", { name: state.name }) : state.phase === "done" ? t("{name} sent", { name: state.name }) : state.error || t("{name} was not sent", { name: state.name })}</span>}</div>;
 }
 

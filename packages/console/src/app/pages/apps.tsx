@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api, fmtTime, routed } from "../api.ts";
 import { AppSurface, Icon, type AppHost } from "../apps-render.tsx";
 import { AppState, renewEvery, type AppDoc, type AppSummary, type RunResult } from "../apps-state.ts";
-import { OSM_CREDIT, OSM_TILES } from "../apps-geometry.ts";
+import { OSM_CREDIT, OSM_TILES, accentFor } from "../apps-geometry.ts";
 import { iconPath } from "../apps-icons.ts";
 import type { Json } from "../apps-model.ts";
 import { t } from "../i18n.ts";
@@ -25,6 +25,12 @@ export function Apps() {
 }
 
 /** An app's icon: an emoji as it is, a name of the icon set drawn, else the first letter. */
+/** An app's own colour for both themes; the stylesheet takes the one in use. */
+function accentStyle(accent: string | undefined): string | undefined {
+  const light = accentFor(accent, false), dark = accentFor(accent, true);
+  return light && dark ? `--al:${light.accent};--alf:${light.fg};--ad:${dark.accent};--adf:${dark.fg}` : undefined;
+}
+
 function AppIcon({ app }: { app: { name: string; icon?: string } }) {
   if (app.icon && iconPath(app.icon)) return <span class="app-icon"><Icon name={app.icon} size={26} /></span>;
   return <span class="app-icon" aria-hidden="true">{app.icon || [...app.name][0]?.toUpperCase() || "?"}</span>;
@@ -47,7 +53,14 @@ function AppList() {
   const [asking, setAsking] = useState(false);
   const load = () => api<{ apps: AppSummary[] }>("/api/apps").then((r) => { setApps(r.apps); setErr(""); }).catch((e) => setErr(message(e)));
   useEffect(() => { void load(); }, []);
-  useEffect(() => onEvent((ev) => { if (ev.type === "app" && (ev.op === "def" || ev.op === "removed")) void load(); }), []);
+  // A tile's status line follows the app's data, a little behind so a stream of changes is one fetch.
+  const soon = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => onEvent((ev) => {
+    if (ev.type !== "app") return;
+    if (ev.op === "def" || ev.op === "removed") void load();
+    else if (ev.op === "data" && soon.current === undefined) soon.current = setTimeout(() => { soon.current = undefined; void load(); }, 1500);
+  }), []);
+  useEffect(() => () => { if (soon.current !== undefined) clearTimeout(soon.current); }, []);
   useEffect(() => { if (live.value) void load(); }, [live.value]);
   useEffect(() => { if (!menu) return; const f = () => setMenu(null); addEventListener("click", f); addEventListener("scroll", f, true); return () => { removeEventListener("click", f); removeEventListener("scroll", f, true); }; }, [menu]);
 
@@ -75,11 +88,11 @@ function AppList() {
           <ul class="apps-grid">
             {apps.map((a) => (
               <li key={a.id}>
-                <a class={`card app-cell ${a.error ? "broken" : ""}`} href={`#apps/${a.id}`} onContextMenu={(e) => { e.preventDefault(); setMenu({ app: a, x: e.clientX, y: e.clientY }); }}>
+                <a class={`card app-cell ${a.error ? "broken" : ""} ${a.accent ? "app-accent" : ""}`} style={accentStyle(a.accent)} href={`#apps/${a.id}`} onContextMenu={(e) => { e.preventDefault(); setMenu({ app: a, x: e.clientX, y: e.clientY }); }}>
                   <AppIcon app={a} />
                   <span class="app-cell-text">
                     <strong>{a.name}{a.pinned && <span class="app-pin" title={t("Pinned")} aria-label={t("Pinned")}>📌</span>}{a.tier === "html" && <span class="chip-static">HTML</span>}</strong>
-                    <span class={`small ${a.error ? "error" : "muted"}`}>{a.error ?? a.description ?? ""}</span>
+                    <span class={`small ${a.error ? "error" : "muted"}`}>{a.error ?? a.status ?? a.description ?? ""}</span>
                   </span>
                 </a>
                 <button type="button" class="ghost app-cell-more" aria-label={t("More for {name}", { name: a.name })} aria-haspopup="menu"
@@ -253,7 +266,7 @@ function AppScreen({ id }: { id: string }) {
   };
   return (
     <div class={`app-screen ${panel ? "with-panel" : ""}`}>
-      <div class="app-main">
+      <div class={`app-main ${doc.accent ? "app-accent" : ""}`} style={accentStyle(doc.accent)}>
         <header class="app-bar">
           {!embedded() && <a class="app-back" href="#apps" aria-label={t("All apps")} title={t("All apps")}>←</a>}
           <AppIcon app={doc} />
