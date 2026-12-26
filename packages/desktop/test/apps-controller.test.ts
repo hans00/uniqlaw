@@ -298,14 +298,32 @@ test("a file for a FilePicker goes to the main daemon, and the action gets what 
   c.stop();
 });
 
-test("a file still on its way when the owner leaves the app runs no action in whatever is shown then", async () => {
+test("two main agents with an app of one name and one picture address each get their own picture", async () => {
+  const { c, x, row, open } = setup(doc({ ui: ui({ id: "p", component: "Image", url: "https://x.test/cam.png" }) }));
+  await open();
+  await tick(30);
+  const first = row("p").image!;
+  x.link = "k2";
+  c.sync();
+  await tick();
+  await c.select(x.app.id);
+  await tick(30);
+  expect(x.calls.filter((k) => k.startsWith("image")).length).toBe(2);
+  expect(row("p").image).toBeTruthy();
+  expect(row("p").image).not.toBe(first);
+  c.stop();
+});
+
+test("a file still on its way when the owner opens another app runs no action there", async () => {
   const { c, x, say, open } = setup(doc({ ui: ui({ id: "f", component: "FilePicker", label: "Add a receipt", action: { event: { name: "set" } } }) }),
     { pickFiles: async () => ["/home/me/bill.pdf"] });
   await open();
-  (x as { onFile?: () => Promise<void> }).onFile = () => c.handle({ t: "selectApp", id: "" }) as Promise<void>;
+  // While the file goes up, the owner opens another app, which has an action of the same name.
+  (x as { onFile?: () => Promise<void> }).onFile = async () => { x.app = { ...x.app, id: "h" }; await c.select("h"); await tick(); };
   await say.pick("f", "file");
-  await tick();
+  await tick(30);
   expect(x.calls).toContain("file g /home/me/bill.pdf");
+  expect(c.viewState().app.id).toBe("h");
   expect(x.actions).toEqual([]);
   c.stop();
 });
