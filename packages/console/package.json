@@ -11,6 +11,7 @@
     "./apps-catalog": "./src/app/apps-catalog.ts",
     "./apps-state": "./src/app/apps-state.ts",
     "./apps-geometry": "./src/app/apps-geometry.ts",
+    "./apps-canvas": "./src/app/apps-canvas.ts",
     "./apps-qr": "./src/app/apps-qr.ts",
     "./apps-icons": "./src/app/apps-icons.ts",
     "./apps-bridge": "./src/app/apps-bridge.ts"

@@ -255,3 +255,43 @@ test("the shared modules import no package: relative paths only, and the base on
     expect([f, /require\(|await import\(|\b(document|window|process|Bun)\./.test(source)]).toEqual([f, false]);
   }
 });
+
+describe("the Foundation catalog's functions that work a value out", () => {
+  const call = (name: string, args: Obj): Json | undefined => resolve({ "@call": name, args }, { data: { items: [{ n: 2, w: 3, done: true }, { n: 4, w: 1, done: false }, { n: 6, w: 0, done: true }], x: 7 }, scope: "/", now: new Date(0) } as never);
+  test("arithmetic; a division by nothing is 0", () => {
+    expect(call("add", { a: 2, b: { "@path": "/x" } })).toBe(9);
+    expect(call("subtract", { a: 2, b: 5 })).toBe(-3);
+    expect(call("multiply", { a: 2.5, b: 4 })).toBe(10);
+    expect(call("divide", { a: 9, b: 2 })).toBe(4.5);
+    expect(call("divide", { a: 9, b: 0 })).toBe(0);
+    expect(call("add", { a: "3", b: true })).toBe(4);      // a text that is a number, true as 1
+    expect(call("add", { a: "three", b: null })).toBe(0);
+  });
+  test("round and clamp", () => {
+    expect(call("round", { value: 3.14159 })).toBe(3);
+    expect(call("round", { value: 3.14159, decimals: 2 })).toBe(3.14);
+    expect(call("clamp", { value: 12, min: 0, max: 10 })).toBe(10);
+    expect(call("clamp", { value: -2, min: 0 })).toBe(0);
+    expect(call("clamp", { value: 5, max: 10 })).toBe(5);
+  });
+  test("aggregate over a list in the data", () => {
+    const items = { "@path": "/items" };
+    expect(call("aggregate", { items, op: "sum", field: "n" })).toBe(12);
+    expect(call("aggregate", { items, op: "avg", field: "n" })).toBe(4);
+    expect(call("aggregate", { items, op: "min", field: "n" })).toBe(2);
+    expect(call("aggregate", { items, op: "max", field: "n" })).toBe(6);
+    expect(call("aggregate", { items, op: "count" })).toBe(3);
+    expect(call("aggregate", { items, op: "count", field: "done" })).toBe(2);
+    expect(call("aggregate", { items, op: "sum", field: "n", weightField: "w" })).toBe(10);
+    expect(call("aggregate", { items, op: "sum", field: "done" })).toBe(2);          // true counts 1
+    expect(call("aggregate", { items: [1, 2, 3], op: "sum" })).toBe(6);              // plain numbers
+    expect(call("aggregate", { items: "none", op: "avg", field: "n" })).toBe(0);
+  });
+  test("comparing and choosing", () => {
+    expect(call("equals", { a: { k: [1, 2] }, b: { k: [1, 2] } })).toBe(true);
+    expect(call("equals", { a: 1, b: "1" })).toBe(false);
+    expect(["gt", "gte", "lt", "lte", "eq", "neq"].map((op) => call("compare", { a: 3, b: 3, op }))).toEqual([false, true, false, true, true, false]);
+    expect(call("select", { condition: { "@call": "compare", args: { a: { "@path": "/x" }, b: 5, op: "gt" } }, then: "big", else: "small" })).toBe("big");
+    expect(call("select", { condition: false, then: "big", else: "small" })).toBe("small");
+  });
+});

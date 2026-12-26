@@ -4,17 +4,18 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { applyPatch, buildTree, depthOf, setAt, updateToPatch, type Component, type Json, type Obj, type TreeNode } from "../src/app/apps-model.ts";
-import { CATALOG, CATALOG_ID, COMPONENT_NAMES, COMPOSITES, MAX_DEPTH, NOT_DRAWN, notDrawnNote, appSchemas, checkApp, componentsOf, expand, surfaceOf } from "../src/app/apps-catalog.ts";
+import { CANVAS_NODE_TYPES, CATALOG, CATALOG_ID, COMPONENT_NAMES, COMPOSITES, MAX_DEPTH, NOT_DRAWN, notDrawnNote, appSchemas, checkApp, componentsOf, expand, surfaceOf } from "../src/app/apps-catalog.ts";
 import { arcPath, chartGeometry, dialValueAt, gaugeGeometry, niceScale, ringGeometry, shortNumber, snap } from "../src/app/apps-geometry.ts";
-import { LIVING_ROOM_ACTIONS, LIVING_ROOM_DATA, LIVING_ROOM_UI } from "./apps-fixtures.ts";
+import { MAX_CANVAS_NODES } from "../src/app/apps-canvas.ts";
+import { GALLERY_CANVAS, GALLERY_DATA, LIVING_ROOM_ACTIONS, LIVING_ROOM_DATA, LIVING_ROOM_UI } from "./apps-fixtures.ts";
 
 const SPEC = join(import.meta.dir, "a2ui");
 const nodes = (n: TreeNode | undefined): TreeNode[] => (n ? [n, ...n.children.flatMap(nodes)] : []);
 
 describe("the catalog", () => {
-  test("50 components: A2UI's 18 and 32 of ours", () => {
+  test("51 components: A2UI's 18 and 33 of ours", () => {
     expect(CATALOG.catalogId).toBe(CATALOG_ID);
-    expect(COMPONENT_NAMES.length).toBe(50);
+    expect(COMPONENT_NAMES.length).toBe(51);
     expect(COMPONENT_NAMES.slice(0, 18)).toEqual(["Text", "Image", "Icon", "Video", "AudioPlayer", "Row", "Column", "List", "Card", "Tabs", "Modal", "Divider", "Button", "TextField", "CheckBox", "ChoicePicker", "Slider", "DateTimeInput"]);
     for (const name of [...COMPOSITES, ...Object.values(NOT_DRAWN).flat()]) expect(COMPONENT_NAMES).toContain(name);
     expect(NOT_DRAWN.web).toEqual([]); // the console draws the whole catalog
@@ -42,6 +43,76 @@ describe("the catalog", () => {
     expect(ok({ id: "s", component: "Slider", value: { "@path": "/v" }, max: { "@path": "/max" }, action: { event: { name: "x" } } })).toEqual([]);
     expect(ok({ id: "c", component: "CheckBox", label: "Done", value: { "@path": "/done" }, action: { event: { name: "x" } } })).toEqual([]);
     expect(ok({ id: "b", component: "Button", child: "t", action: { event: { name: "x" } }, colour: "red" })).toEqual([{ path: "", message: '"colour" is not a property of this' }]);
+  });
+});
+
+describe("Canvas and the functions", () => {
+  const canvas = (over: Obj): Component[] => [{ id: "root", component: "Canvas", viewBox: [0, 0, 100, 100], nodes: [], ...over }];
+  const errors = (over: Obj, data: Json = {}): string[] => checkApp(canvas(over), ["move"], data).errors.map((e) => `${e.path} ${e.message}`);
+
+  test("the Foundation catalog's functions are in ours, by their own definitions", () => {
+    const functions = (CATALOG as unknown as { functions: Record<string, Obj> }).functions;
+    for (const name of ["setValue", "toggleValue", "adjustValue", "add", "subtract", "multiply", "divide", "round", "clamp", "aggregate", "equals", "compare", "select"]) {
+      expect(functions[name]).toBeDefined();
+      expect(JSON.stringify((CATALOG as unknown as { $defs: { anyFunction: Obj } }).$defs.anyFunction)).toContain(`#/functions/${name}"`);
+    }
+    expect((functions.adjustValue!.properties as Obj)["@call"]).toEqual({ const: "adjustValue" });
+    expect(checkApp([{ id: "root", component: "Text", text: { "@call": "add", args: { a: 1, b: { "@path": "/n" } } } }], [], { n: 1 }).errors).toEqual([]);
+    expect(checkApp([{ id: "root", component: "Text", text: { "@call": "add", args: { a: 1 } } }], [], {}).errors.length).toBeGreaterThan(0);
+    expect(checkApp([{ id: "root", component: "Button", child: "t", action: { functionCall: { "@call": "toggleValue", args: { path: "/on" } } } }, { id: "t", component: "Text", text: "x" }], [], { on: false }).errors).toEqual([]);
+  });
+
+  test("a canvas with one of every node is a valid app", () => {
+    const r = checkApp([{ ...GALLERY_CANVAS, id: "root" }], ["press", "set"], GALLERY_DATA);
+    expect(r.errors).toEqual([]);
+    expect(CANVAS_NODE_TYPES).toEqual(["path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "text", "image", "g"]);
+    for (const type of CANVAS_NODE_TYPES) expect(JSON.stringify(GALLERY_CANVAS.nodes)).toContain(`"type":"${type}"`);
+  });
+
+  test("the shape of a node: its type's own properties, by SVG's names", () => {
+    expect(errors({ nodes: [{ type: "circle", cx: 1, cy: 1 }] })).toEqual(['/ui/root/nodes/0 "r" is missing']);
+    expect(errors({ nodes: [{ type: "blob" }] })[0]).toContain("/ui/root/nodes/0");
+    expect(errors({ nodes: [{ type: "rect", width: 1, height: 1, colour: "red" }] })[0]).toContain("colour");
+    expect(errors({ nodes: [{ type: "g", children: [{ type: "path" }] }] })).toEqual(['/ui/root/nodes/0/children/0 "d" is missing']);
+    expect(errors({ viewBox: [0, 0, 100] })[0]).toContain("/ui/root/viewBox");
+    expect(checkApp([{ id: "root", component: "Canvas", viewBox: [0, 0, 1, 1] }], [], {}).errors).toEqual([{ path: "/ui/root", message: '"nodes" is missing' }]);
+    // A value may come from the data or a function, anywhere a number or a text goes.
+    expect(errors({ nodes: [{ type: "circle", cx: { "@path": "/x" }, r: { "@call": "add", args: { a: 1, b: 2 } }, fill: { "@path": "/colour" }, transform: { "@call": "formatString", args: { value: "translate(${/x} 0)" } } }] }, { x: 1, colour: "red" })).toEqual([]);
+  });
+
+  test("what SVG's own syntaxes say is checked when the app is saved", () => {
+    expect(errors({ nodes: [{ type: "path", d: "M0 0 L" }] })[0]).toBe("/ui/root/nodes/0/d is not SVG path data (M, L, H, V, C, S, Q, T, A, Z and numbers, starting with M)");
+    expect(errors({ nodes: [{ type: "rect", width: 1, height: 1, transform: "spin(3)" }] })[0]).toContain("/ui/root/nodes/0/transform is not an SVG transform list");
+    expect(errors({ nodes: [{ type: "rect", width: 1, height: 1, fill: "bluish", stroke: "#12" }] }).map((e) => e.split(" ")[0])).toEqual(["/ui/root/nodes/0/fill", "/ui/root/nodes/0/stroke"]);
+    expect(errors({ nodes: [{ type: "rect", width: 1, height: 1, fill: "url(#nope)", "clip-path": "url(#nope)" }] })).toEqual(['/ui/root/nodes/0/fill no gradient in "defs" has the id "nope"', '/ui/root/nodes/0/clip-path no clipPath in "defs" has the id "nope"']);
+    expect(errors({ nodes: [{ type: "polygon", points: "0,0 1" }, { type: "polyline", points: "a b c d" }] }).map((e) => e.split(" ")[0])).toEqual(["/ui/root/nodes/0/points", "/ui/root/nodes/1/points"]);
+    expect(errors({ viewBox: [0, 0, 0, 100] })).toEqual(["/ui/root/viewBox its width and height (the third and fourth number) must be more than 0"]);
+    // Tones and currentColor are colours here.
+    expect(errors({ nodes: [{ type: "rect", width: 1, height: 1, fill: "warning", stroke: "currentColor" }, { type: "rect", width: 1, height: 1, fill: "none", stroke: "hsl(10, 50%, 50%)" }] })).toEqual([]);
+  });
+
+  test("gradients say their coordinates are the canvas's; a clip path is one shape", () => {
+    const stops = [{ offset: 0, "stop-color": "red" }];
+    expect(errors({ defs: [{ type: "linearGradient", id: "g", x1: 0, y1: 0, x2: 1, y2: 0, stops }] })[0]).toContain('"gradientUnits" is missing');
+    expect(errors({ defs: [{ type: "linearGradient", id: "g", gradientUnits: "objectBoundingBox", x1: 0, y1: 0, x2: 1, y2: 0, stops }] })[0]).toContain("gradientUnits");
+    expect(errors({ defs: [{ type: "clipPath", id: "c", children: [{ type: "rect", width: 1, height: 1 }, { type: "rect", width: 1, height: 1 }] }] })[0]).toContain("/ui/root/defs/0/children");
+    expect(errors({ defs: [{ type: "clipPath", id: "c", children: [{ type: "text", text: "x" }] }] })[0]).toContain("/ui/root/defs/0/children/0");
+    expect(errors({ defs: [{ type: "clipPath", id: "c", children: [{ type: "path", d: "M0 0h9v9z", "clip-rule": "evenodd" }] }, { type: "radialGradient", id: "c", gradientUnits: "userSpaceOnUse", cx: 0, cy: 0, r: 1, stops: [{ offset: 0, "stop-color": "nope" }] }] }))
+      .toEqual(['/ui/root/defs the id "c" is used twice', '/ui/root/defs/1/stops/0/stop-color "nope" is not a colour']);
+  });
+
+  test("no more nodes than every end draws; a scene in the data is looked at as it is now", () => {
+    const many = Array.from({ length: MAX_CANVAS_NODES + 1 }, () => ({ type: "rect", width: 1, height: 1 }));
+    expect(errors({ nodes: many })).toEqual([`/ui/root/nodes ${MAX_CANVAS_NODES + 1} nodes; the most a Canvas draws is ${MAX_CANVAS_NODES}`]);
+    const bound = checkApp(canvas({ nodes: { "@path": "/scene" } }), [], { scene: [{ type: "rect", width: 1, height: 1 }, { type: "path", d: "junk" }] });
+    expect(bound.errors).toEqual([]);
+    expect(bound.warnings[0]!.message).toContain("/nodes/1/d");
+    expect(checkApp(canvas({ nodes: { "@path": "/scene" } }), [], { scene: "soon" }).warnings[0]!.message).toContain("/scene in the data is not a list of nodes");
+    expect(checkApp(canvas({ nodes: [{ type: "rect", id: "a", width: 1, height: 1 }, { type: "circle", id: "a", r: 1 }] }), [], {}).warnings[0]!.message).toContain("ids used twice");
+    // Its actions are checked like any other's.
+    expect(errors({ onTap: { event: { name: "nope" } } })[0]).toContain('the action "nope" is not defined');
+    expect(errors({ onDrag: { event: { name: "move" } }, pointer: { "@path": "/pointer" }, transition: { duration: 200, easing: "ease-in" } })).toEqual([]);
+    expect(errors({ transition: { duration: 200, easing: "bouncy" } }).length).toBeGreaterThan(0);
   });
 });
 

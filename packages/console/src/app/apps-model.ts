@@ -533,7 +533,30 @@ export const BASIC_FUNCTIONS: Record<string, Fn> = {
     try { if (typeof Intl !== "undefined" && Intl.PluralRules) category = new Intl.PluralRules(LOCALE.tag).select(n); } catch { /* "other" */ }
     return text(a[category] ?? a.other);
   },
+  // A2UI's Foundation catalog (docs/design/apps.md §4.12): arithmetic and choosing, with no loop. What is not a
+  // number counts as 0, as a missing place in the data does.
+  add: ({ a, b }) => n(a) + n(b),
+  subtract: ({ a, b }) => n(a) - n(b),
+  multiply: ({ a, b }) => n(a) * n(b),
+  divide: ({ a, b }) => (n(b) === 0 ? 0 : n(a) / n(b)),
+  round: ({ value, decimals }) => { const k = 10 ** Math.max(0, Math.min(12, Math.floor(n(decimals)))); return Math.round(n(value) * k) / k; },
+  clamp: ({ value, min, max }) => Math.min(typeof max === "number" ? max : Infinity, Math.max(typeof min === "number" ? min : -Infinity, n(value))),
+  aggregate: ({ items, op, field, weightField }) => {
+    const list = Array.isArray(items) ? items : [], at = (item: Json, key: Json | undefined): Json | undefined => (typeof key === "string" ? getAt(item, absolute(key)) : item);
+    if (op === "count") return list.filter((item) => (typeof field === "string" ? !!at(item, field) : true)).length;
+    const values = list.map((item) => n(at(item, field)) * (typeof weightField === "string" ? n(at(item, weightField)) : 1));
+    if (!values.length) return 0;
+    const sum = values.reduce((x, y) => x + y, 0);
+    return op === "sum" ? sum : op === "avg" ? sum / values.length : op === "min" ? Math.min(...values) : op === "max" ? Math.max(...values) : 0;
+  },
+  equals: ({ a, b }) => equal(a ?? null, b ?? null),
+  compare: ({ a, b, op }) => { const x = n(a), y = n(b); return op === "gt" ? x > y : op === "gte" ? x >= y : op === "lt" ? x < y : op === "lte" ? x <= y : op === "eq" ? x === y : op === "neq" ? x !== y : false; },
+  select: (a) => (truthy(a.condition) ? a.then : a.else),
 };
+/** A number for arithmetic: a number, true as 1, a text that is a number; anything else 0. */
+function n(v: Json | undefined): number {
+  return typeof v === "number" && Number.isFinite(v) ? v : v === true ? 1 : typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v)) ? Number(v) : 0;
+}
 
 /** The language numbers and dates are written in (an end sets it once; undefined = the platform's own). */
 export const LOCALE: { tag: string | undefined } = { tag: undefined };

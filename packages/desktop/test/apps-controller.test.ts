@@ -354,8 +354,8 @@ test("pictures come through the main daemon and map tiles from their server, as 
 
 test("only web addresses are handed to the system", async () => {
   const { c, x, say, open } = setup(doc({ ui: ui({ id: "v", component: "Video", url: "https://x.test/clip.mp4" }, { id: "w", component: "Video", url: "file:///etc/passwd" },
-    { id: "b", component: "Button", child: "bt", action: { functionCall: { call: "openUrl", args: { url: "javascript:alert(1)" } } } }, { id: "bt", component: "Text", text: "Open" },
-    { id: "o", component: "Button", child: "ot", action: { functionCall: { call: "openUrl", args: { url: "https://example.com/a" } } } }, { id: "ot", component: "Text", text: "Open" }) }));
+    { id: "b", component: "Button", child: "bt", action: { functionCall: { "@call": "openUrl", args: { url: "javascript:alert(1)" } } } }, { id: "bt", component: "Text", text: "Open" },
+    { id: "o", component: "Button", child: "ot", action: { functionCall: { "@call": "openUrl", args: { url: "https://example.com/a" } } } }, { id: "ot", component: "Text", text: "Open" }) }));
   await open();
   await say.pick("v", "openMedia");
   await say.pick("w", "openMedia");

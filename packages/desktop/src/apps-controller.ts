@@ -556,6 +556,7 @@ export class AppsController {
     const req = st.request(node, action, more);
     if (!req) return false;
     if ("openUrl" in req) { void this.openUrl(req.openUrl); return true; }
+    if ("local" in req) { this.drawRows(); return true; }
     try {
       const r = await c.appAction(s.id, req.name, req.params, s.link);
       if (revert !== undefined) st.sent(revert);

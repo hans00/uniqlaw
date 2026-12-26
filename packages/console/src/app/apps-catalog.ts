@@ -3,7 +3,8 @@
 // components, which are rewritten here into plain ones so that no end has to draw them. Shared by the daemon (app_save
 // checks with it), the console, the phone app and the desktop app: relative imports only, no package.
 import { Schemas, a2uiSchemas, clone, getAt, type Catalog, type Component, type Issue, type Json, type Obj, type Surface } from "./apps-model.ts";
-import { A2UI_AGENT_TO_RENDERER, A2UI_BASIC_CATALOG, A2UI_COMMON_TYPES, A2UI_RENDERER_TO_AGENT } from "./apps-a2ui.ts";
+import { A2UI_AGENT_TO_RENDERER, A2UI_BASIC_CATALOG, A2UI_COMMON_TYPES, A2UI_FOUNDATION_FUNCTIONS, A2UI_RENDERER_TO_AGENT } from "./apps-a2ui.ts";
+import { MAX_CANVAS_DEPTH, MAX_CANVAS_NODES, NODE_TYPES, canvasScene, parseColor, parsePath, parseTransform, TONE_NAMES, type Palette } from "./apps-canvas.ts";
 import { BASIC_ICON_NAMES, EXTRA_ICON_NAMES } from "./apps-icons.ts";
 
 export const CATALOG_ID = "uniqlaw:apps/v1";
@@ -24,6 +25,48 @@ const TONES = ["neutral", "info", "success", "warning", "error"];
 const TONE: Obj = { type: "string", enum: TONES };
 const num = (extra: Obj = {}): Obj => ({ type: "number", ...extra });
 const OPTIONS: Obj = { type: "array", minItems: 1, items: { type: "object", properties: { label: STR, value: { type: "string" } }, required: ["label", "value"], additionalProperties: false } };
+
+// ---- Canvas (docs/design/apps.md §4.10): SVG's static subset, as JSON. Names and meanings are SVG's.
+
+/** One of some words, or a place in the data, or a function. */
+const word = (...of: string[]): Obj => ({ oneOf: [{ type: "string", enum: of }, ref("DataBinding"), ref("FunctionCall")] });
+/** SVG's lists of numbers ("4 2", "0,0 10,5"): the text, or the numbers. */
+const NUMBERS: Obj = { oneOf: [{ type: "string" }, { type: "array", items: { type: "number" } }, ref("DataBinding"), ref("FunctionCall")] };
+const NODE_COMMON: Obj = { id: { type: "string", minLength: 1 }, transform: STR, opacity: NUM, "clip-path": STR };
+const NODE_PAINT: Obj = { fill: STR, stroke: STR, "fill-opacity": NUM, "stroke-opacity": NUM, "stroke-width": NUM, "stroke-linecap": word("butt", "round", "square"), "stroke-linejoin": word("miter", "round", "bevel"),
+  "stroke-miterlimit": NUM, "stroke-dasharray": NUMBERS, "stroke-dashoffset": NUM, "fill-rule": word("nonzero", "evenodd") };
+const canvasNode = (type: string, own: Obj, required: string[] = [], paint = true): Obj =>
+  ({ type: "object", properties: { type: { const: type }, ...own, ...NODE_COMMON, ...(paint ? NODE_PAINT : {}) }, required: ["type", ...required], additionalProperties: false });
+const CANVAS_NODES: Record<string, Obj> = {
+  path: canvasNode("path", { d: STR }, ["d"]),
+  rect: canvasNode("rect", { x: NUM, y: NUM, width: NUM, height: NUM, rx: NUM, ry: NUM }, ["width", "height"]),
+  circle: canvasNode("circle", { cx: NUM, cy: NUM, r: NUM }, ["r"]),
+  ellipse: canvasNode("ellipse", { cx: NUM, cy: NUM, rx: NUM, ry: NUM }, ["rx", "ry"]),
+  line: canvasNode("line", { x1: NUM, y1: NUM, x2: NUM, y2: NUM }),
+  polyline: canvasNode("polyline", { points: NUMBERS }, ["points"]),
+  polygon: canvasNode("polygon", { points: NUMBERS }, ["points"]),
+  // One line, one style, the end's own font (SVG's text layout is not the same on any two ends).
+  text: canvasNode("text", { x: NUM, y: NUM, text: STR, "font-size": NUM, "font-weight": { oneOf: [{ type: "string", enum: ["normal", "bold"] }, { type: "number", minimum: 1, maximum: 1000 }, ref("DataBinding"), ref("FunctionCall")] }, "text-anchor": word("start", "middle", "end") }, ["text"]),
+  image: canvasNode("image", { href: STR, x: NUM, y: NUM, width: NUM, height: NUM, preserveAspectRatio: { type: "string", enum: ["xMidYMid meet", "xMidYMid slice", "none"] } }, ["href", "width", "height"], false),
+  g: canvasNode("g", { children: { type: "array", items: { $ref: "#/$defs/CanvasNode" } } }),
+};
+const CANVAS_SHAPES = ["path", "rect", "circle", "ellipse", "line", "polyline", "polygon"];
+const STOPS: Obj = { type: "array", minItems: 1, items: { type: "object", properties: { offset: { oneOf: [{ type: "number", minimum: 0, maximum: 1 }, { type: "string", pattern: "^[0-9.]+%$" }] }, "stop-color": { type: "string" }, "stop-opacity": { type: "number", minimum: 0, maximum: 1 } }, required: ["offset", "stop-color"], additionalProperties: false } };
+// A gradient's points are the canvas's own coordinates, and that has to be said (SVG's default is the shape's box).
+const USER_SPACE: Obj = { const: "userSpaceOnUse" };
+const CANVAS_DEFS: Obj[] = [
+  { type: "object", properties: { type: { const: "linearGradient" }, id: { type: "string", minLength: 1 }, gradientUnits: USER_SPACE, x1: num(), y1: num(), x2: num(), y2: num(), stops: STOPS }, required: ["type", "id", "gradientUnits", "x1", "y1", "x2", "y2", "stops"], additionalProperties: false },
+  { type: "object", properties: { type: { const: "radialGradient" }, id: { type: "string", minLength: 1 }, gradientUnits: USER_SPACE, cx: num(), cy: num(), r: num({ minimum: 0 }), fx: num(), fy: num(), stops: STOPS }, required: ["type", "id", "gradientUnits", "cx", "cy", "r", "stops"], additionalProperties: false },
+  // One shape: every end cuts along one outline the same way (a path may have several M … Z).
+  { type: "object", properties: { type: { const: "clipPath" }, id: { type: "string", minLength: 1 }, children: { type: "array", minItems: 1, maxItems: 1, items: { $ref: "#/$defs/CanvasClipShape" } } }, required: ["type", "id", "children"], additionalProperties: false },
+];
+/** What the catalog's $defs get for the Canvas. */
+const CANVAS_DEFINITIONS: Obj = {
+  ...Object.fromEntries(Object.entries(CANVAS_NODES).map(([type, schema]) => [`Canvas_${type}`, schema])),
+  CanvasNode: { oneOf: Object.keys(CANVAS_NODES).map((type) => ({ $ref: `#/$defs/Canvas_${type}` })), discriminator: { propertyName: "type" } },
+  CanvasClipShape: { oneOf: CANVAS_SHAPES.map((type) => { const s = clone(CANVAS_NODES[type]!); (s.properties as Obj)["clip-rule"] = { type: "string", enum: ["nonzero", "evenodd"] }; return s; }), discriminator: { propertyName: "type" } },
+  CanvasDef: { oneOf: CANVAS_DEFS, discriminator: { propertyName: "type" } },
+};
 
 const def = (name: string, properties: Obj, required: string[] = []): Obj =>
   ({ type: "object", properties: { component: { const: name }, ...properties, weight: WEIGHT }, required: ["component", ...required] });
@@ -67,6 +110,13 @@ const OWN: Record<string, Obj> = {
   // Data views
   Calendar: def("Calendar", { month: STR, marks: ANY, action: ACTION }),
   Map: def("Map", { center: ANY, zoom: num({ minimum: 0, maximum: 19 }), markers: ANY, route: ANY, action: ACTION, height: num({ minimum: 80 }) }),
+  // Drawing (design §4.10). `nodes`: written out, or a list in the data. `pointer`: where the pointer's state is written.
+  Canvas: def("Canvas", { viewBox: { type: "array", items: { type: "number" }, minItems: 4, maxItems: 4 },
+    nodes: { oneOf: [{ type: "array", items: { $ref: "#/$defs/CanvasNode" } }, ref("DataBinding"), ref("FunctionCall")] },
+    defs: { type: "array", items: { $ref: "#/$defs/CanvasDef" } },
+    pointer: ref("DataBinding"), onTap: ACTION, onLongPress: ACTION, onDragStart: ACTION, onDrag: ACTION, onDragEnd: ACTION,
+    transition: { type: "object", properties: { duration: num({ minimum: 0, maximum: 10000 }), easing: { type: "string", enum: ["linear", "ease", "ease-in", "ease-out", "ease-in-out"] } }, required: ["duration"], additionalProperties: false },
+    width: num({ minimum: 16 }) }, ["viewBox", "nodes"]),
   // Composites: rewritten into the components above by expand().
   Thermostat: def("Thermostat", { label: STR, target: NUM, current: NUM, humidity: NUM, min: num(), max: num(), step: num({ exclusiveMinimum: 0 }), unit: STR,
     mode: STR, modes: OPTIONS, action: ACTION, modeAction: ACTION, currentLabel: STR, humidityLabel: STR }, ["target"]),
@@ -107,6 +157,10 @@ function buildCatalog(): Catalog {
   for (const [name, schema] of Object.entries(OWN)) components[name] = clone(schema);
   const defs = basic.$defs as Obj;
   defs.anyComponent = { oneOf: Object.keys(components).map((name) => ({ $ref: `#/components/${name}` })), discriminator: { propertyName: "component" } };
+  Object.assign(defs, clone(CANVAS_DEFINITIONS));
+  // The Foundation catalog's functions (design §4.12), by their own names and arguments.
+  const functions = basic.functions as Obj;
+  for (const [name, schema] of Object.entries(A2UI_FOUNDATION_FUNCTIONS)) { functions[name] = clone(schema); ((defs.anyFunction as Obj).oneOf as Obj[]).push({ $ref: `#/functions/${name}` }); }
   return { ...basic, $id: CATALOG_ID, catalogId: CATALOG_ID, components } as Catalog;
 }
 
@@ -411,7 +465,72 @@ export function checkApp(components: Json | undefined, actions: string[], data: 
   for (const name of found.actions) if (!actions.includes(name)) errors.push({ path: "/ui", message: `the action "${name}" is not defined in the manifest's "actions"${actions.length ? ` (defined: ${actions.join(", ")})` : ""}` });
   const missing = [...found.paths].filter((p) => p.startsWith("/") && getAt(data, p) === undefined);
   if (missing.length) warnings.push({ path: "/data", message: `bound, but not in the data yet: ${missing.slice(0, 20).join(", ")}` });
+  for (const c of valid) if (c.component === "Canvas") {
+    const found = checkCanvas(c, data);
+    for (const issue of found.errors) errors.push({ path: `/ui/${c.id}${issue.path}`, message: issue.message });
+    for (const issue of found.warnings) warnings.push({ path: `/ui/${c.id}${issue.path}`, message: issue.message });
+  }
   const later = notDrawnNote(expand(valid).map((c) => c.component));
   if (later) warnings.push({ path: "/ui", message: later });
   return { errors, warnings, depth };
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// A Canvas: what its schema cannot say
+
+const CHECK_PALETTE: Palette = { fg: "#000000", neutral: "#666666", info: "#0000ff", success: "#008000", warning: "#ffa500", error: "#ff0000" };
+const dynamic = (v: Json | undefined): boolean => isObj(v) && (typeof v["@path"] === "string" || typeof v["@call"] === "string");
+
+/** A Canvas whose shape the schema has passed: the texts that are SVG's own syntax (path data, transforms,
+ *  colours, lists of numbers), the ids nodes name, how many nodes and how deep. Values that come from the data are
+ *  not looked at, but a scene that IS in the data now (`nodes` bound to a list) is drawn once to see what is wrong
+ *  with it: that is a warning, since the data changes without the app being saved. */
+export function checkCanvas(c: Obj, data: Json): { errors: Issue[]; warnings: Issue[] } {
+  const errors: Issue[] = [], warnings: Issue[] = [];
+  const defs = Array.isArray(c.defs) ? c.defs.filter(isObj) : [];
+  const ids = (type: string): Set<string> => new Set(defs.filter((d) => (type === "gradient" ? d.type !== "clipPath" : d.type === "clipPath")).map((d) => String(d.id)));
+  const gradients = ids("gradient"), clips = ids("clip"), all = defs.map((d) => String(d.id));
+  for (const id of new Set(all.filter((id, i) => all.indexOf(id) !== i))) errors.push({ path: "/defs", message: `the id "${id}" is used twice` });
+  let count = 0;
+  const seen = new Set<string>(), twice = new Set<string>();
+  const url = (v: string): string | undefined => /^url\(\s*#([^)\s]+)\s*\)$/.exec(v.trim())?.[1];
+  const node = (v: Json, at: string, depth: number): void => {
+    if (!isObj(v)) return;
+    count++;
+    if (typeof v.id === "string") { if (seen.has(v.id)) twice.add(v.id); seen.add(v.id); }
+    if (typeof v.d === "string" && !parsePath(v.d)) errors.push({ path: `${at}/d`, message: "is not SVG path data (M, L, H, V, C, S, Q, T, A, Z and numbers, starting with M)" });
+    if (typeof v.transform === "string" && !parseTransform(v.transform)) errors.push({ path: `${at}/transform`, message: "is not an SVG transform list: translate(x y), rotate(deg cx cy), scale(x y), skewX(deg), skewY(deg), matrix(a b c d e f)" });
+    for (const k of ["fill", "stroke"]) {
+      const p = v[k];
+      if (typeof p !== "string" || p === "none" || p.toLowerCase() === "currentcolor" || (TONE_NAMES as readonly string[]).includes(p)) continue;
+      const g = url(p);
+      if (g !== undefined) { if (!gradients.has(g)) errors.push({ path: `${at}/${k}`, message: `no gradient in "defs" has the id "${g}"` }); }
+      else if (!parseColor(p)) errors.push({ path: `${at}/${k}`, message: `"${p}" is not a colour: #rrggbb, rgb(), hsl(), a CSS colour's name, a tone (${TONE_NAMES.join(", ")}), currentColor, none or url(#id)` });
+    }
+    const clip = v["clip-path"];
+    if (typeof clip === "string" && clip !== "none") { const id = url(clip); if (id === undefined) errors.push({ path: `${at}/clip-path`, message: "must be url(#id), the id of a clipPath in \"defs\"" }); else if (!clips.has(id)) errors.push({ path: `${at}/clip-path`, message: `no clipPath in "defs" has the id "${id}"` }); }
+    for (const k of ["points", "stroke-dasharray"]) {
+      const p = v[k];
+      if (typeof p === "string" && p.trim() !== "none" && !p.trim().split(/\s*,\s*|\s+/).every((x) => x !== "" && Number.isFinite(Number(x)))) errors.push({ path: `${at}/${k}`, message: "must be numbers (\"0,0 10,5\" or [0, 0, 10, 5])" });
+    }
+    if (v.points !== undefined && !dynamic(v.points)) { const n = Array.isArray(v.points) ? v.points.length : typeof v.points === "string" ? v.points.trim().split(/\s*,\s*|\s+/).length : 0; if (n < 4 || n % 2) errors.push({ path: `${at}/points`, message: "must be pairs of numbers, at least two points" }); }
+    if (v.type === "g" && Array.isArray(v.children)) {
+      if (depth >= MAX_CANVAS_DEPTH) errors.push({ path: at, message: `groups nested more than ${MAX_CANVAS_DEPTH} deep` });
+      else v.children.forEach((k, i) => node(k, `${at}/children/${i}`, depth + 1));
+    }
+  };
+  if (Array.isArray(c.nodes)) c.nodes.forEach((v, i) => node(v, `/nodes/${i}`, 0));
+  for (const d of defs) if (d.type === "clipPath" && Array.isArray(d.children)) { const before = count; node(d.children[0] ?? null, `/defs/${defs.indexOf(d)}/children/0`, 0); count = before; }
+  for (const d of defs) if (Array.isArray(d.stops)) d.stops.forEach((st, i) => { if (isObj(st) && typeof st["stop-color"] === "string" && !parseColor(st["stop-color"]) && !(TONE_NAMES as readonly string[]).includes(st["stop-color"]) && st["stop-color"].toLowerCase() !== "currentcolor") errors.push({ path: `/defs/${defs.indexOf(d)}/stops/${i}/stop-color`, message: `"${st["stop-color"]}" is not a colour` }); });
+  if (count > MAX_CANVAS_NODES) errors.push({ path: "/nodes", message: `${count} nodes; the most a Canvas draws is ${MAX_CANVAS_NODES}` });
+  if (twice.size) warnings.push({ path: "/nodes", message: `ids used twice (a tap reports the id, a transition follows it): ${[...twice].slice(0, 10).join(", ")}` });
+  if (Array.isArray(c.viewBox) && !(Number(c.viewBox[2]) > 0 && Number(c.viewBox[3]) > 0)) errors.push({ path: "/viewBox", message: "its width and height (the third and fourth number) must be more than 0" });
+  const bound = isObj(c.nodes) && typeof c.nodes["@path"] === "string" ? getAt(data, c.nodes["@path"]) : undefined;
+  if (Array.isArray(bound)) {
+    const scene = canvasScene({ viewBox: c.viewBox, nodes: bound, defs: c.defs }, CHECK_PALETTE);
+    if (scene.issues.length) warnings.push({ path: "/nodes", message: `the scene in the data now has nodes that are left out: ${scene.issues.slice(0, 5).map((i) => `${i.path} ${i.message}`).join("; ")}` });
+  } else if (isObj(c.nodes) && typeof c.nodes["@path"] === "string" && bound !== undefined) warnings.push({ path: "/nodes", message: `${c.nodes["@path"]} in the data is not a list of nodes` });
+  return { errors, warnings };
+}
+/** The kinds of node a Canvas has (for the skill's test). */
+export const CANVAS_NODE_TYPES: readonly string[] = NODE_TYPES;

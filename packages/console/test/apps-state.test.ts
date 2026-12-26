@@ -1,7 +1,7 @@
 // What a screen keeps of an app (docs/design/apps.md §4.3, §4.6): events applied in order, what was typed kept on
 // top of what the daemon sends, and what an action carries.
 import { expect, test } from "bun:test";
-import { buildTree, type Json, type TreeNode } from "../src/app/apps-model.ts";
+import { buildTree, type Json, type Obj, type TreeNode } from "../src/app/apps-model.ts";
 import { appSchemas, expand } from "../src/app/apps-catalog.ts";
 import { AppState, renewEvery, type AppDoc, type AppEvent } from "../src/app/apps-state.ts";
 import { GALLERY_DATA, GALLERY_UI } from "./apps-fixtures.ts";
@@ -82,8 +82,8 @@ test("an action is sent as its name and parameters, resolved against what the sc
   s.write(node(s, "field"), "value", "Grace");
   expect(s.request(node(s, "button"), node(s, "button").component.action)).toEqual({ name: "press", params: { who: "Grace" }, agent: true });
   expect(s.request(node(s, "slider"), node(s, "slider").component.action, { value: 55 })).toEqual({ name: "set", params: { what: "level", value: 55 }, agent: false });
-  expect(s.request(node(s, "button"), { functionCall: { call: "openUrl", args: { url: "https://example.com/a" } } })).toEqual({ openUrl: "https://example.com/a" });
-  expect(s.request(node(s, "button"), { functionCall: { call: "openUrl", args: { url: "javascript:alert(1)" } } })).toBeUndefined();
+  expect(s.request(node(s, "button"), { functionCall: { "@call": "openUrl", args: { url: "https://example.com/a" } } })).toEqual({ openUrl: "https://example.com/a" });
+  expect(s.request(node(s, "button"), { functionCall: { "@call": "openUrl", args: { url: "javascript:alert(1)" } } })).toBeUndefined();
   expect(s.request(node(s, "button"), undefined)).toBeUndefined();
 });
 
@@ -95,4 +95,40 @@ test("checks and values read the screen's data; the open is said again well befo
   expect(s.value(node(s, "heading"), "text")).toBe("Gallery");
   expect(renewEvery(30_000)).toBe(15_000);
   expect(renewEvery(1000)).toBe(2000);
+});
+
+test("the functions that write the data model change this screen, and nothing is sent", () => {
+  const s = new AppState(doc({ data: { ...(GALLERY_DATA as Obj), count: 4, deep: { on: false }, rows: [{ n: 1 }, { n: 2 }] } }));
+  const b = node(s, "button"), run = (name: string, args: Obj) => s.request(b, { functionCall: { "@call": name, args } });
+  expect(run("setValue", { path: "/deep/label", value: { "@call": "add", args: { a: { "@path": "/count" }, b: 1 } } })).toEqual({ local: "/deep/label" });
+  expect(s.at("/deep/label")).toBe(5);
+  expect(run("toggleValue", { path: "/deep/on" })).toEqual({ local: "/deep/on" });
+  expect(run("toggleValue", { path: "/deep/missing" })).toEqual({ local: "/deep/missing" }); // nothing there: true
+  expect([s.at("/deep/on"), s.at("/deep/missing")]).toEqual([true, true]);
+  run("toggleValue", { path: "/deep/on" });
+  expect(s.at("/deep/on")).toBe(false);
+  run("adjustValue", { path: "/count", delta: 5, max: 8 });
+  expect(s.at("/count")).toBe(8);
+  run("adjustValue", { path: "/count", delta: -20, min: 0 });
+  expect(s.at("/count")).toBe(0);
+  run("adjustValue", { path: "/fresh", delta: 2 });
+  expect(s.at("/fresh")).toBe(2);
+  // What the daemon has is as it was: these are this screen's until an action sends them.
+  expect((s.doc.data as Obj).count).toBe(4);
+  // Not enough to go on: nothing happens.
+  for (const bad of [run("setValue", { path: "/x" }), run("setValue", { value: 1 }), run("adjustValue", { path: "/count" }), run("launchMissiles", { path: "/x", value: 1 })]) expect(bad).toBeUndefined();
+});
+
+test("a function in a list's row writes that row; the newest of two places that overlap wins", () => {
+  const s = new AppState(doc({ data: { ...(GALLERY_DATA as Obj) } }));
+  const row = buildTree(s.surface, appSchemas()).root!.children.find((c) => c.id === "list")!.children[1]!;
+  expect(s.request(row, { functionCall: { "@call": "setValue", args: { path: "name", value: "Renamed" } } })).toEqual({ local: "/items/1/name" });
+  expect(s.at("/items/1/name")).toBe("Renamed");
+  expect(s.at("/items/0/name")).toBe("Desk");
+  const b = node(s, "button");
+  s.request(b, { functionCall: { "@call": "setValue", args: { path: "/p", value: { x: 1, y: 1 } } } });
+  s.request(b, { functionCall: { "@call": "setValue", args: { path: "/p/x", value: 5 } } });
+  expect(s.at("/p")).toEqual({ x: 5, y: 1 });
+  s.request(b, { functionCall: { "@call": "setValue", args: { path: "/p", value: { x: 9, y: 9 } } } });
+  expect(s.at("/p")).toEqual({ x: 9, y: 9 }); // the whole object again: the older write inside it is gone
 });
