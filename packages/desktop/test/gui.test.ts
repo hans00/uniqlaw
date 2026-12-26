@@ -280,6 +280,9 @@ test.skipIf(!isolated)("Apps: the main agent's app in the window, a switch press
   const bills = JSON.parse(readFileSync(join(import.meta.dir, "../../../skills/uniqlaw-apps/examples/bills.json"), "utf8")) as { manifest: { sources?: unknown }; ui: never; data: never };
   delete bills.manifest.sources;
   store.save("bills", bills);
+  // The gallery's two canvases at the top of a page of their own.
+  store.save("drawing", { manifest: { name: "Drawing", actions }, data: { ...(GALLERY_DATA as Record<string, unknown>), log: [] } as never,
+    ui: [{ id: "root", component: "Column", children: ["canvas", "canvas_data"] }, ...GALLERY_UI.filter((c) => c.id === "canvas" || c.id === "canvas_data")] });
   const bus = await DBus.session();
   cleanups.push(() => bus.close());
   expect(await bus.requestName("org.kde.StatusNotifierWatcher")).toBe(true);
@@ -324,6 +327,20 @@ test.skipIf(!isolated)("Apps: the main agent's app in the window, a switch press
   await app.until((x) => x.app.id === "bills" && !x.app.loading, "the bills opened");
   await waitFor(() => rows().some((r) => r.kind === "table"), 10_000, "its rows");
   await shot("13i-app-bills");
+  // A Canvas: the scene is one picture; a drag on it moves what the app bound to the pointer, and its end runs an action.
+  app.act({ t: "selectApp", id: "drawing" });
+  await app.until((x) => x.app.id === "drawing" && !x.app.loading, "the drawing opened");
+  await waitFor(() => row("canvas")?.kind === "canvas" && /xlink:href="[^"]+\.png"/.test(row("canvas")!.text ?? ""), 10_000, "the canvas with its picture");
+  expect(row("canvas")!.text).toContain('<g id="knob" transform="translate(60 50)">');
+  await shot("13k-app-canvas");
+  app.act({ t: "appCanvas", key: "canvas", x: 60, y: 50, scale: 2, phase: "down", n: 1 });
+  app.act({ t: "appCanvas", key: "canvas", x: 100, y: 52, scale: 2, phase: "move", n: 2 });
+  app.act({ t: "appCanvas", key: "canvas", x: 150, y: 54, scale: 2, phase: "move", n: 3 });
+  await waitFor(() => (row("canvas")?.text ?? "").includes('<g id="knob" transform="translate(150 50)">'), 10_000, "the knob where the pointer is");
+  expect(JSON.stringify(store.load("drawing")?.data)).toContain('"log":[]');
+  app.act({ t: "appCanvas", key: "canvas", x: 150, y: 54, scale: 2, phase: "up", n: 4 });
+  await waitFor(() => JSON.stringify(store.load("drawing")?.data).includes('"log":["set"]'), 10_000, "the drag's end ran its action");
+  await shot("13l-app-canvas-dragged");
   // Back to all of them.
   app.act({ t: "selectApp", id: "" });
   await app.until((x) => x.app.id === "", "the wall of apps");

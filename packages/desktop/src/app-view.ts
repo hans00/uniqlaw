@@ -9,6 +9,7 @@ import { MAX_DEPTH, NOT_DRAWN, appSchemas } from "@uniqlaw/console/apps-catalog"
 import { buildTree, type Json, type Obj, type TreeNode } from "@uniqlaw/console/apps-model";
 import { addMonths, calendarMarks, calendarWeeks, cardColumns, cardRows, chartGeometry, dayKey, flowsAsCards, gaugeGeometry, grouped, hueRing, initials, isHex, mapView, monthOf, pinPath, ringGeometry, starPath,
   tileUrl, timelineItems, weekdayOrder, LOOK, OSM_CREDIT, OSM_TILES, TILE, WIDE_IN_CARD, type ChartType, type MapView } from "@uniqlaw/console/apps-geometry";
+import { Tween, canvasScene, sceneSvg, transitionOf, viewBoxOf, type Palette, type Scene, type SceneNode } from "@uniqlaw/console/apps-canvas";
 import { iconPath } from "@uniqlaw/console/apps-icons";
 import { qrCode, qrPath } from "@uniqlaw/console/apps-qr";
 import { num, show, type AppState } from "@uniqlaw/console/apps-state";
@@ -53,9 +54,12 @@ export interface AppUi {
   files: Map<string, { name: string; phase: "sending" | "done" | "error"; error?: string }>;
   /** A text box that isn't what it should be (a date typed wrong), by row. */
   problems: Map<string, string>;
+  /** Each Canvas's scenes over time, by row: `key` is what the scene was made of (a new one starts a transition).
+   *  appRows itself keeps these. */
+  canvases: Map<string, { key: string; scene: Scene; tween: Tween }>;
 }
 export const emptyUi = (): AppUi => ({ tabs: new Map(), folds: new Map(), sorts: new Map(), dismissed: new Set(), filters: new Map(), asking: new Set(), touched: new Set(),
-  typed: new Map(), months: new Map(), files: new Map(), problems: new Map() });
+  typed: new Map(), months: new Map(), files: new Map(), problems: new Map(), canvases: new Map() });
 
 export interface AppViewDeps {
   t: T; lang: Lang;
@@ -67,7 +71,18 @@ export interface AppViewDeps {
   tile(url: string): string | undefined;
   /** How wide the app is drawn, when the window has said (cards are then laid out as a grid of equal columns). */
   width?: number;
+  /** A Canvas: whether the window's theme is the dark one (default), the font its texts are in, and the time (a
+   *  transition is drawn as far as it has come by then; default: now). */
+  dark?: boolean; font?: string; now?: number;
 }
+
+/** The window's colours a Canvas can name (window/ui/theme.slint: fg, muted, info, ok, warn, danger). */
+export const CANVAS_PALETTE: { dark: Palette; light: Palette } = {
+  dark: { fg: "#eceef0", neutral: "#9aa1aa", info: "#6aa5ff", success: "#3dd68c", warning: "#f5b83d", error: "#f47174" },
+  light: { fg: "#1a1c1f", neutral: "#646a72", info: "#2563eb", success: "#0f9d58", warning: "#a85a06", error: "#d93036" },
+};
+/** No taller than this in the window (then narrower, the same shape). */
+export const CANVAS_MAX_HEIGHT = 720;
 
 export interface AppRowsView {
   rows: RowV[];
@@ -77,6 +92,10 @@ export interface AppRowsView {
   images: string[]; tiles: string[]; refresh: { url: string; every: number }[];
   /** Each map drawn, for "open in a maps app". */
   maps: Map<string, MapView>;
+  /** Each Canvas drawn: the scene a pointer is tested against. */
+  canvases: Map<string, Scene>;
+  /** A Canvas is on its way from one scene to the next: the rows are to be made again for the next frame. */
+  moving: boolean;
   /** Why nothing can be drawn. */
   problem?: string;
 }
@@ -100,13 +119,14 @@ export const ROW_KINDS: Record<string, string> = {
   Slider: "slider", DateTimeInput: "datetime", Switch: "switch", SegmentedControl: "segments", NumberInput: "number", Search: "search", Dial: "dial", Stat: "stat",
   Badge: "badge", Progress: "progress", Gauge: "gauge", Chart: "chart", Table: "table", Banner: "banner", Timeline: "timeline", Avatar: "avatar", QRCode: "qr",
   Tile: "tile", Rating: "rating", DateRange: "range", ColorPicker: "color", Calendar: "calendar", FilePicker: "file", Map: "map", Video: "media", AudioPlayer: "media",
+  Canvas: "canvas",
 };
 /** Every kind a row can have: the ones above, and the rows this file adds (a tab bar, a fold's header…). The
  *  window has a branch for each (checked in test/view.test.ts against the Slint source). */
 export const EXTRA_KINDS = ["tabbar", "fold", "confirm", "close", "ring", "note"];
 const HOLDS = new Set(["row", "column", "list", "card", "grid", "modal", "button"]);
 /** Leaves that take the room a Row has left (the others keep the size of what they show). */
-const WIDE = new Set(["field", "datetime", "choice", "slider", "search", "range", "segments", "progress", "chart", "table", "banner", "timeline", "calendar", "map", "media", "switch", "check", "tile"]);
+const WIDE = new Set(["field", "datetime", "choice", "slider", "search", "range", "segments", "progress", "chart", "table", "banner", "timeline", "calendar", "map", "canvas", "media", "switch", "check", "tile"]);
 
 export const DIAL = 180, GAUGE = 140, RING = 64, CHART_WIDTH = 560, MAP_WIDTH = 640, TABLE_ROWS = 200, HUE = 132;
 /** A chart's series, in order; readable on the dark and on the light theme. */
@@ -170,9 +190,10 @@ function chipPlaces(labels: string[]): { x: number; y: number }[] {
 
 /** The app's rows. `state.surface` is the app as this screen shows it (what was typed included). */
 export function appRows(state: AppState, ui: AppUi, d: AppViewDeps): AppRowsView {
-  const t = d.t, rows: RowV[] = [], nodes = new Map<string, TreeNode>(), images = new Set<string>(), tiles = new Set<string>(), refresh: { url: string; every: number }[] = [], maps = new Map<string, MapView>();
+  const t = d.t, rows: RowV[] = [], nodes = new Map<string, TreeNode>(), images = new Set<string>(), tiles = new Set<string>(), refresh: { url: string; every: number }[] = [], maps = new Map<string, MapView>(), canvases = new Map<string, Scene>();
+  let moving = false;
   const { root, issues } = buildTree(state.surface, appSchemas());
-  const out = (): AppRowsView => ({ rows, nodes, images: [...images], tiles: [...tiles], refresh, maps });
+  const out = (): AppRowsView => ({ rows, nodes, images: [...images], tiles: [...tiles], refresh, maps, canvases, moving });
   if (!root) return { ...out(), problem: issues[0]?.message ?? t("This app has nothing to show.") };
 
   const v = (n: TreeNode, prop: string) => state.value(n, prop);
@@ -444,6 +465,7 @@ export function appRows(state: AppState, ui: AppUi, d: AppViewDeps): AppRowsView
         return leaf(n.key, "file", place, { text: label || t("Choose a file"), enabled: f?.phase !== "sending", note: status, tone: f?.phase === "error" ? "error" : "" });
       }
       case "Map": return map(n, place);
+      case "Canvas": return canvas(n, place);
       case "Video": case "AudioPlayer": {
         const url = show(v(n, "url")), web = /^https?:\/\//i.test(url), about = show(v(n, "description"));
         const name = about || (web ? decodeURIComponent(url.split(/[?#]/)[0]!.split("/").pop() ?? "") : "") || (n.type === "Video" ? t("Video") : t("Sound"));
@@ -510,6 +532,31 @@ export function appRows(state: AppState, ui: AppUi, d: AppViewDeps): AppRowsView
     const items: ItemV[] = view.tiles.map((tl) => { const url = tileUrl(source.url, tl), file = d.tile(url); if (!file) tiles.add(url); return { kind: "tile", x: tl.left, y: tl.top, w: TILE, image: file ?? "" }; });
     for (const m of view.markers) items.push({ kind: "pin", path: pinPath(m.x, m.y), text: m.label, tone: tone(m.tone), x: m.x, y: m.y, h: m.index });
     return leaf(n.key, "map", place, { label: a11y(n) || t("Map"), w: MAP_WIDTH, h: height, path: view.route, hint: source.credit, unit: t("Open in a maps app"), flag: c.action !== undefined, items });
+  }
+
+  /** A Canvas: the scene as an SVG document, which the window draws as a picture (the P4 spike: no slower than
+   *  one Path a node, texts in the window's own font, and all of SVG's painting for nothing more to build). */
+  function canvas(n: TreeNode, place: Place): number {
+    const c = n.component, box = viewBoxOf(c.viewBox) ?? [0, 0, 100, 100], now = d.now ?? Date.now();
+    const input = { viewBox: c.viewBox, nodes: v(n, "nodes"), defs: c.defs }, palette = CANVAS_PALETTE[d.dark === false ? "light" : "dark"];
+    const key = JSON.stringify(input) + (d.dark === false ? "L" : "D");
+    let kept = ui.canvases.get(n.key);
+    if (!kept || kept.key !== key) {
+      const scene = canvasScene(input, palette), tween = kept?.tween ?? new Tween();
+      tween.set(scene, transitionOf(c.transition), now);
+      kept = { key, scene, tween };
+      ui.canvases.set(n.key, kept);
+    }
+    const shown = kept.tween.frame(now) ?? kept.scene;
+    if (kept.tween.moving(now)) moving = true;
+    canvases.set(n.key, kept.scene);
+    // Only a file this process fetched is ever named in the document; what is not here yet is left out.
+    const svg = sceneSvg(shown, { ...(d.font ? { font: d.font } : {}), href: (url) => picture(url) });
+    const texts: string[] = [], walk = (list: SceneNode[]): void => { for (const k of list) { if (k.type === "g") walk(k.children); else if (k.type === "text" && k.text.trim()) texts.push(k.text.trim()); } };
+    walk(kept.scene.nodes);
+    const drags = isObj(c.pointer) || c.onDragStart !== undefined || c.onDrag !== undefined || c.onDragEnd !== undefined;
+    return leaf(n.key, "canvas", place, { text: svg, plain: true, label: a11y(n) || texts.join(" · ") || t("Drawing"), w: box[2], h: box[3], min: box[0], step: box[1], max: typeof c.width === "number" ? c.width : 0,
+      value: CANVAS_MAX_HEIGHT, flag: drags || c.onTap !== undefined || c.onLongPress !== undefined });
   }
 
   // A Modal that is open: what it holds instead of the page, under a way back.

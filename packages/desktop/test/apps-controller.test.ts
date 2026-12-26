@@ -65,6 +65,7 @@ function setup(app: AppDoc = doc(), more: Partial<AppsDeps> = {}) {
     input: (key: string, value: string | number | boolean, part = "value") => c.handle({ t: "appInput", key, part, value, n: ++n }),
     commit: (key: string) => c.handle({ t: "appCommit", key, n: ++n }),
     point: (key: string, px: number, py: number, phase: string) => c.handle({ t: "appPoint", key, x: px, y: py, phase, n: ++n }),
+    canvas: (key: string, px: number, py: number, phase: string, scale = 2) => c.handle({ t: "appCanvas", key, x: px, y: py, scale, phase, n: ++n }),
     n: () => n,
   };
   const open = async () => { c.setMode("apps"); await tick(); await c.select(x.app.id); await tick(); };
@@ -443,5 +444,79 @@ test("an app's own colour, as the window's theme shows it; its cards laid out fo
   expect(c.viewState().app.id).toBe("");
   expect(x.calls.at(-1)).toBe("close g s1");
   expect(rows()).toEqual([]);
+  c.stop();
+});
+
+// ---- Canvas
+
+const knobAt = (svg: string | undefined) => Number(/<g id="knob" transform="translate\(([-\d.]+) 50\)">/.exec(svg ?? "")?.[1]);
+
+test("a canvas: a tap says what it was on; a drag moves what the app bound to the pointer, on this screen", async () => {
+  let clock = new Date(2026, 11, 26, 10, 0).getTime();
+  const { c, x, row, say, open } = setup(doc(), { now: () => new Date(clock) });
+  await open();
+  expect(knobAt(row("canvas").text)).toBe(60);
+  // A tap on the triangle (it has an id): the action gets the id, and where.
+  await say.canvas("canvas", 30, 25, "down");
+  await say.canvas("canvas", 30, 25, "up");
+  await tick();
+  expect(x.actions).toEqual([{ name: "press", params: { on: "tri", x: 30, y: 25, startX: 30, startY: 25, target: "tri" }, link: "" }]);
+  // On nothing with an id: the target is null.
+  await say.canvas("canvas", 100, 30, "down");
+  await say.canvas("canvas", 100, 30, "up");
+  await tick();
+  expect(x.actions[1]!.params).toMatchObject({ on: null, target: null });
+  x.actions.length = 0;
+
+  // A drag from the knob: a small move is still a tap in the making; past the slop the knob follows (a function of
+  // the catalog sets /knob on this screen, clamped), with nothing sent until the pointer is up.
+  await say.canvas("canvas", 60, 50, "down");
+  await say.canvas("canvas", 62, 50, "move");
+  await tick();
+  expect(knobAt(row("canvas").text)).toBe(60);
+  clock += 1000; // well past the transition: what is drawn is where the knob is
+  await say.canvas("canvas", 120, 55, "move");
+  clock += 1000;
+  await say.canvas("canvas", 250, 55, "move");
+  clock += 1000;
+  await tick(40);
+  expect(knobAt(row("canvas").text)).toBe(190);
+  expect(x.actions).toEqual([]);
+  await say.canvas("canvas", 150, 55, "up");
+  await tick();
+  // The drag's end is an action of the manifest: it carries the knob as it is on this screen, and the pointer.
+  expect(x.actions).toEqual([{ name: "set", params: { what: "knob", value: 190, x: 150, y: 55, startX: 60, startY: 50, target: "knob" }, link: "" }]);
+  c.stop();
+});
+
+test("a canvas: a long press, and drags that go to the daemon at a pace", async () => {
+  let clock = 1_000_000;
+  const board: Component = { id: "board", component: "Canvas", viewBox: [0, 0, 100, 100], nodes: [{ type: "rect", id: "a", width: 50, height: 50 }],
+    onLongPress: { event: { name: "press", context: { how: "long" } } }, onTap: { event: { name: "press", context: { how: "tap" } } },
+    onDragStart: { event: { name: "set", context: { how: "start" } } }, onDrag: { event: { name: "set", context: { how: "drag" } } }, onDragEnd: { event: { name: "set", context: { how: "end" } } } };
+  const { c, x, say, open } = setup(doc({ ui: expand(ui(board)), data: {} }), { now: () => new Date(clock) });
+  await open();
+  // Held still: a long press, once, and no tap when it is let go.
+  await say.canvas("board", 10, 10, "down");
+  await tick(560);
+  await say.canvas("board", 10, 10, "up");
+  await tick();
+  expect(x.actions.map((a) => a.params.how)).toEqual(["long"]);
+  x.actions.length = 0;
+  // A drag: the start, then moves no closer than 50 ms apart, then the end. No pointer is bound, so nothing is
+  // written; the parameters carry where it is.
+  await say.canvas("board", 10, 10, "down");
+  await say.canvas("board", 30, 10, "move"); // past the slop (8 px at scale 2 is 4 units): start, and the first drag
+  await tick();
+  clock += 20; await say.canvas("board", 40, 10, "move"); await tick(); // too soon
+  clock += 40; await say.canvas("board", 50, 10, "move"); await tick();
+  clock += 60; await say.canvas("board", 60, 10, "up"); await tick();
+  expect(x.actions.map((a) => [a.params.how, a.params.x, a.params.target])).toEqual([["start", 30, "a"], ["drag", 30, "a"], ["drag", 50, "a"], ["end", 60, "a"]]);
+  // Leaving the app with the pointer down forgets it: no long press later.
+  x.actions.length = 0;
+  await say.canvas("board", 10, 10, "down");
+  c.setMode("chats");
+  await tick(560);
+  expect(x.actions).toEqual([]);
   c.stop();
 });

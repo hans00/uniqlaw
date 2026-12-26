@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import type { NodeStatus } from "../src/client.ts";
 import { addEntries, emptyChat } from "../src/model.ts";
-import { buttonShape, gridColumns } from "../src/app-view.ts";
+import { CANVAS_MAX_HEIGHT, CANVAS_PALETTE, buttonShape, gridColumns } from "../src/app-view.ts";
 import { EXTRA_KINDS, ROW_KINDS, appRows, buildView, dayLabel, emptyUi, emptyView, previewText, timeText, type AppUi, type AppView, type RowV } from "../src/view.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -456,4 +456,60 @@ test("buttons by what they hold: a round key, a tile, a patch of colour; a pad o
   // A table's numbers have their thousands apart.
   const table = only({ component: "Table", columns: [{ key: "n", kind: "number" }, { key: "s" }], rows: [{ n: 12000, s: 12000 }] });
   expect(table.items!.filter((i) => i.kind === "text").map((i) => i.text)).toEqual(["12,000", "12000"]);
+});
+
+// ---- Canvas
+
+test("a canvas is a row whose text is the scene as an SVG document, in the window's colours and font", () => {
+  const u = emptyUi();
+  const at = (now: number, data: Json = GALLERY_DATA, dark = true) => appRows(new AppState(appDoc(GALLERY_UI, data)), u, { t: EN, lang: "en", today: "2026-12-26", image: (url) => (url.startsWith("data:image/png") ? "/cache/dot.png" : undefined), tile: () => undefined, dark, font: "Noto Sans", now });
+  const first = at(1000), row = rowOf(first.rows, "canvas");
+  // The viewBox's size and origin, the widest and the tallest it is drawn; it wants the pointer.
+  expect(row).toMatchObject({ kind: "canvas", plain: true, w: 200, h: 100, min: 0, step: 0, max: 320, value: CANVAS_MAX_HEIGHT, flag: true, label: "Canvas text" });
+  const svg = row.text!;
+  expect(svg.startsWith('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 200 100" width="200" height="100"><defs><linearGradient id="sky" gradientUnits="userSpaceOnUse"')).toBe(true);
+  expect(svg).toContain('<g id="knob" transform="translate(60 50)"><path d="M12 0C');
+  expect(svg).toContain(`<text x="100" y="94" font-size="10" font-family="Noto Sans" text-anchor="middle" fill="${CANVAS_PALETTE.dark.fg}">Canvas text</text>`);
+  expect(svg).toContain(`stroke="${CANVAS_PALETTE.dark.neutral}" stroke-width="2" stroke-linecap="round" stroke-dasharray="4 3"`);
+  // A picture is the file it was fetched into, never an address the app wrote.
+  expect(svg).toContain('<image x="176" y="6" width="16" height="16" preserveAspectRatio="xMidYMid meet" xlink:href="/cache/dot.png"/>');
+  expect(first.images).toEqual([]);
+  expect(first.moving).toBe(false);
+  expect(first.canvases.get("canvas")!.nodes.length).toBe(8);
+  // One that only shows, its scene from the data: no pointer.
+  expect(rowOf(first.rows, "canvas_data")).toMatchObject({ kind: "canvas", flag: false, max: 0, label: "Drawing" });
+  expect(rowOf(first.rows, "canvas_data").text).toContain(`fill="${CANVAS_PALETTE.dark.warning}"`);
+  // The light theme: its colours.
+  expect(rowOf(at(1000, GALLERY_DATA, false).rows, "canvas").text).toContain(`fill="${CANVAS_PALETTE.light.fg}">Canvas text`);
+});
+
+test("a canvas with a transition is drawn on its way: the rows say there is another frame to come", () => {
+  const u = emptyUi(), move = (knob: number) => ({ ...(GALLERY_DATA as Record<string, Json>), knob });
+  const at = (now: number, knob: number) => appRows(new AppState(appDoc(GALLERY_UI, move(knob))), u, { t: EN, lang: "en", today: "2026-12-26", image: () => undefined, tile: () => undefined, now });
+  expect(at(1000, 60).moving).toBe(false);
+  // The knob's place changes: 150 ms, ease-out. Half the time is more than half the way.
+  const start = at(2000, 160);
+  expect(start.moving).toBe(true);
+  expect(rowOf(start.rows, "canvas").text).toContain('<g id="knob" transform="translate(60 50)">');
+  const mid = rowOf(at(2075, 160).rows, "canvas").text!, x = Number(/<g id="knob" transform="translate\(([\d.]+) 50\)">/.exec(mid)![1]);
+  expect(x).toBeGreaterThan(110);
+  expect(x).toBeLessThan(160);
+  const end = at(2150, 160);
+  expect(end.moving).toBe(false);
+  expect(rowOf(end.rows, "canvas").text).toContain('<g id="knob" transform="translate(160 50)">');
+  // What a pointer is tested against is where things are going, not where they are drawn meanwhile.
+  expect(start.canvases.get("canvas")).toBe(end.canvases.get("canvas")!);
+  // A picture not fetched yet is asked for, and left out of the document.
+  const waiting = appRows(new AppState(appDoc([{ id: "root", component: "Canvas", viewBox: [0, 0, 10, 10], nodes: [{ type: "image", href: "https://example.com/a.png", width: 10, height: 10 }] }], {})), emptyUi(), { t: EN, lang: "en", today: "2026-12-26", image: () => undefined, tile: () => undefined });
+  expect(waiting.images).toEqual(["https://example.com/a.png"]);
+  expect(waiting.rows[0]!.text).not.toContain("<image");
+});
+
+test("the canvas's palette is the window's theme", () => {
+  const slint = readFileSync(join(import.meta.dir, "../window/ui/theme.slint"), "utf8");
+  const of = (name: string) => { const m = new RegExp(`out property <color> ${name}: dark \\? (#[0-9a-f]{6}) : (#[0-9a-f]{6});`).exec(slint)!; return { dark: m[1]!, light: m[2]! }; };
+  for (const [tone, name] of [["fg", "fg"], ["neutral", "muted"], ["info", "info"], ["success", "ok"], ["warning", "warn"], ["error", "danger"]] as const) {
+    expect(CANVAS_PALETTE.dark[tone]).toBe(of(name).dark);
+    expect(CANVAS_PALETTE.light[tone]).toBe(of(name).light);
+  }
 });

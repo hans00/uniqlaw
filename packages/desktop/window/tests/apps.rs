@@ -226,6 +226,44 @@ fn apps_protocol() {
     ui.command(&nested(16).to_string()).unwrap();
     assert!(!says(w, "At the bottom") && says(w, "Nested too deep to show here."));
 
+    // A Canvas: the scene comes as an SVG document and is one picture; a pointer on it is reported in the scene's
+    // own coordinates, with how large it is drawn. 200 by 100 units, no wider than 400: 2 pixels a unit.
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100" width="200" height="100"><path d="M0 0L200 0L200 100L0 100Z" fill="#224466"/><text x="10" y="20" font-size="12" fill="#ffffff">Hi</text></svg>"##;
+    let canvas = |flag: bool, svg: &str| json!({ "t": "appRows", "ack": 0, "rows": [
+        { "key": "root", "kind": "column", "holds": true, "enabled": true, "row": 0, "col": 0, "children": [1] },
+        { "key": "board", "kind": "canvas", "enabled": true, "row": 0, "col": 0, "text": svg, "plain": true, "label": "Board", "w": 200, "h": 100, "min": 0, "step": 0, "max": 400, "value": 720, "flag": flag } ] }).to_string();
+    ui.command(&canvas(true, svg)).unwrap();
+    take();
+    let board = ElementHandle::find_by_accessible_label(w, "Board").next().expect("the canvas");
+    let (p, size) = (board.absolute_position(), board.size());
+    assert!((size.width - 400.).abs() < 1. && (size.height - 200.).abs() < 1., "drawn {}x{}", size.width, size.height);
+    {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let at = |x: f32, y: f32| slint::LogicalPosition::new(p.x + x, p.y + y);
+        w.window().dispatch_event(WindowEvent::PointerMoved { position: at(100., 50.) });
+        w.window().dispatch_event(WindowEvent::PointerPressed { position: at(100., 50.), button: PointerEventButton::Left });
+        w.window().dispatch_event(WindowEvent::PointerMoved { position: at(300., 150.) });
+        w.window().dispatch_event(WindowEvent::PointerReleased { position: at(300., 150.), button: PointerEventButton::Left });
+    }
+    let got = take();
+    let near = |v: &Value, x: f64, y: f64| (v["x"].as_f64().unwrap() - x).abs() < 0.6 && (v["y"].as_f64().unwrap() - y).abs() < 0.6 && (v["scale"].as_f64().unwrap() - 2.).abs() < 0.02;
+    assert_eq!(got.iter().map(|v| (v["t"].as_str().unwrap(), v["key"].as_str().unwrap(), v["phase"].as_str().unwrap())).collect::<Vec<_>>(),
+        [("appCanvas", "board", "down"), ("appCanvas", "board", "move"), ("appCanvas", "board", "up")], "{got:?}");
+    assert!(near(&got[0], 50., 25.) && near(&got[1], 150., 75.) && near(&got[2], 150., 75.), "{got:?}");
+    assert!(got[0]["n"].as_u64().unwrap() < got[2]["n"].as_u64().unwrap());
+    // The document is not kept as a text of the row, and one that is not SVG draws nothing rather than failing.
+    ui.command(&canvas(true, "not svg")).unwrap();
+    assert!(exists(w, "Board"));
+    // A canvas the app only shows takes no pointer.
+    ui.command(&canvas(false, svg)).unwrap();
+    {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let position = slint::LogicalPosition::new(p.x + 100., p.y + 50.);
+        w.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+        w.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+    }
+    assert!(take().is_empty());
+
     // No rows: nothing of the app is left.
     ui.command(&json!({ "t": "appRows", "rows": [], "ack": 9 }).to_string()).unwrap();
     assert!(ui.apps.rows().is_empty() && !says(w, "Nested too deep to show here."));

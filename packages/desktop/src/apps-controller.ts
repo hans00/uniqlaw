@@ -15,6 +15,7 @@ import { createBridge, type Bridge, type BridgeHost, type BridgeJson } from "@un
 import { iconPath } from "@uniqlaw/console/apps-icons";
 import type { Json, Obj, TreeNode } from "@uniqlaw/console/apps-model";
 import { AppState, num, renewEvery, show, type AppDoc, type AppEvent, type AppSummary } from "@uniqlaw/console/apps-state";
+import { DRAG_SLOP, DragGate, Gesture, LONG_PRESS_MS, hitTest, isLocalAction, pointerParams, type GestureStep } from "@uniqlaw/console/apps-canvas";
 import { appRows, dateShape, emptyUi, DIAL, HUE, NO_APP, type AppHeadV, type AppItemV, type AppRowsView, type AppsV, type AppUi, type RowV } from "./app-view.ts";
 import type { OpenWebview, WebviewOut, WebviewWindow } from "./app-webview.ts";
 import type { NodeClient } from "./client.ts";
@@ -26,9 +27,11 @@ export type AppsIntent =
   | { t: "appInput"; key: string; part: string; value: string | number | boolean; n: number } | { t: "appCommit"; key: string; n: number }
   | { t: "appPress"; key: string; n: number } | { t: "appPick"; key: string; what: string; index: number; value: string; n: number }
   | { t: "appPoint"; key: string; x: number; y: number; phase: string; n: number }
+  /** A pointer on a Canvas, in its viewBox's coordinates; scale: how many of the window's pixels one of them is. */
+  | { t: "appCanvas"; key: string; x: number; y: number; scale: number; phase: string; n: number }
   /** How wide the window draws an app (its cards are laid out for that width). */
   | { t: "appWidth"; width: number };
-export const APPS_INTENTS = new Set(["mode", "selectApp", "appAct", "appTell", "appInput", "appCommit", "appPress", "appPick", "appPoint", "appWidth"]);
+export const APPS_INTENTS = new Set(["mode", "selectApp", "appAct", "appTell", "appInput", "appCommit", "appPress", "appPick", "appPoint", "appCanvas", "appWidth"]);
 
 /** The app's rows for the window; ack: the last intent about a row this was made after. */
 export type AppRowsCommand = { t: "appRows"; rows: RowV[]; ack: number };
@@ -40,6 +43,8 @@ export interface AppsDeps {
   t(): T; lang(): Lang;
   /** Whether the window is in its dark theme (an app's own colour is adjusted to read on it). Default: dark. */
   dark?(): boolean;
+  /** The font the window's texts are in (a Canvas's texts are in it too). */
+  font?(): string;
   send(c: AppRowsCommand): void;
   /** The rest of the window's state changed. */
   render(): void;
@@ -67,6 +72,8 @@ interface Kept { file?: string; state: "loading" | "done" | "failed"; tick: numb
 const TILE_KEEP_MS = 7 * 86_400_000;
 /** How long after a slider last moved without the pointer letting go (the keyboard) its action runs. */
 const SLIDER_SETTLE_MS = 700;
+/** How long between two frames of a Canvas that is on its way to its next scene. */
+const FRAME_MS = 16;
 const LIST_EVERY_MS = 30_000;
 const EXT: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/bmp": "bmp", "image/svg+xml": "svg" };
 
@@ -96,6 +103,8 @@ interface Shown {
   at: Map<string, string | undefined>;
   /** Actions waiting: a Search's pause, a slider that settled. */
   timers: Map<string, Timer>;
+  /** A pointer that is down on a Canvas, by row. */
+  gestures: Map<string, { gesture: Gesture; gate: DragGate }>;
   /** Pictures fetched again every so often, by address. */
   refresh: Map<string, { every: number; timer: Timer }>;
   /** Rows changed since their action last ran (a text box is left twice: Enter, then the focus). */
@@ -121,6 +130,9 @@ export class AppsController {
   private view?: AppRowsView;
   private sentRows = "";
   private scheduled = false;
+  /** The next frame of a Canvas in a transition; the theme the rows were last drawn in. */
+  private frame: Timer | undefined;
+  private drawnDark: boolean | undefined;
   private stopped = false;
   private pictures = new Map<string, Kept>();
   private tiles = new Map<string, Kept>();
@@ -134,6 +146,7 @@ export class AppsController {
 
   stop() {
     this.stopped = true;
+    clearTimeout(this.frame); this.frame = undefined;
     // On the way out there is no time to wait for an app's window: ended at once (by its own handle).
     const win = this.shown?.html?.win;
     this.leave();
@@ -210,6 +223,7 @@ export class AppsController {
     clearTimeout(s.renew); s.renew = undefined;
     for (const x of s.timers.values()) clearTimeout(x);
     s.timers.clear();
+    s.gestures.clear();
     for (const x of s.refresh.values()) clearInterval(x.timer);
     s.refresh.clear();
     if (s.sub) { const sub = s.sub; s.sub = undefined; void this.d.client()?.appClose(s.id, sub, s.link).catch(() => undefined); }
@@ -229,7 +243,7 @@ export class AppsController {
     }
     this.leave();
     const a = this.list.find((x) => x.id === id);
-    const s: Shown = { id, link, name: a?.name ?? id, ui: emptyUi(), loading: true, at: new Map(), timers: new Map(), refresh: new Map(), dirty: new Set() };
+    const s: Shown = { id, link, name: a?.name ?? id, ui: emptyUi(), loading: true, at: new Map(), timers: new Map(), gestures: new Map(), refresh: new Map(), dirty: new Set() };
     this.shown = s;
     this.chosen.set(link, id);
     this.view = undefined;
@@ -453,6 +467,8 @@ export class AppsController {
   viewState(): AppsV {
     const t = this.t, s = this.shown, agent = this.d.agent() || t("the agent");
     const dark = this.d.dark?.() ?? true;
+    // The theme changed: a Canvas is drawn in the theme's colours.
+    if (this.drawnDark !== dark) { this.drawnDark = dark; if (this.view?.canvases.size) this.drawRows(); }
     // The theme changed: an HTML app's page is told.
     if (s?.html?.win && s.html.dark !== dark) { s.html.dark = dark; s.html.bridge?.contextChanged(); }
     // An HTML app is marked: it opens a window of its own, which is heavier than the others.
@@ -480,7 +496,10 @@ export class AppsController {
       else if (s?.state) {
         const day = this.now(), pad = (n: number) => String(n).padStart(2, "0");
         this.view = appRows(s.state, s.ui, { t: this.t, lang: this.d.lang(), today: `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`,
-          image: (url) => this.pictures.get(`${s.link ?? ""}\n${s.id}\n${url}`)?.file, tile: (url) => this.tiles.get(url)?.file, ...(this.width ? { width: this.width } : {}) });
+          image: (url) => this.pictures.get(`${s.link ?? ""}\n${s.id}\n${url}`)?.file, tile: (url) => this.tiles.get(url)?.file, ...(this.width ? { width: this.width } : {}),
+          dark: this.d.dark?.() ?? true, now: day.getTime(), ...(this.d.font?.() ? { font: this.d.font!() } : {}) });
+        // A Canvas on its way to its next scene: the next frame.
+        if (this.view.moving && !this.frame) this.frame = setTimeout(() => { this.frame = undefined; this.drawRows(); }, FRAME_MS);
         rows = this.view.rows;
         for (const url of this.view.images) this.fetchPicture(s, url);
         for (const url of this.view.tiles) this.fetchTile(url);
@@ -548,6 +567,34 @@ export class AppsController {
   }
 
   // ── what the person does ──
+
+  /** A pointer on a Canvas (design §4.10): what it is on, what it is doing, the app's `pointer` and its actions. */
+  private pointer(s: Shown, st: AppState, node: TreeNode, i: { x: number; y: number; scale: number; phase: string }) {
+    const key = node.key, timer = `${key}|long`, scene = this.view?.canvases.get(key);
+    let g = s.gestures.get(key);
+    if (!g) { g = { gesture: new Gesture(), gate: new DragGate() }; s.gestures.set(key, g); }
+    const { gesture, gate } = g;
+    const run = (step: GestureStep | undefined) => {
+      if (!step) return;
+      const c = node.component;
+      if (isObj(c.pointer) && typeof c.pointer["@path"] === "string") st.write(node, "pointer", step.pointer);
+      for (const name of step.events) {
+        const action = c[name];
+        if (action === undefined) continue;
+        // What only changes this screen runs every time; what goes to the main daemon while dragging is held to a pace.
+        if (name === "onDrag" && !isLocalAction(action)) { if (gate.pass(this.now().getTime())) void this.act(node, action, pointerParams(step.pointer)).finally(() => gate.done()); }
+        else void this.act(node, action, pointerParams(step.pointer));
+      }
+    };
+    const stop = () => { clearTimeout(s.timers.get(timer)); s.timers.delete(timer); };
+    if (i.phase === "down") {
+      if (gesture.active || !scene) return;
+      run(gesture.down(i.x, i.y, hitTest(scene, i.x, i.y)));
+      stop();
+      s.timers.set(timer, setTimeout(() => { s.timers.delete(timer); if (this.shown === s) { run(gesture.long()); this.drawRows(); } }, LONG_PRESS_MS));
+    } else if (i.phase === "move") run(gesture.move(i.x, i.y, DRAG_SLOP / (i.scale > 0 ? i.scale : 1)));
+    else { stop(); run(i.phase === "up" ? gesture.up(i.x, i.y) : gesture.cancel()); }
+  }
 
   /** Runs a component's action. `revert`: where its value went on this screen, taken back if the run fails. */
   private async act(node: TreeNode, action: Json | undefined, more: Obj = {}, revert?: string): Promise<boolean> {
@@ -639,6 +686,7 @@ export class AppsController {
         }
         break;
       }
+      case "appCanvas": if (node.type === "Canvas") this.pointer(s, st, node, i); break;
       case "appPick": await this.pick(s, st, node, i);
     }
     this.drawRows();

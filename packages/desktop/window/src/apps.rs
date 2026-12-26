@@ -77,15 +77,17 @@ impl AppRows {
     }
 
     fn node(&self, r: &RowJ) -> Node {
-        let image = self.picture(&r.image);
+        // A Canvas's scene is an SVG document in its text: drawn as a picture, at whatever size it is shown.
+        let canvas = r.kind == "canvas";
+        let image = if canvas { Image::load_from_svg_data(r.text.as_bytes()).ok() } else { self.picture(&r.image) };
         Node {
             key: r.key.as_str().into(), kind: r.kind.as_str().into(), holds: r.holds, variant: r.variant.as_str().into(), tone: r.tone.as_str().into(),
-            align: r.align.as_str().into(), valign: r.valign.as_str().into(), text: r.text.as_str().into(), label: r.label.as_str().into(),
+            align: r.align.as_str().into(), valign: r.valign.as_str().into(), text: if canvas { Default::default() } else { r.text.as_str().into() }, label: r.label.as_str().into(),
             unit: r.unit.as_str().into(), hint: r.hint.as_str().into(), note: r.note.as_str().into(), path: r.path.as_str().into(), path2: r.path2.as_str().into(),
             value: r.value, min: r.min, max: r.max, step: r.step, w: r.w, h: r.h, on: r.on, enabled: r.enabled, flag: r.flag, plain: r.plain,
             color: color(&r.color).unwrap_or_default(), has_color: color(&r.color).is_some(),
             has_image: image.is_some(), image: image.unwrap_or_default(),
-            md: if r.plain { Default::default() } else { md(&r.text) },
+            md: if r.plain || canvas { Default::default() } else { md(&r.text) },
             weight: r.weight, row: r.row, col: r.col, gap: r.gap, cell: r.cell,
             items: ModelRc::new(VecModel::from(r.items.iter().map(|i| Item {
                 kind: i.kind.as_str().into(), text: i.text.as_str().into(), sub: i.sub.as_str().into(), value: i.value.as_str().into(), tone: i.tone.as_str().into(),
@@ -138,7 +140,8 @@ impl AppRows {
 }
 
 /// The intents about an app's rows: `appInput` (a text box, a slider, a check box), `appCommit` (it is done),
-/// `appPress` (a button), `appPick` (a tab, an option, a day…), `appPoint` (a place on a dial or a hue ring).
+/// `appPress` (a button), `appPick` (a tab, an option, a day…), `appPoint` (a place on a dial or a hue ring),
+/// `appCanvas` (a pointer on a Canvas).
 pub fn wire(window: &AppWindow, rows: &Rc<AppRows>, out: Rc<dyn Fn(Value)>) {
     let tree = window.global::<AppTree>();
     let (o, r) = (out.clone(), rows.clone());
@@ -166,6 +169,8 @@ pub fn wire(window: &AppWindow, rows: &Rc<AppRows>, out: Rc<dyn Fn(Value)>) {
     tree.on_press(move |key| o(json!({ "t": "appPress", "key": key.as_str(), "n": r.next() })));
     let (o, r) = (out.clone(), rows.clone());
     tree.on_pick(move |key, what, index, value| o(json!({ "t": "appPick", "key": key.as_str(), "what": what.as_str(), "index": index, "value": value.as_str(), "n": r.next() })));
+    let (o, r) = (out.clone(), rows.clone());
+    tree.on_canvas_point(move |key, x, y, scale, phase| o(json!({ "t": "appCanvas", "key": key.as_str(), "x": x, "y": y, "scale": scale, "phase": phase.as_str(), "n": r.next() })));
     let (o, r) = (out, rows.clone());
     tree.on_point(move |key, x, y, phase| o(json!({ "t": "appPoint", "key": key.as_str(), "x": x, "y": y, "phase": phase.as_str(), "n": r.next() })));
 }
