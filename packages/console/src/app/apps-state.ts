@@ -11,6 +11,9 @@ export interface AppDoc extends AppSummary {
   catalog: string; session: string;
   actions: Record<string, { type: "state" | "http" | "tool" | "agent" | "command" | "mcp" }>;
   ui: Component[]; data: Json; seq: number;
+  /** Where a Map's pictures come from (the settings' `apps.mapTiles`): an address with {z}, {x}, {y}, and the
+   *  credit to show on the map. */
+  tiles?: { url: string; credit: string };
 }
 /** What running an action answers. */
 export type RunResult = { ok: true; run: string; toast?: string; session?: string } | { ok: false; run?: string; error: string };

@@ -112,9 +112,24 @@ export const CATALOG: Catalog = buildCatalog();
 /** Every component of the catalog, basic ones first. */
 export const COMPONENT_NAMES: string[] = Object.keys(CATALOG.components);
 export const COMPOSITES = ["Thermostat", "LightControl", "MediaControls", "ButtonGrid", "DPad", "CoverControl"];
-/** In the catalog, and so allowed in an app, but not drawn by any end yet: a placeholder says so (design §4.3, the
- *  second stage). */
-export const NOT_DRAWN_YET: string[] = ["Video", "AudioPlayer", "Timeline", "Avatar", "QRCode", "Rating", "DateRange", "ColorPicker", "FilePicker", "Calendar", "Map"];
+/** The ends that draw apps. */
+export type AppClient = "web" | "phone" | "desktop";
+const SECOND_STAGE = ["Video", "AudioPlayer", "Timeline", "Avatar", "QRCode", "Rating", "DateRange", "ColorPicker", "FilePicker", "Calendar", "Map"];
+/** In the catalog, and so allowed in an app, but not drawn by that end: a placeholder says so (design §4.3). Each
+ *  end's renderer has a test that it draws everything else. */
+export const NOT_DRAWN: Record<AppClient, string[]> = {
+  web: [...SECOND_STAGE],
+  phone: [...SECOND_STAGE],
+  desktop: [...SECOND_STAGE],
+};
+/** Not drawn by any end. */
+export const NOT_DRAWN_YET: string[] = COMPONENT_NAMES.filter((n) => NOT_DRAWN.web.includes(n) && NOT_DRAWN.phone.includes(n) && NOT_DRAWN.desktop.includes(n));
+/** For the agent, after a save: which of these components some end shows as a placeholder. */
+export function notDrawnNote(types: string[]): string | undefined {
+  const names: Record<AppClient, string> = { web: "the web console", phone: "the phone app", desktop: "the desktop app" };
+  const parts = (Object.keys(NOT_DRAWN) as AppClient[]).map((c) => ({ c, list: [...new Set(types)].filter((t) => NOT_DRAWN[c].includes(t)) })).filter((x) => x.list.length);
+  return parts.length ? `shown as a placeholder: ${parts.map((x) => `in ${names[x.c]}: ${x.list.join(", ")}`).join("; ")}` : undefined;
+}
 
 let cached: Schemas | undefined;
 /** The A2UI v1.0 schemas with our catalog put in. */
@@ -353,7 +368,7 @@ export function checkApp(components: Json | undefined, actions: string[], data: 
   for (const name of found.actions) if (!actions.includes(name)) errors.push({ path: "/ui", message: `the action "${name}" is not defined in the manifest's "actions"${actions.length ? ` (defined: ${actions.join(", ")})` : ""}` });
   const missing = [...found.paths].filter((p) => p.startsWith("/") && getAt(data, p) === undefined);
   if (missing.length) warnings.push({ path: "/data", message: `bound, but not in the data yet: ${missing.slice(0, 20).join(", ")}` });
-  const later = [...new Set(valid.map((c) => c.component).filter((t) => NOT_DRAWN_YET.includes(t)))];
-  if (later.length) warnings.push({ path: "/ui", message: `shown as a placeholder for now, on every device: ${later.join(", ")}` });
+  const later = notDrawnNote(expand(valid).map((c) => c.component));
+  if (later) warnings.push({ path: "/ui", message: later });
   return { errors, warnings, depth };
 }

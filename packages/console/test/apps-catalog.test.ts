@@ -152,7 +152,7 @@ describe("what app_save checks", () => {
   test("components no end draws yet are allowed, and named", () => {
     const r = checkApp([{ id: "root", component: "Map", markers: [] }], [], {});
     expect(r.errors).toEqual([]);
-    expect(r.warnings).toEqual([{ path: "/ui", message: "shown as a placeholder for now, on every device: Map" }]);
+    expect(r.warnings).toEqual([{ path: "/ui", message: "shown as a placeholder: in the web console: Map; in the phone app: Map; in the desktop app: Map" }]);
   });
 });
 

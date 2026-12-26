@@ -57,7 +57,7 @@ test("nothing is saved when anything is wrong, and every problem is said", () =>
 test("warnings come back with a save that went through", () => {
   const { store } = fresh();
   const r = store.save("map", { manifest: { name: "Map" }, ui: [{ id: "root", component: "Column", children: ["m", "t"] }, { id: "m", component: "Map" }, TEXT("t", { "@path": "/missing" })] });
-  expect(r.warnings.map((w) => w.message)).toEqual(["bound, but not in the data yet: /missing", "shown as a placeholder for now, on every device: Map"]);
+  expect(r.warnings.map((w) => w.message)).toEqual(["bound, but not in the data yet: /missing", "shown as a placeholder: in the web console: Map; in the phone app: Map; in the desktop app: Map"]);
 });
 
 test("each save keeps what was there; a revision can be brought back, and that can be undone too", () => {

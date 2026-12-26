@@ -219,3 +219,204 @@ export function snap(value: number, min: number, max: number, step = 1): number 
   const digits = Math.min(10, Math.max(0, -Math.floor(Math.log10(s)) + 1));
   return Number(v.toFixed(digits));
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Stars (Rating).
+
+/** A five-pointed star around (cx, cy) with outer radius r, to be filled. */
+export function starPath(cx: number, cy: number, r: number): string {
+  let d = "";
+  for (let i = 0; i < 10; i++) d += `${i ? "L" : "M"} ${polar(cx, cy, i % 2 ? r * 0.45 : r, top(i * 36))} `;
+  return `${d}Z`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Colours (ColorPicker): #rrggbb ↔ hue (0–360), saturation and value (0–1).
+
+export interface Hsv { h: number; s: number; v: number }
+export const isHex = (s: unknown): s is string => typeof s === "string" && /^#[0-9a-fA-F]{6}$/.test(s);
+export function hexToHsv(hex: string): Hsv {
+  if (!isHex(hex)) return { h: 0, s: 0, v: 1 };
+  const r = parseInt(hex.slice(1, 3), 16) / 255, g = parseInt(hex.slice(3, 5), 16) / 255, b = parseInt(hex.slice(5, 7), 16) / 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+  const h = d === 0 ? 0 : max === r ? ((g - b) / d + 6) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return { h: Math.round(h * 60 * 10) / 10 % 360, s: max === 0 ? 0 : d / max, v: max };
+}
+export function hsvToHex({ h, s, v }: Hsv): string {
+  const f = (n: number): string => {
+    const k = (n + (((h % 360) + 360) % 360) / 60) % 6, c = v - v * s * Math.max(0, Math.min(k, 4 - k, 1));
+    return Math.round(Math.min(1, Math.max(0, c)) * 255).toString(16).padStart(2, "0");
+  };
+  return `#${f(5)}${f(3)}${f(1)}`;
+}
+/** The hue a ring of `size` has where it is touched (0 at the top, clockwise). */
+export function hueAt(x: number, y: number, size: number): number {
+  const c = size / 2;
+  return Math.round((((Math.atan2(y - c, x - c) * 180) / Math.PI + 90) % 360 + 360) % 360);
+}
+/** A hue ring cut into `parts` arcs, each to be stroked in its colour. */
+export function hueRing(size: number, stroke: number, parts = 36): { d: string; color: string; hue: number }[] {
+  const c = size / 2, r = c - stroke / 2, step = 360 / parts;
+  return Array.from({ length: parts }, (_, i) => ({ d: arcPath(c, c, r, i * step - 0.4, (i + 1) * step + 0.4), color: hsvToHex({ h: i * step + step / 2, s: 1, v: 1 }), hue: i * step }));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Dates: a month as weeks (Calendar), and what the components take as a day.
+
+const pad2 = (n: number): string => String(n).padStart(2, "0");
+export const dayKey = (y: number, m: number, d: number): string => `${y}-${pad2(m)}-${pad2(d)}`;
+/** "2026-12" (or a date, whose month is meant) → year and month; undefined when it is neither. */
+export function monthOf(value: unknown): { year: number; month: number } | undefined {
+  const m = typeof value === "string" ? /^(\d{4})-(\d{2})(?:-\d{2})?/.exec(value) : null;
+  const month = m ? Number(m[2]) : 0;
+  return m && month >= 1 && month <= 12 ? { year: Number(m[1]), month } : undefined;
+}
+export const monthKey = (year: number, month: number): string => `${year}-${pad2(month)}`;
+/** The month `by` months later (earlier when negative). */
+export function addMonths(year: number, month: number, by: number): { year: number; month: number } {
+  const n = year * 12 + (month - 1) + by;
+  return { year: Math.floor(n / 12), month: (((n % 12) + 12) % 12) + 1 };
+}
+export interface CalendarDay { date: string; day: number; inMonth: boolean; /** 0 = Sunday. */ weekday: number }
+/** The weeks that show a month: whole weeks from `weekStart` (0 = Sunday, 1 = Monday), with the days of the
+ *  neighbouring months that fill them. */
+export function calendarWeeks(year: number, month: number, weekStart = 1): CalendarDay[][] {
+  const first = new Date(Date.UTC(year, month - 1, 1)), lead = (first.getUTCDay() - weekStart + 7) % 7;
+  const days = new Date(Date.UTC(year, month, 0)).getUTCDate(), weeks: CalendarDay[][] = [];
+  for (let i = -lead; i < days || weeks[weeks.length - 1]!.length < 7; i++) {
+    const d = new Date(Date.UTC(year, month - 1, 1 + i));
+    if (!weeks.length || weeks[weeks.length - 1]!.length === 7) weeks.push([]);
+    weeks[weeks.length - 1]!.push({ date: dayKey(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate()), day: d.getUTCDate(), inMonth: i >= 0 && i < days, weekday: d.getUTCDay() });
+  }
+  return weeks;
+}
+/** The seven weekdays in the order the weeks have them (0 = Sunday). */
+export const weekdayOrder = (weekStart = 1): number[] => Array.from({ length: 7 }, (_, i) => (weekStart + i) % 7);
+
+export interface CalendarMark { date: string; label: string; tone: string; count: number }
+/** A Calendar's `marks` as agents write them — a list of dates, a list of `{date, label?, tone?}`, or an object
+ *  from date to a label, a number or `{label?, tone?}` — as one entry a day. Several marks on a day are counted;
+ *  the first one's label and tone show. */
+export function calendarMarks(marks: unknown): Map<string, CalendarMark> {
+  const out = new Map<string, CalendarMark>();
+  const add = (date: unknown, more: unknown) => {
+    const key = typeof date === "string" ? /^\d{4}-\d{2}-\d{2}/.exec(date)?.[0] : undefined;
+    if (!key) return;
+    const o = typeof more === "object" && more !== null ? (more as Record<string, unknown>) : {};
+    const label = typeof more === "string" ? more : typeof more === "number" ? String(more) : typeof o.label === "string" ? o.label : typeof o.title === "string" ? o.title : "";
+    const had = out.get(key);
+    if (had) had.count++; else out.set(key, { date: key, label, tone: typeof o.tone === "string" ? o.tone : "info", count: 1 });
+  };
+  if (Array.isArray(marks)) for (const m of marks) add(typeof m === "string" ? m : (m as { date?: unknown } | null)?.date, m);
+  else if (typeof marks === "object" && marks !== null) for (const [k, v] of Object.entries(marks)) add(k, v);
+  return out;
+}
+
+export interface TimelineItem { time: string; title: string; text: string; tone: string; icon: string }
+/** A Timeline's `items`: a list of `{time?, title, text?, tone?, icon?}` (or plain strings). */
+export function timelineItems(items: unknown): TimelineItem[] {
+  if (!Array.isArray(items)) return [];
+  const s = (v: unknown): string => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
+  return items.slice(0, 500).map((it) => {
+    const o: Record<string, unknown> = typeof it === "object" && it !== null ? (it as Record<string, unknown>) : { title: it };
+    return { time: s(o.time ?? o.at ?? o.date), title: s(o.title ?? o.label), text: s(o.text ?? o.description), tone: s(o.tone) || "neutral", icon: s(o.icon) };
+  }).filter((it) => it.title || it.text || it.time);
+}
+
+/** The letters an Avatar shows without a picture: the first of the first two words (or the first two letters). */
+export function initials(name: unknown): string {
+  const words = (typeof name === "string" ? name : "").trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return "";
+  const first = [...words[0]!];
+  return (words.length > 1 ? first[0]! + [...words[1]!][0]! : first.slice(0, /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(first[0]!) ? 1 : 2).join("")).toUpperCase();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Maps: Web Mercator tiles of 256 px, as OpenStreetMap and most others serve them.
+
+export const TILE = 256;
+export const MAX_ZOOM = 19;
+export interface LatLon { lat: number; lon: number }
+export interface MapMarker extends LatLon { label: string; id: string; tone: string }
+const clampLat = (lat: number): number => Math.max(-85.0511, Math.min(85.0511, lat));
+/** A place in the world's picture at a zoom level, in pixels from its top left. */
+export function project(p: LatLon, zoom: number): { x: number; y: number } {
+  const scale = TILE * 2 ** zoom, s = Math.sin((clampLat(p.lat) * Math.PI) / 180);
+  return { x: ((p.lon + 180) / 360) * scale, y: (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * scale };
+}
+export function unproject(x: number, y: number, zoom: number): LatLon {
+  const scale = TILE * 2 ** zoom, n = Math.PI - (2 * Math.PI * y) / scale;
+  return { lat: (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n))), lon: ((((x / scale) * 360 - 180 + 180) % 360) + 360) % 360 - 180 };
+}
+/** `{lat, lon}` (also `lng`, `longitude`…) or `[lat, lon]`, as agents write a place. */
+export function latLon(v: unknown): LatLon | undefined {
+  const num = (x: unknown): number | undefined => (typeof x === "number" && Number.isFinite(x) ? x : typeof x === "string" && x.trim() !== "" && Number.isFinite(Number(x)) ? Number(x) : undefined);
+  let lat: number | undefined, lon: number | undefined;
+  if (Array.isArray(v)) { lat = num(v[0]); lon = num(v[1]); }
+  else if (typeof v === "object" && v !== null) { const o = v as Record<string, unknown>; lat = num(o.lat ?? o.latitude); lon = num(o.lon ?? o.lng ?? o.long ?? o.longitude); }
+  return lat !== undefined && lon !== undefined && Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? { lat, lon } : undefined;
+}
+export function mapMarkers(v: unknown): MapMarker[] {
+  if (!Array.isArray(v)) return [];
+  const out: MapMarker[] = [];
+  for (const [i, m] of v.slice(0, 500).entries()) {
+    const p = latLon(m), o = typeof m === "object" && m !== null && !Array.isArray(m) ? (m as Record<string, unknown>) : {};
+    if (p) out.push({ ...p, label: typeof o.label === "string" ? o.label : typeof o.name === "string" ? o.name : "", id: typeof o.id === "string" || typeof o.id === "number" ? String(o.id) : String(i), tone: typeof o.tone === "string" ? o.tone : "info" });
+  }
+  return out;
+}
+export const mapRoute = (v: unknown): LatLon[] => (Array.isArray(v) ? v.slice(0, 5000).map(latLon).filter((p): p is LatLon => !!p) : []);
+
+/** The view that shows all the points in a picture of width × height with some room around them: the middle and
+ *  the deepest zoom they fit at. One point (or none): `fallbackZoom`. */
+export function fitMap(points: LatLon[], width: number, height: number, fallbackZoom = 14, margin = 32): { center: LatLon; zoom: number } {
+  if (!points.length) return { center: { lat: 0, lon: 0 }, zoom: 1 };
+  const lats = points.map((p) => p.lat), lons = points.map((p) => p.lon);
+  const box = { n: Math.max(...lats), s: Math.min(...lats), e: Math.max(...lons), w: Math.min(...lons) };
+  if (box.n === box.s && box.e === box.w) return { center: points[0]!, zoom: fallbackZoom };
+  let zoom = MAX_ZOOM;
+  for (; zoom > 0; zoom--) {
+    const a = project({ lat: box.n, lon: box.w }, zoom), b = project({ lat: box.s, lon: box.e }, zoom);
+    if (b.x - a.x <= Math.max(1, width - margin * 2) && b.y - a.y <= Math.max(1, height - margin * 2)) break;
+  }
+  const a = project({ lat: box.n, lon: box.w }, zoom), b = project({ lat: box.s, lon: box.e }, zoom);
+  return { center: unproject((a.x + b.x) / 2, (a.y + b.y) / 2, zoom), zoom };
+}
+
+export interface MapTile { z: number; x: number; y: number; left: number; top: number }
+export interface MapView {
+  center: LatLon; zoom: number; width: number; height: number;
+  /** The tiles that cover the picture, with where each one's top left goes. */
+  tiles: MapTile[];
+  markers: (MapMarker & { x: number; y: number; index: number })[];
+  /** The route as an SVG path in the picture's own pixels ("" without one). */
+  route: string;
+}
+/** What to draw for a map: `center` and `zoom` as given, else fitted to the markers and the route. */
+export function mapView(input: { center?: unknown; zoom?: unknown; markers?: unknown; route?: unknown }, width: number, height: number): MapView {
+  const markers = mapMarkers(input.markers), route = mapRoute(input.route), fitted = fitMap([...markers, ...route], width, height);
+  const center = latLon(input.center) ?? fitted.center;
+  const zoom = typeof input.zoom === "number" && Number.isFinite(input.zoom) ? Math.max(0, Math.min(MAX_ZOOM, Math.round(input.zoom))) : latLon(input.center) && !markers.length && !route.length ? 13 : fitted.zoom;
+  const c = project(center, zoom), left = c.x - width / 2, topPx = c.y - height / 2, count = 2 ** zoom;
+  const tiles: MapTile[] = [];
+  for (let ty = Math.floor(topPx / TILE); ty * TILE < topPx + height; ty++) {
+    if (ty < 0 || ty >= count) continue;
+    for (let tx = Math.floor(left / TILE); tx * TILE < left + width; tx++) tiles.push({ z: zoom, x: ((tx % count) + count) % count, y: ty, left: Math.round(tx * TILE - left), top: Math.round(ty * TILE - topPx) });
+  }
+  const at = (p: LatLon) => { const q = project(p, zoom); return { x: Math.round((q.x - left) * 10) / 10, y: Math.round((q.y - topPx) * 10) / 10 }; };
+  return { center, zoom, width, height, tiles, markers: markers.map((m, index) => ({ ...m, ...at(m), index })),
+    route: route.map((p, i) => { const q = at(p); return `${i ? "L" : "M"} ${q.x} ${q.y}`; }).join(" ") };
+}
+/** The middle after the picture was dragged by (dx, dy) pixels. */
+export function mapPan(center: LatLon, zoom: number, dx: number, dy: number): LatLon {
+  const c = project(center, zoom), size = TILE * 2 ** zoom;
+  return unproject(c.x - dx, Math.max(0, Math.min(size, c.y - dy)), zoom);
+}
+/** A tile's address from a template with `{z}`, `{x}`, `{y}` (and `{s}`, a subdomain a, b or c). */
+export const tileUrl = (template: string, t: { z: number; x: number; y: number }): string =>
+  template.replace(/\{z\}/g, String(t.z)).replace(/\{x\}/g, String(t.x)).replace(/\{y\}/g, String(t.y)).replace(/\{s\}/g, "abc"[(t.x + t.y) % 3]!);
+export const OSM_TILES = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+export const OSM_CREDIT = "© OpenStreetMap contributors";
+/** A pin whose tip is at (x, y), to be filled. */
+export const pinPath = (x: number, y: number, r = 9): string =>
+  `M ${n2(x)} ${n2(y)} C ${n2(x - r * 0.4)} ${n2(y - r * 1.1)} ${n2(x - r)} ${n2(y - r * 1.4)} ${n2(x - r)} ${n2(y - r * 2)} A ${r} ${r} 0 1 1 ${n2(x + r)} ${n2(y - r * 2)} C ${n2(x + r)} ${n2(y - r * 1.4)} ${n2(x + r * 0.4)} ${n2(y - r * 1.1)} ${n2(x)} ${n2(y)} Z`;
