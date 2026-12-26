@@ -2,6 +2,23 @@
 
 Status: design, not built. 這份文件只有設計，沒有任何功能程式碼。§2 的調查是 2026-12-26 從網路查的，每一項都附來源；標「未驗證」的是沒找到一手來源的說法。
 
+## Hans 已決定的事項
+
+2026-12-26，Hans 看完第一版後的決定。以下各節已照這些改寫，不再列為待決問題。
+
+| 事項 | 決定 | 寫在 |
+|---|---|---|
+| 第一層的標準 | **A2UI v1.0**，加自己的 catalog | §4.1、§4.3 |
+| 定義動作時的確認 | **不另外加關卡。** `app_save` / `app_patch` 是一般的工具呼叫，照一般的 permission check。App 執行時本身沒有權限檢查 | §4.5 |
+| Agent 動作交給哪個 session | **可以設定**（manifest 的 `session`），預設 `app:<id>` | §4.5 |
+| Hub 上的呈現 | **App 屬於當下看的那個 instance**，不合併。合併會破壞切換 instance 的語意 | §4.7、§5.2 |
+| App 放哪裡 | `<projectDir>/apps/` | §4.2 |
+| App 打開時自動執行的動作 | `poll` 之類的 source 和 HTML 的腳本可以自動執行 app 定義好的動作，這是 app 正常的運作方式，不加限制。`ui/message` 也不另外確認。通知沿用現有的 `notify` | §4.5、§4.6 |
+| Catalog 的範圍 | **一次到位**，涵蓋常見情境和 IoT，不是先做七個 | §4.3 |
+| 手機 P1 先用 WebView | 維持原案 | §5.4 |
+| 桌面顯示 HTML app | **可以用 webview。** 先前的決定是「桌面 app 不該只是包一層 hub 網頁」，不是「不要 webview」。怎麼嵌是 P0 spike 的項目，「在瀏覽器開啟」只是過渡的退路 | §3、§4.4、§5.3 |
+| BRICKS | 有 web runtime，之後打算開源讓大家自己做 runtime，但還要一段時間。第一層仍用 A2UI；BRICKS 開源後再評估當另一種 renderer 或顯示端 | §2.5、§4.1 |
+
 ## 1. 動機和前提
 
 Agent 現在能幫擁有者做的事，結果都落在聊天訊息裡。有些東西不適合用聊天呈現：家裡的燈要一個開關，帳單要一張表，健康紀錄要一張圖和一個「記一筆」的表單。林亦 LYi 的影片〈我把整个人生喂给了AI！〉（<https://youtu.be/lBtDWVob348>）示範的就是這件事：agent 做出一批輔助生活的小工具，每個工具背後有 agent。
@@ -15,7 +32,9 @@ UniQlaw 要的是這些小程式有**一個統一的入口**，而且在 web con
 - **要通用。** 設計不能綁在 IoT 或任何單一情境上。
 - **動作有兩種，都要支援：** 直接執行（不經過模型），或交給 agent。
 
-「沒有 app 權限模型」不代表 agent 寫的 HTML 可以跑在 console 自己的 origin 裡。那是隔離，不是權限，§4.4 會說明。
+「沒有 app 權限模型」的意思是：app 執行時不做權限檢查，它定義了什麼動作，打開之後就能做什麼。Agent 建立和修改 app 用的是一般的工具呼叫，照一般的 permission check（§4.5）。
+
+這不代表 agent 寫的 HTML 可以跑在 console 自己的 origin 裡。那是隔離，不是權限，§4.4 會說明。
 
 ## 2. 標準調查
 
@@ -30,7 +49,7 @@ UniQlaw 要的是這些小程式有**一個統一的入口**，而且在 web con
 | **OpenAI Apps SDK** | ❌ | 現在照 MCP Apps | 同上，另有專屬的 `window.openai` | 同上 | 文件已併入「Plugins」 | 範例與 UI 套件 MIT |
 | **Adaptive Cards**（Microsoft） | ✅ 卡片 | ❌ | ✅ `Action.Execute`，綁 Bot Framework | ❌ | schema 到 1.6（是否最新未驗證） | 原始碼 MIT |
 | **json-render**（Vercel Labs） | ✅ catalog（Zod）+ spec | ❌ | ✅ 元件 `emit` 動作 | ❌ | 0.24.0，1.0 之前 | Apache-2.0 |
-| **BRICKS** | ✅ Canvas / Brick / Generator / Data | 自己的雲端同步 | ✅ Event → Action | 自己的 runtime | 產品 | 未公開（看起來是專有） |
+| **BRICKS** | ✅ Canvas / Brick / Generator / Data | 自己的雲端同步 | ✅ Event → Action | 自己的 runtime（含 web） | 產品 | 目前未開源；Hans 表示之後打算開源 |
 
 ### 2.2 A2UI
 
@@ -75,7 +94,7 @@ UniQlaw 要的是這些小程式有**一個統一的入口**，而且在 web con
 
 - **Adaptive Cards。** 純宣告式卡片（[概觀](https://learn.microsoft.com/en-us/adaptive-cards/)）。動作模型綁在 Bot Framework 的 invoke activity 上（[Universal Actions](https://learn.microsoft.com/en-us/adaptive-cards/authoring-cards/universal-action-model)）。React Native 的 renderer 是社群的，最後一版 2025-08（[npm](https://registry.npmjs.org/adaptivecards-reactnative)）。沒有 Rust renderer。方向已轉向 Copilot / Teams / Outlook。
 - **json-render。** Catalog 用 Zod 定義，spec 是 `root` 加一張扁平的 `elements` 表。**有官方的 `@json-render/react-native`**，也有 React、Vue、Svelte、Solid（[repo](https://github.com/vercel-labs/json-render)）。還在 0.x，變得很快。沒有 Rust renderer。
-- **BRICKS。** 互動式看板平台。應用程式是 Canvas（畫面）、Brick（可見元件）、Generator（不可見的處理單元，例如 HTTP、MQTT、BLE、MCP）、Data（Property Bank），以 Event → Action 串起來，版面用 96×54 的格線絕對定位（來源：BRICKS MCP server 的 getting started 文件）。Runtime（Foundation）跑在 iOS、Android、macOS、Windows、Linux、TV，**沒有列 web**（[foundation](https://docs.bricks.tools/foundation.md)）。授權和「能不能把 runtime 嵌進別的 app」都沒有公開說明（未驗證）。
+- **BRICKS。** 互動式看板平台。應用程式是 Canvas（畫面）、Brick（可見元件）、Generator（不可見的處理單元，例如 HTTP、MQTT、BLE、MCP）、Data（Property Bank），以 Event → Action 串起來，版面用 96×54 的格線絕對定位（來源：BRICKS MCP server 的 getting started 文件）。公開文件列的 runtime（Foundation）平台是 iOS、Android、macOS、Windows、Linux、TV（[foundation](https://docs.bricks.tools/foundation.md)）。**另外有 web runtime**，而且之後打算開源，讓別人自己做 runtime，但那是一段時間之後的事（來源：Hans，2026-12-26；公開文件沒有寫）。在那之前沒有可以嵌進 UniQlaw 三端的 renderer，所以這份設計不把它當第一層的標準；開源之後，可以評估把它當另一種 renderer，或把 BRICKS 裝置當成 app 的一種顯示端。
 - **Home Assistant** 是 IoT 這個情境的前例：dashboard 是一組宣告式的 card，狀態和動作走同一條 WebSocket，`subscribe_entities` 推狀態，`call_service` 做動作（[WebSocket API](https://contributors.home-assistant.io/core/internals/websocket-api/)、[custom card](https://contributors.home-assistant.io/frontend/custom-ui/card/)）。
 - **廠商產品。** Claude Artifacts 有每個 artifact 自己的持久儲存，也能從 artifact 裡呼叫模型（[說明](https://support.claude.com/en/articles/17153992-create-and-use-artifacts)）。OpenClaw 的 Canvas 讓 agent 交出 HTML，存成文件後由 gateway 提供（[canvas](https://docs.openclaw.ai/platforms/mac/canvas)）。兩者都是「沙箱裡的 HTML」這條路。
 - **影片裡的系統。** 二手資料指向 DeepSeek Harness 的插件體系（「智能體即應用」），但**沒有一手來源能確認**，它的插件 UI 怎麼做、怎麼託管也沒查到。這份設計因此沒有參考它的實作，只取它的概念：每個小工具背後有 agent，再由一個總控把它們串起來。
@@ -93,7 +112,7 @@ UniQlaw 要的是這些小程式有**一個統一的入口**，而且在 web con
 | 端 | 技術 | 和 Apps 有關的限制 |
 |---|---|---|
 | Web console | **Preact** + Signals（不是 React），daemon 用 Bun HTML imports 直接提供，沒有 build 步驟。頁面 CSP 是 `script-src 'self'` | 引入 React 的套件要靠 `preact/compat`。Markdown 都是自己畫的（`md-parse.ts`） |
-| 桌面 | `uniqlaw-window`：**Rust + Slint 1.19.1**，`.slint` 是編譯進去的，`i-slint-core` 有一個自己的 patch。邏輯在 TypeScript（bun），兩邊用 JSON lines 溝通。**§18.6d 已決定不用 webview** | 沒有 webview。桌面 app 是 node 的 loopback API 的 client，要的資料都得經過 link |
+| 桌面 | `uniqlaw-window`：**Rust + Slint 1.19.1**，`.slint` 是編譯進去的，`i-slint-core` 有一個自己的 patch。邏輯在 TypeScript（bun），兩邊用 JSON lines 溝通。§18.6d 的決定是**桌面 app 要有自己的 UI，不是把 console 包在 webview 裡**（那樣就失去做成軟體的意義）；它沒有禁止用 webview 顯示內容 | 現在的視窗裡沒有 webview，Slint 也沒有可上線的（見下）。桌面 app 是 node 的 loopback API 的 client，要的資料都得經過 link |
 | 手機 | **Expo 58 / React Native 0.88**，在 Bun workspaces 之外。已經有 `react-native-webview` 14.0.1，用來顯示 console 的頁面（`?embed=`） | 和 console 共用的模組不能 import 任何套件。沒有 tab bar，現在是一個 stack |
 
 各方案在三端的可行性：
@@ -103,12 +122,18 @@ UniQlaw 要的是這些小程式有**一個統一的入口**，而且在 web con
 | A2UI | 官方 Lit / React renderer 可用，或自己畫 | **自己畫**；社群 crate 可參考 | **自己畫**；社群的不能用 |
 | json-render | 官方 React（要 `preact/compat`） | **自己畫** | 官方原生 renderer |
 | Adaptive Cards | 官方 JS | 沒有 | 社群，已停滯 |
-| MCP Apps（HTML） | iframe，原生支援 | **做不到**（沒有 webview） | WebView，橋要自己接 |
-| BRICKS | 沒有 web runtime | 沒有 | runtime 是 React Native，能否嵌入未驗證 |
+| MCP Apps（HTML） | iframe，原生支援 | **要 webview，Slint 沒有現成的**；怎麼嵌是 P0 spike (4) | WebView，橋要自己接 |
+| BRICKS | 有 web runtime，但還沒開源，現在不能嵌 | 現在不能嵌 | 現在不能嵌 |
 
 Slint 的兩個事實決定了桌面那一端的做法：
 
-- **沒有可上線的 webview。** 官方只有一個實驗性的 Servo 範例，自己寫著「not ready for production use」（[README](https://raw.githubusercontent.com/slint-ui/slint/master/examples/servo/README.md)）。`wry` 的子視窗不支援 Wayland（未驗證，來自文件摘要），而這個視窗就是為了 Wayland 才從 GPUI 換成 Slint 的。
+- **目前沒有可上線的 webview。** 這是技術現況，不是政策：
+  - Slint 沒有 webview 元件。「webview element」是一個還開著的 issue（[#3930](https://github.com/slint-ui/slint/issues/3930)），維護者提的做法之一「嵌入原生視窗」也還是 RFC（[#4640](https://github.com/slint-ui/slint/issues/4640)）。
+  - 官方只有一個實驗性的 Servo 範例，自己寫著「Servo is still experimental and not ready for production use」，而且要用 wgpu renderer（[README](https://raw.githubusercontent.com/slint-ui/slint/master/examples/servo/README.md)）；我們的視窗現在用 femtovg。
+  - `wry`（0.58.2）在 Linux 用 WebKitGTK。它的子視窗「Only X11 is supported」「This method won't work on Wayland」；要同時支援 Wayland，得用 `build_gtk` 放進一個 GTK 容器（[docs.rs](https://docs.rs/wry/latest/wry/struct.WebViewBuilder.html)、[README](https://raw.githubusercontent.com/tauri-apps/wry/dev/README.md)）。Slint 的視窗是 winit 的，沒有 GTK 容器，而這個視窗就是為了 Wayland 才從 GPUI 換成 Slint 的。
+  - 所以「把 webview 嵌進 Slint 視窗的一塊區域」在 Wayland 上沒有現成的路。可行的方向列在 §4.4，由 P0 spike (4) 查。
+- **畫圖不成問題。** `Path` 的 `commands`（SVG path 字串）可以在執行時綁定，有 stroke 和 fill，也有 `ArcTo` 和 `@conic-gradient`（[Path](https://docs.slint.dev/latest/docs/slint/reference/elements/path/)、[brushes](https://docs.slint.dev/latest/docs/slint/reference/property-types/colors-and-brushes/)）。圖片可以在執行時從記憶體裡的 PNG / JPEG 載入（`Image::load_from_data`，[文件](https://docs.slint.dev/latest/docs/rust/slint/struct.Image)）。圖表、環、儀表都可以由共用模組算出 path 字串，交給 Slint 畫（§4.3）。
+- **現成的 widget**（[std-widgets](https://docs.slint.dev/latest/docs/slint/reference/std-widgets/overview/)）：Button、CheckBox、ComboBox、ProgressIndicator、RadioGroup、Slider、SpinBox、Spinner、Switch、LineEdit、TextEdit、ListView、ScrollView、StandardListView、StandardTableView（有 `sort-ascending` / `sort-descending` callback）、TabWidget、GridBox、GroupBox、DatePickerPopup、TimePickerPopup。**沒有**檔案對話框（[#9781](https://github.com/slint-ui/slint/issues?q=is%3Aissue+file+dialog) 還開著）、選色器、月曆檢視、地圖。
 - **畫任意深度的樹有兩條路。** 一是把樹攤平成一份有深度上限的清單，用編譯好的元件畫（`a2ui-slint` 的做法）。二是 `slint-interpreter`（1.19.1，授權和 Slint 本體相同，三選一：GPL-3.0、Royalty-free 2.0、商用），在執行時從 catalog 的樣板產生 `.slint` 再載入（[文件](https://docs.slint.dev/latest/docs/rust/slint_interpreter/)）。第二條路沒有深度限制，但要把編譯器帶進執行檔，而且要和我們 patch 過的 `i-slint-core` 對上版本。要先做 spike 才能定（§6 P0）。
 
 ## 4. 推薦架構
@@ -119,9 +144,9 @@ Slint 的兩個事實決定了桌面那一端的做法：
 
 為什麼分兩層：
 
-- **只用 HTML 不行。** 桌面沒有 webview，而且這是先前有意識的決定。HTML 的 app 在三端長得不像原生的，主題、字型、輸入法、無障礙都要 app 自己處理。Agent 寫一整頁 HTML 也比寫一棵元件樹貴，改一個按鈕要重寫整份，出錯的面也大。
-- **只用宣告式也不行。** 「通用」這個要求擋住了它：地圖、自訂圖表、畫布、小遊戲，catalog 永遠追不完。
-- **分層之後，多數 app 落在第一層**（開關、表單、清單、儀表板），三端都是原生的；少數落在第二層，在 web 和手機上跑，桌面交給瀏覽器。
+- **只用 HTML 不行。** 桌面 app 要像一個軟體，不是包一層網頁（§18.6d 的本意）；全部的 app 都是 HTML 的話，桌面的 Apps 就只是一個瀏覽器。Slint 目前也沒有可上線的 webview（§3）。HTML 的 app 在三端長得不像原生的，主題、字型、輸入法、無障礙都要 app 自己處理。Agent 寫一整頁 HTML 也比寫一棵元件樹貴，改一個按鈕要重寫整份，出錯的面也大。
+- **只用宣告式也不行。** 「通用」這個要求擋住了它：自訂視覺化、畫布、小遊戲，catalog 永遠追不完。
+- **分層之後，多數 app 落在第一層**（開關、表單、清單、儀表板），三端都是原生的；少數落在第二層，在三端都用 webview 顯示（桌面怎麼嵌見 §4.4）。
 
 為什麼第一層選 A2UI，不選 json-render 或自己定：
 
@@ -137,11 +162,13 @@ Slint 的兩個事實決定了桌面那一端的做法：
 - Agent 可以用 `@modelcontextprotocol/ext-apps` 的 `App` 類別寫，這是模型已經會的東西。
 - 以後要把外部 MCP server 的 `ui://` app 也收進 Apps 頁籤，host 這一端已經在了。
 
-**不採用的：** AG-UI（§2.6）、Adaptive Cards（綁 Bot Framework，卡片不是 app）、BRICKS 作為內嵌標準（三端沒有可嵌入的 renderer，見 §7 Q9）。
+**不採用的：** AG-UI（§2.6）、Adaptive Cards（綁 Bot Framework，卡片不是 app）。
+
+**BRICKS：現在不用，開源後再評估。** 它有 web runtime，但還沒開源，現在沒有可以嵌進三端的 renderer（§2.5）。等它開源，有兩個方向可以評估：把 BRICKS 當成第一層之外的另一種 renderer（`tier` 多一個值），或把 BRICKS 裝置當成 UniQlaw app 的一種顯示端。這兩件事都不影響現在的設計，app 的資料模型和動作都在 daemon，換或加一種畫法不用動它們。
 
 ### 4.2 資料模型
 
-一個 app 是 project 目錄下的一個資料夾，和 `memory/`、`heartbeat/AGENDA.md` 同一層。它是這個助理自己的東西，不是 daemon 的內部狀態，可以用手改。
+一個 app 是 project 目錄下的一個資料夾（`<projectDir>/apps/`，已定案），和 `memory/`、`heartbeat/AGENDA.md` 同一層。它是這個助理自己的東西，不是 daemon 的內部狀態，可以用手改，也可以進 git。
 
 ```
 <projectDir>/apps/<id>/
@@ -204,22 +231,134 @@ Slint 的兩個事實決定了桌面那一端的做法：
 | `app_history(id)` / `app_rollback(id, rev)` | 版本清單、回滾 |
 | `app_delete(id)` | 移到 `.history/`，不是真的刪 |
 
-- **為什麼用工具，不讓 agent 直接寫檔。** 要驗證（元件在 catalog 裡、綁定的路徑存在、按鈕指到的動作有定義），錯誤要回給 agent 讓它修；要留版本；要發事件讓開著的畫面更新；而且在別台電腦上的 worker 也要能改。檔案仍然是唯一的事實來源，手改之後 daemon 在下次讀取時依 mtime 重新載入，讀寫都寬鬆處理，和 agenda 一樣。不經工具改到動作的定義時會怎樣，見 §4.5。
+- **為什麼用工具，不讓 agent 直接寫檔。** 要驗證（元件在 catalog 裡、綁定的路徑存在、按鈕指到的動作有定義），錯誤要回給 agent 讓它修；要留版本；要發事件讓開著的畫面更新；而且在別台電腦上的 worker 也要能改。檔案仍然是唯一的事實來源，手改之後 daemon 在下次讀取時依 mtime 重新載入，讀寫都寬鬆處理，和 agenda 一樣。手改的內容和經工具存的一樣有效，沒有另外的確認。
 - **新工具要補的地方：** `channel-policy.ts` 的 `TOOL_GROUPS` 加 `apps`；`tool-names.ts` 加名稱和 emoji（有測試會檢查）；`uniqlaw-agents` 旁邊加一個 `uniqlaw-apps` skill，教 catalog 和動作的寫法。
-- **`apps` 是管理員等級的群組**，和 `cron` 同級：它能定義之後不經模型就執行的動作。
+- **`apps` 和 `cron` 放在同一級的工具群組**，受限的頻道拿不到。這是每個工具群組都有的頻道設定，不是針對 app 的新機制。
 
 ### 4.3 第一層：宣告式元件
 
-**Catalog `uniqlaw:apps/v1`** = A2UI Basic Catalog，加上 app 會需要、Basic 沒有的幾個：
+**Catalog `uniqlaw:apps/v1`** = A2UI Basic Catalog 的 18 個元件，加上 31 個自己的，**共 49 個**。照 Hans 的決定一次到位：整份 catalog 的 schema 在 P1 就定下來，agent 從第一天就照完整的詞彙寫；各端的 renderer 分兩個階段補齊。
 
-| 來源 | 元件 |
+**怎麼選的：**
+
+1. **從情境倒推。** 把 §4.8 的情境和常見的 IoT 裝置類型（燈、空調、媒體播放、電視、窗簾、門鎖、感測器、攝影機、場景）各自需要的畫面列出來，取聯集。
+2. **只收「資料加動作」就能描述的。** 一個元件的全部行為要能用屬性、綁定和動作名稱寫完，不需要程式碼。需要程式碼的（自由畫布、即時影像串流、拖拉看板、富文字編輯、3D）留給第二層。
+3. **三端都畫得出來，或有講明的降級。** 表裡每個元件都標了三端的難度；畫不出來的那一端顯示佔位（見表後）。
+4. **能當屬性就不當新元件。** 環狀進度是 `Progress` 的 `variant`，六種圖是 `Chart` 的 `type`，「按下前確認」和「按住連發」是 `Button` 的屬性，攝影機快照是 `Image` 的 `refresh`（每 N 秒重抓）。
+5. **反覆出現的組合做成組合元件。** 溫控、媒體控制這類畫面如果每次都讓 agent 用基本元件拼，會每次長得不一樣，也容易拼錯。組合元件**由共用模組展開成基本元件**（例如 `Thermostat` = `Dial` + `Text` + `NumberInput` + `SegmentedControl`），三端的 renderer 看不到它們，所以不增加任何一端的工作。
+
+**難度的意思：** 低 = 有現成的 widget，或幾行就畫完；中 = 要自己畫（用共用模組算好的幾何），或要加一個相依套件；高 = 沒有現成的東西，工作量大，或第一版只能降級。
+
+**階段的意思：** P1 = web renderer 在 P1 就畫（手機在 P1 透過 WebView 看到同一份），手機和桌面的原生 renderer 在 P2 補上。P2 = 三端都在 P2 才畫，在那之前顯示佔位。
+
+*A2UI Basic（18）*
+
+| 元件 | Web | 手機（RN） | 桌面（Slint） | 階段 |
+|---|---|---|---|---|
+| Row、Column | 低 | 低 | 低 | P1 |
+| List | 低 | 低（`FlatList`） | 中：`ListView` 加攤平的模型 | P1 |
+| Card | 低 | 低 | 低 | P1 |
+| Tabs | 低 | 低 | 中：`TabWidget` 的分頁是寫死的，要自己畫分頁列 | P1 |
+| Modal | 低 | 低 | 中：`PopupWindow` | P1 |
+| Divider、Text | 低 | 低 | 低 | P1 |
+| Image | 低 | 低 | 中：由 bun 抓位元組，`Image::load_from_data` | P1 |
+| Icon | 低 | 低（已有 `@expo/vector-icons`） | 中：要把同一套圖示打包進去 | P1 |
+| Button（加 `confirm`、`repeat`） | 低 | 低 | 低 | P1 |
+| TextField | 低 | 低 | 低：`LineEdit` / `TextEdit`，輸入法已驗證過 | P1 |
+| CheckBox | 低 | 低 | 低 | P1 |
+| ChoicePicker | 低 | 中：多選要自己畫 | 中：單選 `ComboBox`，多選自己畫 | P1 |
+| Slider | 低 | 中：RN 核心沒有，要加套件或自己畫 | 低 | P1 |
+| DateTimeInput | 低 | 中：要加日期選擇的套件 | 中：`DatePickerPopup`、`TimePickerPopup` | P1 |
+| Video | 低 | 中：要加 `expo-video` | 高：沒有影片元件，佔位加「用系統播放器開啟」 | P2 |
+| AudioPlayer | 低 | 中：要加 `expo-audio` | 高：同上 | P2 |
+
+*版面（3）*
+
+| 元件 | Web | 手機 | 桌面 | 階段 |
+|---|---|---|---|---|
+| **Grid**（欄數、間距，窄螢幕自動換行） | 低 | 低 | 中：位置由共用模組算，絕對定位 | P1 |
+| **Spacer** | 低 | 低 | 低 | P1 |
+| **Accordion** | 低 | 低 | 低 | P1 |
+
+*顯示（11）*
+
+| 元件 | Web | 手機 | 桌面 | 階段 |
+|---|---|---|---|---|
+| **Stat**（標題、數值、單位、趨勢，可內嵌 sparkline） | 低 | 低 | 低 | P1 |
+| **Badge** | 低 | 低 | 低 | P1 |
+| **Progress**（`bar`、`ring`） | 低 | 中：環要 SVG | 低：`ProgressIndicator`；環用 `Path` 的 `ArcTo` | P1 |
+| **Gauge**（最小、最大、分段顏色） | 低 | 中 | 中：`Path` | P1 |
+| **Chart**（`line`、`bar`、`area`、`pie`、`scatter`、`sparkline`） | 中 | 中 | 中 | P1 |
+| **Table**（可排序，儲存格可以是文字、Badge、Progress） | 低 | 中 | 中：`StandardTableView` 有排序的 callback，但儲存格只有文字，要放 Badge 得自己畫列 | P1 |
+| **Markdown** | 低 | 低 | 中 | P1 |
+| **Banner**（info、success、warning、error，可關閉） | 低 | 低 | 低 | P1 |
+| **Timeline**（依時間排列的事件） | 低 | 低 | 中 | P2 |
+| **Avatar** | 低 | 低 | 中：圓形裁切 | P2 |
+| **QRCode** | 中 | 中 | 中 | P2 |
+
+- **Chart、Gauge、環、sparkline 共用一份幾何。** 共用模組把資料算成 SVG path 字串和座標軸的刻度；web 放進 inline SVG，手機交給 `react-native-svg`（手機現在沒有這個套件，要加；Expo SDK 58 內附 15.16.0，[文件](https://docs.expo.dev/versions/latest/sdk/svg/)），桌面交給 Slint 的 `Path`。三端因此畫出同一張圖，難度都是「中」而不是各寫一套。滑過顯示數值這類互動，先只做 web。
+- **QRCode** 的編碼器要寫在共用模組裡（不能 import 套件），畫法同上。
+- **Toast 不是元件。** 它是暫時的回饋，不屬於畫面的樹。動作的結果可以帶一個 `toast`（文字、種類），由 renderer 顯示；A2UI 的 `callRendererFunction` 也能叫它。常駐的訊息用 Banner。
+
+*輸入（9）*
+
+| 元件 | Web | 手機 | 桌面 | 階段 |
+|---|---|---|---|---|
+| **Switch** | 低 | 低 | 低 | P1 |
+| **SegmentedControl** | 低 | 低 | 低 | P1 |
+| **NumberInput**（加減按鈕、最小、最大、步進） | 低 | 低 | 低：`SpinBox` | P1 |
+| **Search**（輸入停頓後觸發動作、清除鈕） | 低 | 低 | 低 | P1 |
+| **Dial**（弧形的滑桿） | 中 | 中 | 中：`Path` 加 `TouchArea` | P1 |
+| **Rating** | 低 | 低 | 低 | P2 |
+| **DateRange** | 低 | 中 | 中 | P2 |
+| **ColorPicker**（色相環、亮度、預設色票） | 低：`<input type="color">` 加色票 | 高：自己畫 | 高：自己畫（`@conic-gradient` 加 `TouchArea`） | P2 |
+| **FilePicker**（選檔案；`source: "camera"` 拍照） | 低 | 低：已有 `expo-document-picker`；拍照要加 `expo-image-picker` | 高：Slint 沒有檔案對話框，要另外接系統的（例如 xdg portal）；拍照不支援 | P2 |
+
+- FilePicker 選到的檔案上傳到 daemon，動作拿到的是檔案的 id。手機沿用現有的上傳（`PhoneUploads`），console 和桌面要各補一條路。
+
+*資料檢視（2）*
+
+| 元件 | Web | 手機 | 桌面 | 階段 |
+|---|---|---|---|---|
+| **Calendar**（月檢視，日期上有標記，點一天觸發動作） | 中 | 中 | 高：沒有月曆檢視，自己用格子畫 | P2 |
+| **Map**（點位、路線，點一個點觸發動作） | 高 | 高 | 高 | P2 |
+
+- **Map 是整份 catalog 裡最貴的。** Console 沒有 build 步驟，不能直接裝地圖套件，要自己做圖磚的拼接和拖曳縮放，或把一個地圖函式庫的檔案放進 repo。手機可以用原生地圖套件，或用同一份 web 實作放進 WebView。桌面第一版只畫不能拖曳的靜態圖（圖磚拼起來加點位），外加「在地圖 app 開啟」。圖磚從哪裡來還沒決定（§7 Q2）。
+
+*組合元件（6），由共用模組展開，三端不用另外畫*
+
+| 元件 | 展開成 | 用在 | 階段 |
+|---|---|---|---|
+| **Thermostat** | Dial（目標溫度）、Text（現在溫度、濕度）、NumberInput、SegmentedControl（冷、暖、自動、關） | 空調、暖氣、熱水器 | P1 |
+| **LightControl** | Switch、Slider（亮度）、Slider（色溫）、色票的 ButtonGrid；P2 之後可以展開出 ColorPicker | 燈 | P1 |
+| **MediaControls** | Image（封面）、Text（標題、來源）、Button（上一首、播放、下一首）、Slider（進度、音量） | 音響、電視、播放器 | P1 |
+| **ButtonGrid** | Grid 加 Button（圖示、標籤、目前是否啟用） | 場景、遙控器的按鍵區、快捷動作 | P1 |
+| **DPad** | 3×3 的 Grid：上下左右、確認 | 電視、機上盒的遙控器 | P1 |
+| **CoverControl** | Button（開、停、關）、Slider（位置） | 窗簾、捲門、車庫門 | P2 |
+
+**IoT 裝置對到哪些元件：**
+
+| 裝置 | 元件 |
 |---|---|
-| A2UI Basic | Row、Column、List、Card、Tabs、Modal、Divider、Text、Image、Icon、Button、TextField、CheckBox、ChoicePicker、Slider、DateTimeInput、Video、AudioPlayer |
-| 新增 | **Switch**、**Stat**（標題、數值、單位、趨勢）、**Progress**、**Badge**、**Table**、**Chart**（line / bar / pie，資料綁在模型上）、**Markdown**（三端已共用 `md-parse.ts`） |
+| 燈 | LightControl |
+| 空調、暖氣 | Thermostat |
+| 音響、播放器 | MediaControls |
+| 電視、機上盒 | DPad、ButtonGrid、MediaControls |
+| 窗簾、捲門 | CoverControl |
+| 門鎖、電源這類要小心的 | Switch 或 Button，加 `confirm` |
+| 感測器（溫濕度、電量、空氣品質） | Stat、Gauge、Chart 的 `sparkline` |
+| 攝影機 | Image 加 `refresh`（快照）；即時串流用第二層 |
+| 場景 | ButtonGrid |
 
-- **每一端宣告自己會畫什麼。** 桌面第一版不畫 Video / AudioPlayer。遇到不會畫的元件，顯示一個說明「這個元件在這個裝置上無法顯示」的佔位，其餘照常。
+**合計：** 49 個元件，P1 有 37 個，P2 有 12 個（Video、AudioPlayer、Timeline、Avatar、QRCode、Rating、DateRange、ColorPicker、FilePicker、Calendar、Map、CoverControl）。P1 的 37 個足夠做完 §4.8 的八個宣告式情境。
+
+**其他規則：**
+
+- **每一端宣告自己會畫什麼**（A2UI 的 `supportedCatalogIds` 加一份元件清單）。遇到不會畫的元件，顯示一個說明「這個元件在這個裝置上無法顯示」的佔位，其餘照常。`app_save` 驗證時會告訴 agent 哪些元件目前在哪一端還畫不出來。
+- **之後加元件** 是 catalog 的新版本（`uniqlaw:apps/v2`），舊的 app 不用改。
+- **組合元件會讓樹變深**，這和 Slint 那端的攤平有關（§3），P0 spike (1) 要用 Thermostat 這種最深的當測試案例。
 - **共用的邏輯放在一個不 import 任何套件的模組裡**（`packages/console/src/app/apps-model.ts`）：驗證、解析綁定、套用 JSON Patch、把扁平清單組成樹、依深度攤平。Console 和手機用相對路徑 import，和 `chat-model.ts` 現在的做法一樣；桌面的 `view.ts` 也用它。三端各自只剩「把元件畫出來」。
-- **為什麼 web 不直接用 `@a2ui/react` 或 `@a2ui/lit`。** Console 是 Preact、沒有 build 步驟、主題是自己的 CSS token。Renderer 本身不大（二十幾個元件，邏輯在共用模組），自己畫比較容易跟主題和 i18n 對齊。這點可以在 P0 重新評估。
+- **為什麼 web 不直接用 `@a2ui/react` 或 `@a2ui/lit`。** Console 是 Preact、沒有 build 步驟、主題是自己的 CSS token。Renderer 要畫的是 43 個基本元件（6 個組合元件在共用模組就展開了），幾何和驗證也在共用模組，自己畫比較容易跟主題和 i18n 對齊。這點可以在 P0 重新評估。
 - **輸入的行為照 A2UI：** 輸入元件先改本地的資料模型，動作觸發時才把相關的值帶出去。
 
 ### 4.4 第二層：沙箱 HTML
@@ -238,13 +377,24 @@ Slint 的兩個事實決定了桌面那一端的做法：
   | 方法 | 對應到 |
   |---|---|
   | `ui/initialize` | 回主題、語言、平台、app 的資料模型 |
-  | `tools/call` | 執行 manifest 裡的**直接動作**（名稱就是動作名）。沒定義的一律拒絕 |
-  | `ui/message` | **交給 agent**（§4.5） |
+  | `tools/call` | 執行 manifest 裡的**直接動作**（名稱就是動作名）。Manifest 沒有的名稱回錯誤 |
+  | `ui/message` | **交給 agent**（§4.5），不另外確認 |
   | `ui/open-link` | 交給系統瀏覽器 |
   | `ui/notifications/size-changed` | 調整高度 |
   | `ui/set-view-state`（draft） | 寫回 `data.json` |
 
-- **桌面。** 桌面視窗不畫 HTML app。它在清單裡照樣列出，打開時顯示說明和一個「在瀏覽器開啟」的按鈕，開的是主 daemon 的 console 的 `#apps/<id>`。要不要為桌面做更多，見 §7 Q3。
+- **桌面：用 webview 顯示，怎麼嵌由 P0 spike (4) 決定。** 用 webview 顯示 HTML app 不違反 §18.6d：那個決定反對的是「整個桌面 app 只是包一層 hub 網頁」，而這裡 app 的外框、清單、第一層的 app 都是原生的，只有 HTML app 的內容那一塊是 webview。難的是技術（§3）。Spike 要比的方向：
+
+  | 方向 | 做法 | 已知的問題 |
+  |---|---|---|
+  | (a) 獨立的 webview 視窗 | 另一個小的執行檔，用 `wry` 的 `build_gtk` 開一個 GTK 視窗顯示 app，由桌面 app 啟動和關閉 | X11 和 Wayland 都能跑，但它是另一個視窗，不在 Slint 視窗裡面；Wayland 不讓程式決定視窗的位置，所以沒辦法貼在主視窗旁邊。多一個 WebKitGTK 的相依 |
+  | (b) Slint 的 Servo 範例 | 把網頁畫成 texture，放在 Slint 視窗裡 | 真的嵌在視窗裡，但 Servo 自己說還不能上線；要把 renderer 從 femtovg 換成 wgpu，還要和我們 patch 過的 `i-slint-core` 對上 |
+  | (c) 嵌入原生視窗 | X11 上用 `wry` 的子視窗 | 只有 X11；Wayland 要等 Slint 的 [#4640](https://github.com/slint-ui/slint/issues/4640) |
+  | (d) 畫面串流 | 在看不見的地方跑瀏覽器引擎，把畫面當圖傳進 Slint，輸入轉送回去。桌面 app 看 agent 的桌面（§18.6p）已經是這個手法 | 最重，輸入法和捲動的手感最差 |
+
+  Spike 要回答：哪一個方向在 GNOME Wayland 上能用、輸入法能不能打字、MCP Apps 的橋接不接得起來、執行檔和相依多多少。目前看 (a) 最有機會先做出來，(b) 是長期比較對的形狀，但都還沒試。
+- **桌面拿 HTML 的路。** 桌面 app 只和自己的 node daemon 說話，所以 `view/<ticket>/…` 要由 node 經 link 向主 daemon 取（新的 link op，和 `desktop.open` 用一次性號碼的做法同類）。
+- **過渡的退路：「在瀏覽器開啟」。** 在 spike 有結果、webview 做出來之前，以及 webview 起不來的機器上，HTML app 在清單裡照樣列出，打開時顯示說明和一個「在瀏覽器開啟」的按鈕，開的是主 daemon 的 console 的 `#apps/<id>`。這只是退路，不是桌面的最終做法。
 - **第一層可以嵌第二層：** catalog 之後可以加一個 `Html` 元件，在宣告式的畫面裡放一塊 HTML（例如一張自訂的圖）。不在第一版。
 
 ### 4.5 動作
@@ -266,20 +416,22 @@ POST /api/apps/<id>/actions/<name>   { params }
 
 - **`mcp` 要晚一點。** Daemon 現在沒有連使用者 MCP server 的通用 client：那些 server 是設定在 provider（例如 Claude Code）那邊的，gateway 只轉發 computer-use 的 Guard。要做 `mcp` 動作，得先在 daemon 加一份自己的 MCP server 設定和 client（§6 P4）。在那之前，IoT 用 `http` 或 `command` 就夠了。
 - **`agent` 動作怎麼進 session。** 照 console 聊天框現有的路：它是一則受信任的人類訊息，回覆目標是 console 這個虛擬平台，所以回覆、即時輸出和核准提示都回到發出動作的那個畫面，不會跑去 Telegram。
+  - **對象可以設定**（已定案），寫在 manifest 的 `session`，單一動作也可以用自己的 `session` 蓋過去。
   - `session: "app"`（預設）：專屬的內部 session `app:<id>`，乾淨的 context，像 `cron:<job>`。
-  - `session: "<頻道 key>"`：交給某個既有的聊天 session，對話脈絡留在那裡。
+  - `session: "<session key>"`：交給某個既有的 session，例如做這個 app 的那個聊天，對話脈絡留在那裡。
   - Prompt 前面由 daemon 加一段固定的說明：這是哪個 app 的哪個動作、參數是什麼、資料模型在哪。
   - 畫面上，agent 動作的按鈕按下去後顯示進行中，回覆出現在 app 底部的一塊區域；agent 多半會用 `app_data` 直接改畫面。
   - 這一輪跑出來的工具呼叫照現有的規則表和核准流程走，沒有新的東西。
 - **直接動作不進 transcript**，因為它們不是 agent 的 context。但每一次都記在 `.uniqlaw/apps/<id>/actions.jsonl`（時間、裝置、動作、結果）。動作可以標 `tell: true`，那就在 app 的 session 留一則 pending note（「擁有者在〈客廳〉按了 toggle-light」），agent 下一輪會看到，和 `notify` 現在的做法一樣。
-- **「只由擁有者手動觸發」的落實：**
-  - 第一層的動作只能由已配對裝置上的使用者手勢觸發。沒有對外的 webhook，agent 也沒有「幫擁有者按按鈕」的工具（它有自己的工具）。
-  - 兩個例外要講明：`poll` 這類 source 會在 app 開著時自己執行它指到的動作；HTML 的 app 裡，腳本可以在載入時就呼叫 `tools/call`，host 分不出那是不是手勢。兩者都只在擁有者打開 app 之後才會發生，能做的也只限於被同意過的動作。`ui/message`（交給 agent）則一律要求真的手勢，host 在收到時向使用者確認一次。算不算符合前提，見 §7 Q8。
-  - App 沒有自己的背景生命。要定時做事，用現有的 cron，cron 的 agent 用 `app_data` 更新畫面。
-- **不另做 app 權限模型，但定義直接動作的那一刻要被看見。** 一個 `http` 或 `command` 動作被定義之後，按下去就不再經過模型和核准。所以關卡放在定義它的那一刻，沿用既有的機制：
-  - `app_save` / `app_patch` 本來就受 §10.5 的規則表管。當一次存檔新增或改動了 `http`、`command`、`tool`、`mcp` 動作或任何 source，核准的問題裡要列出差異。預設值見 §7 Q2。
-  - **不經工具的改動不能繞過它。** `apps/` 底下的檔案可以手改，agent 也可能用一般的寫檔工具去改 `app.json` 或 `actions/` 裡的腳本。這和 §10.3 說的「寫 `.uniqlaw/jobs/*.md` 會改變接下來跑什麼」是同一類事。所以 daemon **記住被同意過的那一份**：`app.json` 的 `actions`、`sources` 和 `actions/` 底下每個檔案的雜湊，存在 `state.db`。載入時對不上，這個 app 的直接動作和 source 就先停用，畫面上顯示「動作的定義被改過」和差異，由擁有者在任何一端按一次同意才恢復。畫面（`ui.json`）和資料的改動不受影響。
-  - 這是一個確認，不是一套權限：沒有每個 app 的授權範圍，也沒有角色。
+- **App 什麼時候動（已定案）：**
+  - App 由擁有者打開。打開之後，它定義的動作就能執行：使用者按按鈕、`poll` 之類的 source 定時執行、HTML 的腳本在載入或任何時候呼叫 `tools/call` 和 `ui/message`，都是 app 正常的運作方式，不加限制，也不另外確認。
+  - 沒有對外的 webhook，agent 也沒有「幫擁有者按按鈕」的工具（它有自己的工具）。
+  - App 沒有自己的背景生命：沒人開著的時候，source 不跑（§4.6）。要定時做事，用現有的 cron，cron 的 agent 用 `app_data` 更新畫面。
+  - 要通知擁有者，用現有的 `notify`，不為 app 另做通知。
+- **權限（已定案）：沒有針對 app 的關卡。**
+  - `app_save` / `app_patch` 是一般的工具呼叫，照一般的 permission check（§10.5 的規則表），和其他工具一樣，不因為內容裡有 `http` 或 `command` 動作而多問一次。
+  - App 執行時本身沒有權限檢查。直接動作由 daemon 照定義執行。
+  - `agent` 動作跑出來的工具呼叫是 agent 的呼叫，照 agent 平常的規則走。
 
 ### 4.6 即時更新
 
@@ -310,12 +462,12 @@ POST /api/apps/<id>/actions/<name>   { params }
 | 現有的 | Apps 怎麼用 |
 |---|---|
 | MCP Gateway | 新增 `app_*` 工具（§4.2）。`tool` 動作在 daemon 內直接呼叫 gateway 的工具 |
-| 規則表、核准（§10.5、§10.4） | `app_save` 是一個普通的工具呼叫。`agent` 動作跑出來的呼叫照常走 |
+| 規則表、核准（§10.5、§10.4） | `app_*` 是普通的工具呼叫，照一般的 permission check。`agent` 動作跑出來的呼叫照常走。App 執行直接動作時不經過這些 |
 | Console 虛擬平台（§17 M2） | `agent` 動作的訊息、回覆、核准提示都走它 |
 | Transcript | `agent` 動作是 session 裡的一輪，prompt 的 `msgs` meta 記上 `app:<id>` 和動作名。直接動作不進 transcript |
 | RuntimeEvent / SSE | 新的 `app` 事件 |
 | Bus | 不變。App 的 session（`app:<id>`）是普通的內部 session，`agents_list` 看得到，可以 `agent_ask` 別人 |
-| Hub（§21） | App 屬於一個 instance。API 走既有的 `/i/<instanceId>/api/apps/*` proxy，事件走合流 |
+| Hub（§21） | **App 屬於當下看的那個 instance（已定案），不合併成一張清單**：合併會破壞切換 instance 的語意。API 走既有的 `/i/<instanceId>/api/apps/*` proxy，事件走合流 |
 | 電腦節點的 link（§18） | 桌面 app 是 node 的 client，所以要新的 link op：`apps.list`、`apps.get`、`apps.open`、`apps.close`、`apps.action`，以及轉送 `app` 事件。和 `chat.*` 一樣，在 Disconnect 時仍可用（Disconnect 擋的是主 agent 在這台電腦上動作，不是擁有者用自己的東西） |
 | 手機（§22） | 走 console 的 API 和裝置 token，不需要新的配對 |
 | `send_file`、console 的檔案（§18.9） | App 要給擁有者一個檔案時，沿用 `chat-file:<id>` 和 `/api/files/<id>` |
@@ -330,7 +482,6 @@ POST   /api/apps/<id>/open | close     訂閱、退訂
 POST   /api/apps/<id>/actions/<name>   執行動作
 GET    /api/apps/<id>/history          版本清單
 POST   /api/apps/<id>/rollback         回滾
-POST   /api/apps/<id>/approve          同意被改過的動作定義（§4.5）
 GET    /api/apps/<id>/view/<ticket>/…  HTML app 的檔案，沙箱 CSP（§4.4）
 PUT    /api/apps/<id>/pin              釘選、排序
 ```
@@ -339,7 +490,7 @@ PUT    /api/apps/<id>/pin              釘選、排序
 
 | 情境 | 層 | 資料從哪來 | 直接動作 | Agent 動作 | 即時更新 |
 |---|---|---|---|---|---|
-| 家裡的 IoT 遙控 | 宣告式（Switch、Slider、Stat） | Home Assistant | `http`：service call | 「切到電影模式」 | `poll`，之後 `ws` |
+| 家裡的 IoT 遙控 | 宣告式（LightControl、Thermostat、MediaControls、ButtonGrid、Stat） | Home Assistant | `http`：service call | 「切到電影模式」 | `poll`，之後 `ws` |
 | 帳單 | 宣告式（Table、Stat、Chart） | `data.json`；cron 的 agent 每天從信箱整理進來 | `state`：標記已繳 | 「這張為什麼比上個月貴？」 | agent 的 `app_data` |
 | 健康紀錄 | 宣告式（表單、Chart） | `data.json` | `state`：記一筆 | 「整理這週的趨勢」 | 不需要 |
 | 影音書庫 | 宣告式（List、Image、TextField） | app 資料夾裡的索引檔 | `command`：搜尋、標記看過 | 「推薦下一本」 | 不需要 |
@@ -347,9 +498,9 @@ PUT    /api/apps/<id>/pin              釘選、排序
 | 表單（報帳、請假） | 宣告式 | 使用者輸入 | — | 送出：agent 去填系統 | 不需要 |
 | 遙控器（電視、worker、cron job） | 宣告式（Button 格） | — | `http`、`tool`（執行 cron job） | — | 不需要 |
 | 通知面板 | 宣告式（List、Badge） | agent 和 cron 推進來 | `state`：已讀 | 「幫我回這封」 | agent 的 `app_data` |
-| 地圖、自訂視覺化、小遊戲 | **HTML** | 任意 | `tools/call` | `ui/message` | 橋上的通知 |
+| 自訂視覺化、畫布、小遊戲、即時影像 | **HTML** | 任意 | `tools/call` | `ui/message` | 橋上的通知 |
 
-九個情境裡八個落在第一層，都不需要為情境加新的機制。
+九個情境裡八個落在第一層，都不需要為情境加新的機制。點位地圖在 catalog 裡（Map，P2），所以「家人現在在哪」「這趟旅行的景點」這類也在第一層。
 
 ## 5. 三端的 UX
 
@@ -363,7 +514,7 @@ PUT    /api/apps/<id>/pin              釘選、排序
 ### 5.2 Web console
 
 - 頁籤列新增 **Apps**，放在 Sessions 之後第二個（現在的順序是 Sessions、Graph、Office、Jobs…）。
-- `#apps` 是清單，`#apps/<id>` 是 app 畫面。在 hub 上跟著右上角選的 instance。
+- `#apps` 是清單，`#apps/<id>` 是 app 畫面。在 hub 上跟著右上角選的 instance，只列那個 instance 的 app（已定案）。
 - `?embed=page#apps/<id>` 是沒有 console 標頭的版本，給手機的 P1 用。
 - 寬螢幕時，agent 的回覆區在右側成一欄。
 
@@ -371,13 +522,13 @@ PUT    /api/apps/<id>/pin              釘選、排序
 
 - 現在的視窗左欄是「每個主 agent 一個聊天」。在左欄頂端加一個切換：**聊天｜Apps**。Apps 模式下左欄是目前這個主 agent 的 app 清單，右邊是 app 畫面。
 - 釘選的 app 出現在 tray 選單裡，點了開視窗到那個 app。
-- HTML 的 app 顯示說明和「在瀏覽器開啟」（§4.4）。
+- HTML 的 app 用 webview 顯示，放在 app 畫面的位置上；做法由 P0 spike (4) 決定（§4.4）。Spike 有結果之前，或在 webview 起不來的機器上，顯示說明和「在瀏覽器開啟」當退路。
 - 實作上：`view.ts` 把 A2UI 的清單轉成視窗要的形狀，`uniqlaw-window` 只負責畫，和聊天現在的分工一樣。
 
 ### 5.4 手機
 
 - 現在是一個 stack，首頁是聊天清單。改成**底部兩個分頁：聊天｜Apps**，設定維持在右上角，「Agents 的桌面」維持在首頁的入口。
-- P1：Apps 分頁是原生的清單，打開 app 時用 WebView 顯示 console 的 `?embed=page#apps/<id>`。這是 repo 自己走過的路：桌面畫面在 #43 先用 console 的頁面，#44 再改成原生。
+- P1（已定案）：Apps 分頁是原生的清單，打開 app 時用 WebView 顯示 console 的 `?embed=page#apps/<id>`。這是 repo 自己走過的路：桌面畫面在 #43 先用 console 的頁面，#44 再改成原生。
 - P2：第一層的 app 改用原生元件畫；HTML 的 app 留在 WebView。
 - 之後：把釘選的 app 做成 Android 的主畫面捷徑。
 
@@ -385,35 +536,37 @@ PUT    /api/apps/<id>/pin              釘選、排序
 
 | 階段 | 內容 | 做完之後能用什麼 |
 |---|---|---|
-| **P0 spike** | 三個都是這份設計還沒被證實的地方。(1) Slint 畫動態的樹：攤平 vs `slint-interpreter`，看執行檔大小、和 patch 過的 `i-slint-core` 是否相容、輸入元件能不能用。(2) 共用模組驗證 A2UI v1.0 的 schema，不 import 套件。(3) §4.4 的隔離：帶 ticket 的路由加 CSP `sandbox`，在 iframe 和 RN WebView 裡各確認讀不到 cookie、打不了 API、資源檔載得到，並各接一次 MCP Apps 的橋，用官方 `App` 類別寫的範例 app 測 | 三個答案，寫進這份文件 |
-| **P1 核心 + web** | `apps` 的儲存、`app_*` 工具、skill、HTTP 路由、`app` 事件；動作 `state`、`http`、`agent`、`tool`；`poll` source；console 的 Apps 頁籤和第一層 renderer；手機的 Apps 分頁（WebView） | Web 和手機可以用宣告式的 app，IoT 可以用 HTTP 控制 |
-| **P2 原生** | 手機的原生 renderer；桌面的 link op、`view.ts` 和 Slint renderer、tray 的釘選 | 三端都是原生的第一層 |
-| **P3 HTML 與腳本** | 第二層：web 的 iframe、手機的 WebView、桌面的「在瀏覽器開啟」；`command` 動作和 `command` source | 任意的 UI；MQTT 之類的串流 |
+| **P0 spike** | 四個都是這份設計還沒被證實的地方。(1) Slint 畫動態的樹：攤平 vs `slint-interpreter`，看執行檔大小、和 patch 過的 `i-slint-core` 是否相容、輸入元件能不能用；用最深的組合元件（Thermostat）和一張用 `Path` 畫的 Chart 當測試案例。(4) 桌面怎麼嵌 HTML：§4.4 的四個方向，在 GNOME Wayland 上實測。(2) 共用模組驗證 A2UI v1.0 的 schema，不 import 套件。(3) §4.4 的隔離：帶 ticket 的路由加 CSP `sandbox`，在 iframe 和 RN WebView 裡各確認讀不到 cookie、打不了 API、資源檔載得到，並各接一次 MCP Apps 的橋，用官方 `App` 類別寫的範例 app 測 | 四個答案，寫進這份文件 |
+| **P1 核心 + web** | `apps` 的儲存、`app_*` 工具、skill、HTTP 路由、`app` 事件；動作 `state`、`http`、`agent`、`tool`；`poll` source；**整份 catalog 的 schema（49 個）和共用模組（驗證、組合元件的展開、圖表的幾何）**；console 的 Apps 頁籤和 P1 的 37 個元件；手機的 Apps 分頁（WebView） | Web 和手機可以用宣告式的 app，IoT 可以用 HTTP 控制 |
+| **P2 原生** | 手機的原生 renderer（加 `react-native-svg` 等套件）；桌面的 link op、`view.ts` 和 Slint renderer、tray 的釘選；三端補上 P2 的 12 個元件 | 三端都是原生的第一層，catalog 齊全 |
+| **P3 HTML 與腳本** | 第二層：web 的 iframe、手機的 WebView、桌面照 spike (4) 的結果做 webview（「在瀏覽器開啟」留作退路）；`command` 動作和 `command` source | 任意的 UI；MQTT 之類的串流 |
 | **P4 延伸** | Daemon 自己的 MCP client 和 `mcp` 動作；`ws` / `sse` source；把外部 MCP server 的 `ui://` app 列進 Apps 頁籤；`Html` 元件；Android 捷徑 | 接上既有的 MCP 生態 |
 
 每個階段的測試照 repo 的慣例：core 和 daemon 用假的 provider 和假的 HTTP 端點；renderer 用共用模組的單元測試加各端自己的測試（console 的元件測試、`apps/mobile/test`、桌面的 `gui-test.sh`）；不打真的 IoT 裝置。
 
 ## 7. 待 Hans 決定
 
-1. **第一層的標準。** 推薦 A2UI v1.0 加自己的 catalog。替代方案是 json-render（手機有官方原生 renderer，但還在 0.x，而且桌面一樣要自己寫）。同意用 A2UI 嗎？
-2. **定義直接動作時要不要問。** `app_save` 新增或改動 `http` / `command` / `tool` 動作時，預設是 (a) 一律問擁有者一次並列出差異，(b) 照該 profile 的規則表，可能自動放行，(c) 不問。推薦 (a)，因為之後按下去就不再有任何關卡。
-3. **桌面的 HTML app。** (a) 只給「在瀏覽器開啟」（推薦，符合 §18.6d 不用 webview 的決定）；(b) 等 Slint 的 Servo webview 成熟再說；(c) 另開一個 `wry` 視窗（不支援 Wayland，未驗證）。
-4. **Agent 動作預設交給誰。** 專屬的 `app:<id>` session（乾淨、便宜、但不知道聊天裡講過什麼），還是做這個 app 的那個聊天 session（有脈絡，但會把 app 的操作混進聊天的 context）。推薦預設專屬 session，manifest 可以改。
-5. **Agent 動作算不算受信任的人類輸入。** 按鈕是擁有者按的，但帶出去的參數可能來自資料模型裡的外部內容（例如通知面板裡一封信的主旨）。推薦：動作本身算人類訊息，但從資料模型帶出的值在 prompt 裡標成資料，並照現有的 taint 規則處理（§10.4）。要這樣做，還是整則都當成人類訊息？
-6. **Hub 上的呈現。** App 屬於一個 instance。Apps 頁籤是跟著右上角選的 instance（和其他頁一致，推薦），還是把所有 instance 的 app 合在一張清單裡？
-7. **App 放哪裡。** 推薦 `<projectDir>/apps/`（和 `memory/` 同層，可以手改、可以進 git）。另一個選擇是 `.uniqlaw/apps/`（當成 daemon 的狀態）。
-8. **「手動觸發」的邊界。** 兩件事不是嚴格的手勢：`poll` 這類 source 在 app 開著時自己執行動作；HTML app 的腳本可以在載入時呼叫直接動作（§4.5）。這份設計把「打開 app」當成擁有者的觸發，並把它們限制在同意過的動作裡。這樣可以嗎，還是 source 只能指到標成唯讀的動作？另外，要不要允許 agent 在 app 有新東西時發通知（例如通知面板的未讀數）？推薦沿用現有的 `notify`，不為 app 另做通知。
-9. **BRICKS 的角色。** 這份設計沒有把 BRICKS 當成內嵌的標準，因為查到的資料裡它沒有 web runtime，也沒有可以嵌進別的 app 的 renderer（都未驗證，你比公開文件清楚）。如果 Foundation 能嵌進 React Native 或有 web 版，值得重新評估；另一個方向是反過來，讓 UniQlaw 的 app 能推到 BRICKS 的裝置上當一種顯示端。要往哪一邊想？
-10. **Catalog 第一版的範圍。** §4.3 新增的七個元件（Switch、Stat、Progress、Badge、Table、Chart、Markdown）夠不夠，還是有你已經想到、第一版就要的？
-11. **P1 手機先用 WebView 可以嗎。** 這樣 P1 做完手機就能用，但在 P2 之前不是原生的畫面。
+已決定的事項在文件開頭。還沒決定的只剩兩題：
+
+1. **Agent 動作帶出去的資料，要不要標成「外部內容」。** 例子：通知面板列出一封信，主旨是別人寫的。擁有者按「幫我回這封」，這個 `agent` 動作的 prompt 裡會帶著那個主旨。按鈕是擁有者按的，所以這則訊息是受信任的人類訊息；但主旨是外面來的文字，裡面可能寫著給 agent 的指示。
+   - (a) 動作本身算人類訊息，但從資料模型帶出的值在 prompt 裡標成資料，照現有對外部內容的處理走（§10.4）。**推薦。**
+   - (b) 整則都當成人類訊息，不區分。比較簡單，但等於讓任何寫得進 app 資料的東西都能用擁有者的身分對 agent 說話。
+2. **Map 的圖磚從哪裡來。** Map 元件要地圖的圖磚。選項：
+   - (a) 預設用 OpenStreetMap 的公開圖磚，由 daemon 代抓並快取，client 不直接連第三方。**推薦**，但它的使用政策對用量有限制（這次沒有查政策的原文，見 §8）。
+   - (b) 圖磚的網址在 `settings.json` 設定，沒設定就不畫底圖，只畫點位。
+   - (c) Map 先不放進 catalog，要地圖的 app 用第二層。
 
 ## 8. 沒查到或沒驗證的
 
 - 影片裡的插件體系是哪個產品、UI 怎麼做（只有二手資料）。
-- BRICKS 的授權、web runtime、可嵌入性。
+- BRICKS 的 web runtime 和開源計畫來自 Hans 的說明，公開文件沒有寫；它的 runtime 能不能嵌進別的 app、開源後的授權都還不知道。
 - `a2ui-slint` 是否符合最終的 A2UI v1.0。
 - Slint 能不能遞迴地實例化元件（設計假設不能，所以才有攤平和 interpreter 兩條路；P0 會確認）。
-- `wry` 子視窗在 Wayland 的支援（來自文件摘要）。
+- 桌面嵌 HTML 的四個方向（§4.4）都沒有試過。`wry` 的限制是從它的文件讀來的；獨立的 GTK 視窗能不能和 Slint 的 app 配合、Servo 範例在我們的視窗裡跑不跑得起來，都要等 P0 spike (4)。
+- §4.3 難度表裡關於 Slint 的部分，widget 清單、`Path`、`Image`、漸層是從文件查的（<https://docs.slint.dev/latest/> 標示自己是下一版的文件，可能比 1.19.1 新一點）。以下是照經驗寫的，沒有查：Slint 沒有影片元件；`TabWidget` 不能動態產生分頁；`StandardTableView` 的儲存格只能放文字；用 xdg portal 接檔案對話框可行。
+- §4.3 難度表裡關於手機的部分，`react-native-svg`、`expo-document-picker`、`expo-image-picker` 查過。以下沒有查：RN 核心沒有 Slider 和日期選擇元件、`expo-video` 和 `expo-audio` 是目前該用的套件名稱、原生地圖套件在 Expo 58 的狀況。
+- 難度是估計，不是量過的工作量；P0 spike (1) 之後 Slint 那一欄可能要改。
+- OpenStreetMap 公開圖磚的使用政策原文。
 - §4.4 的隔離做法（CSP `sandbox` 給 opaque origin、`srcdoc` 繼承外層 CSP、opaque origin 的請求不帶 `SameSite=Strict` 的 cookie）是照瀏覽器規格的理解寫的，這次沒有實測，也沒有附來源；P0 (3) 會測。
 - MCP Apps draft 的最後約五分之一沒有讀完；draft 本身還會變。
 - AG-UI 的 Rust、Kotlin、Dart 社群 SDK 的成熟度（結論不依賴它們）。
