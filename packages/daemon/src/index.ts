@@ -1,10 +1,11 @@
 // Daemon bootstrap: settings → instance lock → plugins → manager → gateway → HTTP API.
 import { existsSync, readFileSync } from "node:fs";
 import type { CronScheduler, DreamingScheduler } from "@uniqlaw/scheduler";
+import { AppStore, Apps, appTools, appsPromptFragment, type AppTool } from "@uniqlaw/apps";
 import { z } from "zod";
 import { basename, join, resolve } from "node:path";
 import {
-  BRAND_PROMPT, ChannelManager, settingsWarnings, A2A_SCOPE_PROMPT, a2aSessionKey, McpGateway, REACTION_PROMPT, SILENT_REPLY_PROMPT, StateStore, TranscriptStore, busToolsPrompt, internalSessionPrompt, expandHome, workerSessionPrompt, workersPrompt,
+  BRAND_PROMPT, ChannelManager, TOOL_GROUPS, settingsWarnings, A2A_SCOPE_PROMPT, a2aSessionKey, McpGateway, REACTION_PROMPT, SILENT_REPLY_PROMPT, StateStore, TranscriptStore, busToolsPrompt, internalSessionPrompt, expandHome, workerSessionPrompt, workersPrompt,
   createLogger, dirScopePrompt, agentInbox, legacySettingsFields, memoryPrompt, rankCandidates, DEFAULT_DREAMING, parseSettings, settingsSchema, describeSchema, resolveEnvLayers, resolveSecret, MemoryStore, migrateMemoryProvenance, RecallHinter, RestartCoordinator, type MemoryOriginKind, type RestartKind,
   ApprovalAudit, type ApprovalJudge, type ApprovalJudgeConfig, loadPermissionsFile, permissionsWarnings, resolvePermissions, type PermissionsFile, ChannelSupervisor, withDeadline, type SupervisorOptions,
   HealthMonitor, type HealthOptions,
@@ -371,6 +372,8 @@ const ds = settings.computers.desktop!;
           if (text) parts.fragments.push({ id: `plugin:${name}`, text });
         }
         for (const g of guards) if (toolNames.some((n) => n.startsWith(`${g.name}__`))) parts.fragments.push({ id: `driver:${g.name}`, text: g.prompt });
+        const appsText = session && !session.a2a ? appsPromptFragment(toolNames) : undefined;
+        if (appsText) parts.fragments.push({ id: "apps", text: appsText });
         return parts;
       },
       // The dream session reads memory as data; hints are for sessions that talk to someone.
@@ -386,6 +389,33 @@ const ds = settings.computers.desktop!;
         return env;
       },
     });
+    // ── apps (docs/design/apps.md): the store, the agents' tools, and the actions and sources run here ──
+    const appStore = new AppStore({ projectDir });
+    gateway.addTools(appTools(appStore));
+    // What an app's `tool` action may call, as the app (`app:<id>`): tools that tell or schedule, and the memory. Not
+    // the tools that change apps, start workers or restart the daemon.
+    const appOwnTools: Record<string, AppTool> = {
+      notify: (a, caller) => manager.notify(caller, String(a.target ?? ""), String(a.text ?? "")),
+      send_file: (a, caller) => manager.sendFile(caller, { path: String(a.path ?? ""), target: String(a.target ?? ""), ...(typeof a.caption === "string" ? { caption: a.caption } : {}), ...(typeof a.name === "string" ? { name: a.name } : {}) }),
+      agent_trigger: (a, caller) => manager.trigger(caller, String(a.to ?? ""), String(a.prompt ?? "")),
+    };
+    const appCron = schedulers.get("cron") as Partial<Pick<CronScheduler, "runJob">> | undefined;
+    if (appCron?.runJob) appOwnTools.cron_run = async (a) => { await appCron.runJob!(String(a.name ?? "")); return { started: a.name }; };
+    const appPluginTools = () => [...TOOL_GROUPS.cron.mcp, ...TOOL_GROUPS.memory.mcp].filter((n) => gateway.pluginTool(n));
+    let appEnv: { at: number; env: Promise<Record<string, string>> } | undefined;
+    const apps = new Apps({ store: appStore, stateDir, log: log.child("apps"), emit: (ev) => manager.emitApp(ev),
+      // The settings' env, secrets resolved here; kept for a short while, so a poll every few seconds doesn't run a
+      // secret's command each time.
+      env: async (names) => {
+        if (!appEnv || Date.now() - appEnv.at > 30_000) appEnv = { at: Date.now(), env: resolveEnvLayers([settings.env]) };
+        const all = await appEnv.env.catch((e) => { appEnv = undefined; throw e; });
+        return Object.fromEntries(names.map((n) => [n, all[n]]));
+      },
+      tool: (name) => appOwnTools[name] ?? (appPluginTools().includes(name) ? (args, caller) => gateway.pluginTool(name)!.handler(args, caller) : undefined),
+      toolNames: () => [...Object.keys(appOwnTools), ...appPluginTools()],
+      agentSend: (o) => manager.appSend(o), note: (key, label, text) => manager.appNote(key, label, text) });
+    cleanups.push(() => apps.stop());
+
     const restart = new RestartCoordinator({ manager, store, log: log.child("restart"), settings,
       validate: () => {
         if (!opts.onRestart) throw new Error("this daemon was started without a restart handler (run it with `uniqlaw run` / `uniqlaw start`)");
@@ -567,7 +597,7 @@ const ds = settings.computers.desktop!;
       cleanups.push(() => { alerts.stop(); uploads.stop(); });
       const api = startApi({ manager, store, instanceId, phone: { alerts, uploads, ...(push ? { push } : {}) }, nodes, computer, links: () => links, unpair, pairing,
         modelProxy: (req, rest, deviceId) => mainModelProxy(req, rest, { settings, computer: nodes.nameOf(deviceId) ?? deviceId, log: log.child("model-proxy") }),
-        host: settings.web.host, port: settings.web.port, log: log.child("api"), version: VERSION, token, localTrust: settings.web.localTrust, trustedProxies: settings.web.trustedProxies, restart,
+        apps: { apps, store: appStore }, host: settings.web.host, port: settings.web.port, log: log.child("api"), version: VERSION, token, localTrust: settings.web.localTrust, trustedProxies: settings.web.trustedProxies, restart,
         sessionForToken: (t) => gateway.sessionForToken(t),
         logFile: join(stateDir, "logs", "daemon.log"), jobsDir: resolve(projectDir, cronDir), timezone: settings.timezone,
         projectDir, stateDir, checkPlugin: (name, cfg) => checkPluginConfig(name, cfg, projectDir),

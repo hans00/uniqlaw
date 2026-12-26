@@ -1,0 +1,83 @@
+// Apps over HTTP (docs/design/apps.md §4.7): what the console, the phone app and (through a hub) other instances
+// call. A client names an app, an action and its parameters; the definition and everything it reaches stay here.
+//
+//   GET    /api/apps                       the list
+//   GET    /api/apps/<id>                  what a screen draws: the components, the data, each action's kind
+//   POST   /api/apps/<id>/open | close     a screen shows it / no longer does (sources run while one does)
+//   POST   /api/apps/<id>/actions/<name>   run an action  { params }
+//   POST   /api/apps/<id>/say              the owner's words about the app, to the session that looks after it
+//   GET    /api/apps/<id>/history          revisions that can be brought back
+//   POST   /api/apps/<id>/rollback         { rev }
+//   PUT    /api/apps/<id>/pin              { pinned?, order? }
+//   DELETE /api/apps/<id>                  moved to apps/.history/
+import { APP_ID, ACTION_NAME, AppError, type AppStore, type Apps } from "@uniqlaw/apps";
+
+export const APP_PARAMS_MAX = 64 * 1024;
+type Json = (v: unknown, status?: number) => Response;
+
+export interface AppsApi { apps: Apps; store: AppStore }
+
+/** The answer to an apps request, or undefined when the path is not one of these. */
+export async function appsRoute(o: AppsApi, req: Request, path: string, caller: { id: string; name: string }, json: Json): Promise<Response | undefined> {
+  if (path !== "/api/apps" && !path.startsWith("/api/apps/")) return undefined;
+  const { apps, store } = o;
+  if (path === "/api/apps") return req.method === "GET" ? json({ ok: true, apps: apps.list() }) : json({ ok: false, error: "not found" }, 404);
+  const m = /^\/api\/apps\/([^/]+)(?:\/([a-z]+)(?:\/([^/]+))?)?$/.exec(path);
+  if (!m || !APP_ID.test(m[1]!)) return json({ ok: false, error: "not found" }, 404);
+  const id = m[1]!, verb = m[2], rest = m[3];
+  const missing = () => json({ ok: false, error: `there is no app "${id}"` }, 404);
+  const body = async (): Promise<Record<string, unknown> | undefined> => {
+    const text = await req.text();
+    if (text.length > APP_PARAMS_MAX) return undefined;
+    if (!text.trim()) return {};
+    try { const v = JSON.parse(text) as unknown; return typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined; } catch { return undefined; }
+  };
+  try {
+    if (!verb) {
+      if (req.method === "GET") { const app = apps.view(id); return app ? json({ ok: true, app }) : missing(); }
+      if (req.method === "DELETE") { if (!store.has(id)) return missing(); store.delete(id); return json({ ok: true }); }
+      return json({ ok: false, error: "not found" }, 404);
+    }
+    if (rest !== undefined && verb !== "actions") return json({ ok: false, error: "not found" }, 404);
+    if (req.method === "GET" && verb === "history") {
+      const app = store.load(id);
+      return app ? json({ ok: true, rev: app.manifest.rev, kept: store.history(id) }) : missing();
+    }
+    if (req.method !== "POST" && !(req.method === "PUT" && verb === "pin")) return json({ ok: false, error: "not found" }, 404);
+    const b = await body();
+    if (!b) return json({ ok: false, error: `the body must be a JSON object of at most ${APP_PARAMS_MAX} bytes` }, 400);
+    if (!store.has(id)) return missing();
+    switch (verb) {
+      case "open": { const r = apps.open(id, typeof b.sub === "string" ? b.sub : undefined); return r ? json({ ok: true, ...r }) : missing(); }
+      case "close": if (typeof b.sub === "string") apps.close(id, b.sub); return json({ ok: true });
+      case "actions": {
+        if (!rest || !ACTION_NAME.test(rest)) return json({ ok: false, error: "not found" }, 404);
+        const params = b.params === undefined ? {} : b.params;
+        if (typeof params !== "object" || params === null || Array.isArray(params)) return json({ ok: false, error: "params must be an object" }, 400);
+        const r = await apps.run(id, rest, params as Parameters<Apps["run"]>[2], { device: caller });
+        return json(r, r.ok ? 200 : /^the app .* has no action /.test(r.error) ? 404 : 422);
+      }
+      case "say": {
+        const text = typeof b.text === "string" ? b.text.trim().slice(0, 20_000) : "";
+        if (!text) return json({ ok: false, error: "text is required" }, 400);
+        return json({ ok: true, ...await apps.say(id, text, caller) });
+      }
+      case "rollback": {
+        if (typeof b.rev !== "number" || !Number.isInteger(b.rev)) return json({ ok: false, error: "rev is required" }, 400);
+        const r = store.rollback(id, b.rev, `console:${caller.id}`);
+        return json({ ok: true, rev: r.rev, restored: r.from });
+      }
+      case "pin": {
+        const pinned = typeof b.pinned === "boolean" ? b.pinned : undefined;
+        const order = b.order === null ? null : typeof b.order === "number" && Number.isFinite(b.order) ? b.order : undefined;
+        if (pinned === undefined && order === undefined) return json({ ok: false, error: "pinned or order is required" }, 400);
+        const mf = store.pin(id, { ...(pinned !== undefined ? { pinned } : {}), ...(order !== undefined ? { order } : {}) });
+        return json({ ok: true, pinned: !!mf.pinned, ...(mf.order !== undefined ? { order: mf.order } : {}) });
+      }
+    }
+    return json({ ok: false, error: "not found" }, 404);
+  } catch (e) {
+    if (e instanceof AppError) return json({ ok: false, error: e.message }, 409);
+    return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 409);
+  }
+}
