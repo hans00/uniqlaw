@@ -1,10 +1,10 @@
 # Apps：agent 幫擁有者做的小程式，一個統一的入口
 
-Status: P1 到 P3 已經實作（2026-12-26；實際做出來的樣子和當時另外做的決定在 `docs/architecture.md` §23），P4 還沒做。以下是當初的設計，沒有跟著實作改寫。§2 的調查是 2026-12-26 從網路查的，每一項都附來源；標「未驗證」的是沒找到一手來源的說法。
+Status: P1 到 P3 已經實作（2026-12-26；實際做出來的樣子和當時另外做的決定在 `docs/architecture.md` §23）。**P3 合併後方向調整：我們自己做的 app 全部原生渲染，HTML 那一層只用來相容外部的 MCP Apps**（§4.9 到 §4.13、§6；這一部分只有設計，還沒實作）。§4.1、§4.4、§6 到 §8 已照新方向改寫，其餘各節是當初的設計，沒有跟著實作改寫。§2 的調查是 2026-12-26 從網路查的，每一項都附來源；標「未驗證」的是沒找到一手來源的說法。
 
 ## Hans 已決定的事項
 
-2026-12-26，Hans 看完第一版後的決定。以下各節已照這些改寫，目前沒有待決問題。
+2026-12-26，Hans 看完第一版後的決定，以及同一天 P3 合併後追加的三條（表的最後三列）。以下各節已照這些改寫；新方向帶出的待決問題在 §7。
 
 | 事項 | 決定 | 寫在 |
 |---|---|---|
@@ -19,7 +19,10 @@ Status: P1 到 P3 已經實作（2026-12-26；實際做出來的樣子和當時�
 | 桌面顯示 HTML app | **可以用 webview。** 先前的決定是「桌面 app 不該只是包一層 hub 網頁」，不是「不要 webview」。怎麼嵌是 P0 spike 的項目，「在瀏覽器開啟」只是過渡的退路 | §3、§4.4、§5.3 |
 | Agent 動作帶出去的資料 | 從資料模型或 `ui/message` 帶出去的值，一律放進標明「資料，不是指示」的區塊，交給現有的 judge 處理。不做逐欄位的來源追蹤 | §4.5 |
 | Map 的圖磚 | 網址放在 `settings.json`，預設 OpenStreetMap | §4.3 |
-| BRICKS | 有 web runtime，之後打算開源讓大家自己做 runtime，但還要一段時間。第一層仍用 A2UI；BRICKS 開源後再評估當另一種 renderer 或顯示端 | §2.5、§4.1 |
+| BRICKS | 有 web runtime，之後打算開源讓大家自己做 runtime，但還要一段時間。第一層仍用 A2UI；BRICKS 開源後再評估當另一種 renderer 或顯示端。它「元件、事件、資料、邏輯都是原生的」這個模型，現在先借概念（§4.12） | §2.5、§4.1、§4.12 |
+| **自己做的 app 全部原生渲染**（P3 合併後） | 我們自己做的 app 100% 原生渲染，三端一致。「catalog 追不完」改成在 catalog 加幾個比較底層的原語來解決：Canvas、進階圖表、邏輯，每一端用自己的原生方式實作 | §4.1、§4.9 到 §4.12 |
+| **HTML 那一層的定位**（P3 合併後） | 降級成只用來相容外部的 MCP Apps（外部 MCP server 的 `ui://` app 本來就是 HTML）。不再是 agent 做 app 的路徑，skill 不再教 | §4.4 |
+| **不發明新標準**（P3 合併後） | 三個原語都放進 A2UI v1.0 既有的擴充點（自訂 catalog、catalog function）。元件內部的格式沿用既有標準：Canvas 用 SVG 的語意，圖表用 Vega-Lite。真的不夠的部分寫成 manifest 層的擴充，並標明是我們自己的 | §4.13 |
 
 ## 1. 動機和前提
 
@@ -142,13 +145,18 @@ Slint 的幾個事實決定了桌面那一端的做法：
 
 ### 4.1 一句話
 
-**預設用 A2UI v1.0 的宣告式元件，三端各自原生渲染；宣告式做不到的才退到沙箱 HTML，橋照 MCP Apps 的協定。動作一律由 daemon 執行，分成「直接」和「交給 agent」兩類。**
+**我們自己做的 app 全部用 A2UI v1.0 的宣告式元件，三端各自原生渲染；元件庫不夠用的地方，靠 catalog 裡三個比較底層的原語補（Canvas、進階圖表、邏輯）。HTML 只用來顯示外部 MCP server 帶來的 `ui://` app，橋照 MCP Apps 的協定。動作一律由 daemon 執行，分成「直接」和「交給 agent」兩類。**
 
-為什麼分兩層：
+這是 2026-12-26（P3 合併後）改過的說法。原本的設計分兩層：宣告式做不到的退到沙箱 HTML。P3 照那個設計做完了，實際用起來的問題是：
 
-- **只用 HTML 不行。** 桌面 app 要像一個軟體，不是包一層網頁（§18.6d 的本意）；全部的 app 都是 HTML 的話，桌面的 Apps 就只是一個瀏覽器。Slint 目前也沒有可上線的 webview（§3）。HTML 的 app 在三端長得不像原生的，主題、字型、輸入法、無障礙都要 app 自己處理。Agent 寫一整頁 HTML 也比寫一棵元件樹貴，改一個按鈕要重寫整份，出錯的面也大。
-- **只用宣告式也不行。** 「通用」這個要求擋住了它：自訂視覺化、畫布、小遊戲，catalog 永遠追不完。
-- **分層之後，多數 app 落在第一層**（開關、表單、清單、儀表板），三端都是原生的；少數落在第二層，在三端都用 webview 顯示（桌面怎麼嵌見 §4.4）。
+- **HTML app 在三端都不是原生的。** 手機是 WebView，桌面是另一個 GTK 視窗（每開一個約 335 MB，附錄 A.4），主題、字型、輸入法、無障礙都要 app 自己處理。「三端一致」在這一層做不到。
+- **「catalog 追不完」不必靠 HTML 解決。** 追不完的是高階元件（每一種小工具一個元件）。換成底層的原語就追得完：能畫任意向量圖形並收指標事件的 Canvas、能畫任意統計圖的圖表、能算東西的邏輯，三個加起來涵蓋了原本要退到 HTML 的情境（自訂視覺化、畫布、小遊戲、計算器、動畫）。
+- **Agent 寫一整頁 HTML 比寫元件貴**，改一個按鈕要重寫整份，出錯的面也大；HTML app 的腳本還是一個要另外隔離的東西（§4.4）。
+
+所以現在是：
+
+- **自己做的 app 只有一層**，全部原生。三個原語的規格在 §4.10 到 §4.12，和標準的關係在 §4.13。
+- **HTML 留著，但只是相容層**（§4.4）：外部 MCP server 的 `ui://` app 本來就是 HTML，非用網頁引擎不可。
 
 為什麼第一層選 A2UI，不選 json-render 或自己定：
 
@@ -156,13 +164,13 @@ Slint 的幾個事實決定了桌面那一端的做法：
 - 它把資料模型、綁定、動作都定義了，而且元件是扁平清單加 ID 參照。這正好適合 agent 做局部修改（換一個元件不用重送整棵樹），也適合 Slint 那端攤平。
 - Catalog 可以協商：每一端宣告自己會畫哪些元件，app 可以宣告自己需要哪些。
 - 官方有「A2UI 跑在 MCP App 裡」的做法（[指南](https://a2ui.org/guides/a2ui-in-mcp-apps/)）。這表示第一層的 app 在還沒有原生 renderer 的那一端，可以先放進 webview 裡畫，兩層之間有一條退路。
+- 它的擴充點夠用：自訂 catalog、catalog function、一個 surface 混用多個 catalog（§4.9）。三個新原語都放得進去，不用另外發明格式。
 - 自己定一套格式的話，模型不認識，要靠 skill 從頭教。
 
-為什麼第二層照 MCP Apps：
+為什麼 HTML 相容層照 MCP Apps：
 
 - 它正好定義了我們需要的兩種動作（`tools/call` 和 `ui/message`），不用自己發明橋。
-- Agent 可以用 `@modelcontextprotocol/ext-apps` 的 `App` 類別寫，這是模型已經會的東西。
-- 以後要把外部 MCP server 的 `ui://` app 也收進 Apps 頁籤，host 這一端已經在了。
+- 外部 MCP server 的 `ui://` app 就是照這個協定寫的。要把它們收進 Apps 頁籤，host 這一端就必須說這個協定；P3 已經做好了。
 
 **不採用的：** AG-UI（§2.6）、Adaptive Cards（綁 Bot Framework，卡片不是 app）。
 
@@ -244,7 +252,7 @@ Slint 的幾個事實決定了桌面那一端的做法：
 **怎麼選的：**
 
 1. **從情境倒推。** 把 §4.8 的情境和常見的 IoT 裝置類型（燈、空調、媒體播放、電視、窗簾、門鎖、感測器、攝影機、場景）各自需要的畫面列出來，取聯集。
-2. **只收「資料加動作」就能描述的。** 一個元件的全部行為要能用屬性、綁定和動作名稱寫完，不需要程式碼。需要程式碼的（自由畫布、即時影像串流、拖拉看板、富文字編輯、3D）留給第二層。
+2. **只收「資料加動作」就能描述的。** 一個元件的全部行為要能用屬性、綁定和動作名稱寫完，不需要程式碼。需要程式碼的（自由畫布、即時影像串流、拖拉看板、富文字編輯、3D）留給第二層。（2026-12-26 起：自由畫布和拖拉改由 §4.10 的 Canvas 處理，見 §4.9。）
 3. **三端都畫得出來，或有講明的降級。** 表裡每個元件都標了三端的難度；畫不出來的那一端顯示佔位（見表後）。
 4. **能當屬性就不當新元件。** 環狀進度是 `Progress` 的 `variant`，六種圖是 `Chart` 的 `type`，「按下前確認」和「按住連發」是 `Button` 的屬性，攝影機快照是 `Image` 的 `refresh`（每 N 秒重抓）。
 5. **反覆出現的組合做成組合元件。** 溫控、媒體控制這類畫面如果每次都讓 agent 用基本元件拼，會每次長得不一樣，也容易拼錯。組合元件**由共用模組展開成基本元件**（例如 `Thermostat` = `Dial` + `Text` + `NumberInput` + `SegmentedControl`），三端的 renderer 看不到它們，所以不增加任何一端的工作。
@@ -350,7 +358,7 @@ Slint 的幾個事實決定了桌面那一端的做法：
 | 窗簾、捲門 | CoverControl |
 | 門鎖、電源這類要小心的 | Switch 或 Button，加 `confirm` |
 | 感測器（溫濕度、電量、空氣品質） | Stat、Gauge、Chart 的 `sparkline` |
-| 攝影機 | Image 加 `refresh`（快照）；即時串流用第二層 |
+| 攝影機 | Image 加 `refresh`（快照）；即時串流用第二層（2026-12-26 起沒有對應的做法，見 §4.9） |
 | 場景 | ButtonGrid |
 
 **合計：** 49 個元件，P1 有 37 個，P2 有 12 個（Video、AudioPlayer、Timeline、Avatar、QRCode、Rating、DateRange、ColorPicker、FilePicker、Calendar、Map、CoverControl）。P1 的 37 個足夠做完 §4.8 的八個宣告式情境。
@@ -369,7 +377,22 @@ Slint 的幾個事實決定了桌面那一端的做法：
 - **為什麼 web 不直接用 `@a2ui/react` 或 `@a2ui/lit`。** Console 是 Preact、沒有 build 步驟、主題是自己的 CSS token。Renderer 要畫的是 43 個基本元件（6 個組合元件在共用模組就展開了），幾何和驗證也在共用模組，自己畫比較容易跟主題和 i18n 對齊。這點可以在 P0 重新評估。
 - **輸入的行為照 A2UI：** 輸入元件先改本地的資料模型，動作觸發時才把相關的值帶出去。
 
-### 4.4 第二層：沙箱 HTML
+### 4.4 HTML：MCP Apps 的相容層
+
+**定位（2026-12-26，P3 合併後改）。** 這一層原本是「宣告式做不到時的第二層」，agent 可以用 `app_save` 存一個 `tier: "html"` 的 app。現在它只有一個用途：**顯示外部 MCP server 帶來的 `ui://` app**。那些 app 本來就是 HTML，沒有別的辦法畫。Agent 自己做 app 不再走這條路，改用 §4.10 到 §4.12 的原語。
+
+和 P3 已經做出來的東西的關係：
+
+| P3 做的 | 之後 |
+|---|---|
+| 帶 ticket 的路由、CSP `sandbox`、hub 轉送 header | **保留。** 這是 host 隔離 HTML 的做法，外部的 `ui://` app 一樣需要 |
+| 橋（`apps-bridge.ts`，MCP Apps host 的那一半）和共用的官方 SDK（`_uniqlaw/ext-apps.js`） | **保留。** 接外部 app 時，`tools/call` 要改成轉給那個 MCP server，不是 manifest 的動作（P7） |
+| Web 的 iframe、手機的 WebView、桌面的 `uniqlaw-webview` 和 node 的轉送路由 | **保留。** 三端顯示 `ui://` app 的容器 |
+| `app_save` 的 `tier: "html"`、app 資料夾裡的 `index.html` | **收斂。** 已經存在的 HTML app 照常打開。Skill 從 P4 起不再教（刪掉「A page of your own」那一節和 `examples/focus.json`）。等三個原語都做完（P6 之後），再決定要不要讓 `app_save` 拒絕新的 HTML app（§7） |
+| HTML app 的腳本可以自動執行 manifest 的動作 | **隨上一項收斂。** 外部的 `ui://` app 呼叫的是它自己那個 MCP server 的工具，不是我們的 manifest |
+| `command` 動作和 `command` source | **不受影響。** 它們是動作那一層的東西，宣告式的 app 一樣在用 |
+
+以下是 P3 實作所依據的設計。把「app」讀成「HTML 內容」，隔離的做法對外部的 `ui://` app 同樣適用。
 
 - **內容。** `index.html` 加同資料夾的資源。用 MCP Apps 的橋和 host 說話。
 - **隔離（不是權限）。** Agent 寫的 HTML 不能跑在 console 的 origin 裡：那裡有裝置的 cookie，能呼叫整個 API。做法如下，**P0 spike (3) 已經在 Chrome 159（iframe）、WebKitGTK 2.52 和 Android 的 WebView（Pixel 7 Pro）證實**（附錄 A.3）：
@@ -417,7 +440,7 @@ Slint 的幾個事實決定了桌面那一端的做法：
   **結果（附錄 A.4）：用 (a)。** 它在 X11 和 GNOME Wayland 都通，執行檔只多 0.6 MB。做成一個小執行檔 `app-webview <網址>`，由桌面 app 啟動和關閉，和 `uniqlaw-window` 一樣用 stdin / stdout 上一行一個 JSON 說話：橋的訊息這樣進出，頁面想離開自己資料夾的導航在這裡擋掉。輸入法的文字經 GTK 的輸入法模組進得了頁面（用程式驗證過，沒有人實際打字）。每開一個 HTML app 約 335 MB 記憶體，所以清單上要標出哪些 app 是 HTML 的。(c) 只有 X11 能用；(b) 現在和 Slint 1.19.1 排不進同一個程式，等兩邊的 ICU 版本對上再看；(d) 可行，留作「一定要嵌在主視窗裡」時的備案。
 - **桌面拿 HTML 的路。** 桌面 app 只和自己的 node daemon 說話，所以 `view/<ticket>/…` 要由 node 經 link 向主 daemon 取（新的 link op，和 `desktop.open` 用一次性號碼的做法同類）。
 - **過渡的退路：「在瀏覽器開啟」。** 在 webview 做出來之前，以及 webview 起不來的機器上（沒有 WebKitGTK），HTML app 在清單裡照樣列出，打開時顯示說明和一個「在瀏覽器開啟」的按鈕，開的是主 daemon 的 console 的 `#apps/<id>`。這只是退路，不是桌面的最終做法。
-- **第一層可以嵌第二層：** catalog 之後可以加一個 `Html` 元件，在宣告式的畫面裡放一塊 HTML（例如一張自訂的圖）。不在第一版。
+- **不做 `Html` 元件。** 原本打算讓宣告式的畫面裡可以放一塊 HTML（例如一張自訂的圖），這個需求現在由 Canvas 和 VegaChart 滿足。要在宣告式的畫面裡嵌外部的 MCP App 時，A2UI 官方的 MCP catalog 有 `McpApp` 元件（[指南](https://a2ui.org/guides/mcp-apps-in-a2ui/)，官方實作只有 web），P7 再評估。
 
 ### 4.5 動作
 
@@ -551,6 +574,185 @@ PUT    /api/apps/<id>/pin              釘選、排序
 
 九個情境裡八個落在第一層，都不需要為情境加新的機制。點位地圖在 catalog 裡（Map，P2），所以「家人現在在哪」「這趟旅行的景點」這類也在第一層。
 
+### 4.9 全原生的方向和三個原語（2026-12-26 增訂）
+
+P3 合併之後，Hans 問了兩個問題：「為什麼要有 HTML app，而不是把同一套元件庫用適合 Slint 的方式重新做？」以及「一樣基於 A2UI 嗎？會不會又發明一個新標準？」結論是兩條原則：
+
+1. **我們自己做的 app 100% 原生渲染，三端一致。** 「catalog 追不完」改用三個比較底層的原語解決：**Canvas**（§4.10）、**進階圖表**（§4.11）、**邏輯**（§4.12）。每一端用自己的原生方式實作。HTML 那一層只留給外部的 MCP Apps（§4.4）。
+2. **不發明新標準。** 三個原語都放進 A2UI v1.0 本來就有的擴充點；元件內部的格式沿用既有標準（SVG、Vega-Lite）。真的沒有標準可用的部分寫成 manifest 層的擴充，並標明那是我們自己的。逐項對照在 §4.13。
+
+**三個原語涵蓋不到的。** 原本列給 HTML 的情境裡，即時影像串流、富文字編輯、3D 不在這三個原語的範圍內。新方向下它們暫時沒有做法；真的需要時，各自加成 catalog 的元件（例如影像串流是 `Video` 的一種來源），不回頭用 HTML。
+
+這一節到 §4.13 的事實是 2026-12-26 查的，來源附在各段；標「未驗證」的是沒找到一手來源或沒有實測的說法。**這一輪只有設計，沒有實作。**
+
+A2UI v1.0 有哪些擴充點（以 repo 裡留存的 v1.0 schema 和 [a2ui-project/a2ui](https://github.com/a2ui-project/a2ui) commit `dcc9f18` 為準）：
+
+- **自訂 catalog。** Catalog 是一份 JSON Schema 文件，頂層只能有 `$schema`、`$id`、`protocolVersion`、`title`、`description`、`catalogId`、`instructions`、`metadata`、`components`、`functions`、`$defs`（[catalog_definition.json](https://github.com/a2ui-project/a2ui/tree/main/specification/v1_0/json)）。Renderer 用 `supportedCatalogIds` 宣告支援哪些。
+- **一個 surface 可以混用多個 catalog。** `createSurface.catalogId` 是預設，個別元件用 `@catalogId`、個別 function call 用 `catalogId` 指到別的 catalog（「Multiple catalogs can be mixed in a single surface」，`renderer_capabilities.json`）。v0.9 是一個 surface 一個 catalog，這是 v1.0 才有的。
+- **Function。** Function 定義在 catalog 的 `functions` 裡，帶 `returnType`、`allowedCallers`（`rendererOnly`、`agentOnly`、`rendererOrAgent`）和 `requiresUserActivation`（[a2ui_custom_functions.md](https://github.com/a2ui-project/a2ui/blob/main/specification/v1_0/docs/a2ui_custom_functions.md)）。呼叫寫成 `{"@call": "名稱", "args": {…}}`，可以出現在任何動態值的位置、`@checks` 的條件、以及動作裡。有副作用的 function（例如 `openUrl`）標 `requiresUserActivation`，只能從使用者的操作觸發。
+- **動作有兩種。** `{"event": {…}}` 送給 agent 那一側；`{"functionCall": {…}}` 在 renderer 本地執行，不經過 agent。Schema 裡一個動作只能是其中一種，沒有「一串動作」的寫法。
+- **`callRendererFunction` / `callAgentFunction`。** Agent 可以要求 renderer 執行某個 catalog function 並回傳結果；renderer 沒有實作的 function 會轉給 agent 執行。
+- **A2UI 對執行程式碼的立場**：不在線上傳可執行的程式碼。README 寫「disallowing arbitrary executable code」，function 的定位是「catalog-defined abstractions that avoid sending raw executable code across the wire」。[Roadmap](https://a2ui.org/roadmap/) 上有「We will investigate a sandbox」，還沒做。v1.0 的協定、Basic catalog、Foundation catalog 都沒有計時器和動畫的概念。
+
+### 4.10 Canvas：用 JSON 寫的 SVG 靜態子集
+
+**一句話：`Canvas` 是我們 catalog 裡的一個元件，內容是 SVG 的靜態子集，用 JSON 表達；屬性名稱和語意照 SVG，不自創繪圖語言。**
+
+- **詞彙。** 採 [SVG Native](https://svgwg.org/specs/svg-native/)（Editor's Draft，2025-09-14）的元素集合，再加一個簡化的 `text`：
+
+  | 節點 `type` | 屬性（名稱和語意同 SVG） |
+  |---|---|
+  | `path` | `d`（SVG path data 字串） |
+  | `rect`、`circle`、`ellipse`、`line`、`polyline`、`polygon` | 同名的 SVG 幾何屬性（`x`、`y`、`width`、`height`、`rx`、`cx`、`cy`、`r`、`points`…） |
+  | `text` | `x`、`y`、`text`、`font-size`、`font-weight`、`text-anchor`。只有單行、單一樣式，字型用各端的介面字型 |
+  | `image` | `href`（app 資料夾裡的檔案或 `data:` 的點陣圖）、`x`、`y`、`width`、`height`、`preserveAspectRatio` |
+  | `g` | `children`、`transform`、`opacity`、`clip-path` |
+
+  共通的呈現屬性：`fill`、`fill-opacity`、`fill-rule`、`stroke`、`stroke-width`、`stroke-opacity`、`stroke-linecap`、`stroke-linejoin`、`stroke-dasharray`、`stroke-dashoffset`、`opacity`、`transform`（SVG 的 transform 字串：`translate`、`rotate`、`scale`、`matrix`）。`defs` 裡可以放 `linearGradient`、`radialGradient`、`clipPath`，用 `url(#id)` 參照，和 SVG 一樣。顏色用 CSS 的顏色字串、`currentColor`，以及 catalog 既有的 tone 名稱（跟著主題和深淺色變）。
+
+  為什麼是這個集合：SVG Tiny 1.2 沒有 `clipPath`（[元素表](https://www.w3.org/TR/SVGTiny12/elementTable.html)），SVG Native 有 `clipPath` 但沒有文字；兩者的聯集正好是 web 的 Canvas2D、`react-native-svg`、Skia、tiny-skia 都畫得出來的範圍。不收 CSS、`<style>`、script、filter、`mask`、`pattern`、`foreignObject`、SMIL 動畫。因此**任何一份 Canvas 的內容都能機械式地轉成一個合法的 SVG 檔**，測試時可以拿現成的 SVG renderer 當對照。
+
+- **元件的屬性。**
+
+  ```json
+  {"id": "board", "component": "Canvas",
+   "viewBox": [0, 0, 300, 300],
+   "nodes": [
+     {"type": "rect", "id": "c0", "x": 0, "y": 0, "width": 100, "height": 100, "fill": {"@path": "/cells/0/color"}},
+     {"type": "g", "transform": "translate(150 150) rotate(45)", "children": [
+       {"type": "path", "d": "M-40 0 L40 0", "stroke": "info", "stroke-width": 6, "stroke-linecap": "round"}]}
+   ],
+   "pointer": {"@path": "/pointer"},
+   "onTap": {"event": {"name": "play", "context": {"cell": {"@path": "/pointer/target"}}}},
+   "transition": {"duration": 150}}
+  ```
+
+  - `viewBox` 和 SVG 相同；元件在版面裡的大小由外層決定，內容等比縮放。
+  - `nodes` 可以是寫死的清單（屬性值可以是 `{"@path": …}` 或 function call，和其他元件的動態值一樣），也可以整個綁到資料模型裡的一個陣列（`{"@path": "/scene"}`），由 agent、source 或邏輯（§4.12）寫進去。
+  - 節點的 `id` 用來做 hit-test 的回報和局部更新時的對應。
+- **事件。** 用 A2UI 既有的兩個機制，不加新的：
+  - `pointer` 是**雙向綁定**，和輸入元件寫回資料模型是同一件事：renderer 把指標狀態寫進這個路徑，內容是 `{x, y, startX, startY, phase, kind, target}`。座標是 `viewBox` 的座標；`phase` 是 `down`、`move`、`up`、`cancel`；`kind` 是 `tap`、`drag`、`longpress`；`target` 是指到的最上層、有 `id` 的節點（沒有就是 `null`）。
+  - `onTap`、`onLongPress`、`onDragStart`、`onDrag`、`onDragEnd` 的值是 A2UI 的 `Action`。要帶座標就在 `context` 裡綁 `/pointer/x` 之類的路徑。動作可以是 `event`（送到 daemon，執行 manifest 的動作，§4.5），也可以是 `functionCall`（在本地寫資料模型，見 §4.12 的 function 層）。
+  - 送到 daemon 的 `onDrag` 會節流（上限在 spike 之後定）；本地的 `functionCall` 不節流。
+- **`transition`。** 兩次更新之間，同一個 `id` 的節點的數值屬性由 renderer 內插（`duration` 毫秒、`easing`）。這是為了讓動畫不必每一幀都從 daemon 送資料。語意借自 CSS transition，但它不屬於 A2UI，也不是 SVG 的一部分，是我們自訂的（§4.13）。
+- **上限。** 節點數和整份內容的大小在驗證時設上限，數字在 spike 之後定。
+
+**三端怎麼畫。**
+
+| 端 | 做法 | 依據 |
+|---|---|---|
+| Web | 一個 `<canvas>`，用 Canvas2D。`new Path2D(d)` 直接吃 SVG path 字串；hit-test 用 `isPointInPath` / `isPointInStroke`，照 z 序從上往下找；`devicePixelRatio` 照 MDN 的做法放大 | [Path2D](https://developer.mozilla.org/en-US/docs/Web/API/Path2D/Path2D)、[isPointInPath](https://developer.mozilla.org/en-US/docs/Web/API/CanvasRenderingContext2D/isPointInPath)、[Optimizing canvas](https://developer.mozilla.org/en-US/docs/Web/API/Canvas_API/Tutorial/Optimizing_canvas)。Canvas 不受 CSP 影響；成本跟著像素走，不跟著節點數走。不用 SVG DOM：ECharts 的經驗值是超過一千個元素就建議用 canvas（[canvas vs svg](https://echarts.apache.org/handbook/en/best-practices/canvas-vs-svg/)），而且兩種畫法會有兩套行為 |
+| 手機 | 先用 `react-native-svg`（手機 app 已經有，15.16.0）。它的元素涵蓋上面整個詞彙，元素上有 `onPress`、`onLongPress`；拖曳用根節點上的一個 `PanResponder` | [USAGE.md](https://github.com/software-mansion/react-native-svg/blob/main/USAGE.md)、[PanResponder](https://reactnative.dev/docs/panresponder)。**沒有官方的效能數字**，只有 issue（大的折線圖捲動掉到 60 fps 以下，[#1319](https://github.com/software-mansion/react-native-svg/issues/1319)），所以要 spike |
+| 桌面 | 基準做法：在 Rust 用 [tiny-skia](https://github.com/linebender/tiny-skia)（0.12.0，BSD-3-Clause）把清單畫進 `SharedPixelBuffer`，用一個 Slint `Image` 顯示，上面蓋一個 `TouchArea`，hit-test 在 Rust 做 | 見下面「Slint 1.19 能畫什麼」 |
+
+**Slint 1.19 能畫什麼**（查的是 1.19.1，2026-11-24；[CHANGELOG](https://raw.githubusercontent.com/slint-ui/slint/master/CHANGELOG.md)）：
+
+- **沒有 Canvas API。** [#432 "Canvas painting API"](https://github.com/slint-ui/slint/issues/432) 從 2021-08 開到現在，標了 `roadmap`，沒有時程。維護者建議的替代做法就是用軟體 rasteriser（raqote、tiny-skia）畫進 `slint::Image`；[#13495](https://github.com/slint-ui/slint/issues/13495)（自訂的高效能繪圖元素）在 2026-11-02 被關成重複，回覆同樣是「an Image with a texture」。`Image` 的 Rust 文件裡有 tiny-skia 的官方範例（[Image](https://docs.slint.dev/latest/docs/rust/slint/struct.Image)）。
+- **`Path` 元素**（[文件](https://docs.slint.dev/latest/docs/slint/reference/elements/path/)）：`commands` 吃 SVG path 字串，可以綁到 model 的欄位（「you can set it with any expression, but other expressions can't read it」）。有 `fill`、`fill-rule`、`stroke`、`stroke-width`；`stroke-line-cap` 是 1.10.0 加的，`stroke-line-join` 是 1.15.0，**`stroke-dash-array` 是 1.19.0 才有**。漸層是 brush，可以當 `fill`。
+- **`Path` 的缺口。** Transform 從 1.14.0 起所有元素都能 `transform-rotation`、`transform-scale`，但**沒有一般的仿射矩陣，也沒有 skew**；只能用 `x` / `y` 加巢狀元素湊，或是先把 transform 乘進座標。**沒有用任意 path 做 clip 的辦法**，只有矩形和圓角矩形。軟體 renderer 不支援 transform（[common properties](https://docs.slint.dev/latest/docs/slint/reference/common/)）。
+- **輸入。** `TouchArea` 有 `pointer-event`、`moved`、`mouse-x/y`、`pressed-x/y`（[文件](https://docs.slint.dev/latest/docs/slint/reference/gestures/toucharea/)），一個 `TouchArea` 蓋在 `Image` 上就能把座標交給 Rust。**沒有內建的長按**（[#2256](https://github.com/slint-ui/slint/issues/2256) 還開著），要用 `pointer-event` 加 `Timer` 做。
+- **效能：沒有官方數字。** 一個畫面能放多少個 `Path`、`for` 能放多少列、每一幀換一張 `Image` 的成本，都沒有找到官方的說法（未驗證）。已知的只有：改過的圖要整張重新上傳；Skia renderer 每個 `from_rgba8` 的 buffer 多留一份副本的問題在 1.19.0 修掉了（[#14398](https://github.com/slint-ui/slint/issues/14398)）；tiny-skia 自己說比 Skia 慢 20–100%（x86-64）。800×600 的 RGBA 是每幀 1.9 MB。
+- **GPU 的路**（`set_rendering_notifier`、`slint::wgpu_30`）存在，但 API 標 unstable，而且綁 wgpu 的 major 版本，幾乎每個 minor release 都換。先不用。
+
+桌面因此有兩條路，**由 spike 決定**：
+
+| | (a) 一列一個 `Path` / `Text` / `Image`，用 `for` 畫 | (b) Rust 端 rasterise 成一張 `Image` |
+|---|---|---|
+| 優點 | 完全是 Slint 的元素；文字和 HiDPI 由 Slint 處理 | 語意完整（仿射、clip、虛線、漸層），不受「不能在執行時建樹」的限制；是 Slint 維護者自己建議的做法 |
+| 缺點 | 沒有仿射和 path clip，要先在 Rust 把 transform 乘進座標，clip 做不到；每一幀改很多 `Path` 的成本不明 | 文字要另外的字型堆疊（tiny-skia 不畫文字），字型和 Slint 的不會完全一樣；要自己處理縮放倍率；每次更新整張重傳 |
+
+推薦以 (b) 為基準，因為 (a) 畫不出 clip。文字可以考慮用 Slint 的 `Text` 疊在 `Image` 上面（需要 spike 確認對不對得齊）。
+
+**Skia 在手機上先不用。** `@shopify/react-native-skia` 停在 2.14；現在的 `react-native-skia` 3.x 改用 Graphite，Android 要 API 26 以上而且「Vulkan 1.1 is a hard requirement」，還需要 dev build（[安裝](https://wcandillon.github.io/react-native-skia/docs/getting-started/installation/)、[migration](https://wcandillon.github.io/react-native-skia/docs/getting-started/migration)）；v2 那一線還在維護。v2 的文件寫 Android 約多 4 MB、iOS 約多 6 MB（[bundle size](https://wcandillon.github.io/react-native-skia/v2/docs/getting-started/bundle-size/)）。如果 spike 顯示 `react-native-svg` 撐不住（節點多、每一幀都更新、大量 clip），再換成 Skia 的 picture 模式；renderer 藏在 Canvas 元件後面，換的時候不影響 app。Web 不能用 Skia：CanvasKit 是 Wasm，console 的 CSP 沒有 `'wasm-unsafe-eval'`。
+
+**名稱。** A2UI 的範例和詞彙表裡有一個也叫「Canvas」的東西，指的是側邊的工作區，不是繪圖面；它不在任何官方 catalog 裡。我們的 `Canvas` 在自己的 catalog 裡，不會衝突，但文件要講清楚。
+
+### 4.11 進階圖表：A2UI 的 VegaChart，Vega-Lite 的子集
+
+**一句話：直接採用 A2UI 官方的 `VegaChart` catalog，屬性就是 Vega-Lite spec；我們支援一個明確列出的子集，由共用模組編譯成 Canvas 的節點，三端只要會畫 Canvas。**
+
+- **元件不是我們定義的。** A2UI 官方有一個 VegaChart catalog（`catalogId` 是 `https://a2ui.org/specification/v1_0/catalogs/vegachart/catalog.json`），只有一個元件：`VegaChart {spec, height?}`，`spec` 是 Vega 或 Vega-Lite 的 JSON，可以綁資料（[catalogs/vegachart](https://github.com/a2ui-project/a2ui/tree/main/catalogs)）。我們的 renderer 在 `supportedCatalogIds` 加上這個 ID，app 用 `@catalogId` 指過去。官方唯一的實作是 TypeScript 的 `@a2ui/catalog-vegachart`（包 `vega-embed`，寫著「Not published yet」），沒有 Flutter 或 Swift 的實作。
+- **為什麼不直接跑 Vega。**
+  - 大小：`vega` 加 `vega-lite` 加 `vega-interpreter` 打包後 857 KB，gzip 後 296 KB（2026-12-26 實測）；安裝會拉 80 個套件，共用模組「不 import 套件」的規則就破了。
+  - CSP：Vega 用 `Function` 建構子產生程式碼，官方的解法是 `ast: true` 加 `vega-interpreter`（[文件](https://vega.github.io/vega/usage/interpreter/)）。實測在禁止從字串產生程式碼的環境下，JSON 資料可以跑，但 inline 的 CSV 資料仍然會用到 `new Function`。
+  - 手機：沒有找到 Vega 在 Hermes 上跑的報告（未驗證）；`vega-lite` 載入時就呼叫 `structuredClone`。
+  - 桌面：沒有可用的原生 renderer。VlConvert 是把真的 Vega 放進內嵌的 V8 裡跑（[vl-convert](https://github.com/vega/vl-convert)，Python wheel 30–33 MB）；Avenger 是 Rust 的 scenegraph renderer，但 scenegraph 還是要 Vega JS 產生，自稱「WIP experimental」（[avenger](https://github.com/jonmmease/avenger)）；VegaFusion 只做資料轉換，不畫圖。
+  - Vega 的 scenegraph 也不是繪圖指令：它存的是參數（弧的角度、symbol 的形狀），還要再轉成 path；沒有 canvas 時文字寬度用估的（`0.8 × 字數 × 字級`），各端的版面會不一樣。
+- **為什麼子集可行。** [aster-kotlin](https://github.com/mgilbir/aster-kotlin) 是一個原生重寫的 Vega 加 Vega-Lite 編譯器，拿真的 Vega 的輸出做差異測試（264 和 332 個案例）；它證明可行，也說明完整重寫很大。我們只做子集。
+- **子集（第一版）。**
+  - Mark：`bar`、`line`、`area`、`point`、`circle`、`arc`、`rect`、`rule`、`text`、`tick`。
+  - Channel：`x`、`y`、`x2`、`y2`、`color`、`size`、`opacity`、`theta`、`order`、`tooltip`。
+  - 型別：`quantitative`、`temporal`、`nominal`、`ordinal`。
+  - Transform：`aggregate`、`bin`、`timeUnit`、`stack`、`sort`，以及用 predicate 物件寫的 `filter`（`{"field": …, "gt": …}`）。
+  - 組合：`layer`；簡單的 `facet` 和 `concat` 排成格子。
+  - 資料：inline 的 JSON 列，或綁到資料模型。
+  - **不支援**：運算式語言（`calculate`、運算式寫的 `filter`）、`params` 和 selection、投影和 `geoshape`、`repeat` 和 `resolve`、複合 mark（`boxplot`、`errorbar`）、從網址載資料。
+- **超出子集的 spec 在存檔時就拒絕**，錯誤訊息指出是哪個屬性，讓 agent 改寫。寫出來的 spec 仍然是合法的 Vega-Lite，所以模型本來就會寫，貼到 Vega 的線上編輯器也能看。有一篇論文量過「驗證後重試」對 Vega-Lite 有效（最多五輪後視覺化錯誤率 0.0%，[arXiv 2601.15385](https://arxiv.org/html/2601.15385v1)）；這支持「拒絕並讓 agent 重寫」的做法，不代表模型寫 Vega-Lite 比寫別的格式好。
+- **怎麼畫。** 共用模組裡的編譯器把 spec 加資料算成 §4.10 的 Canvas 節點（軸、格線、圖例、mark），文字寬度用同一個估算函式，所以三端的版面相同。桌面那一端由 TS 那一側編譯後把節點送給視窗，和現在的做法一樣。`tooltip` 用 Canvas 的 `pointer`。
+- **測試。** 真的 Vega 當對照組，只在測試裡用（devDependency）：同一份 spec 由 Vega 在 Bun 裡不帶 DOM 跑出 scenegraph，和我們的輸出比刻度、位置、數量。Vega 在 Bun 裡這樣跑得起來，一張疊層的長條圖編譯約 13–20 毫秒（2026-12-26 實測，Bun 1.3.9；要用 1.5.0 再確認）。官方的 Vega-Lite JSON Schema 有 1.9 MB，也只在測試裡用。
+- **現有的 `Chart` 元件留著。** 六種簡單的圖已經做好，寫起來也短；之後可以把它改成內部轉成 Vega-Lite 子集再走同一個編譯器，但不急。
+- **不採用的：** ECharts 的 option（Apache-2.0，可以不帶 DOM 輸出 SVG 字串，但 gzip 後 368 KB，而且輸出是 SVG 字串不是我們的節點）、Chart.js（只畫 canvas）、Plotly（gzip 後 1.44 MB）、Observable Plot（是 JS API，不是 JSON）、自訂規格（模型不認識，沒有任何好處）。
+
+### 4.12 邏輯：先用 A2UI 的 function，不夠的才用沙箱腳本
+
+**一句話：本地、即時的小邏輯用 A2UI 的 catalog function 表達，名稱和簽章照官方的 Foundation catalog；需要迴圈和狀態的邏輯（遊戲規則、模擬）寫成 manifest 的一種新動作 `script`，在 daemon 裡的 Wasm 沙箱執行。後者是我們自己的擴充，不屬於 A2UI。**
+
+**Function 層：catalog function（A2UI 原生的機制）。**
+
+- A2UI 官方的 Foundation catalog（`1.0.0-alpha.12`）已經定義了這些 function：寫資料模型的 `setValue(path, value)`、`toggleValue(path)`、`adjustValue(path, delta, min?, max?)`（都標 `requiresUserActivation`，只能從使用者的操作觸發）；運算的 `add`、`subtract`、`multiply`、`divide`、`round`、`clamp`、`aggregate`、`equals`、`compare`、`select(condition, then, else)`（[catalogs/foundation](https://github.com/a2ui-project/a2ui/tree/main/catalogs)）。
+- 我們把**同名、同簽章**的 function 放進自己的 catalog，在共用模組裡實作，三端都在本地執行。Catalog 必須自成一份、不能跨 catalog 參照，所以是照抄定義，不是引用。Foundation 還是 alpha，名稱可能會變；等它定版，再把它的 `catalogId` 也加進 `supportedCatalogIds`。
+- 這一層涵蓋：計算機的按鍵、計數器、開關、表單裡算出來的欄位、Canvas 上「點哪一格就把那一格設成某個值」。零延遲，離線也能動，沒有任何可執行的程式碼。
+- 它不是圖靈完備的：沒有迴圈，一個動作只能是一個 function call（可以巢狀）。這是刻意的，和 A2UI 的立場一致。
+
+**腳本層：`script` 動作（我們的擴充）。**
+
+- **形式。** App 資料夾裡一個 `logic.js`。Manifest 多一種動作 `{"kind": "script", "function": "play"}`，和 `state`、`http`、`command`、`tool`、`agent` 並列。UI 那一側完全不變：元件送 A2UI 的 `event`，daemon 找到同名的動作去執行。
+- **契約。** `function play(data, context) → {data?, patch?, actions?}`。輸入是資料模型和事件的 `context`（例如 Canvas 的座標和 `target`）；輸出是新的資料模型（或 JSON Patch），以及要接著執行的 manifest 動作的名稱和參數。畫 Canvas 就是把節點清單寫進資料模型（§4.10 的 `nodes` 綁定）。這是 Elm 式的 `update(model, event)`，Shopify Functions 也是同一種「JSON 進、JSON 出」的形狀（[文章](https://shopify.engineering/javascript-in-webassembly-for-shopify-functions)）。
+- **它碰不到的東西。** 沒有網路、檔案、計時器、`Date.now()`、`Math.random()`；時間和亂數種子由 host 放在 `context` 裡，所以同樣的輸入得到同樣的輸出，可以測試和重播。它能做的只有三件事：讀寫自己的資料模型、產生 Canvas 的節點、叫 manifest 裡已經定義好的動作。那些動作在定義時已經過了各自的關卡（§4.5），腳本不能定義新的。
+- **計時。** Manifest 的 `sources` 多一種 `tick`（`{"kind": "tick", "every": 100, "action": "step"}`），只在有畫面開著的時候跑（沿用 source 的租約）。A2UI 沒有計時器的概念，這也是我們的擴充。畫面上的平滑移動靠 Canvas 的 `transition` 在各端內插，不靠提高 tick 的頻率。
+- **引擎：編成 Wasm 的 QuickJS，放在 daemon。** 用 [`quickjs-emscripten`](https://github.com/justjake/quickjs-emscripten)（0.32.0，MIT；同步版的 wasm 約 500 KB；README 列了 Bun；有記憶體上限、堆疊上限和逾時中斷）。
+  - 為什麼要包一層 Wasm：QuickJS 沒有 JIT，本身不大，但近兩年一直有記憶體安全的 CVE（[CVE-2026-1144](https://nvd.nist.gov/vuln/detail/CVE-2026-1144)、[CVE-2026-3979](https://nvd.nist.gov/vuln/detail/CVE-2026-3979)、[CVE-2025-62491](https://security-tracker.debian.org/tracker/CVE-2025-62491)）；QuickJS-NG 的 [SECURITY.md](https://raw.githubusercontent.com/quickjs-ng/quickjs/master/SECURITY.md) 寫明不再收私下的回報、不發 CVE。原生的 QuickJS 直接嵌在行程裡，引擎的 bug 就是 host 的 bug；放在 Wasm 裡，bug 出不了線性記憶體。Figma 的 plugin 系統走的就是這條路（[文章](https://www.figma.com/blog/how-we-built-the-figma-plugin-system/)）。
+  - 不能當邊界的：`node:vm`（Node 文件：「not a security mechanism」，[vm](https://nodejs.org/api/vm.html)）、ShadowRealm 和 SES（沒有 CPU 和記憶體上限，[SES README](https://github.com/endojs/endo/blob/master/packages/ses/README.md)）、worklet runtime（不是安全邊界）。
+- **放 daemon 還是放各端。**
+
+  | | A：只在 daemon 跑 | B：三端各自跑 | C：混合（推薦） |
+  |---|---|---|---|
+  | 引擎 | `quickjs-emscripten`，一個 | Web：`quickjs-emscripten`；桌面：`rquickjs` 或在 Bun 那一側跑；手機：**今天沒有** | 各端：function 層和 `transition`；daemon：同 A |
+  | 輸入到畫面的延遲 | 一次來回。回合制夠用，拖曳和 60 fps 不夠 | 一幀以內 | 本地的部分一幀以內；腳本的部分一次來回 |
+  | 離線 | 不能 | 能 | 只有顯示和 function 層 |
+  | 安全邊界 | 強（Wasm），只有一個地方要修補 | Web 強；桌面和手機若嵌原生 QuickJS 就弱 | 強 |
+  | 要維護的引擎 | 1 | 3 種綁定，還要一套一致性測試 | 1，加共用模組裡的 function |
+  | 三端今天可行嗎 | 可以 | **不行** | 可以 |
+
+  手機是卡住 B 的原因：Hermes 的 WebAssembly 在 2026-02 才有「early preview」，作者寫「not yet ready for production use」（[文章](https://tmikov.blogspot.com/2026/02/webassembly-comes-to-hermes_01829874520.html)），有沒有進任何 RN / Expo 的版本未驗證；`react-native-quickjs` 約兩年沒更新；要嘛自己寫一個原生模組嵌 QuickJS（就是上面說的弱邊界），要嘛用純 JS 寫的直譯器（[JS-Interpreter](https://github.com/NeilFraser/JS-Interpreter)：只有 ES5，自己說比原生慢約 200 倍）。Web 那一端如果要在瀏覽器裡跑 Wasm，console 的 CSP 要加 `'wasm-unsafe-eval'`。桌面的 Rust 綁定是現成的（[`rquickjs`](https://crates.io/crates/rquickjs) 0.15.0，內嵌 QuickJS-NG；[`boa_engine`](https://github.com/boa-dev/boa) 是純 Rust，test262 通過 94.12%，但 `RuntimeLimits` 沒有列記憶體上限）。
+
+  **推薦 C：腳本層先只在 daemon 跑。** 契約是純函式，輸入輸出都是 JSON，所以之後某一端有了可用的引擎，同一份 `logic.js` 可以搬過去在本地跑，app 不用改。現在的資料模型、動作、source 本來就都在 daemon，這也是改動最小的做法。
+- **誰可以加腳本。** `app_save` 的一般權限檢查就夠了，不比照 `command` 另外加關卡：腳本碰不到主機，它能叫的動作都已經在 manifest 裡。
+- **借自 BRICKS 的概念。** BRICKS 是全原生的做法：畫面元件（Brick）、不可見的處理單元（Generator）、一個集中的資料（Property Bank），用 Event → Action 串起來；所有輸入輸出都經過資料，改資料可以用一個運算式（`PROPERTY_BANK_EXPRESSION`），另外有一張資料計算圖（來源：BRICKS MCP server 的 getting started 文件，2026-12-26）。對應過來：資料模型是唯一的介面（我們已經是這樣）；Generator 對應 manifest 的 source 和動作，`tick` source 對應它的 `GENERATOR_TICK`；運算式對應第一層的 function；腳本只做「資料進、資料出」，對應它的資料計算。我們不採用的是它的絕對定位格線和視覺化編輯器。
+
+### 4.13 與標準的關係
+
+| 項目 | 屬於哪一類 | 說明 |
+|---|---|---|
+| 元件的扁平清單、資料模型、`@path` 綁定、雙向綁定、`event` 動作、`@checks` | **A2UI v1.0 原生** | 和 P1 到 P3 相同 |
+| Basic catalog 的元件和 14 個 function | **A2UI v1.0 原生** | 相同 |
+| 我們的 catalog（`uniqlaw:apps/v1`，加上 `Canvas` 之後的下一版） | **A2UI 的擴充點**：自訂 catalog | A2UI 規定的擴充方式。元件用 JSON Schema 定義，renderer 用 `supportedCatalogIds` 宣告 |
+| `VegaChart` 元件 | **A2UI 官方的 catalog**，原樣採用 | 用 v1.0 的混用 catalog（`@catalogId`）。元件不是我們定義的 |
+| `VegaChart` 的 `spec` | **Vega-Lite**，明確列出的子集 | 子集裡的每一份 spec 都是合法的 Vega-Lite。超出子集的會被拒絕，不會悄悄畫錯 |
+| `Canvas` 元件 | **A2UI 的擴充點**：自訂 catalog 裡的一個元件 | A2UI 沒有繪圖元件 |
+| `Canvas` 的節點和屬性 | **SVG**（SVG Native 的元素集合加 `text`），用 JSON 表達 | 名稱、語意、path 語法、transform 語法都照 SVG。JSON 的包法是我們的，因為 A2UI 的內容必須是 JSON，而且屬性要能綁資料 |
+| `Canvas` 的 `pointer` | **A2UI 原生**：雙向綁定 | 和輸入元件寫回資料模型同一個機制。寫進去的物件的欄位名稱是我們定的 |
+| `Canvas` 的 `onTap` 等事件 | **A2UI 原生**：`Action` | 值就是 A2UI 的 `Action` |
+| `setValue`、`add`、`select` 等 function | **A2UI 的擴充點**：catalog function；名稱和簽章照**官方 Foundation catalog** | Foundation 還是 alpha，所以先抄進自己的 catalog |
+| **`Canvas` 的 `transition`** | **自訂** | A2UI 和 SVG Native 都沒有動畫。不加的話，每一幀都要從 daemon 送資料。只是一個屬性，renderer 不支援時就是直接跳到新的值 |
+| **`Canvas` 的 `text` 節點是簡化版** | **自訂的限制** | SVG 的文字排版（`tspan`、`textPath`、字型選擇）在三端做不到一致；SVG Native 乾脆沒有文字。我們只收單行、單一樣式 |
+| **Manifest（`app.json`）、動作的種類、source** | **自訂**，P1 起就是 | A2UI 只定義 UI 和訊息，不管 app 怎麼存、動作在 agent 那一側怎麼執行。這一層本來就在 A2UI 之外 |
+| **`script` 動作和 `logic.js`** | **自訂**，manifest 層的擴充，不屬於 A2UI | A2UI 明確不傳可執行的程式碼，它的沙箱還在 roadmap 上。我們把腳本放在 A2UI 的 agent 那一側（daemon），線上傳的仍然只有 A2UI 的 `event` 和資料更新，renderer 不執行任何程式碼，所以沒有違反它的立場。A2UI 的沙箱出來之後再評估對齊 |
+| **`tick` source** | **自訂**，manifest 層 | A2UI 沒有計時器 |
+| HTML 相容層的橋 | **MCP Apps** | §4.4 |
+
+自訂的一共五項，都在上表用粗體標出。其中三項（manifest、`script`、`tick`）在 A2UI 管的範圍之外；另外兩項（`transition`、簡化的 `text`）在 Canvas 元件內部。
+
 ## 5. 三端的 UX
 
 ### 5.1 共同的畫面
@@ -589,13 +791,32 @@ PUT    /api/apps/<id>/pin              釘選、排序
 | **P1 核心 + web** | `apps` 的儲存、`app_*` 工具、skill、HTTP 路由、`app` 事件；動作 `state`、`http`、`agent`、`tool`；`poll` source；**整份 catalog 的 schema（49 個）和共用模組（驗證、組合元件的展開、圖表的幾何）**；console 的 Apps 頁籤和 P1 的 37 個元件；手機的 Apps 分頁（WebView） | Web 和手機可以用宣告式的 app，IoT 可以用 HTTP 控制 |
 | **P2 原生** | 手機的原生 renderer（加 `react-native-svg` 等套件）；桌面的 link op、`view.ts` 和 Slint renderer、tray 的釘選；三端補上 P2 的 12 個元件 | 三端都是原生的第一層，catalog 齊全 |
 | **P3 HTML 與腳本** | 第二層：web 的 iframe、手機的 WebView、桌面照 spike (4) 的結果做 webview（「在瀏覽器開啟」留作退路）；`command` 動作和 `command` source | 任意的 UI；MQTT 之類的串流 |
-| **P4 延伸** | Daemon 自己的 MCP client 和 `mcp` 動作；`ws` / `sse` source；把外部 MCP server 的 `ui://` app 列進 Apps 頁籤；`Html` 元件；Android 捷徑 | 接上既有的 MCP 生態 |
+| **P4 Canvas** | **先做 spike**（見下）。Catalog 加 `Canvas`（§4.10）：共用模組的驗證、transform 和幾何；web 用 Canvas2D，手機用 `react-native-svg`，桌面照 spike 的結果；`pointer` 綁定和事件；`transition`；§4.12 的 function 層（`setValue`、`add`、`select` 等，§4.12）。Skill 改教 Canvas，**不再教 HTML app** | 自訂的圖形、可以點和拖的畫面、計算機這類不需要迴圈的小工具，三端都是原生的 |
+| **P5 進階圖表** | `VegaChart`（§4.11）：Vega-Lite 子集的驗證和編譯器，輸出 Canvas 的節點；三端宣告支援 VegaChart catalog；拿真的 Vega 做差異測試。不需要先做 spike，但編譯器要先用十來張常見的圖和 Vega 的輸出對過，再接到三端 | 任意的統計圖，寫法是標準的 Vega-Lite |
+| **P6 邏輯** | **先做 spike**（見下）。`script` 動作和 `logic.js`，在 daemon 的 Wasm 沙箱裡執行；`tick` source；上限（記憶體、時間、輸出大小）和錯誤回報 | 小遊戲、模擬、需要狀態和迴圈的工具 |
+| **P7 MCP 生態**（原本的 P4） | Daemon 自己的 MCP client 和 `mcp` 動作；`ws` / `sse` source；把外部 MCP server 的 `ui://` app 列進 Apps 頁籤，用 §4.4 的相容層顯示；評估 `McpApp` 元件；Android 捷徑；決定 `tier: "html"` 的去留（§7） | 接上既有的 MCP 生態 |
+
+順序是 Canvas、圖表、邏輯：圖表的輸出就是 Canvas 的節點，邏輯畫東西也是寫 Canvas 的節點，所以 Canvas 要先有。
+
+哪些要先做 spike：
+
+| 原語 | 要不要 spike | 要回答的問題 |
+|---|---|---|
+| **Canvas** | **要** | (1) 桌面：§4.10 的 (a) 和 (b) 各畫 200、1000、5000 個節點，量靜態和每幀更新的時間；(b) 的文字怎麼做（另外的字型堆疊，還是 Slint 的 `Text` 疊上去）；`uniqlaw-window` 多多少大小；和 patch 過的 `i-slint-core` 合不合。(2) 手機：`react-native-svg` 在 Pixel 7 Pro 上畫 300 和 1000 個節點、拖曳時的幀率，決定要不要 Skia。(3) 三端的 hit-test 結果是否一致（同一份內容、同一組座標）。結果決定節點數的上限和 `onDrag` 的節流 |
+| **進階圖表** | 不用 | 風險在工作量，不在可行性：編譯器是純 TS，輸出是已經會畫的 Canvas。Vega 在 Bun 裡不帶 DOM 跑得起來已經實測過（§4.11） |
+| **邏輯** | **要** | (1) `quickjs-emscripten` 在 Bun 1.5.0 裡跑不跑得起來，每次呼叫 `update` 的成本，記憶體上限和逾時中斷是否真的擋得住。(2) 從手機點一下到畫面更新的來回時間（Wi-Fi，經 hub 和不經 hub），決定 `tick` 的頻率上限，以及「只在 daemon 跑」夠不夠用 |
 
 每個階段的測試照 repo 的慣例：core 和 daemon 用假的 provider 和假的 HTTP 端點；renderer 用共用模組的單元測試加各端自己的測試（console 的元件測試、`apps/mobile/test`、桌面的 `gui-test.sh`）；不打真的 IoT 裝置。
 
 ## 7. 待 Hans 決定
 
-目前沒有待決問題。已決定的事項在文件開頭。
+2026-12-26 新方向帶出的問題。每一題都有推薦，照推薦做的話不用回覆。
+
+1. **邏輯先只在 daemon 跑，可以嗎？**（§4.12）代價是斷線時腳本不會動，每次操作多一次來回。推薦：可以，因為手機今天沒有可用的沙箱引擎，而且契約設計成之後能搬到各端。
+2. **已經存在的 HTML app 和 `tier: "html"` 最後怎麼處理？**（§4.4）推薦：P4 起 skill 不再教；已經存在的照常打開；等 P6 做完，再決定要不要讓 `app_save` 拒絕新的 HTML app。
+3. **新的相依套件。** Daemon 加 `quickjs-emscripten`（MIT，wasm 約 500 KB）；桌面的視窗加 `tiny-skia`（BSD-3-Clause）和可能的字型套件。兩者都要等 spike 的結果才確定。推薦：spike 通過就加。
+4. **手機先用 `react-native-svg`，spike 顯示不夠才換 Skia。**（§4.10）Skia 會讓 app 多 4 到 6 MB；3.x 還要求 Android API 26 和 Vulkan 1.1。推薦：照這個順序。
+5. **Foundation catalog 還是 alpha，先照抄它的 function 名稱和簽章。**（§4.12）代價是它定版時如果改名，我們要跟著改一次 catalog 的版本。推薦：照抄，這比自己取名更接近標準。
 
 ## 8. 沒查到或沒驗證的
 
@@ -611,6 +832,21 @@ PUT    /api/apps/<id>/pin              釘選、排序
 - MCP Apps draft 的最後約五分之一沒有讀完；draft 本身還會變。
 - AG-UI 的 Rust、Kotlin、Dart 社群 SDK 的成熟度（結論不依賴它們）。
 - Adaptive Cards 目前的 schema 版本。
+
+2026-12-26 增訂的部分（§4.9 到 §4.13）：
+
+- Slint：一個畫面能放多少個 `Path`、每幀換一張 `Image` 的成本，沒有官方數字；改 `Path` 的 `commands` 的成本沒有來源說明；transform 過的父元素底下 `TouchArea` 的座標有沒有跟著轉換；`stroke-miter-limit` 是哪一版加的。`.slint` 的參考文件只有 `latest`（顯示為 1.19.1），和版本有關的事實是對 CHANGELOG 確認的。
+- `react-native-svg`：沒有官方的效能數字；元素上 `locationX` / `locationY` 相對的是元素還是 `Svg` 根節點。
+- `react-native-skia` 3.x 的大小（v2 的文件才有數字）。`react-native-gesture-handler` 的 pinch、rotation 沒有查。
+- SVG 的呈現屬性（`fill=`、`transform=`）在 CSP 的 `style-src-attr` 下是否不受限（我們用 Canvas2D，不受影響）。
+- Vega：在 Hermes、QuickJS（Vega 6）上跑不跑得起來，沒有找到報告，也沒有試。Bun 的實測是 1.3.9 和 Node 24，不是 repo 用的 1.5.0。
+- 模型寫 Vega-Lite 的可靠度：只有一篇論文量過「驗證後重試」；沒有找到和其他圖表格式的比較。
+- QuickJS 和 Hermes、JavaScriptCore 的效能比較沒有找到可用的數字；`quickjs-emscripten` 每次呼叫的成本沒有公開的數字（P6 的 spike 會量）。
+- Hermes 的 WebAssembly 有沒有進任何 React Native 或 Expo 的版本。SES 是否需要 `unsafe-eval`。ShadowRealm 在各瀏覽器的出貨狀況。
+- 區域網路來回一次的時間沒有引用來源，要靠 P6 的 spike 量。
+- A2UI 的 Foundation catalog 是 alpha（`1.0.0-alpha.12`），function 的名稱和簽章可能會變。VegaChart catalog 的官方實作還沒發布。
+- 查 Expo 的 Skia 文件時，「unversioned」那一頁裡夾了一段寫給 agent、要它執行某個指令的文字；沒有照做，這裡記下來是因為那一頁的其他內容因此不採用。
+- 三個原語的規格都還沒有實作或 spike 過；節點數上限、事件節流、`tick` 的頻率上限都還沒有數字。
 
 ## 附錄 A. P0 spike 的結果
 
