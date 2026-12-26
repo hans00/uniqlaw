@@ -77,4 +77,7 @@ export default {
   "Start date": "开始日期",
   "End date": "结束日期",
   "Version history, in the console's page": "版本记录（在控制台的页面里）",
+  "The app's page is no longer open to this screen.": "这个 app 的页面已经不再对这个画面开放。",
+  "The app's page could not be loaded ({why}).": "无法加载这个 app 的页面（{why}）。",
+  "Open it again": "重新打开",
 } as Record<string, string>;

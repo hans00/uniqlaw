@@ -87,7 +87,6 @@ export function AppsList({ navigation }: ScreenProps<"Home">) {
               <View style={[s.icon, { backgroundColor: blend(own, c.card, c.dark ? 0.2 : 0.14) }]}>{r.path
                 ? <Svg width={24} height={24} viewBox="0 0 24 24" accessible={false}><Path d={r.path} fill={own} /></Svg>
                 : <Text style={{ fontSize: 22, color: own, fontWeight: "700" }}>{r.glyph}</Text>}</View>
-              {item.tier === "html" ? <Text style={[s.tag, { color: c.muted, borderColor: c.line }]}>HTML</Text> : null}
             </View>
             <View style={{ gap: 2 }}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -107,6 +106,5 @@ const EDGE = 16, GAP = 12;
 const s = StyleSheet.create({
   tile: { minHeight: 132, borderRadius: 20, padding: 16, gap: 14, justifyContent: "space-between", overflow: "hidden" },
   icon: { width: 46, height: 46, borderRadius: 23, alignItems: "center", justifyContent: "center" },
-  tag: { fontSize: 11, borderWidth: 1, borderRadius: 8, paddingHorizontal: 6, paddingVertical: 1 },
   example: { alignSelf: "stretch", borderWidth: 1, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 12, minHeight: 48, justifyContent: "center" },
 });

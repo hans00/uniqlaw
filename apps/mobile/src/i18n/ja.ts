@@ -77,4 +77,7 @@ export default {
   "Start date": "開始日",
   "End date": "終了日",
   "Version history, in the console's page": "バージョン履歴（コンソールのページで）",
+  "The app's page is no longer open to this screen.": "このアプリのページは、この画面ではもう開けません。",
+  "The app's page could not be loaded ({why}).": "アプリのページを読み込めませんでした（{why}）。",
+  "Open it again": "開き直す",
 } as Record<string, string>;
