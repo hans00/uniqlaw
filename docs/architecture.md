@@ -1028,6 +1028,7 @@ tools; in rules, `UniQlaw(<group>)` names a group of UniQlaw's own tools, and th
 | `xsession` ⚠ | `agents_list`, `agent_ask`, `agent_trigger`, `task_status` | `SendToProject` (`ListAgents` / `SendMessage` are always off) |
 | `notify` | `notify` (and `send_file` to other chats) | `PushNotification`, `Artifact*`, `DesignSync` |
 | `config` | `daemon_restart` (also limited to the operator's own chat, in a turn the operator started) | — |
+| `apps` | `app_list`, `app_get`, `app_save`, `app_patch`, `app_data`, `app_history`, `app_rollback`, `app_delete` (§23) | — |
 
 ¹ `ToolSearch` loads deferred MCP tools, so it is not tied to `chat`. Deny mode never removes it: UniQlaw plugin tools
 that no group names stay callable there. Allow mode keeps it while any group with UniQlaw MCP tools is granted.
@@ -1242,7 +1243,7 @@ provider; each provider maps its own tools onto them (`nativeToolGroups`).
 | `WebSearch` | web search | none |
 | `Agent` | subagents | none |
 | `Mcp` | MCP tools of servers other than UniQlaw's | `<server>` or `<server>/<tool>` |
-| `UniQlaw` | UniQlaw's own tools | group: `chat` · `memory` · `cron` · `worker` · `xsession` · `notify` · `config` · `agents` |
+| `UniQlaw` | UniQlaw's own tools | group: `chat` · `memory` · `cron` · `worker` · `xsession` · `notify` · `config` · `agents` · `apps` |
 | `*` | every request | none |
 
 Path patterns: relative to the session's cwd, absolute, or `~/…`; `*` within a segment, `**` across segments; a path
@@ -1492,6 +1493,7 @@ packages/
   transport-a2a/
   cli/                uniqlaw init|doctor|start|stop|reload|restart|status|ls|send|trigger|mcp-shim
   credentials/        Credential resolution, SecretRef (env / file / command), conversion to per-provider env
+  apps/               Apps (§23): the store under <project>/apps, actions and sources run in the daemon, the agents' tools
   testkit/            provider-mock, platform-mock, capability contract tests
 ```
 
@@ -2760,3 +2762,19 @@ Decided with the user: first a remote control (chat, approvals, files, watching 
 - **The credentials** are kept twice: `expo-secure-store` for the app, and a copy encrypted with an Android Keystore key for the service, which runs without JavaScript. Both are left out of backups. Redirects are not followed with the token by the service.
 - Not built: iOS notifications (the app is live only while open), and the node half. A phone as a node would pair for a `uqn_` token as a computer does (§18) and offer tools of its own; the console token must not double as that.
 - Tests: `core/test/phones.test.ts`, `daemon/test/phone.test.ts` (FCM against a fake endpoint), `apps/mobile/test`.
+
+## 23. Apps (P1 built 2026-12-26)
+
+The design, its reasons and the later phases are in `docs/design/apps.md`. What is built (P1): apps made of
+components, in the web console and the phone app.
+
+- **What an app is.** A folder `<project>/apps/<id>/`: `app.json` (name, icon, actions, sources, the session it belongs to), `ui.json` (A2UI v1.0 components, catalog `uniqlaw:apps/v1`) and `data.json` (the data model). `.history/` keeps the last 20 definitions; a deleted app goes to `apps/.history/`. Agents write them with the tool group `apps` (off unless granted) and the `uniqlaw-apps` skill, never as files: every save is checked against the catalog, and all problems come back in one answer with their paths.
+- **Shared module** (`console/src/app/apps-*.ts`, no imports of packages, so the phone and later the desktop generator take it by path): `apps-model` (JSON Pointer, JSON Patch, bindings, functions, checks), `apps-a2ui` (the v1.0 message and component shapes), `apps-catalog` (49 components; the ready-made groups — `LightControl`, `Thermostat`, `MediaControls`, `CoverControl`, `ButtonGrid`, `DPad` — expand to basic ones before drawing), `apps-geometry` (charts, gauges, dials as numbers), `apps-icons`, `apps-state` (what a screen holds: the definition, the data with the daemon's patches by `seq`, and the owner's not-yet-confirmed input on top).
+- **Screens only draw.** A component's action is `{event: {name, context}}`; the screen posts the name and the filled-in context. What the name does is in `app.json` and runs in the daemon (`packages/apps/src/apps.ts`): `state` (a JSON Patch on the data), `http` (10 s, 1 MiB, answer `into` the data), `tool` (a fixed list of UniQlaw's own tools, as caller `app:<id>`) and `agent` (a prompt for the app's session, as the owner's message; the data sent along is a quoted block tainted `app-data`, a new `TaintKind`). `{{params.…}}`, `{{data.…}}`, `{{now}}`, `{{today}}`, `{{id}}` are filled into the parsed definition value by value; `{{env.NAME}}` only in an `http` action's url, headers and body, so a token never reaches a browser, the data model or a prompt. A client's view of the manifest has the actions' kinds and nothing else.
+- **Sources.** `poll` runs an action every N seconds (2 at least) while a screen holds a lease on the app, and stops with the last one; a failure is reported once, and so is the recovery.
+- **Events.** `RuntimeEvent` `{type: "app", id, op}`: `data` (patches with `seq`), `def` (a new `rev`: screens fetch it again), `removed`, `action` (a run's outcome). Files changed by hand are noticed and sent as a whole replace.
+- **Routes** (`daemon/src/apps-api.ts`, console devices only): `GET /api/apps`, `POST /api/apps {text}` (ask the agent for a new app: session `app:new`), `GET|DELETE /api/apps/<id>`, `POST …/open {sub?}` (a 30 s lease, renewed; returns the app) and `…/close`, `POST …/action {name, params}`, `POST …/pin`, `GET …/history`, `POST …/rollback {rev}`, `POST …/say {text}` (the owner tells the app's agent what to change), `GET …/image?url=` (the daemon fetches a picture the app names, since the console's CSP allows no other origin: only addresses in the app's own definition or data, picture types only, 8 MiB).
+- **Console.** The Apps tab, second after Sessions: `#apps` is the list (pinned first; right-click or ⋯: pin, history, delete), `#apps/<id>` the app, `?embed=page#apps/<id>` the app alone. The app's screen is `apps-render.tsx` over `AppState`; the side panel is the app's session (`app:<id>`, or the chat the manifest names) with its replies and approval questions.
+- **Phone.** A bar at the bottom, Chats | Apps. The list is native; an app opens as the console's page in the web view.
+- Not drawn yet (a placeholder): `Video`, `AudioPlayer`, `Timeline`, `Avatar`, `QRCode`, `Rating`, `DateRange`, `ColorPicker`, `FilePicker`, `Calendar`, `Map` (P2, with the phone's and the desktop app's own renderers). Refused at save: HTML apps, `command` and `mcp` actions, `ws` / `sse` sources (P3, P4).
+- Tests: `console/test/a2ui/`, `apps-model|catalog|state|render.test`, `apps/test` (fake HTTP endpoints, a clock moved by hand; the skill's examples must save), `daemon/test/apps.test.ts`, `apps/mobile/test`.

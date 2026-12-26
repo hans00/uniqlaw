@@ -357,7 +357,8 @@ function Chart({ n, host }: P) {
   return <figure class={`a-chart t-${type}`} ref={box}>{title && <figcaption>{title}</figcaption>}
     {empty ? <div class="a-placeholder muted small" style={`height:${height}px`}>{t("No data yet")}</div> : <svg viewBox={`0 0 ${width} ${height}`} width={width} height={height} role="img" aria-label={title || type}>
       {g.yTicks.map((tk) => <><line x1={g.plot.x} x2={g.plot.x + g.plot.width} y1={tk.at} y2={tk.at} class="grid" /><text x={g.plot.x - 6} y={tk.at} text-anchor="end" dominant-baseline="central" class="tick">{tk.label}</text></>)}
-      {g.xTicks.map((tk) => <text x={tk.at} y={g.plot.y + g.plot.height + 14} text-anchor="middle" class="tick">{tk.label}</text>)}
+      {/* A label at the right edge ends there: centred, half of it would be outside the picture. */}
+      {g.xTicks.map((tk) => <text x={tk.at} y={g.plot.y + g.plot.height + 14} text-anchor={tk.at > g.plot.x + g.plot.width - 12 ? "end" : "middle"} class="tick">{tk.label}</text>)}
       {g.bars.map((b) => <rect x={b.x} y={b.y} width={b.width} height={b.height} class={`series fill s${b.series % 8}`}><title>{`${b.label}: ${b.value}`}</title></rect>)}
       {g.paths.map((p) => <path d={p.d} class={`series ${p.fill ? "area" : "line"} s${p.series % 8}`} fill={p.fill ? undefined : "none"} />)}
       {type !== "sparkline" && g.points.map((p) => <circle cx={p.x} cy={p.y} r={type === "scatter" ? 4 : 3} class={`series fill s${p.series % 8}`}><title>{`${p.label}: ${p.value}`}</title></circle>)}

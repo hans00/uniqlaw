@@ -247,4 +247,7 @@ test("the tools: what an agent does with them, start to finish", async () => {
 test("sessions with the tools are told about apps; the others are not", () => {
   expect(appsPromptFragment(["notify", "app_save", "app_get"])).toContain("uniqlaw-apps");
   expect(appsPromptFragment(["notify", "cron_save"])).toBeUndefined();
+  // An agent without skills is told where the file is.
+  expect(appsPromptFragment(["app_save"], "/opt/uniqlaw/skills/uniqlaw-apps/SKILL.md")).toContain("read the file /opt/uniqlaw/skills/uniqlaw-apps/SKILL.md");
+  expect(appsPromptFragment(["app_save"])).toContain("skills/uniqlaw-apps/SKILL.md");
 });
