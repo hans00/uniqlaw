@@ -1,0 +1,31 @@
+[package]
+name = "uniqlaw-webview"
+description = "An HTML app of the main agent in a window of its own (GTK + WebKitGTK through wry), run by the desktop app; lines of JSON on stdin and stdout"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# Apart from the window's crate (../window): that one must build where WebKitGTK is not installed.
+[workspace]
+
+[lib]
+name = "uniqlaw_webview"
+path = "src/lib.rs"
+
+[[bin]]
+name = "uniqlaw-webview"
+path = "src/main.rs"
+
+[dependencies]
+# The pure half (src/lib.rs: arguments, lines, the folder check) needs only this.
+serde_json = "1"
+# The window. wry's GTK path (`build_gtk`) is the one that works on Wayland as well as X11; gtk must be the
+# version wry itself uses.
+wry = { version = "=0.58.2", default-features = false, features = ["os-webview", "x11"] }
+gtk = "0.19"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

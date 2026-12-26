@@ -86,7 +86,7 @@ pub struct DeskJ {
 #[derive(Deserialize, Default, Debug, Clone)]
 #[serde(rename_all = "camelCase", default)]
 /// accent: the app's own colour, "#rrggbb" ("": the window's).
-pub struct AppItemJ { pub id: String, pub name: String, pub icon: String, pub status: String, pub pinned: bool, pub problem: bool, pub accent: String }
+pub struct AppItemJ { pub id: String, pub name: String, pub icon: String, pub status: String, pub pinned: bool, pub problem: bool, pub accent: String, pub tag: String }
 
 #[derive(Deserialize, Default, Debug, Clone)]
 #[serde(rename_all = "camelCase", default)]
@@ -603,7 +603,7 @@ impl Ui {
         w.set_desk(DeskView { id: d.id.as_str().into(), name: d.name.as_str().into(), state: d.state.as_str().into(), note: d.note.as_str().into(), error: d.error.as_str().into(), mine: d.mine, held: d.held.as_str().into() });
         w.set_mode(if s.mode == "apps" { "apps".into() } else { "chats".into() });
         w.set_apps(model(s.apps.iter().map(|a| AppItem { id: a.id.as_str().into(), name: a.name.as_str().into(), initial: initial(&a.name), icon: a.icon.as_str().into(),
-            status: a.status.as_str().into(), pinned: a.pinned, problem: a.problem, own: apps::color(&a.accent).is_some(), accent: apps::color(&a.accent).unwrap_or_default() }).collect()));
+            status: a.status.as_str().into(), pinned: a.pinned, problem: a.problem, tag: a.tag.as_str().into(), own: apps::color(&a.accent).is_some(), accent: apps::color(&a.accent).unwrap_or_default() }).collect()));
         let a = &s.app;
         if a.id.is_empty() { w.set_app_deleting(false); }
         w.set_app_open(AppHead { id: a.id.as_str().into(), name: a.name.as_str().into(), status: a.status.as_str().into(), pinned: a.pinned, agent: a.agent.as_str().into(),

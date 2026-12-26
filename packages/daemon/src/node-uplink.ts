@@ -17,6 +17,30 @@ import {
 /** send_file over the link: raw bytes per frame (base64 keeps a frame under the 8 MB link limit). */
 const FILE_CHUNK = 4 * 1024 * 1024;
 const FILE_TIMEOUT_MS = 120_000;
+/** The largest file of an HTML app that is brought to a computer for its window (it is held in memory on the way). */
+export const APP_VIEW_FILE_MAX = 32 * 1024 * 1024;
+
+// ── an HTML app's files at this computer (docs/design/apps.md §4.4 "桌面拿 HTML 的路") ──
+// `/api/node/apps/view/<link>/<id>/<ticket>/<path>` on this computer's own port is what the desktop app's webview
+// loads: the files come over the link, and the policy that keeps the page in its box names this folder.
+/** The first link has no id; in an address it is written like this. */
+export const NODE_VIEW_FIRST_LINK = "_";
+/** The parts of such a path, or undefined when it is not one. */
+export function nodeViewPath(path: string): { link: string; id: string; ticket: string; rel: string } | undefined {
+  const m = /^\/api\/node\/apps\/view\/(_|[a-z0-9]{1,16})\/([a-z0-9-]+)\/([A-Za-z0-9_-]{16,})\/(.*)$/.exec(path);
+  if (!m) return undefined;
+  let rel: string;
+  try { rel = decodeURIComponent(m[4]!); } catch { return undefined; }
+  return { link: m[1] === NODE_VIEW_FIRST_LINK ? "" : m[1]!, id: m[2]!, ticket: m[3]!, rel };
+}
+/** The path of an app's folder here, ending in "/". */
+export const nodeViewFolderPath = (link: string, id: string, ticket: string): string => `/api/node/apps/view/${link || NODE_VIEW_FIRST_LINK}/${id}/${ticket}/`;
+/** That folder as the webview names it, for the policy: on the host it asked (`host[:port]`), by http and by https
+ *  (which of the two is not known here; same host, same folder). Undefined when the host is not one. */
+export function nodeViewFolders(host: string, link: string, id: string, ticket: string): string[] | undefined {
+  if (!/^(\[[0-9A-Fa-f:.]+\](?::\d{1,5})?|[A-Za-z0-9.-]{1,255}(?::\d{1,5})?)$/.test(host)) return undefined;
+  return ["http", "https"].map((scheme) => `${scheme}://${host}${nodeViewFolderPath(link, id, ticket)}`);
+}
 
 export interface NodeConfig { main: string; token: string; computer?: string; allowInsecure?: boolean;
   /** Desktop notifications for approvals waiting here (default true; needs a notification service on the session bus). */
@@ -475,7 +499,8 @@ export class NodeUplink {
     return ws;
   }
   // ── the main agent's apps, for the person here (docs §23) ──
-  /** One request about the main agent's apps (`what`: list, get, open, close, action, say, pin, delete, ask). */
+  /** One request about the main agent's apps (`what`: list, get, open, close, action, say, message, state, pin,
+   *  delete, ask, view). */
   async apps<T = Record<string, unknown>>(what: string, args: Record<string, unknown> = {}): Promise<T> {
     try { return await this.request<T>("apps", { ...args, do: what }, what === "action" ? 70_000 : undefined); }
     catch (e) { throw e instanceof Error && e.message.includes('unknown request "apps"') ? new Error("the main agent's UniQlaw is too old to show its apps here (update it)") : e; }
@@ -491,6 +516,20 @@ export class NodeUplink {
       if (r.last) return { type: r.type, body: Buffer.concat(parts) };
       if (index > 8) throw new Error("the picture is too large");
     }
+  }
+  /** A file of an HTML app, for this computer's own window: asked with the ticket `open` gave, brought here a piece
+   *  at a time. Undefined: there is no such file for that ticket (or the main daemon can't be asked). */
+  async appView(id: string, ticket: string, path: string): Promise<{ type: string; body: Buffer } | undefined> {
+    const parts: Buffer[] = [];
+    try {
+      for (let index = 0; ; index++) {
+        const r = await this.apps<{ type: string; size: number; last: boolean; data: string }>("view", { id, ticket, path, index });
+        if (typeof r.data !== "string" || r.size > APP_VIEW_FILE_MAX) return undefined;
+        parts.push(Buffer.from(r.data, "base64"));
+        if (r.last) return { type: String(r.type), body: Buffer.concat(parts) };
+        if ((index + 1) * FILE_CHUNK >= APP_VIEW_FILE_MAX) return undefined;
+      }
+    } catch { return undefined; }
   }
   /** A file picked here for an app's FilePicker: sent in pieces, then kept by the main daemon's apps. */
   async appFile(id: string, file: { path: string; name: string }): Promise<unknown> {

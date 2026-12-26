@@ -7,6 +7,7 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { webviewBinary } from "../src/app-webview.ts";
 import { autostartFile } from "../src/autostart.ts";
 import { locateNode } from "../src/client.ts";
 import type { Command, Intent } from "../src/controller.ts";
@@ -362,3 +363,165 @@ test.skipIf(!isolated)("Apps: the main agent's app in the window, a switch press
   await waitFor(() => !!row("switch"), 10_000, "its rows again");
   await shot("13c-app-from-tray");
 }, 120_000);
+
+/** The page of an HTML app: says hello over the bridge (the library every app gets), then tries what it must not
+ *  be able to do, runs an action, and hands what happened to the action `report`. Last, it tries to leave. */
+const probePage = (out: string) => `<!doctype html><meta charset="utf-8"><title>Probe</title>
+<style>body { font: 16px system-ui, sans-serif; margin: 24px; background: Canvas; color: CanvasText; color-scheme: light dark; } button { font: inherit; padding: 8px 14px; }</style>
+<h1 id="h">Probe</h1><p id="count"></p><p id="where"></p><button id="bump">Bump</button>
+<script type="module">
+import { App } from "./_uniqlaw/ext-apps.js";
+import { label } from "./lib/label.js";
+const app = new App({ name: "probe", version: "1" });
+const seen = [];
+app.ontoolresult = (r) => { seen.push(r.structuredContent?.data?.count); document.getElementById("count").textContent = label(r.structuredContent?.data?.count); };
+await app.connect();
+const ctx = app.getHostContext();
+document.getElementById("where").textContent = ctx.platform + " · " + ctx.theme + " · " + ctx.locale;
+const tried = async (f) => { try { const v = await f(); return "ok:" + String(v).slice(0, 60); } catch (e) { return "refused:" + (e && e.name); } };
+const loaded = (src) => new Promise((done) => { const i = new Image(); i.onload = () => done("ok"); i.onerror = () => done("refused"); i.src = src; });
+const r = {
+  theme: ctx.theme, platform: ctx.platform, state: JSON.stringify(ctx.viewState), origin: self.origin, top: window.top === window,
+  cookie: await tried(() => document.cookie),
+  storage: await tried(() => localStorage.getItem("x")),
+  ownFile: await tried(async () => (await fetch("./lib/note.txt")).text()),
+  api: await tried(async () => (await fetch("/api/node/apps")).status),
+  apiStatus: await tried(async () => (await fetch("/api/node")).status),
+  apiPost: await tried(async () => (await fetch("/api/node/apps", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ do: "delete", id: "probe" }) })).status),
+  apiImage: await loaded("/api/node/identity/avatar"),
+  otherTicket: await tried(async () => (await fetch("../" + "x".repeat(32) + "/index.html")).status),
+  outside: await tried(async () => (await fetch("${out}/fetch")).text()),
+  image: await loaded("${out}/image.png"),
+  popup: await tried(() => String(window.open("${out}/popup"))),
+  form: await tried(() => { const f = document.createElement("form"); f.action = "${out}/form"; f.method = "post"; document.body.append(f); f.submit(); return "sent"; }),
+};
+const bumped = await app.callServerTool({ name: "bump", arguments: {} });
+r.bumped = !bumped.isError;
+const none = await app.callServerTool({ name: "no-such-action", arguments: {} });
+r.unknownAction = none.isError ? "refused" : "ran";
+// The data the action changed comes back by itself.
+for (let i = 0; i < 50 && !seen.includes(2); i++) await new Promise((ok) => setTimeout(ok, 100));
+r.pushed = seen.join(",");
+await app.callServerTool({ name: "report", arguments: { r: JSON.stringify(r) } });
+document.getElementById("h").textContent = "Done";
+// Out of its folder: to this computer's API, then to somewhere else. If either worked, this page would be gone.
+location.href = "/api/node";
+await new Promise((ok) => setTimeout(ok, 400));
+location.href = "${out}/top";
+await new Promise((ok) => setTimeout(ok, 400));
+await app.callServerTool({ name: "stayed", arguments: {} });
+</script>`;
+
+/** The processes of this run's webviews (their command lines carry this node's own port), with their parents. */
+async function webviews(nodeBase: string): Promise<{ pid: number; ppid: number }[]> {
+  const out = await new Response(Bun.spawn(["ps", "-eo", "pid=,ppid=,args="], { stdout: "pipe" }).stdout).text();
+  return out.split("\n").map((l) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l)).filter((m): m is RegExpExecArray => !!m && /uniqlaw-webview/.test(m[3]!.split(" ")[0]!) && m[3]!.includes(`${nodeBase}/api/node/apps/view/`))
+    .map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]) }));
+}
+/** What a webview and the processes WebKitGTK starts for it hold in memory, in MB. */
+async function memoryOf(pid: number): Promise<number> {
+  const out = await new Response(Bun.spawn(["ps", "-eo", "pid=,ppid=,rss="], { stdout: "pipe" }).stdout).text();
+  const all = out.split("\n").map((l) => l.trim().split(/\s+/).map(Number)).filter((a) => a.length === 3);
+  const family = new Set([pid]);
+  for (let grew = true; grew;) { grew = false; for (const [p, pp] of all) if (family.has(pp!) && !family.has(p!)) { family.add(p!); grew = true; } }
+  return Math.round(all.filter(([p]) => family.has(p!)).reduce((n, a) => n + a[2]!, 0) / 1024);
+}
+
+test.skipIf(!isolated || !webviewBinary())("an HTML app: its page in a window of its own (WebKitGTK), the bridge end to end, the page kept in its box, and no process left behind", async () => {
+  const seen: string[] = [];
+  const elsewhere = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) { seen.push(new URL(req.url).pathname); return new Response("leaked", { headers: { "access-control-allow-origin": "*" } }); } });
+  cleanups.push(() => elsewhere.stop(true));
+  const out = `http://127.0.0.1:${elsewhere.port}`;
+  const p = await pairedNode();
+  const { AppStore } = await import("../../apps/src/store.ts");
+  const store = new AppStore({ projectDir: p.mainDir });
+  store.save("probe", { manifest: { name: "Probe", tier: "html", actions: {
+    bump: { type: "state", patch: [{ op: "replace", path: "/count", value: 2 }] },
+    report: { type: "state", patch: [{ op: "add", path: "/report", value: "{{params.r}}" }] },
+    stayed: { type: "state", patch: [{ op: "add", path: "/stayed", value: true }] } } },
+    html: probePage(out), files: { "lib/label.js": "export const label = (n) => `count ${n}`;", "lib/note.txt": "a note" }, data: { count: 1 } });
+  store.save("plain", { manifest: { name: "Plain" }, ui: [{ id: "root", component: "Text", text: "Hello" }], data: {} });
+  const data = () => (store.load("probe")?.data ?? {}) as { count?: number; report?: string; stayed?: boolean };
+  const app = await launch(p.nodeDir);
+  type Rows = Extract<Command, { t: "appRows" }>;
+  const rows = () => (app.commands.filter((c): c is Rows => c.t === "appRows").at(-1)?.rows ?? []);
+  const words = () => rows().filter((r) => r.kind === "text" && !r.key.endsWith("#t")).map((r) => r.text).join(" | ");
+
+  await app.until((x) => x.view === "app" && x.linked, "linked");
+  app.act({ t: "mode", value: "apps" });
+  const v = await app.until((x) => x.mode === "apps" && x.apps.length === 2, "the apps in the list");
+  // Marked: it opens a window of its own.
+  expect(v.apps.map((a) => [a.id, a.tag]).sort()).toEqual([["plain", ""], ["probe", "Web page"]]);
+  const t0 = Date.now();
+  app.act({ t: "selectApp", id: "probe" });
+  await waitFor(() => words() === "Shown in its own window.", 30_000, "the app's window up");
+  const upMs = Date.now() - t0;
+  const [w] = await webviews(p.nodeBase);
+  expect(w && isAlive(w.pid)).toBe(true);
+  await waitFor(() => data().stayed === true, 30_000, "the page did everything and is still there");
+  const r = JSON.parse(data().report!) as Record<string, unknown>;
+  // The bridge: where it is, the app's data, an action run by the main daemon, the changed data pushed back.
+  expect(r).toMatchObject({ theme: SCHEME, platform: "desktop", state: JSON.stringify({ count: 1 }), top: true, bumped: true, unknownAction: "refused", ownFile: "ok:a note" });
+  expect(String(r.pushed).split(",").at(-1)).toBe("2");
+  expect(data().count).toBe(2);
+  // The box: an origin of its own (no cookie, no storage), nothing of this computer's API, nothing outside.
+  expect(r.origin).toBe("null");
+  for (const k of ["cookie", "storage", "api", "apiStatus", "apiPost", "otherTicket", "outside"]) expect([k, String(r[k]).startsWith("refused:")]).toEqual([k, true]);
+  expect([r.apiImage, r.image]).toEqual(["refused", "refused"]);
+  expect(String(r.popup)).not.toContain("object");
+  expect(store.has("probe")).toBe(true);
+  // Nothing got out, by fetch, picture, popup, form, or by going there.
+  await Bun.sleep(300);
+  expect(seen).toEqual([]);
+  // The window said the page tried to leave.
+  await app.until((x) => x.appToasts.some((t) => t.tone === "error" && t.text.includes("which is outside it")), "the refused navigation said");
+  const mb = await memoryOf(w!.pid);
+  console.log(`[gui] HTML app window: up in ${upMs} ms, ${mb} MB with WebKitGTK's own processes`);
+  await shot("desktop-html-main");
+  // "Bring it back": the app's window comes to the front (here, over the main window: this display has no window
+  // manager to place them side by side).
+  app.act({ t: "appPress", key: "html#raise", n: 1 });
+  await shot("desktop-html");
+
+  // Another app chosen: the window and its process go.
+  app.act({ t: "selectApp", id: "plain" });
+  await waitFor(() => !isAlive(w!.pid), 10_000, "the webview gone when another app is chosen");
+  await waitFor(async () => (await webviews(p.nodeBase)).length === 0, 5000, "no webview left");
+  // Chosen again, then Apps is left for the chats: gone again, and offered again on the way back.
+  app.act({ t: "selectApp", id: "probe" });
+  await waitFor(() => words() === "Shown in its own window.", 30_000, "the app's window up again");
+  const [w2] = await webviews(p.nodeBase);
+  app.act({ t: "mode", value: "chats" });
+  await waitFor(() => !isAlive(w2!.pid), 10_000, "the webview gone when Apps is left");
+  app.act({ t: "mode", value: "apps" });
+  await waitFor(() => words() === "Shown in its own window, which is closed now.", 10_000, "offered again");
+  await shot("desktop-html-closed");
+  app.act({ t: "appPress", key: "html#open", n: 2 });
+  await waitFor(() => words() === "Shown in its own window.", 30_000, "opened again");
+  // The window's own process is killed outright (no goodbye): the webview still goes, because its stdin closed.
+  const [w3] = await webviews(p.nodeBase);
+  expect(w3 && isAlive(w3.pid) && w3.ppid > 1).toBe(true);
+  process.kill(w3!.ppid, "SIGKILL");
+  await waitFor(() => !isAlive(w3!.pid), 10_000, "the webview gone with the app's process");
+  await waitFor(async () => (await webviews(p.nodeBase)).length === 0, 5000, "no webview left behind");
+}, 180_000);
+
+test.skipIf(!isolated)("an HTML app where no webview can run: said in words, with the main agent's console in the browser", async () => {
+  const p = await pairedNode();
+  const { AppStore } = await import("../../apps/src/store.ts");
+  new AppStore({ projectDir: p.mainDir }).save("probe", { manifest: { name: "Probe", tier: "html" }, html: "<!doctype html><title>Probe</title><p>hi</p>", data: {} });
+  // Named, and not there: as on a computer whose package was made without WebKitGTK.
+  const app = await launch(p.nodeDir, { UNIQLAW_WEBVIEW_BIN: join(p.nodeDir, "no-such-binary") });
+  type Rows = Extract<Command, { t: "appRows" }>;
+  const rows = () => (app.commands.filter((c): c is Rows => c.t === "appRows").at(-1)?.rows ?? []);
+  await app.until((x) => x.view === "app" && x.linked, "linked");
+  app.act({ t: "mode", value: "apps" });
+  await app.until((x) => x.mode === "apps" && x.apps.length === 1, "the app in the list");
+  app.act({ t: "selectApp", id: "probe" });
+  await waitFor(() => rows().some((r) => r.key === "html#browser"), 20_000, "the way to the browser");
+  expect(rows().filter((r) => r.kind === "text" && !r.key.endsWith("#t")).map((r) => r.text)).toEqual(
+    ["This app is a web page of its own. This computer can't show it in a window: the web view (WebKitGTK) is missing or did not start. It opens in the browser instead."]);
+  expect(rows().find((r) => r.key === "html#browser")!.label).toBe("Open in the browser");
+  expect(await webviews(p.nodeBase)).toEqual([]);
+  await shot("desktop-html-none");
+}, 60_000);

@@ -30,6 +30,10 @@ DESKTOP
 find "$pkg" -type d -exec chmod 0755 {} +
 find "$pkg" -type f -exec chmod 0644 {} +
 chmod 0755 "$pkg/usr/bin/uniqlaw" "$pkg/usr/bin/uniqlaw-desktop" "$pkg/usr/bin/uniqlaw-window"
+# An HTML app's own window, when this machine could build it: it needs WebKitGTK where it runs (recommended, not
+# required: without it such apps open in the browser).
+webkit=
+if [ -f "$pkg/usr/bin/uniqlaw-webview" ]; then chmod 0755 "$pkg/usr/bin/uniqlaw-webview"; webkit=", libwebkit2gtk-4.1-0, libgtk-3-0"; fi
 size=$(du -sk "$pkg/usr" | cut -f1)
 cat > "$pkg/DEBIAN/control" <<CONTROL
 Package: uniqlaw
@@ -38,7 +42,7 @@ Architecture: amd64
 Maintainer: UniQlaw <me@hans00.me>
 Installed-Size: $size
 Depends: libc6, libfontconfig1, libfreetype6, libxkbcommon0, libegl1
-Recommends: tmux, mesa-vulkan-drivers
+Recommends: tmux, mesa-vulkan-drivers$webkit
 Section: devel
 Priority: optional
 Homepage: https://github.com/hans00/uniqlaw

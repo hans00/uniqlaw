@@ -1530,6 +1530,8 @@ export struct AppItem {
     status: string,
     pinned: bool,
     problem: bool,
+    /// A word about what kind it is ("": nothing to say): an HTML app, which opens a window of its own.
+    tag: string,
     /// The app's own colour, when it has one (`own`).
     own: bool,
     accent: color,
@@ -1587,6 +1589,18 @@ component AppListRow inherits Rectangle {
             HorizontalLayout {
                 spacing: 4px;
                 Text { text: item.name; color: Theme.fg; font-size: Theme.body; font-weight: 600; overflow: elide; horizontal-stretch: 1; }
+                if item.tag != "": VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    Rectangle {
+                        width: tag.preferred-width + 10px;
+                        height: tag.preferred-height + 2px;
+                        border-radius: 4px;
+                        border-width: 1px;
+                        border-color: Theme.muted.with-alpha(0.45);
+                        tag := Text { text: item.tag; color: Theme.muted; font-size: Theme.s * 0.85; accessible-role: text; }
+                    }
+                }
                 if item.pinned: Text { text: "★"; color: Theme.accent; font-size: Theme.s; vertical-alignment: center; horizontal-stretch: 0; accessible-role: text; accessible-label: "pinned"; }
             }
             if item.status != "": Text { text: item.status; color: item.problem ? Theme.danger : Theme.muted; font-size: Theme.s; overflow: elide; }
@@ -1632,7 +1646,7 @@ component AppTile inherits Rectangle {
         }
         Rectangle { vertical-stretch: 1; }
         Text { text: item.name; color: Theme.fg; font-size: Theme.body; font-weight: 700; overflow: elide; }
-        Text { text: item.status; color: item.problem ? Theme.danger : Theme.muted; font-size: Theme.s; overflow: elide; }
+        Text { text: item.tag != "" && item.status != "" ? item.tag + " · " + item.status : item.tag + item.status; color: item.problem ? Theme.danger : Theme.muted; font-size: Theme.s; overflow: elide; }
     }
     ta := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
 }

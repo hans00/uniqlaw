@@ -83,7 +83,8 @@ export interface AppRowsView {
 
 // What the rest of the window's state says about apps (ViewState, view.ts): Chats | Apps, the list, the app shown.
 /** accent: the app's own colour as this theme shows it ("": the window's); accentFg: what is written on it. */
-export interface AppItemV { id: string; name: string; icon: string; status: string; pinned: boolean; problem: boolean; accent: string }
+/** tag: a word about what kind it is (an HTML app, which opens a window of its own); "": nothing to say. */
+export interface AppItemV { id: string; name: string; icon: string; status: string; pinned: boolean; problem: boolean; accent: string; tag: string }
 export interface AppHeadV { id: string; name: string; status: string; pinned: boolean; agent: string; note: string; error: string; loading: boolean; accent: string; accentFg: string }
 export interface AppsV { mode: "chats" | "apps"; apps: AppItemV[]; app: AppHeadV; appToasts: { text: string; tone: string }[]; appsHint: string; tooDeep: string }
 /** No app is shown. */
