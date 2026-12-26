@@ -326,7 +326,9 @@ function Gauge({ n, host }: P) {
 function Stat({ n, host }: P) {
   const v = (p: string) => host.state.value(n, p);
   const trend = v("trend"), spark = v("sparkline"), delta = show(v("delta"));
-  const g = Array.isArray(spark) && spark.length > 1 ? chartGeometry({ type: "sparkline", data: spark }, 96, 28) : undefined;
+  // One line: a list of numbers. (A list of objects would draw one line a key, all alike.)
+  const nums = Array.isArray(spark) ? spark.filter((x): x is number => typeof x === "number") : [];
+  const g = nums.length > 1 ? chartGeometry({ type: "sparkline", data: nums }, 96, 28) : undefined;
   return <div class={`a-stat tone-${tone(n.component.tone)}`}>
     {n.component.label !== undefined && <span class="a-label">{show(v("label"))}</span>}
     <span class="a-stat-value">{show(v("value"))}{n.component.unit !== undefined && <span class="a-stat-unit">{show(v("unit"))}</span>}

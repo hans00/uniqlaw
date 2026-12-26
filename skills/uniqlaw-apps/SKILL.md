@@ -1,6 +1,6 @@
 ---
 name: uniqlaw-apps
-description: Make and change the owner's UniQlaw apps — small screens they open in the Apps tab of the web console, the phone app and the desktop app: a remote for their devices, a tracker, a dashboard, a form. Read this before `app_save`, `app_patch` or `app_data`: it has the components (catalog `uniqlaw:apps/v1`), how bindings work, how actions (`state`, `http`, `tool`, `agent`) and sources (`poll`) are written, and worked examples.
+description: Make and change the owner's UniQlaw apps — small screens they open in the Apps tab of the web console and the phone app: a remote for their devices, a tracker, a dashboard, a form. Read this before `app_save`, `app_patch` or `app_data`: it has the components (catalog `uniqlaw:apps/v1`), how bindings work, how actions (`state`, `http`, `tool`, `agent`) and sources (`poll`) are written, and worked examples.
 ---
 
 # UniQlaw apps
@@ -33,7 +33,7 @@ To put new information into an app later (from a chat, or from a cron job of you
 
 Every component: `{"id": "...", "component": "Name", ...properties}`. Ids are letters, digits and `_` (no `-`), unique in the app. A parent names its children by id. Optional on any: `weight` (share of a Row/Column), `@accessibility: {label}`.
 
-**A value** is a literal, or `{"@path": "/pointer"}` (read from the data model; inside a List template a path without a leading `/` is relative to the item), or `{"@call": "formatString", "args": {"value": "${/a} of ${/b}"}}`. Other functions: `formatNumber {value, decimals?}`, `formatCurrency {value, currency}`, `formatDate {value, format}`, `pluralize {count, one, other}`. A plain string is never interpolated: `"${/a}"` as text shows literally.
+**A value** is a literal, or `{"@path": "/pointer"}` (read from the data model; inside a List template a path without a leading `/` is relative to the item), or `{"@call": "formatString", "args": {"value": "${/a} of ${/b}"}}`. Other functions: `formatNumber {value, decimals?}`, `formatCurrency {value, currency}`, `formatDate {value, format}`, `pluralize {value, one, other}`. A plain string is never interpolated: `"${/a}"` as text shows literally.
 
 **Children**: `["id1", "id2"]`, or a template `{"componentId": "row", "path": "/items"}` that repeats `row` for every item of the list at `/items`.
 
@@ -52,19 +52,20 @@ Inputs change the screen's own copy of the data at once (so the switch moves), t
 | `Tabs` | `tabs`*: `[{title, child}]` |
 | `Accordion` | `items`*: `[{title, child, open?}]` |
 | `Modal` | `trigger`* (a Button's id), `content`* |
-| `Divider` | `axis` · `Spacer`: `size` (none = takes the free room) |
+| `Divider` | `axis` (horizontal, vertical) |
+| `Spacer` | `size` (none = takes the free room) |
 
 ### Showing
 
 | component | properties |
 |---|---|
-| `Text` | `text`* (simple Markdown), `variant`: `body`, `caption` |
+| `Text` | `text`* (simple Markdown), `variant`: body, caption |
 | `Markdown` | `text`* (headings, lists, tables, code) |
 | `Icon` | `name`*: an icon name (below) |
 | `Image` | `url`*, `description`, `fit`, `variant` (icon, avatar, smallFeature, mediumFeature, largeFeature, header), `refresh` (seconds: fetched again, for a camera snapshot). `http(s)` URLs are fetched by the daemon |
-| `Stat` | `value`*, `label`, `unit`, `trend` (up, down, flat), `delta`, `tone`, `sparkline` (a list of numbers) |
+| `Stat` | `value`*, `label`, `unit`, `trend` (up, down, flat), `delta`, `tone`, `sparkline` (a list of numbers; other items are left out) |
 | `Badge` | `text`*, `tone` |
-| `Progress` | `value`*, `max` (100), `variant`: `bar`, `ring`; `label`, `tone` |
+| `Progress` | `value`*, `max` (100), `variant`: bar, ring; `label`, `tone` |
 | `Gauge` | `value`*, `min`, `max`, `unit`, `label`, `segments`: `[{to, tone}]` |
 | `Chart` | `type`*: line, bar, area, pie, scatter, sparkline; `data`* (a list of objects, or of numbers); `x` (the key of the labels); `series`: `[{key, label?}]`; `title`, `height` |
 | `Table` | `rows`* (a list of objects), `columns`*: `[{key, label?, kind?: text/number/badge/progress, sortable?, align?, tones?: {value: tone}, max?}]`, `action` (a row was picked: `params.row`, `params.index`), `empty` |

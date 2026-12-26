@@ -8,6 +8,7 @@ export const LIVING_ROOM_DATA: Json = {
   ac: { target: 24.5, current: 26.1, humidity: 55, mode: "cool" },
   media: { title: "Blue in Green", artist: "Miles Davis", position: 42, duration: 337, volume: 30 },
   scenes: [{ name: "Movie", id: "movie" }, { name: "Dinner", id: "dinner" }],
+  temps: [25.2, 25.9, 26.1],
   history: [{ t: "10:00", temp: 25.2, hum: 50 }, { t: "11:00", temp: 25.9, hum: 52 }, { t: "12:00", temp: 26.1, hum: 55 }],
   cover: { position: 40 },
 };
@@ -36,7 +37,7 @@ export const LIVING_ROOM_UI: Component[] = [
     closeAction: { event: { name: "cover", context: { do: "close" } } }, positionAction: { event: { name: "cover", context: { do: "set" } } } },
   { id: "sensors", component: "Column", children: ["stats", "gauge", "chart", "table", "reload"] },
   { id: "stats", component: "Grid", columns: 2, children: ["temp", "hum"] },
-  { id: "temp", component: "Stat", label: "Temperature", value: { "@path": "/ac/current" }, unit: "°C", trend: "up", sparkline: { "@path": "/history" } },
+  { id: "temp", component: "Stat", label: "Temperature", value: { "@path": "/ac/current" }, unit: "°C", trend: "up", sparkline: { "@path": "/temps" } },
   { id: "hum", component: "Stat", label: "Humidity", value: { "@path": "/ac/humidity" }, unit: "%" },
   { id: "gauge", component: "Gauge", label: "Humidity", value: { "@path": "/ac/humidity" }, min: 0, max: 100, unit: "%", segments: [{ to: 40, tone: "warning" }, { to: 70, tone: "success" }, { to: 100, tone: "error" }] },
   { id: "chart", component: "Chart", type: "line", data: { "@path": "/history" }, x: "t", series: [{ key: "temp", label: "°C" }, { key: "hum", label: "%" }] },
