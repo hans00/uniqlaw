@@ -94,7 +94,7 @@ UniQlaw 要的是這些小程式有**一個統一的入口**，而且在 web con
 
 - **Adaptive Cards。** 純宣告式卡片（[概觀](https://learn.microsoft.com/en-us/adaptive-cards/)）。動作模型綁在 Bot Framework 的 invoke activity 上（[Universal Actions](https://learn.microsoft.com/en-us/adaptive-cards/authoring-cards/universal-action-model)）。React Native 的 renderer 是社群的，最後一版 2025-08（[npm](https://registry.npmjs.org/adaptivecards-reactnative)）。沒有 Rust renderer。方向已轉向 Copilot / Teams / Outlook。
 - **json-render。** Catalog 用 Zod 定義，spec 是 `root` 加一張扁平的 `elements` 表。**有官方的 `@json-render/react-native`**，也有 React、Vue、Svelte、Solid（[repo](https://github.com/vercel-labs/json-render)）。還在 0.x，變得很快。沒有 Rust renderer。
-- **BRICKS。** 互動式看板平台。應用程式是 Canvas（畫面）、Brick（可見元件）、Generator（不可見的處理單元，例如 HTTP、MQTT、BLE、MCP）、Data（Property Bank），以 Event → Action 串起來，版面用 96×54 的格線絕對定位（來源：BRICKS MCP server 的 getting started 文件）。公開文件列的 runtime（Foundation）平台是 iOS、Android、macOS、Windows、Linux、TV（[foundation](https://docs.bricks.tools/foundation.md)）。**另外有 web runtime**，而且之後打算開源，讓別人自己做 runtime，但那是一段時間之後的事（來源：Hans，2026-12-26；公開文件沒有寫）。在那之前沒有可以嵌進 UniQlaw 三端的 renderer，所以這份設計不把它當第一層的標準；開源之後，可以評估把它當另一種 renderer，或把 BRICKS 裝置當成 app 的一種顯示端。
+- **BRICKS。** 互動式看板平台。應用程式是 Canvas（畫面）、Brick（可見元件）、Generator（不可見的處理單元，例如 HTTP、MQTT、BLE、MCP）、Data（Property Bank），以 Event → Action 串起來，版面用 96×54 的格線絕對定位（來源：BRICKS MCP server 的 getting started 文件）。公開文件列的 runtime（Foundation）平台是 iOS、Android、macOS、Windows、Linux、TV（[foundation](https://docs.bricks.tools/foundation.md)）。**另外有 web runtime**，而且之後打算開源，讓別人自己做 runtime，但那是一段時間之後的事（來源：Hans，2026-12-26；公開文件沒有寫）。它還沒開源，離開源也還有一段時間，所以這份設計現在不評估把它嵌進三端，也不把它當第一層的標準；開源之後，可以評估把它當另一種 renderer，或把 BRICKS 裝置當成 app 的一種顯示端。
 - **Home Assistant** 是 IoT 這個情境的前例：dashboard 是一組宣告式的 card，狀態和動作走同一條 WebSocket，`subscribe_entities` 推狀態，`call_service` 做動作（[WebSocket API](https://contributors.home-assistant.io/core/internals/websocket-api/)、[custom card](https://contributors.home-assistant.io/frontend/custom-ui/card/)）。
 - **廠商產品。** Claude Artifacts 有每個 artifact 自己的持久儲存，也能從 artifact 裡呼叫模型（[說明](https://support.claude.com/en/articles/17153992-create-and-use-artifacts)）。OpenClaw 的 Canvas 讓 agent 交出 HTML，存成文件後由 gateway 提供（[canvas](https://docs.openclaw.ai/platforms/mac/canvas)）。兩者都是「沙箱裡的 HTML」這條路。
 - **影片裡的系統。** 二手資料指向 DeepSeek Harness 的插件體系（「智能體即應用」），但**沒有一手來源能確認**，它的插件 UI 怎麼做、怎麼託管也沒查到。這份設計因此沒有參考它的實作，只取它的概念：每個小工具背後有 agent，再由一個總控把它們串起來。
@@ -123,9 +123,9 @@ UniQlaw 要的是這些小程式有**一個統一的入口**，而且在 web con
 | json-render | 官方 React（要 `preact/compat`） | **自己畫** | 官方原生 renderer |
 | Adaptive Cards | 官方 JS | 沒有 | 社群，已停滯 |
 | MCP Apps（HTML） | iframe，原生支援 | **要 webview，Slint 沒有現成的**；怎麼嵌是 P0 spike (4) | WebView，橋要自己接 |
-| BRICKS | 有 web runtime，但還沒開源，現在不能嵌 | 現在不能嵌 | 現在不能嵌 |
+| BRICKS | 有 web runtime，還沒開源；開源後再評估 | 開源後再評估 | 開源後再評估 |
 
-Slint 的兩個事實決定了桌面那一端的做法：
+Slint 的幾個事實決定了桌面那一端的做法：
 
 - **目前沒有可上線的 webview。** 這是技術現況，不是政策：
   - Slint 沒有 webview 元件。「webview element」是一個還開著的 issue（[#3930](https://github.com/slint-ui/slint/issues/3930)），維護者提的做法之一「嵌入原生視窗」也還是 RFC（[#4640](https://github.com/slint-ui/slint/issues/4640)）。
@@ -133,7 +133,7 @@ Slint 的兩個事實決定了桌面那一端的做法：
   - `wry`（0.58.2）在 Linux 用 WebKitGTK。它的子視窗「Only X11 is supported」「This method won't work on Wayland」；要同時支援 Wayland，得用 `build_gtk` 放進一個 GTK 容器（[docs.rs](https://docs.rs/wry/latest/wry/struct.WebViewBuilder.html)、[README](https://raw.githubusercontent.com/tauri-apps/wry/dev/README.md)）。Slint 的視窗是 winit 的，沒有 GTK 容器，而這個視窗就是為了 Wayland 才從 GPUI 換成 Slint 的。
   - 所以「把 webview 嵌進 Slint 視窗的一塊區域」在 Wayland 上沒有現成的路。可行的方向列在 §4.4，由 P0 spike (4) 查。
 - **畫圖不成問題。** `Path` 的 `commands`（SVG path 字串）可以在執行時綁定，有 stroke 和 fill，也有 `ArcTo` 和 `@conic-gradient`（[Path](https://docs.slint.dev/latest/docs/slint/reference/elements/path/)、[brushes](https://docs.slint.dev/latest/docs/slint/reference/property-types/colors-and-brushes/)）。圖片可以在執行時從記憶體裡的 PNG / JPEG 載入（`Image::load_from_data`，[文件](https://docs.slint.dev/latest/docs/rust/slint/struct.Image)）。圖表、環、儀表都可以由共用模組算出 path 字串，交給 Slint 畫（§4.3）。
-- **現成的 widget**（[std-widgets](https://docs.slint.dev/latest/docs/slint/reference/std-widgets/overview/)）：Button、CheckBox、ComboBox、ProgressIndicator、RadioGroup、Slider、SpinBox、Spinner、Switch、LineEdit、TextEdit、ListView、ScrollView、StandardListView、StandardTableView（有 `sort-ascending` / `sort-descending` callback）、TabWidget、GridBox、GroupBox、DatePickerPopup、TimePickerPopup。**沒有**檔案對話框（[#9781](https://github.com/slint-ui/slint/issues?q=is%3Aissue+file+dialog) 還開著）、選色器、月曆檢視、地圖。
+- **現成的 widget**（[std-widgets](https://docs.slint.dev/latest/docs/slint/reference/std-widgets/overview/)）：Button、CheckBox、ComboBox、ProgressIndicator、RadioGroup、Slider、SpinBox、Spinner、Switch、LineEdit、TextEdit、ListView、ScrollView、StandardListView、StandardTableView（有 `sort-ascending` / `sort-descending` callback）、TabWidget、GridBox、GroupBox、DatePickerPopup、TimePickerPopup。**沒有**檔案對話框（[#9781](https://github.com/slint-ui/slint/issues/9781) 還開著，維護者建議 Rust 用 `rfd` crate）、選色器、月曆檢視、地圖、影片元件（只有 GStreamer 和 ffmpeg 的[範例](https://github.com/slint-ui/slint/tree/master/examples)）。`TabWidget` 的分頁不能用 `for` 產生（[PR #12368](https://github.com/slint-ui/slint/pull/12368) 還沒合併）。`StandardTableView` 的儲存格文件上只有文字。`GridLayout` 從 1.15.0 起支援 `for`，之後幾版還在修它的 panic（[CHANGELOG](https://raw.githubusercontent.com/slint-ui/slint/master/CHANGELOG.md)）。
 - **畫任意深度的樹有兩條路。** 一是把樹攤平成一份有深度上限的清單，用編譯好的元件畫（`a2ui-slint` 的做法）。二是 `slint-interpreter`（1.19.1，授權和 Slint 本體相同，三選一：GPL-3.0、Royalty-free 2.0、商用），在執行時從 catalog 的樣板產生 `.slint` 再載入（[文件](https://docs.slint.dev/latest/docs/rust/slint_interpreter/)）。第二條路沒有深度限制，但要把編譯器帶進執行檔，而且要和我們 patch 過的 `i-slint-core` 對上版本。要先做 spike 才能定（§6 P0）。
 
 ## 4. 推薦架構
@@ -164,7 +164,7 @@ Slint 的兩個事實決定了桌面那一端的做法：
 
 **不採用的：** AG-UI（§2.6）、Adaptive Cards（綁 Bot Framework，卡片不是 app）。
 
-**BRICKS：現在不用，開源後再評估。** 它有 web runtime，但還沒開源，現在沒有可以嵌進三端的 renderer（§2.5）。等它開源，有兩個方向可以評估：把 BRICKS 當成第一層之外的另一種 renderer（`tier` 多一個值），或把 BRICKS 裝置當成 UniQlaw app 的一種顯示端。這兩件事都不影響現在的設計，app 的資料模型和動作都在 daemon，換或加一種畫法不用動它們。
+**BRICKS：現在不用，開源後再評估。** 它有 web runtime，但還沒開源，離開源還有一段時間（§2.5），所以現在不評估怎麼嵌。等它開源，有兩個方向可以評估：把 BRICKS 當成第一層之外的另一種 renderer（`tier` 多一個值），或把 BRICKS 裝置當成 UniQlaw app 的一種顯示端。這兩件事都不影響現在的設計，app 的資料模型和動作都在 daemon，換或加一種畫法不用動它們。
 
 ### 4.2 資料模型
 
@@ -267,8 +267,8 @@ Slint 的兩個事實決定了桌面那一端的做法：
 | TextField | 低 | 低 | 低：`LineEdit` / `TextEdit`，輸入法已驗證過 | P1 |
 | CheckBox | 低 | 低 | 低 | P1 |
 | ChoicePicker | 低 | 中：多選要自己畫 | 中：單選 `ComboBox`，多選自己畫 | P1 |
-| Slider | 低 | 中：RN 核心沒有，要加套件或自己畫 | 低 | P1 |
-| DateTimeInput | 低 | 中：要加日期選擇的套件 | 中：`DatePickerPopup`、`TimePickerPopup` | P1 |
+| Slider | 低 | 中：RN 核心沒有，要加 `@react-native-community/slider` 或自己畫 | 低 | P1 |
+| DateTimeInput | 低 | 中：RN 核心沒有，要加 `@react-native-community/datetimepicker` | 中：`DatePickerPopup`、`TimePickerPopup` | P1 |
 | Video | 低 | 中：要加 `expo-video` | 高：沒有影片元件，佔位加「用系統播放器開啟」 | P2 |
 | AudioPlayer | 低 | 中：要加 `expo-audio` | 高：同上 | P2 |
 
@@ -276,7 +276,7 @@ Slint 的兩個事實決定了桌面那一端的做法：
 
 | 元件 | Web | 手機 | 桌面 | 階段 |
 |---|---|---|---|---|
-| **Grid**（欄數、間距，窄螢幕自動換行） | 低 | 低 | 中：位置由共用模組算，絕對定位 | P1 |
+| **Grid**（欄數、間距，窄螢幕自動換行） | 低 | 低 | 中：`GridLayout` 1.15 起能用 `for`，但還在修；不穩的話由共用模組算位置，絕對定位 | P1 |
 | **Spacer** | 低 | 低 | 低 | P1 |
 | **Accordion** | 低 | 低 | 低 | P1 |
 
@@ -312,7 +312,7 @@ Slint 的兩個事實決定了桌面那一端的做法：
 | **Rating** | 低 | 低 | 低 | P2 |
 | **DateRange** | 低 | 中 | 中 | P2 |
 | **ColorPicker**（色相環、亮度、預設色票） | 低：`<input type="color">` 加色票 | 高：自己畫 | 高：自己畫（`@conic-gradient` 加 `TouchArea`） | P2 |
-| **FilePicker**（選檔案；`source: "camera"` 拍照） | 低 | 低：已有 `expo-document-picker`；拍照要加 `expo-image-picker` | 高：Slint 沒有檔案對話框，要另外接系統的（例如 xdg portal）；拍照不支援 | P2 |
+| **FilePicker**（選檔案；`source: "camera"` 拍照） | 低 | 低：已有 `expo-document-picker`；拍照要加 `expo-image-picker` | 高：Slint 沒有檔案對話框，要加 `rfd` crate；拍照不支援 | P2 |
 
 - FilePicker 選到的檔案上傳到 daemon，動作拿到的是檔案的 id。手機沿用現有的上傳（`PhoneUploads`），console 和桌面要各補一條路。
 
@@ -323,7 +323,7 @@ Slint 的兩個事實決定了桌面那一端的做法：
 | **Calendar**（月檢視，日期上有標記，點一天觸發動作） | 中 | 中 | 高：沒有月曆檢視，自己用格子畫 | P2 |
 | **Map**（點位、路線，點一個點觸發動作） | 高 | 高 | 高 | P2 |
 
-- **Map 是整份 catalog 裡最貴的。** Console 沒有 build 步驟，不能直接裝地圖套件，要自己做圖磚的拼接和拖曳縮放，或把一個地圖函式庫的檔案放進 repo。手機可以用原生地圖套件，或用同一份 web 實作放進 WebView。桌面第一版只畫不能拖曳的靜態圖（圖磚拼起來加點位），外加「在地圖 app 開啟」。圖磚從哪裡來還沒決定（§7 Q2）。
+- **Map 是整份 catalog 裡最貴的。** Console 沒有 build 步驟，不能直接裝地圖套件，要自己做圖磚的拼接和拖曳縮放，或把一個地圖函式庫的檔案放進 repo。手機的原生地圖套件（`react-native-maps`、`expo-maps`）在 Android 上都要 Google Maps 的 API key（[文件](https://docs.expo.dev/versions/latest/sdk/map-view/)），所以手機也用自己拼圖磚的做法，邏輯和 web 共用。桌面第一版只畫不能拖曳的靜態圖（圖磚拼起來加點位），外加「在地圖 app 開啟」。圖磚從哪裡來還沒決定（§7 Q2）。
 
 *組合元件（6），由共用模組展開，三端不用另外畫*
 
@@ -536,7 +536,7 @@ PUT    /api/apps/<id>/pin              釘選、排序
 
 | 階段 | 內容 | 做完之後能用什麼 |
 |---|---|---|
-| **P0 spike** | 四個都是這份設計還沒被證實的地方。(1) Slint 畫動態的樹：攤平 vs `slint-interpreter`，看執行檔大小、和 patch 過的 `i-slint-core` 是否相容、輸入元件能不能用；用最深的組合元件（Thermostat）和一張用 `Path` 畫的 Chart 當測試案例。(4) 桌面怎麼嵌 HTML：§4.4 的四個方向，在 GNOME Wayland 上實測。(2) 共用模組驗證 A2UI v1.0 的 schema，不 import 套件。(3) §4.4 的隔離：帶 ticket 的路由加 CSP `sandbox`，在 iframe 和 RN WebView 裡各確認讀不到 cookie、打不了 API、資源檔載得到，並各接一次 MCP Apps 的橋，用官方 `App` 類別寫的範例 app 測 | 四個答案，寫進這份文件 |
+| **P0 spike** | 四個都是這份設計還沒被證實的地方。(1) Slint 畫動態的樹：攤平 vs `slint-interpreter`，看執行檔大小、和 patch 過的 `i-slint-core` 是否相容、輸入元件能不能用；用最深的組合元件（Thermostat）和一張用 `Path` 畫的 Chart 當測試案例。(2) 共用模組驗證 A2UI v1.0 的 schema，不 import 套件。(3) §4.4 的隔離：帶 ticket 的路由加 CSP `sandbox`，在 iframe 和 RN WebView 裡各確認讀不到 cookie、打不了 API、資源檔載得到，並各接一次 MCP Apps 的橋，用官方 `App` 類別寫的範例 app 測。(4) 桌面怎麼嵌 HTML：§4.4 的四個方向，在 GNOME Wayland 上實測 | 四個答案，寫進這份文件 |
 | **P1 核心 + web** | `apps` 的儲存、`app_*` 工具、skill、HTTP 路由、`app` 事件；動作 `state`、`http`、`agent`、`tool`；`poll` source；**整份 catalog 的 schema（49 個）和共用模組（驗證、組合元件的展開、圖表的幾何）**；console 的 Apps 頁籤和 P1 的 37 個元件；手機的 Apps 分頁（WebView） | Web 和手機可以用宣告式的 app，IoT 可以用 HTTP 控制 |
 | **P2 原生** | 手機的原生 renderer（加 `react-native-svg` 等套件）；桌面的 link op、`view.ts` 和 Slint renderer、tray 的釘選；三端補上 P2 的 12 個元件 | 三端都是原生的第一層，catalog 齊全 |
 | **P3 HTML 與腳本** | 第二層：web 的 iframe、手機的 WebView、桌面照 spike (4) 的結果做 webview（「在瀏覽器開啟」留作退路）；`command` 動作和 `command` source | 任意的 UI；MQTT 之類的串流 |
@@ -550,10 +550,11 @@ PUT    /api/apps/<id>/pin              釘選、排序
 
 1. **Agent 動作帶出去的資料，要不要標成「外部內容」。** 例子：通知面板列出一封信，主旨是別人寫的。擁有者按「幫我回這封」，這個 `agent` 動作的 prompt 裡會帶著那個主旨。按鈕是擁有者按的，所以這則訊息是受信任的人類訊息；但主旨是外面來的文字，裡面可能寫著給 agent 的指示。
    - (a) 動作本身算人類訊息，但從資料模型帶出的值在 prompt 裡標成資料，照現有對外部內容的處理走（§10.4）。**推薦。**
+   - HTML app 的 `ui/message` 是同一題，而且更直接：那則訊息的整段文字是 app 的腳本組出來的，腳本手上可能有它從外面抓來的內容。選 (a) 的話，`ui/message` 的文字整段標成「來自 app `<id>`」的資料。
    - (b) 整則都當成人類訊息，不區分。比較簡單，但等於讓任何寫得進 app 資料的東西都能用擁有者的身分對 agent 說話。
-2. **Map 的圖磚從哪裡來。** Map 元件要地圖的圖磚。選項：
-   - (a) 預設用 OpenStreetMap 的公開圖磚，由 daemon 代抓並快取，client 不直接連第三方。**推薦**，但它的使用政策對用量有限制（這次沒有查政策的原文，見 §8）。
-   - (b) 圖磚的網址在 `settings.json` 設定，沒設定就不畫底圖，只畫點位。
+2. **Map 的圖磚從哪裡來。** Map 元件要地圖的圖磚。OpenStreetMap 公開圖磚的[使用政策](https://operations.osmfoundation.org/policies/tiles/)要求：User-Agent 要寫明是哪個 app、地圖上要清楚標示出處、照快取標頭快取、不能預先大量抓或離線使用；它沒有服務保證，也「generally do not recommend」在前面放自己的快取 proxy。選項：
+   - (a) 圖磚的網址放在 `settings.json`，預設是 OpenStreetMap，由各端直接抓（照政策帶 User-Agent、標示出處）。個人用量在政策範圍內，要換成自己的或付費的圖磚只改設定。**推薦。** 代價是各端會直接連到圖磚的伺服器，console 的 CSP 要放行那個網域的圖片。
+   - (b) 沒有預設值，沒設定就不畫底圖，只畫點位。
    - (c) Map 先不放進 catalog，要地圖的 app 用第二層。
 
 ## 8. 沒查到或沒驗證的
@@ -563,10 +564,9 @@ PUT    /api/apps/<id>/pin              釘選、排序
 - `a2ui-slint` 是否符合最終的 A2UI v1.0。
 - Slint 能不能遞迴地實例化元件（設計假設不能，所以才有攤平和 interpreter 兩條路；P0 會確認）。
 - 桌面嵌 HTML 的四個方向（§4.4）都沒有試過。`wry` 的限制是從它的文件讀來的；獨立的 GTK 視窗能不能和 Slint 的 app 配合、Servo 範例在我們的視窗裡跑不跑得起來，都要等 P0 spike (4)。
-- §4.3 難度表裡關於 Slint 的部分，widget 清單、`Path`、`Image`、漸層是從文件查的（<https://docs.slint.dev/latest/> 標示自己是下一版的文件，可能比 1.19.1 新一點）。以下是照經驗寫的，沒有查：Slint 沒有影片元件；`TabWidget` 不能動態產生分頁；`StandardTableView` 的儲存格只能放文字；用 xdg portal 接檔案對話框可行。
-- §4.3 難度表裡關於手機的部分，`react-native-svg`、`expo-document-picker`、`expo-image-picker` 查過。以下沒有查：RN 核心沒有 Slider 和日期選擇元件、`expo-video` 和 `expo-audio` 是目前該用的套件名稱、原生地圖套件在 Expo 58 的狀況。
+- §4.3 難度表裡關於 Slint 的事實是從文件、CHANGELOG 和 issue 查的（<https://docs.slint.dev/latest/> 可能比 1.19.1 新一點）。沒有試過的：`rfd` 在我們的視窗裡能不能用；`StandardTableView` 的儲存格除了文字有沒有別的辦法（文件只列了文字）。
+- §4.3 難度表裡關於手機的套件都從 Expo SDK 58 的文件查過名稱和存在，沒有裝起來試。
 - 難度是估計，不是量過的工作量；P0 spike (1) 之後 Slint 那一欄可能要改。
-- OpenStreetMap 公開圖磚的使用政策原文。
 - §4.4 的隔離做法（CSP `sandbox` 給 opaque origin、`srcdoc` 繼承外層 CSP、opaque origin 的請求不帶 `SameSite=Strict` 的 cookie）是照瀏覽器規格的理解寫的，這次沒有實測，也沒有附來源；P0 (3) 會測。
 - MCP Apps draft 的最後約五分之一沒有讀完；draft 本身還會變。
 - AG-UI 的 Rust、Kotlin、Dart 社群 SDK 的成熟度（結論不依賴它們）。
