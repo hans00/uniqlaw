@@ -1,6 +1,9 @@
 // Fake provider for computer-node tests. The last prompt line decides:
 //   "perm <x>"  → asks permission for tool "Bash", then answers "allowed <x>" / "denied <x>";
 //   "slow <ms> <x>" → answers "done <x>" after <ms>;
+//   "bg <ms> <x>" → answers "started <x>" at once (the turn, and so the task, ends there), and <ms> later goes on in a
+//                    turn of its own (as a coding agent does when its background work comes back): "finished <x>",
+//                    or nothing to tell (NO_REPLY) when <x> is "quiet";
 //   "files"     → "files: <kind>:<name>=<content>, …" of the attachments;
 //   anything else → "echo: <line>".
 import { readFileSync, statSync } from "node:fs";
@@ -25,6 +28,14 @@ export default definePlugin({
     }
     m = /^slow (\d+) (.*)$/.exec(line);
     if (m) { const [, ms, x] = m; setTimeout(() => say(`done ${x}`), Number(ms)); return; }
+    m = /^bg (\d+) (.*)$/.exec(line);
+    if (m) {
+      const [, ms, x] = m;
+      say(`started ${x}`);
+      setTimeout(() => s.emit({ type: "unsolicited_turn", source: "background" }, { type: "turn_start", turnId: `bg-${s.turnId()}` },
+        { type: "text", segmentId: "b", final: x === "quiet" ? "NO_REPLY" : `finished ${x}` }, { type: "turn_end", turnId: `bg-${s.turnId()}`, reason: "done" }), Number(ms));
+      return;
+    }
     if (line === "files") { say(`files: ${input.attachments.map((a) => `${a.kind}:${a.name}=${statSync(a.path).size > 64 ? `<${statSync(a.path).size} bytes>` : readFileSync(a.path, "utf8")}`).join(", ")}`); return; }
     say(`echo: ${line}`);
   }),

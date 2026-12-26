@@ -33,7 +33,8 @@ const waitFor = async (cond: () => boolean | Promise<boolean>, ms = 10_000, what
 };
 
 /** A main daemon with a fake chat platform, and a node paired with it through the HTTP pairing flow. */
-async function pair(opts: { nodeName?: string; mainExtra?: Record<string, unknown>; via?: (mainPort: number) => number; heartbeatMs?: number; nodeWeb?: boolean; linkDownNoticeMs?: number; notifyBus?: string; nodeExtra?: Record<string, unknown> } = {}) {
+async function pair(opts: { nodeName?: string; mainExtra?: Record<string, unknown>; via?: (mainPort: number) => number; heartbeatMs?: number; nodeWeb?: boolean; linkDownNoticeMs?: number; notifyBus?: string; nodeExtra?: Record<string, unknown>;
+  /** The link's id on the computer: "" is a computer's first pairing; one paired later (or again) has an id. */ linkId?: string } = {}) {
   // A fixed port, so the main daemon can be restarted where the node expects it.
   const port = freePort();
   const nodePort = opts.nodeWeb ? freePort() : 0;
@@ -50,7 +51,8 @@ async function pair(opts: { nodeName?: string; mainExtra?: Record<string, unknow
   const nodeDir = project({ web: opts.nodeWeb ? { port: nodePort } : { enabled: false }, workers: { roots: [] }, ...opts.nodeExtra }, false);
   // The node may reach the main daemon through a proxy (silent-drop test).
   const nodeMain = opts.via ? `http://127.0.0.1:${opts.via(port)}` : base;
-  writeNodeConfig(join(nodeDir, ".uniqlaw"), { main: nodeMain, token: polled.token, computer: polled.computer });
+  if (opts.linkId) writeFileSync(join(nodeDir, ".uniqlaw", "node.json"), JSON.stringify({ links: [{ id: opts.linkId, main: nodeMain, token: polled.token, computer: polled.computer }] }), { mode: 0o600 });
+  else writeNodeConfig(join(nodeDir, ".uniqlaw"), { main: nodeMain, token: polled.token, computer: polled.computer });
   const nodeOpts = { node: { ...(opts.heartbeatMs ? { heartbeatMs: opts.heartbeatMs } : {}), ...(opts.notifyBus ? { notifications: { address: opts.notifyBus } } : {}) } };
   let node = await startDaemon(nodeDir, nodeOpts);
   cleanups.push(() => node.stop());
@@ -820,6 +822,101 @@ test("outbox: a notify made while the link is down survives a restart of the com
   expect(tg.sent.filter((m) => m.text === "finished while you were away").length).toBe(1);
 }, 60_000);
 
+// The case that was reported: the main agent hands a computer's worker a task; the worker leaves work running,
+// answers "in progress" (which completes the task) and goes on by itself when the work comes back. What it said then
+// went to the computer's "operators", which is the link, and the link dropped it.
+test("a computer's worker that goes on by itself after its task is answered: each later reply reaches the session that started it, once", async () => {
+  const p = await pair({ nodeWeb: true, linkId: "k9x" });
+  let tg = instances.at(-1)!;
+  await dm(tg, "5", "hi");
+  await waitFor(() => tg.sent.some((m) => m.text.includes("echo: hi")), 5000, "chat 5 up");
+  const got = (re: RegExp) => tg.sent.filter((m) => m.target.chatId === "5" && re.test(m.text)).length;
+  const r = await p.main.manager.startWorker("tg:5", { name: "bw", profile: "main", computer: p.computer, task: "bg 300 build", wait: true });
+  expect(r.result).toEqual({ ok: true, text: "started build" });
+  expect(p.main.manager.taskStatus(r.taskId!)?.state).toBe("completed");
+  expect(p.node.manager.listWorkers().map((w) => [w.key, w.owner])).toEqual([["worker:bw", "uplink:k9x"]]);
+  // The later turn's reply is a new message for the chat's session (which answers its chat: the fake echoes it).
+  await waitFor(() => got(/echo: finished build/) === 1, 10_000, "the later reply at the owner");
+  const input = (p.main.manager.transcript?.list("tg:5", 50, 0) ?? []).map((e) => e.text).join("\n");
+  expect(input).toContain(`[Output of your worker worker:bw@${p.computer} from its own turn (woke by itself), not an answer to an agent_ask]`);
+  expect(p.main.manager.listAgents().find((a) => a.name === `worker:bw@${p.computer}`)?.owner).toBe("tg:5");
+  // A turn with nothing to tell (NO_REPLY) sends nothing.
+  expect((await p.main.manager.ask("tg:5", `worker:bw@${p.computer}`, "bg 100 quiet", true)).result).toEqual({ ok: true, text: "started quiet" });
+  await Bun.sleep(800);
+  expect(tg.sent.filter((m) => /NO_REPLY|finished quiet/.test(m.text))).toEqual([]);
+  // Disconnected by the person at the computer: held there, like results; delivered on connect.
+  await nodeApi(p, { action: "disconnect" });
+  await p.node.manager.fireScheduled({ channelKey: "worker:bw", job: "agenda", text: "slow 0 nightly", raw: true, sourceLine: "[agenda]" });
+  await Bun.sleep(800);
+  expect(got(/done nightly/)).toBe(0);
+  await nodeApi(p, { action: "connect" });
+  await waitFor(() => got(/echo: done nightly/) === 1, 10_000, "held output after connect");
+  // The main daemon down while the worker goes on: kept on the computer, delivered once when the link is back.
+  expect((await p.main.manager.ask("tg:5", `worker:bw@${p.computer}`, "bg 1200 release", true)).result).toEqual({ ok: true, text: "started release" });
+  await p.stopMain();
+  await Bun.sleep(1800);
+  await p.startMain();
+  tg = instances.at(-1)!;
+  await waitFor(() => got(/echo: finished release/) === 1, 15_000, "output after the main daemon is back");
+  await Bun.sleep(500);
+  expect(got(/finished release/)).toBe(1);
+  expect(got(/finished build/)).toBe(0); // nothing from before is sent again
+  // Forgotten: the record of who started it goes with it.
+  await p.main.manager.stopWorker(`worker:bw@${p.computer}`, true);
+  expect(p.main.manager.computerWorkerOwner(p.computer, "bw")).toBeUndefined();
+}, 60_000);
+
+test("a computer's worker reaches the session that started it as \"owner\" (the main daemon knows who that is)", async () => {
+  const p = await pair({ linkId: "k9x" });
+  const tg = instances.at(-1)!;
+  await dm(tg, "5", "hi");
+  await waitFor(() => tg.sent.some((m) => m.text.includes("echo: hi")), 5000, "chat 5 up");
+  await dm(tg, "6", "hi");
+  await p.main.manager.startWorker("tg:5", { name: "ow", profile: "main", computer: p.computer });
+  const nm = p.node.manager;
+  // agents_list there: the owner first, under the name that works; the link's own name is never one to look for.
+  expect(nm.agentsFor("worker:ow")[0]).toMatchObject({ name: "owner", kind: "owner" });
+  const seen: string[] = [];
+  p.main.manager.events.on("event", (ev: { type: string; from?: string; to?: string; mode?: string }) => { if (ev.type === "bus" && (ev.mode === "ask" || ev.mode === "trigger")) seen.push(`${ev.mode} ${ev.from} -> ${ev.to}`); });
+  // agent_ask: answered by the chat's session on the main daemon; what the worker was shown for its owner works too.
+  const r = await nm.ask("worker:ow", "owner", "which branch", true);
+  expect(r.result).toEqual({ ok: true, text: "echo: which branch" });
+  expect((await nm.ask("worker:ow", "uplink:k9x", "and the base", true)).result).toEqual({ ok: true, text: "echo: and the base" });
+  expect(seen).toEqual([`ask worker:ow@${p.computer} -> tg:5`, `ask worker:ow@${p.computer} -> tg:5`]);
+  // notify: the owner's chat; agent_trigger: the owner answers its own chat.
+  await nm.notify("worker:ow", "owner", "tests pass");
+  await waitFor(() => tg.sent.some((m) => m.target.chatId === "5" && m.text === "tests pass"), 5000, "notify at the owner's chat");
+  await nm.trigger("worker:ow", "owner", "tell them");
+  await waitFor(() => tg.sent.some((m) => m.target.chatId === "5" && m.text === "echo: tell them"), 5000, "trigger at the owner");
+  expect(tg.sent.some((m) => m.target.chatId === "6" && /tests pass|tell them|which branch/.test(m.text))).toBe(false);
+  // send_file: into the owner's inbox on the main daemon.
+  writeFileSync(join(p.nodeDir, "log.txt"), "the log");
+  const f = await nm.sendFile("worker:ow", { path: join(p.nodeDir, "log.txt"), target: "owner" });
+  expect(f.path!.startsWith(join(stateDirOf(p.mainDir), "attachments", "agent", "tg_5") + "/")).toBe(true);
+  expect(readFileSync(f.path!, "utf8")).toBe("the log");
+  // A worker the computer's own chat started: notify to its owner is a message in that chat (a console chat, which
+  // no platform parses: it was "cannot resolve target").
+  await p.main.manager.computerChat(p.computer, "hello", "me");
+  const chatKey = `computer:${p.computer}`;
+  const inChat = () => (p.main.manager.transcript?.list(chatKey, 50, 0) ?? []).filter((e) => e.kind === "assistant").map((e) => e.text);
+  await waitFor(() => inChat().includes("echo: hello"), 5000, "the computer's chat is up");
+  await p.main.manager.startWorker(chatKey, { name: "cw", profile: "main", computer: p.computer });
+  expect(await nm.notify("worker:cw", "owner", "build ok")).toMatchObject({ target: "owner" });
+  await waitFor(() => inChat().includes("build ok"), 5000, "notify in the computer's chat");
+  expect(pendingNotes(p.main, chatKey).some((n) => n.text === "build ok" && n.label.includes(`worker:cw@${p.computer}`))).toBe(true);
+  // A worker started before the main daemon kept this: the first session that gives it a task is its owner.
+  await p.main.manager.startWorker("api", { name: "old", profile: "main", computer: p.computer });
+  (p.main.manager as unknown as { deps: { store: StateStore } }).deps.store.del(`computer-worker-owner:${p.computer}:old`);
+  expect((await nm.ask("worker:old", "owner", "anyone", true)).result).toMatchObject({ ok: false, text: expect.stringContaining("nobody on record") });
+  await p.main.manager.ask("tg:6", `worker:old@${p.computer}`, "a task", true);
+  expect((await nm.ask("worker:old", "owner", "now", true)).result).toEqual({ ok: true, text: "echo: now" });
+  expect(seen.at(-1)).toBe(`ask worker:old@${p.computer} -> tg:6`);
+  // A worker that a worker here started: its owner is that worker, on this computer.
+  await nm.startWorker("worker:ow", { name: "sub", profile: "main" });
+  expect(nm.agentsFor("worker:sub")[0]).toMatchObject({ name: "owner", is: "worker:ow" });
+  expect((await nm.ask("worker:sub", "owner", "local", true)).result).toEqual({ ok: true, text: "echo: local" });
+}, 40_000);
+
 test("model proxy: a computer's worker uses the main daemon's API key without ever holding it (API keys only)", async () => {
   // A stand-in for the provider's API.
   const seen: { path: string; search: string; headers: Record<string, string>; body: string }[] = [];
@@ -1087,6 +1184,13 @@ test("one computer, two main daemons: each sees and drives only its own workers,
   expect(cred.baseUrl).toMatch(new RegExp(`/model/@${lb.id}/anthropic$`));
   expect(node.links!.linkFor("worker:wa").main).toBe(a.base);
   expect(node.links!.linkFor("worker:wb").main).toBe(b.base);
+
+  // What a worker says in a turn of its own goes to its own main daemon only (there to the operators: "global",
+  // which started it, is no session).
+  await node.manager.fireScheduled({ channelKey: "worker:wb", job: "agenda", text: "slow 0 own-turn", raw: true, sourceLine: "[agenda]" });
+  await waitFor(() => b.tg.sent.some((m) => m.text.includes("done own-turn")), 10_000, "B's worker output at B");
+  expect(b.tg.sent.find((m) => m.text.includes("done own-turn"))!.text).toContain(`worker:wb@${b.computer}`);
+  expect(a.tg.sent.some((m) => m.text.includes("own-turn"))).toBe(false);
 
   // Disconnect is per main daemon: B can't act here any more, A carries on; Connect gives B back.
   const nodeAct = (body: unknown) => fetch(`http://127.0.0.1:${nodePort}/api/node`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
