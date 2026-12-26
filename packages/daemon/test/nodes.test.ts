@@ -894,6 +894,16 @@ test("a computer's worker reaches the session that started it as \"owner\" (the 
   const f = await nm.sendFile("worker:ow", { path: join(p.nodeDir, "log.txt"), target: "owner" });
   expect(f.path!.startsWith(join(stateDirOf(p.mainDir), "attachments", "agent", "tg_5") + "/")).toBe(true);
   expect(readFileSync(f.path!, "utf8")).toBe("the log");
+  // A worker the computer's own chat started: notify to its owner is a message in that chat (a console chat, which
+  // no platform parses: it was "cannot resolve target").
+  await p.main.manager.computerChat(p.computer, "hello", "me");
+  const chatKey = `computer:${p.computer}`;
+  const inChat = () => (p.main.manager.transcript?.list(chatKey, 50, 0) ?? []).filter((e) => e.kind === "assistant").map((e) => e.text);
+  await waitFor(() => inChat().includes("echo: hello"), 5000, "the computer's chat is up");
+  await p.main.manager.startWorker(chatKey, { name: "cw", profile: "main", computer: p.computer });
+  expect(await nm.notify("worker:cw", "owner", "build ok")).toMatchObject({ target: "owner" });
+  await waitFor(() => inChat().includes("build ok"), 5000, "notify in the computer's chat");
+  expect(pendingNotes(p.main, chatKey).some((n) => n.text === "build ok" && n.label.includes(`worker:cw@${p.computer}`))).toBe(true);
   // A worker started before the main daemon kept this: the first session that gives it a task is its owner.
   await p.main.manager.startWorker("api", { name: "old", profile: "main", computer: p.computer });
   (p.main.manager as unknown as { deps: { store: StateStore } }).deps.store.del(`computer-worker-owner:${p.computer}:old`);

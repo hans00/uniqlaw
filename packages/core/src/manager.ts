@@ -1629,7 +1629,10 @@ export class ChannelManager {
       return { target: OWNER_ALIAS, owner: r.queued ? "main daemon (link down: queued, posted when it is back)" : "main daemon" };
     }
     if (own) {
-      if (!this.targetForChannel(own.session)) throw new Error(`your owner ${own.session} is an agent session without a chat, so there is nobody to read a notify there; use agent_ask to "${OWNER_ALIAS}" instead`);
+      const chat = this.targetForChannel(own.session);
+      if (!chat) throw new Error(`your owner ${own.session} is an agent session without a chat, so there is nobody to read a notify there; use agent_ask to "${OWNER_ALIAS}" instead`);
+      // A computer's or a phone's chat is a console chat: no platform parses its key, so it is posted by its target.
+      if (chat.platform === CONSOLE_PLATFORM) return this.notifyPhone(from, own.session, { ...chat, threadId: chat.threadId ?? own.session }, text);
       targetStr = own.session;
     }
     const phone = targetStr.startsWith(PHONE_CHAT_PREFIX) ? this.targetForChannel(targetStr) : undefined;
@@ -1652,8 +1655,8 @@ export class ChannelManager {
     return { target: targetStr, owner };
   }
 
-  /** A message to a phone's chat from outside its session: live as a console message, and kept in the chat's
-   *  transcript (consoles have no history of their own). */
+  /** A message to a phone's chat (or a computer's) from outside its session: live as a console message, and kept in
+   *  the chat's transcript (consoles have no history of their own). */
   private async postToPhone(target: Target, text: string) {
     const key = target.threadId!, at = Date.now(), meta = { shown: true };
     await this.console.send(target, text);
