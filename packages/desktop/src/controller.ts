@@ -166,6 +166,7 @@ export class Controller {
     if (d.systemFont) { this.systemFonts.set(d.systemFont.lang, d.systemFont.family); this.lastSystemFont = d.systemFont.family; }
     this.apps = new AppsController({
       client: () => this.client, link: () => this.currentId(), t: () => this.t, lang: () => this.lang(),
+      dark: () => (this.prefs.theme === "system" ? this.system ?? "dark" : this.prefs.theme) === "dark",
       linked: () => !!linksOf(this.status).find((l) => l.id === this.currentId())?.linked,
       agent: () => { const l = linksOf(this.status).find((x) => x.id === this.currentId()); return l ? linkLabel(l) : ""; },
       send: (c) => d.send(c), render: () => this.render(), cacheDir: d.appCacheDir ?? join(d.avatarDir, "apps"),

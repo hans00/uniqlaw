@@ -2,6 +2,7 @@
 import { expect, test } from "bun:test";
 import type { NodeStatus } from "../src/client.ts";
 import { addEntries, emptyChat } from "../src/model.ts";
+import { buttonShape, gridColumns } from "../src/app-view.ts";
 import { EXTRA_KINDS, ROW_KINDS, appRows, buildView, dayLabel, emptyUi, emptyView, previewText, timeText, type AppUi, type AppView, type RowV } from "../src/view.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -382,4 +383,77 @@ test("an app's rows in the app's language", () => {
   const { rows } = drawn(GALLERY_UI, GALLERY_DATA, (u) => u.tabs.set("tabs", 0), "zh-TW");
   expect(rowOf(rows, "number")).toMatchObject({ hint: "減少", note: "增加" });
   expect(rowOf(rows, "cal").text).toMatch(/2026/);
+});
+
+// ── the look (what app-view.ts decides; the window only draws it) ────────────
+
+const drawnAt = (width: number, ui: Component[], data: Json = {}) =>
+  appRows(new AppState(appDoc(ui, data)), emptyUi(), { t: EN, lang: "en", today: "2026-12-26", image: () => undefined, tile: () => undefined, width });
+const card = (id: string, child: Part): Component[] => [{ id, component: "Card", child: `${id}_in` }, { ...child, id: `${id}_in` }];
+
+test("a column of cards at the top is a grid of cards: equal columns for the width, a wide card on two, the rest on rows of their own", () => {
+  const ui: Component[] = [{ id: "root", component: "Column", children: ["h", "a", "t", "b", "c"] }, { id: "h", component: "Text", text: "Home" },
+    ...card("a", { component: "Text", text: "A" }), ...card("t", { component: "Table", columns: [{ key: "n" }], rows: [] }), ...card("b", { component: "Text", text: "B" }), ...card("c", { component: "Text", text: "C" })];
+  const kids = (rows: RowV[], key: string) => rowOf(rows, key).children!.map((i) => rows[i]!);
+  // 764 wide (the window as it opens): two columns of (764 - 14) / 2.
+  const two = drawnAt(764, ui).rows;
+  expect(kids(two, "root").map((r) => [r.key, r.kind])).toEqual([["h", "text"], ["root#row1", "row"], ["root#row2", "row"], ["root#row3", "row"]]);
+  expect(kids(two, "root#row1").map((r) => [r.key, r.cell, r.valign])).toEqual([["a", 375, "stretch"], ["b", 375, "stretch"]]);
+  expect(kids(two, "root#row2").map((r) => [r.key, r.cell])).toEqual([["t", 764]]);
+  expect(kids(two, "root#row3").map((r) => [r.key, r.kind, r.cell])).toEqual([["c", "card", 375], ["root#row3#rest", "spacer", undefined]]);
+  // 1180 wide: three columns; the table takes two of them beside the first card.
+  const three = drawnAt(1180, ui).rows;
+  expect(kids(three, "root#row1").map((r) => [r.key, r.cell])).toEqual([["a", 384], ["t", 782]]);
+  expect(kids(three, "root#row2").map((r) => [r.key, r.cell])).toEqual([["b", 384], ["c", 384], ["root#row2#rest", undefined]]);
+  // Narrow: one column, nothing fixed. No width said yet, or a column deeper down: a plain column.
+  expect(kids(drawnAt(500, ui).rows, "root").map((r) => [r.key, r.cell])).toEqual([["h", undefined], ["a", undefined], ["t", undefined], ["b", undefined], ["c", undefined]]);
+  expect(kids(drawn(ui).rows, "root").map((r) => r.key)).toEqual(["h", "a", "t", "b", "c"]);
+  // A card in a card is a flat panel.
+  const nested = drawnAt(764, [{ id: "root", component: "Card", child: "in" }, { id: "in", component: "Card", child: "x" }, { id: "x", component: "Text", text: "x" }]).rows;
+  expect([rowOf(nested, "root").variant, rowOf(nested, "in").variant]).toEqual([undefined, "inner"]);
+});
+
+test("a grid's columns: equal, no narrower than asked, and a grid of cards folds as on the web and the phone", () => {
+  const stat = (id: string): Component[] => card(id, { component: "Stat", value: 1, label: "n" });
+  const text = (id: string): Component[] => card(id, { component: "Text", text: "t" });
+  expect(gridColumns(4, [], undefined)).toBe(4);
+  expect(gridColumns(4, [{ type: "Button", children: [] }], 764)).toBe(4);
+  expect(gridColumns(4, [{ type: "Button", children: [] }], 300, 150)).toBe(1);
+  expect(gridColumns(4, [{ type: "Card", children: [{ type: "Stat" }] }], 764)).toBe(2);
+  expect(gridColumns(4, [{ type: "Card", children: [{ type: "Stat" }] }], 500)).toBe(2);
+  expect(gridColumns(4, [{ type: "Card", children: [{ type: "Text" }] }], 500)).toBe(1);
+  expect(gridColumns(4, [{ type: "Card", children: [{ type: "Stat" }] }], 1180)).toBe(4);
+  const rows = drawnAt(764, [{ id: "root", component: "Column", children: ["g"] }, { id: "g", component: "Grid", columns: 4, children: ["s1", "s2", "s3"] }, ...stat("s1"), ...stat("s2"), ...text("s3")]).rows;
+  expect(["s1", "s2", "s3"].map((k) => { const r = rowOf(rows, k); return [r.row, r.col, r.cell, r.valign]; })).toEqual([[0, 0, 375, "stretch"], [0, 1, 375, "stretch"], [1, 0, 375, "stretch"]]);
+  // The number's line is drawn for the width of its card, with the area under it; its name in capitals.
+  const s = rowOf(rows, "s1_in");
+  expect([s.kind, s.label]).toEqual(["stat", "N"]);
+  const spark = only({ component: "Stat", value: 3, icon: "bolt", tone: "warning", trend: "up", delta: "more", sparkline: [1, 3, 2] });
+  expect([spark.tone, spark.variant, spark.hint, spark.w, spark.h, !!spark.path2]).toEqual(["warning", "up", "more", 200, 40, true]);
+  expect(spark.items![0]!.path).toStartWith(spark.path!);
+  expect(spark.items![0]!.path).toEndWith(" 40 Z");
+});
+
+test("buttons by what they hold: a round key, a tile, a patch of colour; a pad of round keys; a bar for a slider", () => {
+  expect([buttonShape(["Icon"], false), buttonShape(["Column"], false), buttonShape(["Text"], true), buttonShape(["Text"], false)]).toEqual(["icon", "tile", "swatch", ""]);
+  const room = drawn(LIVING_ROOM_UI, LIVING_ROOM_DATA).rows;
+  const pads = room.filter((r) => r.kind === "grid" && r.variant === "pad");
+  expect(pads.length).toBe(1);
+  const keys = pads[0]!.children!.map((i) => room[i]!);
+  expect(keys.length).toBe(9);
+  expect(keys.every((k) => k.cell === 52)).toBe(true);
+  expect(keys.filter((k) => k.kind === "button").every((k) => k.hint === "icon" && k.w === 52)).toBe(true);
+  // The pad sits in the middle of its place.
+  const around = room.find((r) => r.key === `${pads[0]!.key}#pad`)!;
+  expect(around.children!.map((i) => room[i]!.kind)).toEqual(["spacer", "grid", "spacer"]);
+  const swatch = room.find((r) => r.kind === "button" && r.hint === "swatch")!;
+  expect([swatch.w, swatch.h, swatch.children]).toEqual([34, 34, []]);
+  expect(room.filter((r) => r.kind === "slider").map((r) => r.variant ?? "")).toContain("warmth");
+  // A button that is active writes in the app's colour; a slider without a name has no line over its bar.
+  const active = drawn([{ id: "root", component: "Button", child: "t", active: true, action: { event: { name: "set" } } }, { id: "t", component: "Text", text: "Dinner" }]).rows;
+  expect(rowOf(active, "t").tone).toBe("accent");
+  expect([only({ component: "Slider", value: 1, max: 5 }).plain, only({ component: "Slider", value: 1, max: 5, label: "Level" }).plain]).toEqual([true, false]);
+  // A table's numbers have their thousands apart.
+  const table = only({ component: "Table", columns: [{ key: "n", kind: "number" }, { key: "s" }], rows: [{ n: 12000, s: 12000 }] });
+  expect(table.items!.filter((i) => i.kind === "text").map((i) => i.text)).toEqual(["12,000", "12000"]);
 });

@@ -63,7 +63,15 @@ fn apps_protocol() {
     let got: Rc<RefCell<Vec<Value>>> = Rc::default();
     let sink = got.clone();
     wire(&ui, Rc::new(move |v| sink.borrow_mut().push(v)));
-    let take = || std::mem::take(&mut *got.borrow_mut());
+    // How wide the window draws an app is said whenever that changes (the app process lays the cards out for it):
+    // kept apart from what a person does.
+    let widths: Rc<RefCell<Vec<f64>>> = Rc::default();
+    let seen = widths.clone();
+    let take = move || std::mem::take(&mut *got.borrow_mut()).into_iter().filter(|v| {
+        if v["t"] != "appWidth" { return true; }
+        seen.borrow_mut().push(v["width"].as_f64().unwrap_or(0.));
+        false
+    }).collect::<Vec<_>>();
     let w = &ui.window;
     use slint::ComponentHandle;
     w.window().set_size(slint::LogicalSize::new(1000., 700.));
@@ -77,7 +85,17 @@ fn apps_protocol() {
     assert_eq!(take(), [json!({ "t": "mode", "value": "apps" })]);
     ui.command(&state(json!({}))).unwrap();
     assert!(!exists(w, "message"));
+    // No app chosen: every app is there twice, in the list and as a tile of the wall; the hint is for when there
+    // is none.
+    assert!(!says(w, "Choose an app on the left."));
+    assert_eq!(controls(w, "Desk").len(), 2);
+    assert_eq!(controls(w, "Bills").len(), 2);
+    assert!(take().is_empty());
+    assert_eq!(widths.borrow().len(), 1);
+    assert!(widths.borrow()[0] > 280. && widths.borrow()[0] <= 1180.);
+    ui.command(&state(json!({ "apps": [] }))).unwrap();
     assert!(says(w, "Choose an app on the left."));
+    ui.command(&state(json!({}))).unwrap();
     click(w, "Desk");
     assert_eq!(take(), [json!({ "t": "selectApp", "id": "desk" })]);
 
@@ -150,15 +168,31 @@ fn apps_protocol() {
     // A dial reports where the pointer is in its own square (180 wide), and once more when it lets go; a button
     // that repeats says so again and again while it is held, and stops when it is let go.
     ui.command(&json!({ "t": "appRows", "ack": 6, "rows": [
-        { "key": "root", "kind": "column", "holds": true, "enabled": true, "row": 0, "col": 0, "gap": 10, "children": [1, 2] },
+        { "key": "root", "kind": "column", "holds": true, "enabled": true, "row": 0, "col": 0, "gap": 10, "children": [1, 2, 4] },
         { "key": "dial", "kind": "dial", "enabled": true, "row": 0, "col": 0, "label": "Target", "text": "21.5 °C", "value": 21.5, "min": 16, "max": 30, "step": 0.5, "w": 180, "h": 15,
           "path": "M 32 148 A 81 81 0 1 1 148 148", "path2": "M 32 148 A 81 81 0 0 1 60 30", "items": [ { "x": 60, "y": 30 } ] },
         { "key": "up", "kind": "button", "holds": true, "enabled": true, "row": 1, "col": 0, "label": "Louder", "flag": true, "step": 250, "children": [3] },
-        { "key": "up_t", "kind": "text", "enabled": true, "row": 0, "col": 0, "text": "Louder", "variant": "body", "plain": true, "align": "center" }
+        { "key": "up_t", "kind": "text", "enabled": true, "row": 0, "col": 0, "text": "Louder", "variant": "body", "plain": true, "align": "center" },
+        { "key": "bri", "kind": "slider", "enabled": true, "row": 2, "col": 0, "label": "Brightness", "text": "60", "value": 60, "min": 0, "max": 100, "step": 1 }
     ] }).to_string()).unwrap();
     take();
     {
         use slint::platform::{PointerEventButton, WindowEvent};
+        // A slider is a bar: a press a quarter of the way along it says 25 (on its steps), and letting go says done.
+        let bar = &controls(w, "Brightness")[0];
+        let (p, size) = (bar.absolute_position(), bar.size());
+        assert!((size.height - 30.).abs() < 1., "the bar is {} high", size.height);
+        let position = slint::LogicalPosition::new(p.x + size.width * 0.25, p.y + 15.);
+        w.window().dispatch_event(WindowEvent::PointerMoved { position });
+        w.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+        w.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+        let got = take();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!((got[0]["t"].as_str(), got[0]["key"].as_str(), got[0]["value"].as_f64()), (Some("appInput"), Some("bri"), Some(25.)));
+        assert_eq!((got[1]["t"].as_str(), got[1]["key"].as_str()), (Some("appCommit"), Some("bri")));
+        // The window keeps where it was left until the app's rows say otherwise.
+        assert_eq!(ui.apps.rows().iter().find(|r| r.key == "bri").unwrap().value, 25.);
+
         let dial = &controls(w, "Target")[0];
         let (p, size) = (dial.absolute_position(), dial.size());
         assert!((size.width - 180.).abs() < 1. && (size.height - 180.).abs() < 1., "the dial is {}x{}", size.width, size.height);

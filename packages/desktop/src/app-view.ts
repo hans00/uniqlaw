@@ -7,8 +7,8 @@
 // Pure: no window, no network, no clock (the day comes in). Tested in test/view.test.ts, as view.ts is.
 import { MAX_DEPTH, NOT_DRAWN, appSchemas } from "@uniqlaw/console/apps-catalog";
 import { buildTree, type Json, type Obj, type TreeNode } from "@uniqlaw/console/apps-model";
-import { addMonths, calendarMarks, calendarWeeks, chartGeometry, dayKey, gaugeGeometry, hueRing, initials, isHex, mapView, monthOf, pinPath, ringGeometry, starPath,
-  tileUrl, timelineItems, weekdayOrder, OSM_CREDIT, OSM_TILES, TILE, type ChartType, type MapView } from "@uniqlaw/console/apps-geometry";
+import { addMonths, calendarMarks, calendarWeeks, cardColumns, cardRows, chartGeometry, dayKey, flowsAsCards, gaugeGeometry, grouped, hueRing, initials, isHex, mapView, monthOf, pinPath, ringGeometry, starPath,
+  tileUrl, timelineItems, weekdayOrder, LOOK, OSM_CREDIT, OSM_TILES, TILE, WIDE_IN_CARD, type ChartType, type MapView } from "@uniqlaw/console/apps-geometry";
 import { iconPath } from "@uniqlaw/console/apps-icons";
 import { qrCode, qrPath } from "@uniqlaw/console/apps-qr";
 import { num, show, type AppState } from "@uniqlaw/console/apps-state";
@@ -23,6 +23,8 @@ export interface RowV {
   value?: number; min?: number; max?: number; step?: number; w?: number; h?: number;
   on?: boolean; enabled: boolean; flag?: boolean; plain?: boolean; color?: string; image?: string;
   weight?: number; row: number; col: number; gap?: number; items?: ItemV[]; children?: number[];
+  /** As wide as this and no wider (a card of a grid of cards, a key of a pad): the columns of a grid are equal. */
+  cell?: number;
 }
 
 /** What the screen keeps about rows that the app's data doesn't hold (the console keeps these in its components). */
@@ -63,6 +65,8 @@ export interface AppViewDeps {
   image(url: string): string | undefined;
   /** The file a map tile was fetched into, if it was. */
   tile(url: string): string | undefined;
+  /** How wide the app is drawn, when the window has said (cards are then laid out as a grid of equal columns). */
+  width?: number;
 }
 
 export interface AppRowsView {
@@ -78,11 +82,12 @@ export interface AppRowsView {
 }
 
 // What the rest of the window's state says about apps (ViewState, view.ts): Chats | Apps, the list, the app shown.
-export interface AppItemV { id: string; name: string; icon: string; status: string; pinned: boolean; problem: boolean }
-export interface AppHeadV { id: string; name: string; status: string; pinned: boolean; agent: string; note: string; error: string; loading: boolean }
+/** accent: the app's own colour as this theme shows it ("": the window's); accentFg: what is written on it. */
+export interface AppItemV { id: string; name: string; icon: string; status: string; pinned: boolean; problem: boolean; accent: string }
+export interface AppHeadV { id: string; name: string; status: string; pinned: boolean; agent: string; note: string; error: string; loading: boolean; accent: string; accentFg: string }
 export interface AppsV { mode: "chats" | "apps"; apps: AppItemV[]; app: AppHeadV; appToasts: { text: string; tone: string }[]; appsHint: string; tooDeep: string }
 /** No app is shown. */
-export const NO_APP: AppHeadV = { id: "", name: "", status: "", pinned: false, agent: "", note: "", error: "", loading: false };
+export const NO_APP: AppHeadV = { id: "", name: "", status: "", pinned: false, agent: "", note: "", error: "", loading: false, accent: "", accentFg: "" };
 export const noApps = (): AppsV => ({ mode: "chats", apps: [], app: NO_APP, appToasts: [], appsHint: "", tooDeep: "" });
 
 
@@ -110,6 +115,28 @@ const TONES = new Set(["neutral", "info", "success", "warning", "error"]);
 const tone = (v: Json | undefined): string => (typeof v === "string" && TONES.has(v) ? v : "neutral");
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 const round2 = (v: number) => Math.round(v * 100) / 100;
+
+/** A round key of a pad, a round button of one icon; a ButtonGrid's tile; a patch of colour. */
+export const KEY = 52, ROUND = 44, TILE_HEIGHT = 76, SWATCH = 34, SPARK_HEIGHT = 40;
+/** What a button is drawn as (as the phone decides it): a round patch of its colour, a round key for a lone icon,
+ *  a tall tile when it holds a column (an icon over a word), else a plain button. */
+export function buttonShape(kinds: readonly string[], color: boolean): "swatch" | "icon" | "tile" | "" {
+  return color ? "swatch" : kinds.length === 1 && kinds[0] === "Icon" ? "icon" : kinds.includes("Column") ? "tile" : "";
+}
+/** How many columns a Grid has in a place this wide: what it asked for, but no column narrower than its
+ *  `minColumnWidth`; and a Grid of cards has two under 860, one under 520 unless a card holds one Stat and nothing
+ *  else (numbers stay side by side), as on the web and the phone. */
+export function gridColumns(asked: number, kids: readonly { type: string; children: readonly { type: string }[] }[], width: number | undefined, minColumn = 0, gap = 10): number {
+  let cols = Math.max(1, Math.round(asked));
+  if (!width) return cols;
+  if (minColumn > 0) cols = Math.min(cols, Math.max(1, Math.floor((width + gap) / (minColumn + gap))));
+  if (width <= 860 && kids.some((k) => k.type === "Card")) {
+    const loneStat = kids.some((k) => k.type === "Card" && k.children.length === 1 && k.children[0]!.type === "Stat");
+    cols = Math.min(cols, width <= 520 && !loneStat ? 1 : 2);
+  }
+  return cols;
+}
+const holdsWide = (n: TreeNode): boolean => WIDE_IN_CARD.includes(n.type) || n.children.some(holdsWide);
 
 /** What a DateTimeInput takes, by what it asks for. */
 export function dateShape(c: Obj): { type: "date" | "time" | "datetime"; hint: string; ok: RegExp } {
@@ -163,7 +190,9 @@ export function appRows(state: AppState, ui: AppUi, d: AppViewDeps): AppRowsView
   };
 
   interface Place { row: number; col: number; valign?: string; weight?: number }
-  interface Ctx { ink?: string; align?: string; inRow?: boolean }
+  /** width: how wide this place is, where that is known; top: the top of the app or of a tab; card: inside a card;
+   *  pad: a key of a pad. */
+  interface Ctx { ink?: string; align?: string; inRow?: boolean; width?: number; top?: boolean; card?: boolean; pad?: boolean }
   const push = (r: RowV): number => { rows.push(r); return rows.length - 1; };
   const leaf = (key: string, kind: string, p: Place, more: Partial<RowV> = {}): number => push({ key, kind, enabled: true, row: p.row, col: p.col, ...(p.valign ? { valign: p.valign } : {}), ...(p.weight ? { weight: p.weight } : {}), ...more });
   const note = (key: string, text: string, p: Place, kindTone = ""): number => leaf(key, "note", p, { text, ...(kindTone ? { tone: kindTone } : {}) });
@@ -193,7 +222,23 @@ export function appRows(state: AppState, ui: AppUi, d: AppViewDeps): AppRowsView
     if (!flexible && (justify === "start" || justify === "center" || justify === "spaceAround" || justify === "spaceEvenly")) gapRow(kids.length);
     return list;
   };
-  const down = (kids: TreeNode[], depth: number, ctx: Ctx): number[] => kids.map((k, i) => draw(k, depth, { row: i, col: 0 }, { ...ctx, inRow: false }));
+  const down = (kids: TreeNode[], depth: number, ctx: Ctx): number[] => kids.map((k, i) => draw(k, depth, { row: i, col: 0 }, { ...ctx, inRow: false, top: false }));
+  const fix = (at: number, width: number): number => { rows[at]!.cell = round2(width); return at; };
+  /** A column of cards as a grid of cards (the shared rule): rows of equal columns, a wide card on two, anything
+   *  that is not a card on a row of its own. */
+  const flow = (n: TreeNode, depth: number, place: Place, width: number): number => {
+    const gap = LOOK.gap, cols = cardColumns(width, gap), cell = (width - gap * (cols - 1)) / cols;
+    const lines = cardRows(n.children.map((k) => ({ card: k.type === "Card", wide: k.type === "Card" && holdsWide(k) })), cols);
+    return box(n.key, "column", place, { gap }, () => lines.map((line, y) => {
+      const first = n.children[line[0]!.index]!;
+      if (cols === 1 || first.type !== "Card") return draw(first, depth, { row: y, col: 0 }, { width });
+      return box(`${n.key}#row${y}`, "row", { row: y, col: 0 }, { gap }, () => {
+        const list = line.map((p, x) => { const w = cell * p.span + gap * (p.span - 1); return fix(draw(n.children[p.index]!, depth + 1, { row: 0, col: x, valign: "stretch" }, { width: w }), w); });
+        if (line.reduce((a, p) => a + p.span, 0) < cols) list.push(leaf(`${n.key}#row${y}#rest`, "spacer", { row: 0, col: line.length, weight: 1 }));
+        return list;
+      });
+    }));
+  };
   const valignOf = (align: Json | undefined) => (align === "center" ? "center" : align === "end" ? "end" : "start");
   const alignOf = (align: Json | undefined) => (align === "center" ? "center" : align === "end" ? "end" : "");
 
@@ -209,22 +254,40 @@ export function appRows(state: AppState, ui: AppUi, d: AppViewDeps): AppRowsView
     nodes.set(n.key, n);
     const inside = depth + 1, label = show(v(n, "label"));
     switch (n.type) {
-      case "Row": return box(n.key, "row", place, { gap: 10 }, () => across(n, n.children, inside, String(c.justify ?? "start"), valignOf(c.align), ctx));
-      case "Column": return box(n.key, "column", place, { gap: 10 }, () => down(n.children, inside, { ...ctx, align: alignOf(c.align) || ctx.align }));
+      case "Row": return box(n.key, "row", place, { gap: 10 }, () => across(n, n.children, inside, String(c.justify ?? "start"), valignOf(c.align), { ...ctx, width: undefined, top: false }));
+      case "Column":
+        if (ctx.top && ctx.width && flowsAsCards(n.children.map((k) => k.type), true)) return flow(n, inside, place, ctx.width);
+        return box(n.key, "column", place, { gap: ctx.card ? 12 : LOOK.gap }, () => down(n.children, inside, { ...ctx, align: alignOf(c.align) || ctx.align }));
       case "List": return c.direction === "horizontal"
-        ? box(n.key, "list", place, { gap: 8 }, () => across(n, n.children, inside, "start", valignOf(c.align), ctx))
+        ? box(n.key, "list", place, { gap: 8 }, () => across(n, n.children, inside, "start", valignOf(c.align), { ...ctx, width: undefined, top: false }))
         : box(n.key, "list", place, { gap: 8 }, () => down(n.children, inside, ctx));
-      case "Card": return box(n.key, "card", place, { gap: 10 }, () => down(n.children, inside, {}));
+      // A card in a card is a flat tinted panel.
+      case "Card": {
+        const pad = ctx.card ? 12 : LOOK.cardPadding;
+        return box(n.key, "card", place, { gap: 12, ...(ctx.card ? { variant: "inner" } : {}) }, () => down(n.children, inside, { card: true, ...(ctx.width ? { width: ctx.width - 2 * pad } : {}) }));
+      }
       case "Grid": {
-        const cols = Math.max(1, Math.round(num(c.columns, 2)));
-        return box(n.key, "grid", place, { gap: num(c.gap, 10) }, () => n.children.map((k, i) => draw(k, inside, { row: Math.floor(i / cols), col: i % cols, weight: 1 }, {})));
+        // A pad (a DPad): round keys in a round patch, as large as its keys, in the middle of its place.
+        if (c.look === "pad") {
+          return box(`${n.key}#pad`, "row", place, {}, () => [
+            leaf(`${n.key}#l`, "spacer", { row: 0, col: 0, weight: 1 }),
+            box(n.key, "grid", { row: 0, col: 1 }, { gap: 6, variant: "pad" }, () => n.children.map((k, i) => fix(draw(k, inside + 1, { row: Math.floor(i / 3), col: i % 3, valign: "center" }, { pad: true }), KEY))),
+            leaf(`${n.key}#r`, "spacer", { row: 0, col: 2, weight: 1 }),
+          ]);
+        }
+        const gap = num(c.gap, n.children.some((k) => k.type === "Card") ? LOOK.gap : 10), cols = gridColumns(num(c.columns, 2), n.children, ctx.width, num(c.minColumnWidth, 0), gap);
+        const cell = ctx.width ? (ctx.width - gap * (cols - 1)) / cols : 0;
+        return box(n.key, "grid", place, { gap }, () => n.children.map((k, i) => {
+          const at = draw(k, inside, { row: Math.floor(i / cols), col: i % cols, weight: 1, valign: k.type === "Card" ? "stretch" : "" }, { card: ctx.card, ...(cell ? { width: cell } : {}) });
+          return cell ? fix(at, cell) : at;
+        }));
       }
       case "Tabs": {
         const tabs = Array.isArray(c.tabs) ? c.tabs.filter(isObj) : [], shown = Math.max(0, Math.min(ui.tabs.get(n.key) ?? 0, tabs.length - 1));
         const body = n.children.find((k) => k.slot === `tabs/${shown}/child`);
         return box(n.key, "column", place, { gap: 10 }, () => [
           leaf(`${n.key}#tabs`, "tabbar", { row: 0, col: 0 }, { items: tabs.map((tab, i) => ({ text: inner(n, tab.title), on: i === shown })) }),
-          ...(body ? [draw(body, inside, { row: 1, col: 0 }, {})] : []),
+          ...(body ? [draw(body, inside, { row: 1, col: 0 }, { top: true, ...(ctx.width ? { width: ctx.width } : {}) })] : []),
         ]);
       }
       case "Modal": {
@@ -246,10 +309,15 @@ export function appRows(state: AppState, ui: AppUi, d: AppViewDeps): AppRowsView
       case "Button": {
         const confirm = show(v(n, "confirm"));
         if (ui.asking.has(n.key)) return leaf(n.key, "confirm", place, { text: confirm, label: t("Yes"), unit: t("Cancel") });
-        const failed = state.checks(n), color = isHex(c.color) ? c.color : "", primary = c.variant === "primary";
-        return box(n.key, "button", place, { variant: primary ? "primary" : c.variant === "borderless" ? "borderless" : "", on: v(n, "active") === true, enabled: failed.length === 0,
+        const failed = state.checks(n), color = isHex(c.color) ? c.color : "", primary = c.variant === "primary", active = v(n, "active") === true;
+        const shape = ctx.pad ? "icon" : buttonShape(n.children.map((k) => k.type), !!color);
+        // hint: its shape; w, h: the least it is (a round one is as high as wide).
+        const size = shape === "swatch" ? SWATCH : shape === "icon" ? (primary || ctx.pad ? KEY : ROUND) : 0;
+        return box(n.key, "button", place, { variant: primary ? "primary" : c.variant === "borderless" ? "borderless" : "", on: active, enabled: failed.length === 0, hint: shape,
+          ...(size ? { w: size, h: size } : shape === "tile" ? { h: TILE_HEIGHT } : {}),
           flag: c.repeat === true && !confirm, step: Math.max(50, num(c.repeatMs, 250)), label: a11y(n) || wordsOf(n) || failed.join(" "), ...(color ? { color } : {}), ...(failed.length ? { note: failed.join(" ") } : {}) },
-          () => n.children.map((k, i) => draw(k, inside, { row: 0, col: i, valign: "center" }, { ink: primary ? "onAccent" : "", align: "center" })));
+          // A patch of colour shows nothing but its colour.
+          () => (shape === "swatch" ? [] : n.children.map((k, i) => draw(k, inside, { row: 0, col: i, valign: "center" }, { ink: primary ? "onAccent" : active ? "accent" : "", align: "center" }))));
       }
       case "Spacer": return typeof c.size === "number" ? leaf(n.key, "spacer", place, { w: c.size, h: c.size }) : leaf(n.key, "spacer", { ...place, weight: place.weight ?? 1 });
       case "Divider": return leaf(n.key, "divider", place, { variant: c.axis === "vertical" ? "vertical" : "" });
@@ -280,7 +348,9 @@ export function appRows(state: AppState, ui: AppUi, d: AppViewDeps): AppRowsView
       }
       case "Slider": {
         const min = num(v(n, "min"), 0), max = num(v(n, "max"), 100), value = num(v(n, "value"), min);
-        return leaf(n.key, "slider", place, { label: label || a11y(n), min, max: Math.max(max, min), value, step: sliderStep(c, min, max) || 0, text: String(round2(value)) });
+        // plain: no name, so no line over the bar; variant "warmth": a warm-to-cool bar with only the handle.
+        return leaf(n.key, "slider", place, { label: label || a11y(n), min, max: Math.max(max, min), value, step: sliderStep(c, min, max) || 0, text: String(round2(value)), plain: !label,
+          ...(c.track === "warmth" ? { variant: "warmth" } : {}) });
       }
       case "DateTimeInput": {
         const shape = dateShape(c);
@@ -295,7 +365,7 @@ export function appRows(state: AppState, ui: AppUi, d: AppViewDeps): AppRowsView
       }
       case "Tile": {
         if (ui.asking.has(n.key)) return leaf(n.key, "confirm", place, { text: show(v(n, "confirm")), label: t("Yes"), unit: t("Cancel") });
-        return leaf(n.key, "tile", place, { label, text: show(v(n, "text")), unit: show(v(n, "value")), tone: tone(c.tone), on: v(n, "active") === true, flag: c.action !== undefined,
+        return leaf(n.key, "tile", place, { label, text: show(v(n, "text")), unit: show(v(n, "value")), tone: tone(v(n, "tone")), on: v(n, "active") === true, flag: c.action !== undefined,
           ...(c.icon !== undefined ? { path: iconPath(show(v(n, "icon"))) ?? "" } : {}) });
       }
       case "SegmentedControl": {
@@ -315,8 +385,13 @@ export function appRows(state: AppState, ui: AppUi, d: AppViewDeps): AppRowsView
       }
       case "Stat": {
         const trend = v(n, "trend"), spark = v(n, "sparkline"), nums = Array.isArray(spark) ? spark.filter((x): x is number => typeof x === "number") : [];
-        return leaf(n.key, "stat", place, { label: c.label !== undefined ? label : "", text: show(v(n, "value")), unit: c.unit !== undefined ? show(v(n, "unit")) : "", tone: tone(c.tone),
-          variant: trend === "up" || trend === "down" || trend === "flat" ? trend : "", hint: show(v(n, "delta")), path: nums.length > 1 ? chartGeometry({ type: "sparkline", data: nums }, 96, 28).paths[0]?.d ?? "" : "" });
+        // The line over the whole width of its place (where that is known), with the area under it.
+        const sw = Math.max(60, Math.round(ctx.width ?? 200)), line = nums.length > 1 ? chartGeometry({ type: "sparkline", data: nums }, sw, SPARK_HEIGHT).paths[0]?.d ?? "" : "";
+        const ends = line ? [...line.matchAll(/(-?[\d.]+) (-?[\d.]+)/g)] : [];
+        return leaf(n.key, "stat", place, { label: (c.label !== undefined ? label : "").toUpperCase(), text: show(v(n, "value")), unit: c.unit !== undefined ? show(v(n, "unit")) : "", tone: tone(v(n, "tone")),
+          variant: trend === "up" || trend === "down" || trend === "flat" ? trend : "", hint: show(v(n, "delta")), path: line, w: sw, h: SPARK_HEIGHT,
+          ...(c.icon !== undefined ? { path2: iconPath(show(v(n, "icon"))) ?? "" } : {}),
+          ...(ends.length > 1 ? { items: [{ path: `${line} L ${ends.at(-1)![1]} ${SPARK_HEIGHT} L ${ends[0]![1]} ${SPARK_HEIGHT} Z` }] } : {}) });
       }
       case "Badge": return leaf(n.key, "badge", place, { text: show(v(n, "text")), tone: tone(v(n, "tone")), ...(ctx.align ? { align: ctx.align } : {}) });
       case "Progress": {
@@ -411,7 +486,7 @@ export function appRows(state: AppState, ui: AppUi, d: AppViewDeps): AppRowsView
       const value = isObj(row) ? row[col.key] : undefined;
       if (col.kind === "badge") items.push({ kind: "badge", text: value === undefined || value === null ? "" : show(value), tone: tone(isObj(col.tones) ? col.tones[show(value)] : undefined), sub: alignOfCol(col), x, y: y + 1, h: index });
       else if (col.kind === "progress") { const max = num(col.max, 100); items.push({ kind: "progress", w: Math.min(max, Math.max(0, num(value))) / max, x, y: y + 1, h: index }); }
-      else items.push({ kind: "text", text: show(value), sub: alignOfCol(col), x, y: y + 1, h: index });
+      else items.push({ kind: "text", text: col.kind === "number" && typeof value === "number" ? grouped(value) : show(value), sub: alignOfCol(col), x, y: y + 1, h: index });
     }));
     return leaf(n.key, "table", place, { items, flag: c.action !== undefined, hint: list.length > TABLE_ROWS ? t("{n} more rows are not shown here.", { n: list.length - TABLE_ROWS }) : "" });
   }
@@ -440,8 +515,8 @@ export function appRows(state: AppState, ui: AppUi, d: AppViewDeps): AppRowsView
   const opened = ui.modal ? find(root, ui.modal) : undefined, content = opened?.children.find((k) => k.slot === "content");
   if (opened && content) {
     nodes.set(opened.key, opened);
-    box("#modal", "column", { row: 0, col: 0 }, { gap: 12 }, () => [leaf(`${opened.key}#close`, "close", { row: 0, col: 0 }, { text: t("Back") }), draw(content, 1, { row: 1, col: 0 }, {})]);
-  } else draw(root, 0, { row: 0, col: 0 }, {});
+    box("#modal", "column", { row: 0, col: 0 }, { gap: 12 }, () => [leaf(`${opened.key}#close`, "close", { row: 0, col: 0 }, { text: t("Back") }), draw(content, 1, { row: 1, col: 0 }, d.width ? { width: d.width } : {})]);
+  } else draw(root, 0, { row: 0, col: 0 }, { top: true, ...(d.width ? { width: d.width } : {}) });
   return out();
 }
 

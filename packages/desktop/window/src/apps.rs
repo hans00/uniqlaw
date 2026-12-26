@@ -35,10 +35,12 @@ pub struct RowJ {
     pub plain: bool,
     pub color: String, pub image: String,
     pub weight: f32, pub row: i32, pub col: i32, pub gap: f32,
+    /// As wide as this and no wider (0: as wide as it is).
+    pub cell: f32,
     pub items: Vec<ItemJ>, pub children: Vec<i32>,
 }
 
-fn color(s: &str) -> Option<Color> {
+pub fn color(s: &str) -> Option<Color> {
     let h = s.strip_prefix('#')?;
     if h.len() != 6 { return None; }
     let v = u32::from_str_radix(h, 16).ok()?;
@@ -84,7 +86,7 @@ impl AppRows {
             color: color(&r.color).unwrap_or_default(), has_color: color(&r.color).is_some(),
             has_image: image.is_some(), image: image.unwrap_or_default(),
             md: if r.plain { Default::default() } else { md(&r.text) },
-            weight: r.weight, row: r.row, col: r.col, gap: r.gap,
+            weight: r.weight, row: r.row, col: r.col, gap: r.gap, cell: r.cell,
             items: ModelRc::new(VecModel::from(r.items.iter().map(|i| Item {
                 kind: i.kind.as_str().into(), text: i.text.as_str().into(), sub: i.sub.as_str().into(), value: i.value.as_str().into(), tone: i.tone.as_str().into(),
                 path: i.path.as_str().into(), on: i.on, x: i.x, y: i.y, w: i.w, h: i.h, color: color(&i.color).unwrap_or_default(),

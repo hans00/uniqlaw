@@ -8,7 +8,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { addMonths, dialValueAt, hexToHsv, hsvToHex, hueAt, isHex, monthKey, monthOf, snap } from "@uniqlaw/console/apps-geometry";
+import { accentFor, addMonths, dialValueAt, hexToHsv, hsvToHex, hueAt, isHex, monthKey, monthOf, snap } from "@uniqlaw/console/apps-geometry";
 import { iconPath } from "@uniqlaw/console/apps-icons";
 import type { Json, Obj, TreeNode } from "@uniqlaw/console/apps-model";
 import { AppState, num, renewEvery, show, type AppDoc, type AppEvent, type AppSummary } from "@uniqlaw/console/apps-state";
@@ -21,8 +21,10 @@ export type AppsIntent =
   | { t: "mode"; value: string } | { t: "selectApp"; id: string } | { t: "appAct"; action: string } | { t: "appTell"; text: string }
   | { t: "appInput"; key: string; part: string; value: string | number | boolean; n: number } | { t: "appCommit"; key: string; n: number }
   | { t: "appPress"; key: string; n: number } | { t: "appPick"; key: string; what: string; index: number; value: string; n: number }
-  | { t: "appPoint"; key: string; x: number; y: number; phase: string; n: number };
-export const APPS_INTENTS = new Set(["mode", "selectApp", "appAct", "appTell", "appInput", "appCommit", "appPress", "appPick", "appPoint"]);
+  | { t: "appPoint"; key: string; x: number; y: number; phase: string; n: number }
+  /** How wide the window draws an app (its cards are laid out for that width). */
+  | { t: "appWidth"; width: number };
+export const APPS_INTENTS = new Set(["mode", "selectApp", "appAct", "appTell", "appInput", "appCommit", "appPress", "appPick", "appPoint", "appWidth"]);
 
 /** The app's rows for the window; ack: the last intent about a row this was made after. */
 export type AppRowsCommand = { t: "appRows"; rows: RowV[]; ack: number };
@@ -32,6 +34,8 @@ export interface AppsDeps {
   /** The main agent the window is on (its link's id), whether its link is up, and its name. */
   link(): string; linked(): boolean; agent(): string;
   t(): T; lang(): Lang;
+  /** Whether the window is in its dark theme (an app's own colour is adjusted to read on it). Default: dark. */
+  dark?(): boolean;
   send(c: AppRowsCommand): void;
   /** The rest of the window's state changed. */
   render(): void;
@@ -74,6 +78,8 @@ interface Shown {
 export class AppsController {
   mode: "chats" | "apps" = "chats";
   private list: AppSummary[] = [];
+  /** How wide the window draws an app, once it has said. */
+  private width = 0;
   private listLink: string | undefined;
   private listError = "";
   private listAt = 0;
@@ -181,6 +187,8 @@ export class AppsController {
 
   async select(id: string) {
     const link = this.d.link();
+    // None: back to all of them.
+    if (!id) { this.leave(); this.shown = undefined; this.chosen.delete(link); this.view = undefined; this.drawRows(); this.d.render(); return; }
     if (this.shown?.id === id && this.shown.link === link) { if (!this.shown.sub && !this.shown.loading) await this.open(this.shown); return; }
     this.leave();
     const a = this.list.find((x) => x.id === id);
@@ -266,11 +274,13 @@ export class AppsController {
   /** What the rest of the window's state says about apps. */
   viewState(): AppsV {
     const t = this.t, s = this.shown, agent = this.d.agent() || t("the agent");
-    const apps = this.list.map((a): AppItemV => ({ id: a.id, name: a.name, icon: iconPath(a.icon) ?? "", status: a.error ?? a.status ?? a.description ?? "", pinned: a.pinned, problem: !!a.error }));
+    const dark = this.d.dark?.() ?? true;
+    const apps = this.list.map((a): AppItemV => ({ id: a.id, name: a.name, icon: iconPath(a.icon) ?? "", status: a.error ?? a.status ?? a.description ?? "", pinned: a.pinned, problem: !!a.error,
+      accent: accentFor(a.accent, dark)?.accent ?? "" }));
     const hint = !this.d.linked() ? t("Not connected to {name}: its apps show when the link is back.", { name: agent }) : this.listError ? this.listError
       : !this.list.length ? (this.listAt && !this.listLoading ? t("No apps yet. Ask {name} in the chat to make one.", { name: agent }) : t("Loading…")) : t("Choose an app on the left.");
-    const doc = s?.state?.doc;
-    const app: AppHeadV = s ? { id: s.id, name: s.name, status: doc?.status ?? doc?.description ?? "", pinned: doc?.pinned ?? this.list.find((a) => a.id === s.id)?.pinned ?? false, agent,
+    const doc = s?.state?.doc, own = s ? accentFor(doc?.accent ?? this.list.find((a) => a.id === s.id)?.accent, dark) : undefined;
+    const app: AppHeadV = s ? { accent: own?.accent ?? "", accentFg: own?.fg ?? "", id: s.id, name: s.name, status: doc?.status ?? doc?.description ?? "", pinned: doc?.pinned ?? this.list.find((a) => a.id === s.id)?.pinned ?? false, agent,
       note: s.note ?? "", error: s.error ?? doc?.error ?? this.view?.problem ?? "", loading: s.loading } : NO_APP;
     return { mode: this.mode, apps, app, appToasts: this.toasts.map((x) => ({ text: x.text, tone: x.tone })), appsHint: hint, tooDeep: t("Nested too deep to show here.") };
   }
@@ -288,7 +298,7 @@ export class AppsController {
       if (s?.state) {
         const day = this.now(), pad = (n: number) => String(n).padStart(2, "0");
         this.view = appRows(s.state, s.ui, { t: this.t, lang: this.d.lang(), today: `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`,
-          image: (url) => this.pictures.get(`${s.id}\n${url}`)?.file, tile: (url) => this.tiles.get(url)?.file });
+          image: (url) => this.pictures.get(`${s.id}\n${url}`)?.file, tile: (url) => this.tiles.get(url)?.file, ...(this.width ? { width: this.width } : {}) });
         rows = this.view.rows;
         for (const url of this.view.images) this.fetchPicture(s, url);
         for (const url of this.view.tiles) this.fetchTile(url);
@@ -397,6 +407,7 @@ export class AppsController {
     switch (i.t) {
       case "mode": this.setMode(i.value); return;
       case "selectApp": await this.select(i.id); return;
+      case "appWidth": { const w = Math.round(i.width); if (w > 0 && w !== this.width) { this.width = w; this.drawRows(); } return; }
       case "appTell": {
         if (!c || !s || !i.text.trim()) return;
         try { await c.appSay(s.id, i.text.trim(), s.link); s.note = t("Sent to {name}. The reply is in this app's conversation, which the web console and the phone show; what the app shows here changes when {name} is done.", { name: this.d.agent() || t("the agent") }); }

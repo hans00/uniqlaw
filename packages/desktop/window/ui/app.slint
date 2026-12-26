@@ -1530,6 +1530,9 @@ export struct AppItem {
     status: string,
     pinned: bool,
     problem: bool,
+    /// The app's own colour, when it has one (`own`).
+    own: bool,
+    accent: color,
 }
 
 /// The app shown. note: where the agent's reply to an action shows; error: why it can't be shown.
@@ -1568,12 +1571,13 @@ component AppListRow inherits Rectangle {
         VerticalLayout {
             alignment: center;
             Rectangle {
+                property <color> ink: item.own ? item.accent : Theme.accent;
                 width: 40px;
                 height: 40px;
-                border-radius: 10px;
-                background: Theme.chip;
-                if item.icon != "": Path { width: 22px; height: 22px; viewbox-width: 24; viewbox-height: 24; commands: item.icon; fill: Theme.accent; }
-                if item.icon == "": Text { text: item.initial; color: Theme.accent; font-size: Theme.l; font-weight: 700; }
+                border-radius: 20px;
+                background: ink.with-alpha(Theme.dark ? 0.2 : 0.16);
+                if item.icon != "": Path { width: 22px; height: 22px; viewbox-width: 24; viewbox-height: 24; commands: item.icon; fill: parent.ink; }
+                if item.icon == "": Text { text: item.initial; color: parent.ink; font-size: Theme.l; font-weight: 700; }
             }
         }
         VerticalLayout {
@@ -1587,6 +1591,48 @@ component AppListRow inherits Rectangle {
             }
             if item.status != "": Text { text: item.status; color: item.problem ? Theme.danger : Theme.muted; font-size: Theme.s; overflow: elide; }
         }
+    }
+    ta := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+}
+
+/// An app as a tile of the wall of apps (no app chosen): its icon in a round patch of its colour, its name, one
+/// line about how things are.
+component AppTile inherits Rectangle {
+    in property <AppItem> item;
+    callback clicked();
+    property <color> ink: item.own ? item.accent : Theme.accent;
+    border-radius: 18px;
+    border-width: 1px;
+    border-color: Theme.line;
+    clip: true;
+    background: Theme.card;
+    drop-shadow-blur: Theme.dark ? 0px : 14px;
+    drop-shadow-offset-y: Theme.dark ? 0px : 3px;
+    drop-shadow-color: #0000001a;
+    accessible-role: button;
+    accessible-label: item.name;
+    accessible-description: item.status;
+    accessible-action-default => { root.clicked(); }
+    Rectangle { background: @linear-gradient(160deg, root.ink.with-alpha(Theme.dark ? 0.16 : 0.12) 0%, root.ink.with-alpha(0) 55%); }
+    Rectangle { background: ta.pressed ? Theme.pressed.with-alpha(0.5) : ta.has-hover ? Theme.hover.with-alpha(0.5) : transparent; }
+    VerticalLayout {
+        padding: 16px;
+        spacing: 4px;
+        HorizontalLayout {
+            alignment: space-between;
+            Rectangle {
+                width: 46px;
+                height: 46px;
+                border-radius: 23px;
+                background: root.ink.with-alpha(Theme.dark ? 0.22 : 0.16);
+                if item.icon != "": Path { width: 24px; height: 24px; viewbox-width: 24; viewbox-height: 24; commands: item.icon; fill: root.ink; }
+                if item.icon == "": Text { text: item.initial; color: root.ink; font-size: Theme.xl; font-weight: 700; }
+            }
+            if item.pinned: Text { text: "★"; color: root.ink; font-size: Theme.m; vertical-alignment: top; accessible-role: text; accessible-label: "pinned"; }
+        }
+        Rectangle { vertical-stretch: 1; }
+        Text { text: item.name; color: Theme.fg; font-size: Theme.body; font-weight: 700; overflow: elide; }
+        Text { text: item.status; color: item.problem ? Theme.danger : Theme.muted; font-size: Theme.s; overflow: elide; }
     }
     ta := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
 }
@@ -1611,19 +1657,30 @@ component AppPage inherits Rectangle {
     in property <[AppToast]> toasts;
     /// What to say when no app is shown (none yet, none chosen, not connected).
     in property <string> hint;
+    /// Every app, shown as a wall of tiles while none is chosen.
+    in property <[AppItem]> apps;
     callback act(string);
     callback tell(string);
     callback delete();
+    callback select(string);
+    /// How wide an app is drawn here (the app process lays its cards out for that).
+    callback surface-width(float);
     property <bool> menu;
     property <bool> telling;
+    property <length> surface: max(280px, min(1180px, root.width - 36px));
+    property <int> tile-cols: clamp(floor((root.width - 36px + 14px) / (210px + 14px)), 1, 6);
+    property <length> tile-w: (min(1180px, root.width - 36px) - (tile-cols - 1) * 14px) / tile-cols;
+    init => { root.surface-width(root.surface / 1px); }
+    changed surface => { root.surface-width(root.surface / 1px); }
     VerticalLayout {
         if app.id != "": Rectangle {
             height: 56px;
             background: Theme.side;
             HorizontalLayout {
-                padding-left: 18px;
+                padding-left: 8px;
                 padding-right: 10px;
                 spacing: 6px;
+                VerticalLayout { alignment: center; IconButton { icon: @image-url("icons/back.svg"); label: "All apps"; clicked => { root.menu = false; root.select(""); } } }
                 VerticalLayout {
                     alignment: center;
                     horizontal-stretch: 1;
@@ -1669,7 +1726,7 @@ component AppPage inherits Rectangle {
             HorizontalLayout {
                 alignment: center;
                 VerticalLayout {
-                    width: min(860px, root.width - 36px);
+                    width: root.surface;
                     padding-top: 18px;
                     padding-bottom: 32px;
                     alignment: start;
@@ -1677,7 +1734,25 @@ component AppPage inherits Rectangle {
                 }
             }
         }
-        if app.id == "": VerticalLayout {
+        if app.id == "" && apps.length > 0: ScrollView {
+            vertical-stretch: 1;
+            viewport-height: wall.height + 50px;
+            wall := Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: 18px;
+                width: min(1180px, root.width - 36px);
+                height: ceil(apps.length / tile-cols) * (132px + 14px);
+                for a[i] in apps: AppTile {
+                    x: mod(i, tile-cols) * (tile-w + 14px);
+                    y: floor(i / tile-cols) * (132px + 14px);
+                    width: tile-w;
+                    height: 132px;
+                    item: a;
+                    clicked => { root.select(a.id); }
+                }
+            }
+        }
+        if app.id == "" && apps.length == 0: VerticalLayout {
             alignment: center;
             vertical-stretch: 1;
             padding: 24px;
@@ -1814,6 +1889,7 @@ export component AppWindow inherits Window {
     callback set-mode(string);
     callback select-app(string);
     callback app-act(string);
+    callback app-width(float);
     callback app-tell(string);
     callback open-desk(string);
     callback close-desk();
@@ -1987,6 +2063,9 @@ export component AppWindow inherits Window {
                 app: root.app-open;
                 toasts: root.app-toasts;
                 hint: root.apps-hint;
+                apps: root.apps;
+                select(id) => { root.settings-open = false; root.select-app(id); }
+                surface-width(w) => { root.app-width(w); }
                 act(a) => { root.app-act(a); }
                 tell(t) => { root.app-tell(t); }
                 delete => { root.app-deleting = true; }

@@ -273,6 +273,12 @@ test.skipIf(!isolated)("Apps: the main agent's app in the window, a switch press
   // Without its source: the test has no hub to ask.
   delete room.manifest.sources;
   store.save("living-room", room);
+  // The lower half of the room by itself (the window's screenshots show the top of a page), and the bills.
+  const ui = room.ui as unknown as { id: string; children?: string[] }[];
+  store.save("controls", { ...room, manifest: { ...room.manifest, name: "Controls" }, ui: ui.map((c) => (c.id === "root" ? { ...c, children: ["ac", "media", "blind", "tv"] } : c)) as never });
+  const bills = JSON.parse(readFileSync(join(import.meta.dir, "../../../skills/uniqlaw-apps/examples/bills.json"), "utf8")) as { manifest: { sources?: unknown }; ui: never; data: never };
+  delete bills.manifest.sources;
+  store.save("bills", bills);
   const bus = await DBus.session();
   cleanups.push(() => bus.close());
   expect(await bus.requestName("org.kde.StatusNotifierWatcher")).toBe(true);
@@ -305,7 +311,22 @@ test.skipIf(!isolated)("Apps: the main agent's app in the window, a switch press
   await app.until((x) => x.app.id === "living-room" && !x.app.loading, "the room opened");
   await waitFor(() => rows().some((r) => r.kind === "tile"), 10_000, "its rows");
   expect(rows().filter((r) => r.kind === "note").map((r) => r.text)).toEqual([]);
+  // Its own colour, as this theme shows it; its cards as a grid of equal columns once the window has said how wide.
+  expect((await app.until((x) => x.app.id === "living-room", "the room")).app.accent).toMatch(/^#[0-9a-f]{6}$/);
+  await waitFor(() => rows().some((r) => r.key === "root#row1" || r.kind === "card" && (r.cell ?? 0) > 0), 10_000, "the cards laid out");
   await shot("13f-app-living-room");
+  app.act({ t: "selectApp", id: "controls" });
+  await app.until((x) => x.app.id === "controls" && !x.app.loading, "the controls opened");
+  await waitFor(() => rows().some((r) => r.variant === "pad"), 10_000, "the pad");
+  await shot("13h-app-controls");
+  app.act({ t: "selectApp", id: "bills" });
+  await app.until((x) => x.app.id === "bills" && !x.app.loading, "the bills opened");
+  await waitFor(() => rows().some((r) => r.kind === "table"), 10_000, "its rows");
+  await shot("13i-app-bills");
+  // Back to all of them.
+  app.act({ t: "selectApp", id: "" });
+  await app.until((x) => x.app.id === "", "the wall of apps");
+  await shot("13j-apps-wall");
   app.act({ t: "selectApp", id: "gallery" });
   await app.until((x) => x.app.id === "gallery" && !x.app.loading, "the app opened");
   await waitFor(() => !!row("switch"), 10_000, "its rows");

@@ -3,7 +3,7 @@
 // path strings, where it sits in its parent's grid), so this file only draws and reports. The nesting itself is
 // written out by build.rs (Level0 … Level15), which refers to `Leaf` and to the row list in `AppTree`.
 // Words come with the rows (the app process translates them), so nothing here uses @tr.
-import { LineEdit, TextEdit, Slider } from "std-widgets.slint";
+import { LineEdit, TextEdit } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
 /// A part of a row that has several: an option, a tab, a table cell, a chart's bar, a map's tile.
@@ -59,12 +59,25 @@ export struct Node {
     row: int,
     col: int,
     gap: float,
+    cell: float,
     items: [Item],
     children: [int],
 }
 
 export global AppTree {
     in property <[Node]> nodes;
+    /// The app's own colour (its manifest's accent, adjusted to this theme by the app process) and what is written
+    /// on it; without one, the window's.
+    in property <bool> own;
+    in property <color> own-accent;
+    in property <color> own-fg;
+    out property <color> accent: own ? own-accent : Theme.accent;
+    out property <color> accent-fg: own ? own-fg : Theme.accent-fg;
+    /// Behind an icon that is on, a button that is active.
+    out property <color> tint: accent.with-alpha(Theme.dark ? 0.2 : 0.16);
+    /// A plain button, a bar's empty part; a card inside a card.
+    out property <color> soft: Theme.dark ? #ffffff14 : #0000000f;
+    out property <color> panel: Theme.dark ? #ffffff0a : #00000009;
     /// Shown by the last level instead of what is inside it.
     in property <string> too-deep: "Nested too deep to show here.";
     /// A text box changed (`part`: which one of the row). The window keeps the text in the row before it reports.
@@ -85,13 +98,13 @@ export global AppTree {
 
 export global Tones {
     public pure function fg(t: string) -> color {
-        t == "success" ? Theme.ok : t == "warning" ? Theme.warn : t == "error" ? Theme.danger : t == "info" ? Theme.accent : Theme.muted
+        t == "success" ? Theme.ok : t == "warning" ? Theme.warn : t == "error" ? Theme.danger : t == "info" ? Theme.info : Theme.muted
     }
     public pure function bg(t: string) -> color {
-        t == "success" ? Theme.ok.transparentize(84%) : t == "warning" ? Theme.warn-bg : t == "error" ? Theme.error-bg : t == "info" ? Theme.sel : Theme.chip
+        t == "success" ? Theme.ok.transparentize(84%) : t == "warning" ? Theme.warn-bg : t == "error" ? Theme.error-bg : t == "info" ? Theme.info.with-alpha(0.16) : Theme.chip
     }
     public pure function ink(t: string) -> color {
-        t == "onAccent" ? Theme.accent-fg : t == "" || t == "neutral" ? Theme.fg : fg(t)
+        t == "onAccent" ? AppTree.accent-fg : t == "accent" ? AppTree.accent : t == "" || t == "neutral" ? Theme.fg : fg(t)
     }
 }
 
@@ -113,17 +126,18 @@ component SmallButton inherits Rectangle {
     in property <bool> enabled: true;
     in property <string> label;
     callback clicked();
+    in property <bool> round;
     height: max(32px, t.preferred-height + 12px);
     min-width: max(32px, t.preferred-width + 24px);
     horizontal-stretch: 0;
-    border-radius: 8px;
-    background: primary ? (ta.has-hover ? Theme.accent.darker(12%) : Theme.accent) : ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : Theme.chip;
+    border-radius: round ? self.height / 2 : 10px;
+    background: primary ? (ta.has-hover ? AppTree.accent.darker(12%) : AppTree.accent) : ta.pressed ? Theme.pressed : ta.has-hover ? AppTree.soft.darker(8%) : AppTree.soft;
     opacity: enabled ? 1 : 0.45;
     accessible-role: button;
     accessible-label: label != "" ? label : text;
     accessible-enabled: enabled;
     accessible-action-default => { if (enabled) { root.clicked(); } }
-    t := Text { text: root.text; color: primary ? Theme.accent-fg : Theme.fg; font-size: Theme.m; font-weight: 600; }
+    t := Text { text: root.text; color: primary ? AppTree.accent-fg : Theme.fg; font-size: Theme.m; font-weight: 600; }
     ta := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
@@ -143,7 +157,7 @@ component Box inherits LineEdit {
 
 component TextLeaf inherits VerticalLayout {
     in property <Node> n;
-    property <color> ink: n.tone == "onAccent" ? Theme.accent-fg : n.variant == "caption" ? Theme.muted : Tones.ink(n.tone);
+    property <color> ink: n.tone == "onAccent" ? AppTree.accent-fg : n.variant == "caption" ? Theme.muted : Tones.ink(n.tone);
     property <length> size: n.variant == "h1" ? Theme.h * 1.2 : n.variant == "h2" ? Theme.h : n.variant == "h3" ? Theme.xl * 1.1 : n.variant == "h4" ? Theme.xl : n.variant == "caption" ? Theme.s : Theme.body;
     if n.plain: Text {
         text: n.text;
@@ -159,7 +173,7 @@ component TextLeaf inherits VerticalLayout {
         text: n.md;
         default-color: ink;
         default-font-size: size;
-        link-color: Theme.accent;
+        link-color: AppTree.accent;
         selectable: true;
         accessible-role: text;
         accessible-label: n.text;
@@ -204,16 +218,26 @@ component IconLeaf inherits HorizontalLayout {
 component TabBar inherits HorizontalLayout {
     in property <Node> n;
     alignment: start;
-    spacing: 4px;
-    for it[i] in n.items: Rectangle {
-        height: 36px;
-        min-width: tt.preferred-width + 24px;
-        accessible-role: tab;
-        accessible-label: it.text;
-        accessible-action-default => { AppTree.pick(n.key, "tab", i, ""); }
-        tt := Text { text: it.text; color: it.on ? Theme.accent : Theme.muted; font-size: Theme.m; font-weight: it.on ? 700 : 500; }
-        Rectangle { y: parent.height - 2px; height: 2px; background: it.on ? Theme.accent : transparent; }
-        TouchArea { mouse-cursor: pointer; clicked => { AppTree.pick(n.key, "tab", i, ""); } }
+    Rectangle {
+        height: 38px;
+        border-radius: 19px;
+        background: AppTree.soft;
+        HorizontalLayout {
+            padding: 3px;
+            spacing: 2px;
+            for it[i] in n.items: Rectangle {
+                min-width: tt.preferred-width + 28px;
+                border-radius: 16px;
+                background: it.on ? Theme.raised : transparent;
+                drop-shadow-blur: it.on && !Theme.dark ? 4px : 0px;
+                drop-shadow-color: #00000022;
+                accessible-role: tab;
+                accessible-label: it.text;
+                accessible-action-default => { AppTree.pick(n.key, "tab", i, ""); }
+                tt := Text { text: it.text; color: it.on ? Theme.fg : Theme.muted; font-size: Theme.m; font-weight: it.on ? 600 : 500; }
+                TouchArea { mouse-cursor: pointer; clicked => { AppTree.pick(n.key, "tab", i, ""); } }
+            }
+        }
     }
 }
 
@@ -292,8 +316,8 @@ component CheckLeaf inherits Rectangle {
                 border-radius: 4px;
                 border-width: n.on ? 0px : 1.5px;
                 border-color: Theme.faint;
-                background: n.on ? Theme.accent : transparent;
-                if n.on: Text { text: "✓"; color: Theme.accent-fg; font-size: 13px; font-weight: 700; }
+                background: n.on ? AppTree.accent : transparent;
+                if n.on: Text { text: "✓"; color: AppTree.accent-fg; font-size: 13px; font-weight: 700; }
             }
         }
         ct := Text { text: n.label; color: Theme.fg; font-size: Theme.body; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
@@ -310,9 +334,9 @@ component OptionRow inherits Rectangle {
     height: max(chip ? 30px : 28px, ot.preferred-height + 8px);
     min-width: chip ? ot.preferred-width + 24px : 0px;
     border-radius: chip ? self.height / 2 : 6px;
-    background: chip ? (it.on ? Theme.sel : Theme.chip) : ota.has-hover ? Theme.hover : transparent;
+    background: chip ? (it.on ? AppTree.tint : Theme.chip) : ota.has-hover ? Theme.hover : transparent;
     border-width: chip && it.on ? 1px : 0px;
-    border-color: Theme.accent;
+    border-color: AppTree.accent;
     accessible-role: button;
     accessible-label: it.text;
     accessible-checkable: true;
@@ -329,11 +353,11 @@ component OptionRow inherits Rectangle {
                 height: 16px;
                 border-radius: many ? 4px : 8px;
                 border-width: 1.5px;
-                border-color: it.on ? Theme.accent : Theme.faint;
-                Rectangle { width: 8px; height: 8px; border-radius: many ? 2px : 4px; background: it.on ? Theme.accent : transparent; }
+                border-color: it.on ? AppTree.accent : Theme.faint;
+                Rectangle { width: 8px; height: 8px; border-radius: many ? 2px : 4px; background: it.on ? AppTree.accent : transparent; }
             }
         }
-        ot := Text { text: it.text; color: chip && it.on ? Theme.accent : Theme.fg; font-size: chip ? Theme.m : Theme.body; vertical-alignment: center; wrap: chip ? no-wrap : word-wrap; }
+        ot := Text { text: it.text; color: chip && it.on ? AppTree.accent : Theme.fg; font-size: chip ? Theme.m : Theme.body; vertical-alignment: center; wrap: chip ? no-wrap : word-wrap; }
     }
     ota := TouchArea { mouse-cursor: pointer; clicked => { root.picked(); } }
 }
@@ -360,49 +384,78 @@ component ChoiceLeaf inherits VerticalLayout {
     if n.note != "": Problem { text: n.note; }
 }
 
-/// A slider of a row. Where the person leaves it stays; a value from the app moves it.
-component Slide inherits Slider {
-    in property <float> shown;
-    value: shown;
-    changed shown => { if (self.value != shown) { self.value = shown; } }
-}
-
+/// A slider of a row: a bar that fills to where it is, with a small handle. Where the person leaves it stays (the
+/// window keeps the value in the row); a value from the app moves it. "warmth": a warm-to-cool bar, only the handle.
 component SliderLeaf inherits VerticalLayout {
     in property <Node> n;
-    spacing: 4px;
-    HorizontalLayout {
-        Label { text: n.label; horizontal-stretch: 1; }
-        Text { text: n.text; color: Theme.muted; font-size: Theme.s; horizontal-stretch: 0; }
+    property <float> share: n.max > n.min ? clamp((n.value - n.min) / (n.max - n.min), 0, 1) : 0;
+    property <bool> warm: n.variant == "warmth";
+    pure function at(x: length) -> float {
+        n.step > 0 ? clamp(n.min + round(clamp(x / bar.width, 0, 1) * (n.max - n.min) / n.step) * n.step, n.min, n.max) : n.min + clamp(x / bar.width, 0, 1) * (n.max - n.min)
     }
-    Slide {
-        minimum: n.min;
-        maximum: n.max;
-        step: n.step;
-        shown: n.value;
+    spacing: 6px;
+    if !n.plain: HorizontalLayout {
+        Label { text: n.label; font-size: Theme.m; horizontal-stretch: 1; }
+        Text { text: n.step >= 1 ? round(n.value) : round(n.value * 100) / 100; color: Theme.fg; font-size: Theme.m; font-weight: 600; horizontal-stretch: 0; }
+    }
+    bar := Rectangle {
+        height: 30px;
+        border-radius: 10px;
+        clip: true;
+        background: warm ? @linear-gradient(90deg, #ffb35c 0%, #fff1dc 55%, #cfe0ff 100%) : AppTree.soft;
+        accessible-role: slider;
         accessible-label: n.label;
-        changed(v) => { AppTree.input-num(n.key, v); }
-        released(v) => { AppTree.commit(n.key); }
+        accessible-value: n.value;
+        accessible-value-minimum: n.min;
+        accessible-value-maximum: n.max;
+        accessible-value-step: n.step;
+        accessible-action-increment => { AppTree.input-num(n.key, min(n.max, n.value + max(n.step, (n.max - n.min) / 100))); AppTree.commit(n.key); }
+        accessible-action-decrement => { AppTree.input-num(n.key, max(n.min, n.value - max(n.step, (n.max - n.min) / 100))); AppTree.commit(n.key); }
+        if !warm: Rectangle { x: 0; width: parent.width * share; height: 100%; background: AppTree.accent; }
+        Rectangle {
+            x: clamp(parent.width * share - (warm ? 4px : 9px), 3px, parent.width - 9px);
+            width: warm ? 8px : 5px;
+            height: warm ? 22px : 16px;
+            border-radius: self.width / 2;
+            background: white;
+            border-width: warm ? 1px : 0px;
+            border-color: #00000040;
+            drop-shadow-blur: 3px;
+            drop-shadow-color: #00000050;
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            moved => { if (self.pressed) { AppTree.input-num(n.key, at(self.mouse-x)); } }
+            pointer-event(e) => {
+                if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) { AppTree.input-num(n.key, at(self.mouse-x)); }
+                if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) { AppTree.commit(n.key); }
+            }
+        }
     }
 }
 
-// An icon in a round patch (a tile's, a switch's).
+// An icon in a round patch (a tile's, a switch's): tinted with the app's colour when it is on, with its tone when
+// it has one.
 component Bubble inherits VerticalLayout {
     in property <string> path;
     in property <bool> on;
+    in property <string> tone;
+    in property <length> size: 42px;
+    property <bool> toned: tone != "" && tone != "neutral";
     alignment: center;
     horizontal-stretch: 0;
     Rectangle {
-        width: 36px;
-        height: 36px;
-        border-radius: 18px;
-        background: on ? Theme.sel : Theme.chip;
+        width: root.size;
+        height: root.size;
+        border-radius: root.size / 2;
+        background: toned ? Tones.fg(tone).with-alpha(0.18) : on ? AppTree.tint : AppTree.soft;
         Path {
-            width: 20px;
-            height: 20px;
+            width: root.size * 0.5;
+            height: root.size * 0.5;
             viewbox-width: 24;
             viewbox-height: 24;
             commands: root.path;
-            fill: on ? Theme.accent : Theme.muted;
+            fill: toned ? Tones.fg(tone) : on ? AppTree.accent : Theme.muted;
         }
     }
 }
@@ -410,61 +463,63 @@ component Bubble inherits VerticalLayout {
 // The head of a card: what it is, how it is, a value to the right; pressed as a whole when it has an action.
 component TileLeaf inherits Rectangle {
     in property <Node> n;
-    height: max(44px, tl.preferred-height + 8px);
-    border-radius: 8px;
+    height: max(46px, tl.preferred-height + 4px);
+    border-radius: 12px;
     background: n.flag && tt.pressed ? Theme.pressed : n.flag && tt.has-hover ? Theme.hover : transparent;
     accessible-role: button;
     accessible-enabled: n.flag;
     accessible-label: n.label + (n.text != "" ? ", " + n.text : "") + (n.unit != "" ? ", " + n.unit : "");
     accessible-action-default => { if n.flag { AppTree.press(n.key); } }
     tl := HorizontalLayout {
-        spacing: 10px;
-        if n.path != "": Bubble { path: n.path; on: n.on; }
+        spacing: 12px;
+        if n.path != "": Bubble { path: n.path; on: n.on; tone: n.tone; }
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 1;
-            spacing: 1px;
-            Text { text: n.label; color: Theme.fg; font-size: Theme.body; font-weight: 600; wrap: word-wrap; }
+            spacing: 2px;
+            Text { text: n.label; color: Theme.fg; font-size: Theme.body; font-weight: 700; wrap: word-wrap; }
             if n.text != "": Text { text: n.text; color: Theme.muted; font-size: Theme.s; wrap: word-wrap; }
         }
-        if n.unit != "": Text { text: n.unit; color: Tones.ink(n.tone); font-size: Theme.body; font-weight: 600; vertical-alignment: center; horizontal-stretch: 0; }
+        if n.unit != "": Text { text: n.unit; color: Tones.ink(n.tone); font-size: Theme.h; font-weight: 700; vertical-alignment: center; horizontal-stretch: 0; }
     }
     tt := TouchArea { enabled: n.flag; mouse-cursor: n.flag ? pointer : default; clicked => { AppTree.press(n.key); } }
 }
 
 component SwitchLeaf inherits Rectangle {
     in property <Node> n;
-    height: max(30px, st.preferred-height + 8px);
+    height: max(n.path != "" ? 46px : 30px, st.preferred-height + 4px);
     accessible-role: switch;
     accessible-label: n.label;
     accessible-checkable: true;
     accessible-checked: n.on;
     accessible-action-default => { AppTree.pick(n.key, "switch", 0, ""); }
     HorizontalLayout {
-        spacing: 10px;
+        spacing: 12px;
         if n.path != "": Bubble { path: n.path; on: n.on; }
         st := VerticalLayout {
             alignment: center;
             horizontal-stretch: 1;
-            spacing: 1px;
-            Text { text: n.label; color: Theme.fg; font-size: Theme.body; wrap: word-wrap; }
+            spacing: 2px;
+            Text { text: n.label; color: Theme.fg; font-size: Theme.body; font-weight: n.note != "" ? 700 : 400; wrap: word-wrap; }
             if n.note != "": Text { text: n.note; color: Theme.muted; font-size: Theme.s; wrap: word-wrap; }
         }
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 0;
             Rectangle {
-                width: 38px;
-                height: 22px;
-                border-radius: 11px;
-                background: n.on ? Theme.accent : Theme.pressed;
+                width: 46px;
+                height: 26px;
+                border-radius: 13px;
+                background: n.on ? AppTree.accent : Theme.pressed;
                 animate background { duration: Theme.mid; }
                 Rectangle {
-                    x: n.on ? parent.width - 19px : 3px;
-                    width: 16px;
-                    height: 16px;
-                    border-radius: 8px;
-                    background: n.on ? Theme.accent-fg : Theme.muted;
+                    x: n.on ? parent.width - 23px : 3px;
+                    width: 20px;
+                    height: 20px;
+                    border-radius: 10px;
+                    background: white;
+                    drop-shadow-blur: 3px;
+                    drop-shadow-color: #00000040;
                     animate x { duration: Theme.mid; easing: ease-out; }
                 }
             }
@@ -478,15 +533,17 @@ component SegmentsLeaf inherits VerticalLayout {
     spacing: 4px;
     if n.label != "": Label { text: n.label; }
     Rectangle {
-        height: 34px;
-        border-radius: 8px;
-        background: Theme.chip;
+        height: 38px;
+        border-radius: 19px;
+        background: AppTree.soft;
         HorizontalLayout {
-            padding: 2px;
+            padding: 3px;
             spacing: 2px;
             for it in n.items: Rectangle {
-                border-radius: 6px;
+                border-radius: 16px;
                 background: it.on ? Theme.raised : transparent;
+                drop-shadow-blur: it.on && !Theme.dark ? 4px : 0px;
+                drop-shadow-color: #00000022;
                 accessible-role: AccessibleRole.radio-button;
                 accessible-label: it.text;
                 accessible-checkable: true;
@@ -505,11 +562,18 @@ component NumberLeaf inherits VerticalLayout {
     if n.label != "": Label { text: n.label; }
     HorizontalLayout {
         alignment: start;
-        spacing: 6px;
-        SmallButton { text: "−"; label: n.hint; enabled: n.value > n.min; clicked => { AppTree.pick(n.key, "less", 0, ""); } }
-        Box { key: n.key; shown: n.text; width: 96px; input-type: InputType.decimal; horizontal-alignment: center; accessible-label: n.label; }
-        if n.unit != "": Text { text: n.unit; color: Theme.muted; font-size: Theme.m; vertical-alignment: center; }
-        SmallButton { text: "+"; label: n.note; enabled: n.value < n.max; clicked => { AppTree.pick(n.key, "more", 0, ""); } }
+        Rectangle {
+            border-radius: self.height / 2;
+            background: AppTree.soft;
+            HorizontalLayout {
+                padding: 4px;
+                spacing: 6px;
+                SmallButton { text: "−"; label: n.hint; round: true; enabled: n.value > n.min; clicked => { AppTree.pick(n.key, "less", 0, ""); } }
+                Box { key: n.key; shown: n.text; width: 84px; input-type: InputType.decimal; horizontal-alignment: center; accessible-label: n.label; }
+                if n.unit != "": Text { text: n.unit; color: Theme.muted; font-size: Theme.m; vertical-alignment: center; }
+                SmallButton { text: "+"; label: n.note; round: true; enabled: n.value < n.max; clicked => { AppTree.pick(n.key, "more", 0, ""); } }
+            }
+        }
     }
 }
 
@@ -536,18 +600,20 @@ component DialLeaf inherits HorizontalLayout {
         accessible-action-increment => { AppTree.pick(n.key, "more", 0, ""); }
         accessible-action-decrement => { AppTree.pick(n.key, "less", 0, ""); }
         Path { width: 100%; height: 100%; viewbox-width: n.w; viewbox-height: n.w; commands: n.path; stroke: Theme.pressed; stroke-width: n.h * 1px; stroke-line-cap: round; fill: transparent; }
-        if n.path2 != "": Path { width: 100%; height: 100%; viewbox-width: n.w; viewbox-height: n.w; commands: n.path2; stroke: Theme.accent; stroke-width: n.h * 1px; stroke-line-cap: round; fill: transparent; }
+        if n.path2 != "": Path { width: 100%; height: 100%; viewbox-width: n.w; viewbox-height: n.w; commands: n.path2; stroke: AppTree.accent; stroke-width: n.h * 1px; stroke-line-cap: round; fill: transparent; }
         for it in n.items: Rectangle {
             x: it.x * 1px - self.width / 2;
             y: it.y * 1px - self.height / 2;
             width: n.h * 1.5px;
             height: n.h * 1.5px;
             border-radius: self.width / 2;
-            background: Theme.fg;
+            background: white;
+            drop-shadow-blur: 4px;
+            drop-shadow-color: #00000050;
         }
         VerticalLayout {
             alignment: center;
-            Text { text: n.text; color: Theme.fg; font-size: Theme.h; font-weight: 700; horizontal-alignment: center; }
+            Text { text: n.text; color: Theme.fg; font-size: Theme.h * 1.3; font-weight: 700; horizontal-alignment: center; }
             if n.label != "": Text { text: n.label; color: Theme.muted; font-size: Theme.s; horizontal-alignment: center; }
         }
         dta := TouchArea {
@@ -561,23 +627,45 @@ component DialLeaf inherits HorizontalLayout {
     }
 }
 
+/// A number at a glance: a small name, the number large, which way it went as a chip, its line over the width.
+/// Which way a number went says nothing about good or bad: the chip takes the Stat's tone, when it has one.
 component StatLeaf inherits VerticalLayout {
     in property <Node> n;
-    spacing: 2px;
+    property <bool> toned: n.tone != "" && n.tone != "neutral";
+    alignment: start;
+    spacing: 6px;
     accessible-role: text;
     accessible-label: n.label + " " + n.text + n.unit;
-    if n.label != "": Label { text: n.label; }
+    HorizontalLayout {
+        spacing: 8px;
+        Text { text: n.label; color: Theme.muted; font-size: 11px * Theme.k; font-weight: 700; letter-spacing: 0.8px; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+        if n.path2 != "": Bubble { path: n.path2; on: true; tone: n.tone; size: 28px; }
+    }
     HorizontalLayout {
         alignment: start;
-        spacing: 4px;
-        Text { text: n.text; color: Tones.ink(n.tone); font-size: Theme.h * 1.15; font-weight: 700; }
-        if n.unit != "": Text { text: n.unit; color: Theme.muted; font-size: Theme.m; vertical-alignment: bottom; }
-        if n.variant != "": Text { text: n.variant == "up" ? "▲" : n.variant == "down" ? "▼" : "▬"; color: n.variant == "up" ? Theme.ok : n.variant == "down" ? Theme.danger : Theme.muted; font-size: Theme.s; vertical-alignment: center; }
+        spacing: 5px;
+        Text { text: n.text; color: Tones.ink(n.tone); font-size: 30px * Theme.k; font-weight: 700; }
+        if n.unit != "": VerticalLayout { alignment: end; padding-bottom: 5px; Text { text: n.unit; color: toned ? Tones.fg(n.tone) : Theme.muted; font-size: Theme.m; font-weight: 600; } }
     }
-    if n.hint != "": Text { text: n.hint; color: Theme.muted; font-size: Theme.s; wrap: word-wrap; }
-    if n.path != "": HorizontalLayout {
+    if n.variant != "" || n.hint != "": HorizontalLayout {
         alignment: start;
-        Path { width: 96px; height: 28px; viewbox-width: 96; viewbox-height: 28; commands: n.path; stroke: Theme.accent; stroke-width: 1.5px; fill: transparent; }
+        Rectangle {
+            height: ch.preferred-height + 8px;
+            border-radius: self.height / 2;
+            background: toned ? Tones.fg(n.tone).with-alpha(0.16) : AppTree.soft;
+            ch := HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 5px;
+                if n.variant != "": Text { text: n.variant == "up" ? "▲" : n.variant == "down" ? "▼" : "▬"; color: toned ? Tones.fg(n.tone) : Theme.muted; font-size: 9px * Theme.k; vertical-alignment: center; }
+                if n.hint != "": Text { text: n.hint; color: toned ? Tones.fg(n.tone) : Theme.muted; font-size: Theme.s; font-weight: 600; vertical-alignment: center; }
+            }
+        }
+    }
+    if n.path != "": Rectangle {
+        height: n.h * 1px;
+        for it in n.items: Path { x: 0; y: 0; width: parent.width; height: parent.height; viewbox-width: n.w; viewbox-height: n.h; commands: it.path; stroke-width: 0px; fill: (toned ? Tones.fg(n.tone) : AppTree.accent).with-alpha(0.18); }
+        Path { x: 0; y: 0; width: parent.width; height: parent.height; viewbox-width: n.w; viewbox-height: n.h; commands: n.path; stroke: toned ? Tones.fg(n.tone) : AppTree.accent; stroke-width: 2px; fill: transparent; }
     }
 }
 
@@ -609,8 +697,8 @@ component ProgressLeaf inherits VerticalLayout {
     Rectangle {
         height: 8px;
         border-radius: 4px;
-        background: Theme.pressed;
-        Rectangle { x: 0; width: parent.width * clamp(n.value, 0, 1); height: 100%; border-radius: 4px; background: n.tone == "" || n.tone == "neutral" ? Theme.accent : Tones.fg(n.tone); }
+        background: AppTree.soft;
+        Rectangle { x: 0; width: parent.width * clamp(n.value, 0, 1); height: 100%; border-radius: 4px; background: n.tone == "" || n.tone == "neutral" ? AppTree.accent : Tones.fg(n.tone); }
     }
 }
 
@@ -628,7 +716,7 @@ component ArcLeaf inherits HorizontalLayout {
             accessible-value: n.text;
             Path { width: 100%; height: 100%; viewbox-width: n.w; viewbox-height: n.w; commands: n.path; stroke: Theme.pressed; stroke-width: n.h * 1px; stroke-line-cap: n.kind == "gauge" ? round : butt; fill: transparent; }
             for it in n.items: Path { width: 100%; height: 100%; viewbox-width: n.w; viewbox-height: n.w; commands: it.path; stroke: Tones.fg(it.tone); stroke-width: n.h / 3 * 1px; fill: transparent; }
-            if n.path2 != "": Path { width: 100%; height: 100%; viewbox-width: n.w; viewbox-height: n.w; commands: n.path2; stroke: n.tone == "" || n.tone == "neutral" ? Theme.accent : Tones.fg(n.tone); stroke-width: n.h * 1px; stroke-line-cap: round; fill: transparent; }
+            if n.path2 != "": Path { width: 100%; height: 100%; viewbox-width: n.w; viewbox-height: n.w; commands: n.path2; stroke: n.tone == "" || n.tone == "neutral" ? AppTree.accent : Tones.fg(n.tone); stroke-width: n.h * 1px; stroke-line-cap: round; fill: transparent; }
             VerticalLayout {
                 alignment: center;
                 Text { text: n.text; color: Theme.fg; font-size: n.kind == "gauge" ? Theme.xl * 1.2 : Theme.s; font-weight: 700; horizontal-alignment: center; }
@@ -711,7 +799,7 @@ component TableCell inherits Rectangle {
                 min-width: 48px;
                 border-radius: 4px;
                 background: Theme.pressed;
-                Rectangle { x: 0; width: parent.width * clamp(it.w, 0, 1); height: 100%; border-radius: 4px; background: Theme.accent; }
+                Rectangle { x: 0; width: parent.width * clamp(it.w, 0, 1); height: 100%; border-radius: 4px; background: AppTree.accent; }
             }
         }
     }
@@ -756,7 +844,7 @@ component BannerLeaf inherits Rectangle {
             spacing: 2px;
             horizontal-stretch: 1;
             if n.label != "": Text { text: n.label; color: Theme.fg; font-size: Theme.body; font-weight: 700; wrap: word-wrap; }
-            if n.text != "": StyledText { text: n.md; default-color: Theme.fg; default-font-size: Theme.m; link-color: Theme.accent; selectable: true; }
+            if n.text != "": StyledText { text: n.md; default-color: Theme.fg; default-font-size: Theme.m; link-color: AppTree.accent; selectable: true; }
         }
         if n.flag: VerticalLayout { alignment: start; SmallButton { text: "✕"; label: n.hint; clicked => { AppTree.pick(n.key, "dismiss", 0, ""); } } }
     }
@@ -792,11 +880,11 @@ component AvatarLeaf inherits HorizontalLayout {
             height: n.w * 1px;
             border-radius: self.width / 2;
             clip: true;
-            background: Theme.sel;
+            background: AppTree.tint;
             accessible-role: AccessibleRole.image;
             accessible-label: n.label;
             if n.has-image: Image { source: n.image; width: 100%; height: 100%; image-fit: cover; }
-            if !n.has-image: Text { text: n.text; color: Theme.accent; font-size: n.w * 0.4px; font-weight: 700; }
+            if !n.has-image: Text { text: n.text; color: AppTree.accent; font-size: n.w * 0.4px; font-weight: 700; }
         }
     }
 }
@@ -886,9 +974,9 @@ component ColorLeaf inherits VerticalLayout {
                 for it in n.items: Rectangle {
                     row: it.y;
                     col: it.x;
-                    width: it.kind == "swatch" ? 26px : 0px;
-                    height: it.kind == "swatch" ? 26px : 0px;
-                    border-radius: 13px;
+                    width: it.kind == "swatch" ? 30px : 0px;
+                    height: it.kind == "swatch" ? 30px : 0px;
+                    border-radius: 15px;
                     background: it.color;
                     border-width: it.on ? 2px : 1px;
                     border-color: it.on ? Theme.fg : Theme.line;
@@ -920,7 +1008,7 @@ component CalendarLeaf inherits VerticalLayout {
             col: it.x;
             height: it.kind == "wd" ? 22px : 44px;
             border-radius: 6px;
-            background: it.kind == "day" && it.h > 0 ? Theme.sel : dta.has-hover && n.flag && it.kind == "day" ? Theme.hover : transparent;
+            background: it.kind == "day" && it.h > 0 ? AppTree.tint : dta.has-hover && n.flag && it.kind == "day" ? Theme.hover : transparent;
             accessible-role: text;
             accessible-label: it.value + (it.sub != "" ? " " + it.sub : "");
             accessible-action-default => { if (n.flag && it.kind == "day") { AppTree.pick(n.key, "day", 0, it.value); } }
@@ -969,7 +1057,7 @@ component MapLeaf inherits VerticalLayout {
             for it in n.items: Rectangle {
                 if it.kind == "tile": Image { x: it.x * 1px; y: it.y * 1px; width: it.w * 1px; height: it.w * 1px; source: it.image; }
             }
-            if n.path != "": Path { x: 0; y: 0; width: pic.width; height: pic.height; viewbox-width: n.w; viewbox-height: n.h; commands: n.path; stroke: Theme.accent; stroke-width: 3px; fill: transparent; }
+            if n.path != "": Path { x: 0; y: 0; width: pic.width; height: pic.height; viewbox-width: n.w; viewbox-height: n.h; commands: n.path; stroke: AppTree.accent; stroke-width: 3px; fill: transparent; }
             for it in n.items: Rectangle {
                 if it.kind == "pin": Path { x: 0; y: 0; width: pic.width; height: pic.height; viewbox-width: n.w; viewbox-height: n.h; commands: it.path; fill: it.tone == "" || it.tone == "neutral" ? Theme.danger : Tones.fg(it.tone); stroke: white; stroke-width: 1px; }
                 if it.kind == "pin" && it.text != "": Text { x: it.x * 1px - self.width / 2; y: it.y * 1px + 2px; text: it.text; color: #1a1c1f; font-size: 11px; font-weight: 600; stroke: white; stroke-width: 2px; stroke-style: outside; }

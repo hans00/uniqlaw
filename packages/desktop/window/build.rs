@@ -21,28 +21,42 @@ fn levels() -> String {
     in property <int> i;
     property <Node> n: AppTree.nodes[i];
     property <bool> button: n.kind == "button";
+    property <bool> card: n.kind == "card";
+    property <bool> inner: card && n.variant == "inner";
+    property <bool> pad: n.kind == "grid" && n.variant == "pad";
+    property <bool> primary: button && n.variant == "primary";
+    property <bool> round: button && (n.hint == "icon" || n.hint == "swatch");
     property <bool> hover;
     property <bool> down;
     horizontal-stretch: n.weight;
     vertical-stretch: 0;
-    alignment: n.valign == "center" ? center : n.valign == "end" ? end : start;
+    alignment: n.valign == "center" ? center : n.valign == "end" ? end : n.valign == "stretch" ? stretch : start;
+    // As wide as its cell and no wider (the columns of a grid of cards are equal): a strut, since a width set on
+    // this layout by a condition would replace what it works out for every other row.
+    if n.cell > 0: Rectangle {{ height: 0px; min-width: n.cell * 1px; max-width: n.cell * 1px; }}
     if n.holds: Rectangle {{
-        border-radius: n.kind == "card" ? 12px : button ? 8px : 0px;
-        border-width: n.kind == "card" || (button && n.on) ? 1px : 0px;
-        border-color: button ? Theme.accent : Theme.line;
-        background: n.kind == "card" ? Theme.card
+        border-radius: card ? (inner ? 14px : 18px) : pad || round ? min(self.width, self.height) / 2 : button ? (n.hint == "tile" ? 14px : 12px) : 0px;
+        border-width: (card && !inner) || (button && n.has-color) ? 1px : 0px;
+        border-color: button && n.on ? Theme.fg : Theme.line;
+        background: card ? (inner ? AppTree.panel : Theme.card)
+            : pad ? AppTree.panel
             : !button ? transparent
             : n.has-color ? n.color
-            : n.variant == "primary" ? (hover && n.enabled ? Theme.accent.darker(12%) : Theme.accent)
-            : n.on ? Theme.sel
-            : down ? Theme.pressed : hover && n.enabled ? Theme.hover : n.variant == "borderless" ? transparent : Theme.chip;
+            : primary ? (hover && n.enabled ? AppTree.accent.darker(12%) : AppTree.accent)
+            : n.on ? AppTree.tint
+            : down ? Theme.pressed : hover && n.enabled ? AppTree.soft.darker(8%) : n.variant == "borderless" || (round && n.cell > 0) ? transparent : AppTree.soft;
+        drop-shadow-blur: card && !inner && !Theme.dark ? 14px : primary && round ? 16px : 0px;
+        drop-shadow-offset-y: card && !inner && !Theme.dark ? 3px : 0px;
+        drop-shadow-color: card ? #0000001a : primary && round ? AppTree.accent.with-alpha(0.45) : transparent;
         opacity: n.enabled ? 1 : 0.45;
         GridLayout {{
             // No size of its own on the Rectangle: what it needs is what is inside it (a height set here, even
-            // 0, would replace that, and a ScrollView lays its content out at the least height it needs).
-            padding: n.kind == "card" ? 14px : button ? 8px : 0px;
-            padding-left: n.kind == "card" ? 14px : button ? 14px : 0px;
-            padding-right: n.kind == "card" ? 14px : button ? 14px : 0px;
+            // 0, would replace that, and a ScrollView lays its content out at the least height it needs). So a
+            // round button gets its size from the room around what it shows.
+            padding-top: card ? (inner ? 12px : 16px) : pad ? 10px : !button ? 0px : n.hint == "swatch" ? n.h * 0.5px : round ? (n.h - 20) * 0.5px : n.hint == "tile" ? 14px : 9px;
+            padding-bottom: card ? (inner ? 12px : 16px) : pad ? 10px : !button ? 0px : n.hint == "swatch" ? n.h * 0.5px : round ? (n.h - 20) * 0.5px : n.hint == "tile" ? 14px : 9px;
+            padding-left: card ? (inner ? 12px : 16px) : pad ? 10px : !button ? 0px : n.cell > 0 ? 0px : n.hint == "swatch" ? n.w * 0.5px : round ? (n.w - 20) * 0.5px : n.hint == "tile" ? 8px : 16px;
+            padding-right: card ? (inner ? 12px : 16px) : pad ? 10px : !button ? 0px : n.cell > 0 ? 0px : n.hint == "swatch" ? n.w * 0.5px : round ? (n.w - 20) * 0.5px : n.hint == "tile" ? 8px : 16px;
             spacing: n.gap * 1px;
             {kids}
         }}

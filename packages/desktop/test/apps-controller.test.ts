@@ -381,3 +381,37 @@ test("a button held down: every repeat the window reports runs the action again,
   expect(x.actions.map((a) => a.params)).toEqual([{ what: "vol" }, { what: "vol" }, { what: "vol" }]);
   c.stop();
 });
+
+test("an app's own colour, as the window's theme shows it; its cards laid out for the width the window says; back to all apps", async () => {
+  let dark = true;
+  const two: Component[] = [{ id: "root", component: "Column", children: ["a", "b"] }, { id: "a", component: "Card", child: "at" }, { id: "at", component: "Text", text: "A" },
+    { id: "b", component: "Card", child: "bt" }, { id: "bt", component: "Text", text: "B" }];
+  const { c, x, row, rows, open } = setup(doc({ ui: expand(two), accent: "#000080" }), { dark: () => dark });
+  x.list[1]!.accent = "#000080";
+  await open();
+  // Navy is too dark to read on the dark theme: lightened there, kept on the light one; white is written on both.
+  const inDark = c.viewState();
+  expect(inDark.app.accent).not.toBe("#000080");
+  expect(inDark.app.accentFg).toMatch(/^#(ffffff|111111)$/);
+  expect(inDark.apps.map((a) => a.accent)).toEqual([inDark.app.accent, ""]);
+  dark = false;
+  expect(c.viewState().app).toMatchObject({ accent: "#000080", accentFg: "#ffffff" });
+  // Until the window says how wide it draws an app, a plain column; then a grid of two equal cards.
+  expect(row("a").cell).toBeUndefined();
+  const before = x.rows.length;
+  await c.handle({ t: "appWidth", width: 764.4 });
+  await tick();
+  expect(x.rows.length).toBe(before + 1);
+  expect([row("a").cell, row("b").cell, rows().find((r) => r.key === "root#row0")?.kind]).toEqual([375, 375, "row"]);
+  // The same width again: nothing is sent.
+  await c.handle({ t: "appWidth", width: 764 });
+  await tick();
+  expect(x.rows.length).toBe(before + 1);
+  // No app: the daemon is told this screen no longer shows it, and the window is back at all of them.
+  await c.handle({ t: "selectApp", id: "" });
+  await tick();
+  expect(c.viewState().app.id).toBe("");
+  expect(x.calls.at(-1)).toBe("close g s1");
+  expect(rows()).toEqual([]);
+  c.stop();
+});
