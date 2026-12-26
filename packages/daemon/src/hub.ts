@@ -54,8 +54,9 @@ const baseOf = (r: RuntimeInfo) => {
   return `http://${h.includes(":") && !h.startsWith("[") ? `[${h}]` : h}:${r.webPort}`;
 };
 /** Request headers passed through to the instance. Cookies, Origin, Sec-Fetch-* and the browser's auth are not. */
-const PASS_REQ = ["content-type", "accept", "last-event-id"];
-const PASS_RES = ["content-type", "cache-control"];
+// `range` and its answers: a video or a sound an app plays is fetched in parts (seeking).
+const PASS_REQ = ["content-type", "accept", "last-event-id", "range"];
+const PASS_RES = ["content-type", "cache-control", "content-range", "accept-ranges"];
 /** A computer's request is passed on whole but for these (hop-by-hop, cookies, and who-is-calling headers, which
  *  only this hub may set). */
 const NODE_DROP_REQ = new Set(["host", "connection", "keep-alive", "transfer-encoding", "upgrade", "content-length", "cookie",

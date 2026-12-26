@@ -5,12 +5,15 @@
 import { PatchError, absolute, actionMessage, applyPatch, failedChecks, getAt, resolve, setAt, ctxOf, type Component, type Ctx, type Json, type Obj, type PatchOp, type Surface, type TreeNode } from "./apps-model.ts";
 import { surfaceOf } from "./apps-catalog.ts";
 
-export interface AppSummary { id: string; name: string; icon?: string; description?: string; tier: "ui" | "html"; rev: number; pinned: boolean; order?: number; error?: string }
+export interface AppSummary { id: string; name: string; icon?: string; description?: string; /** The app's own colour (#rrggbb), and a line about how things are now. */ accent?: string; status?: string; tier: "ui" | "html"; rev: number; pinned: boolean; order?: number; error?: string }
 /** GET /api/apps/<id>. */
 export interface AppDoc extends AppSummary {
   catalog: string; session: string;
   actions: Record<string, { type: "state" | "http" | "tool" | "agent" | "command" | "mcp" }>;
   ui: Component[]; data: Json; seq: number;
+  /** Where a Map's pictures come from (the settings' `apps.mapTiles`): an address with {z}, {x}, {y}, and the
+   *  credit to show on the map. */
+  tiles?: { url: string; credit: string };
 }
 /** What running an action answers. */
 export type RunResult = { ok: true; run: string; toast?: string; session?: string } | { ok: false; run?: string; error: string };

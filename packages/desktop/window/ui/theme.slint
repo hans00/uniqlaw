@@ -1,0 +1,50 @@
+// The window's colours and sizes, shared by the window (app.slint) and the apps' components (apps.slint).
+export global Theme {
+    in-out property <bool> dark: true;
+    in-out property <float> k: 1;
+    /// A monospace family installed here (lib.rs): code and tool output.
+    in-out property <string> mono: "DejaVu Sans Mono";
+    /// The side margin of the conversation in a pane this wide: the column is 70% of the pane (at least 760 px),
+    /// so it grows with the window instead of stopping at a fixed width.
+    public pure function gutter(w: length) -> length { max(16px, (w - max(760px, w * 0.7)) / 2) }
+    // Surfaces, darkest to lightest: the conversation, the side columns, cards and bubbles, hover.
+    out property <color> bg: dark ? #16181b : #ffffff;
+    out property <color> chat-bg: dark ? #0e0f11 : #eef0f2;
+    out property <color> side: dark ? #16181b : #ffffff;
+    out property <color> card: dark ? #1f2227 : #ffffff;
+    out property <color> raised: dark ? #3a3f47 : #ffffff;
+    out property <color> chip: dark ? #24282d : #e9ebee;
+    out property <color> hover: dark ? #1e2125 : #f1f3f5;
+    out property <color> pressed: dark ? #2a2e34 : #e1e4e8;
+    out property <color> line: dark ? #ffffff0f : #0000000f;
+    out property <color> fg: dark ? #eceef0 : #1a1c1f;
+    out property <color> muted: dark ? #9aa1aa : #646a72;
+    out property <color> faint: dark ? #7a818a : #8a9099;
+    out property <color> accent: dark ? #35c6b1 : #0f9483;
+    out property <color> accent-fg: dark ? #06201c : #ffffff;
+    out property <color> sel: dark ? #1b3531 : #ddf3ee;
+    out property <color> me: dark ? #1b7a6d : #d4f3ec;
+    out property <color> me-fg: dark ? #ffffff : #0f2f2a;
+    out property <color> other: dark ? #1f2227 : #ffffff;
+    out property <color> info: dark ? #6aa5ff : #2563eb;
+    out property <color> ok: dark ? #3dd68c : #0f9d58;
+    out property <color> warn: dark ? #f5b83d : #a85a06;
+    out property <color> warn-bg: dark ? #362b12 : #fdf3dc;
+    out property <color> danger: dark ? #f47174 : #d93036;
+    out property <color> error-bg: dark ? #3b1a1c : #fde8e8;
+    out property <color> danger-btn: dark ? #4a1f22 : #fde8e8;
+    out property <color> danger-btn-hover: dark ? #632629 : #fbd5d5;
+    out property <color> danger-fg: dark ? #ffd2d3 : #b3232a;
+    out property <color> scrim: dark ? #000000a0 : #0000004d;
+    out property <color> shadow: dark ? #00000090 : #00000024;
+    // Five steps: 12 (meta), 13.5 (secondary), 15 (body), 17 (titles), 22 (pages).
+    out property <length> xs: 12px * k;
+    out property <length> s: 12px * k;
+    out property <length> m: 13.5px * k;
+    out property <length> body: 15px * k;
+    out property <length> l: 15px * k;
+    out property <length> xl: 17px * k;
+    out property <length> h: 22px * k;
+    out property <duration> fast: 120ms;
+    out property <duration> mid: 220ms;
+}

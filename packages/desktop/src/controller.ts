@@ -12,6 +12,7 @@ import { addEntries, applyEvent, emptyChat, updateEntries, linkLabel, rows, show
 import { clampWidth, FONT_SIZES, INFO_WIDTH, SIDE_WIDTH, type Prefs } from "./prefs.ts";
 import { isImage } from "./sent-files.ts";
 import { buildView, currentOf, emptyView, linksOf, NO_DESK, type DeskV, type DeskViewV, type ThemeSetting, type ViewState } from "./view.ts";
+import { APPS_INTENTS, AppsController, type AppRowsCommand, type AppsIntent } from "./apps-controller.ts";
 
 /** What the window reports (window/src/lib.rs `wire`). */
 export type Intent =
@@ -36,10 +37,12 @@ export type Intent =
   /** Column widths after a drag (kept). */
   | { t: "layout"; side: number; info: number }
   /** value: "system" or a language; family: "" = the system's UI font. */
-  | { t: "lang"; value: string } | { t: "font"; family: string } | { t: "fontSize"; size: number };
+  | { t: "lang"; value: string } | { t: "font"; family: string } | { t: "fontSize"; size: number }
+  /** Apps (docs/design/apps.md §5.3): Chats | Apps, an app chosen, its title bar, and what is done to its rows. */
+  | AppsIntent;
 
 /** A command for the window. */
-export type Command = { t: "state"; state: ViewState } | { t: "raise" }
+export type Command = { t: "state"; state: ViewState } | { t: "raise" } | AppRowsCommand
   /** Text of a message that wasn't sent, back into the open chat's message box. */
   | { t: "unsent"; text: string } | { t: "askKill" } | { t: "open"; panel: "settings" | "info" | "" };
 
@@ -75,6 +78,11 @@ export interface ControllerDeps {
   systemFont?: { lang: Lang; family: string };
   /** The app's own settings (prefs.ts). */
   prefs: { get(): Prefs; set(p: Prefs): void };
+  /** Apps: where their pictures and map tiles are written for the window (default: next to the avatars), a map
+   *  tile's bytes from its server, and the system's opener for an address (http, https, geo). */
+  appCacheDir?: string;
+  fetchTile?(url: string): Promise<Uint8Array>;
+  openUrl?(url: string): Promise<boolean>;
   pollMs?: number;
   log?(s: string): void;
 }
@@ -150,10 +158,41 @@ export class Controller {
   private systemFonts = new Map<Lang, string>();
   private lastSystemFont = "";
   private fontList: string[] = [];
+  /** The main agent's apps (Chats | Apps). */
+  private readonly apps: AppsController;
 
   constructor(private readonly d: ControllerDeps) {
     this.prefs = d.prefs.get();
     if (d.systemFont) { this.systemFonts.set(d.systemFont.lang, d.systemFont.family); this.lastSystemFont = d.systemFont.family; }
+    this.apps = new AppsController({
+      client: () => this.client, link: () => this.currentId(), t: () => this.t, lang: () => this.lang(),
+      dark: () => (this.prefs.theme === "system" ? this.system ?? "dark" : this.prefs.theme) === "dark",
+      linked: () => !!linksOf(this.status).find((l) => l.id === this.currentId())?.linked,
+      agent: () => { const l = linksOf(this.status).find((x) => x.id === this.currentId()); return l ? linkLabel(l) : ""; },
+      send: (c) => d.send(c), render: () => this.render(), cacheDir: d.appCacheDir ?? join(d.avatarDir, "apps"),
+      ...(d.pickFiles ? { pickFiles: d.pickFiles } : {}), ...(d.fetchTile ? { fetchTile: d.fetchTile } : {}), ...(d.openUrl ? { openUrl: d.openUrl } : {}),
+    });
+  }
+
+  /** Shows an app in the window (the tray's pinned apps): of the main agent `link` when given, else the one open. */
+  async openApp(id: string, link?: string) {
+    // A window just opened for this doesn't know the main agents yet: kept until it does (not for long: what the
+    // tray asked a minute ago is no longer wanted).
+    this.wantApp = { id, ...(link !== undefined ? { link } : {}), until: Date.now() + 30_000 };
+    this.d.send({ t: "open", panel: "" });
+    await this.openWanted();
+  }
+  private wantApp?: { id: string; link?: string; until: number };
+  private async openWanted() {
+    const w = this.wantApp;
+    if (!w) return;
+    if (Date.now() > w.until) { this.wantApp = undefined; return; }
+    // The app is another agent's than the one the window is on: only once that agent is known here.
+    if (!this.client || !this.status || (w.link !== undefined && !linksOf(this.status).some((l) => l.id === w.link))) return;
+    this.wantApp = undefined;
+    if (w.link !== undefined && w.link !== this.currentId()) { this.picked = w.link; this.unread.delete(w.link); this.closeWorker(); this.closeDesk(); }
+    await this.apps.openApp(w.id);
+    this.render();
   }
 
   private lang(): Lang { return resolveLang(isLang(this.prefs.lang) ? this.prefs.lang : "system", this.d.systemLang ?? "en"); }
@@ -197,6 +236,7 @@ export class Controller {
     clearTimeout(this.jumpTimer);
     this.events?.abort();
     this.desk?.screen?.close();
+    this.apps.stop();
   }
 
   private async useClient(client: NodeClient) {
@@ -226,15 +266,19 @@ export class Controller {
       else void this.loadWorker();
     }
     void this.loadDesks();
+    let appsBack = false;
     for (const l of linksOf(this.status)) {
       if (!this.chats.has(l.id)) this.chats.set(l.id, emptyChat());
       // Back after the link was down: what happened meanwhile (events then were not sent here).
       const back = l.linked && this.wasLinked.get(l.id) === false;
+      if (back && l.id === this.currentId()) appsBack = true;
       this.wasLinked.set(l.id, l.linked);
       if (l.linked && (this.chats.get(l.id)!.lastId === 0 || back)) void this.load(l.id, back);
       const hash = l.identity?.avatar ?? "";
       if (hash !== (this.avatarHash.get(l.id) ?? "")) void this.loadAvatar(l.id, hash);
     }
+    this.apps.sync(appsBack);
+    void this.openWanted();
     this.render();
   }
 
@@ -373,6 +417,7 @@ export class Controller {
   }
 
   private onEvent(ev: { type: string; channelKey?: string; [k: string]: unknown }) {
+    if (ev.type === "app") { this.apps.onEvent(ev); return; }
     const key = String(ev.channelKey ?? "");
     if (key.startsWith("worker:")) {
       if (!this.worker || key !== `worker:${this.worker.name}`) return;
@@ -405,9 +450,10 @@ export class Controller {
 
   async handle(i: Intent) {
     const c = this.client;
+    if (APPS_INTENTS.has(i.t)) { await this.apps.handle(i as AppsIntent); return; }
     switch (i.t) {
       case "select": {
-        this.picked = i.id; this.unread.delete(i.id); this.closeWorker(); this.closeDesk(); this.render(); void this.loadDesks();
+        this.picked = i.id; this.unread.delete(i.id); this.closeWorker(); this.closeDesk(); this.render(); void this.loadDesks(); this.apps.sync();
         const text = this.unsent.get(i.id);
         if (text !== undefined) { this.unsent.delete(i.id); this.d.send({ t: "unsent", text }); }
         return;
@@ -603,11 +649,13 @@ export class Controller {
     if (this.mode === "unavailable" || this.mode === "boot") {
       return { ...emptyView(), view: "unavailable", busy: this.busy, error: this.problem ?? "", unavailableMessage: this.unavailable };
     }
-    return buildView({ ...(this.status ? { status: this.status } : {}), ...(this.statusError ? { statusError: this.statusError } : {}), chats: this.chats,
+    const v = buildView({ ...(this.status ? { status: this.status } : {}), ...(this.statusError ? { statusError: this.statusError } : {}), chats: this.chats,
       current: this.picked, unread: this.unread, avatars: this.avatars, ...(this.problem ? { problem: this.problem } : {}), busy: this.busy, showInternal: this.prefs.showInternal,
       lang: this.lang(), ...(this.worker ? { worker: this.worker } : {}), sentReply: (text: string, at: number) => this.sentReplyOf(text, at), ...(this.d.sentFiles ? { imageOf: (n: string) => this.d.sentFiles!.imageOf(n) } : {}),
       fileOf: (id: string) => this.fileOf(id),
       atLogin: this.atLoginOn, ...(this.atLoginError ? { atLoginError: this.atLoginError } : {}), pairReset: this.pairReset });
+    // Apps only where the chats are (not while pairing).
+    return v.view === "app" ? { ...v, ...this.apps.viewState() } : v;
   }
 
   /** The reply a message of the open chat had when it was sent from here (the same text, sent around then). */

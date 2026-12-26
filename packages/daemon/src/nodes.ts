@@ -10,6 +10,9 @@ import { join } from "node:path";
 import {
   CHAT_EVENTS, CHAT_FILES_MAX, CHAT_OPS, LINK_FILE_CHUNK, LINK_FILE_TIMEOUT_MS, COMPUTER_CHAT_PREFIX, COMPUTER_NAME, DISCONNECTED, NODE_PROTOCOL, parseFrame, type RuntimeEvent, type ChannelManager, type ComputerLink, type ConsoleDevice, type Logger, type NodeFrame, type NodeOp, type RemoteWorkerInfo, type StateStore, type ComputerProfile, type NodeAccess, type MainIdentity,
 } from "@uniqlaw/core";
+import { randomUUID } from "node:crypto";
+import { ACTION_NAME, APP_ID, type Apps } from "@uniqlaw/apps";
+import { APP_PARAMS_MAX, type AppsApi } from "./apps-api.ts";
 import type { ComputerUse, ScreenSocketData } from "./computer.ts";
 import { RemoteScreens } from "./remote-screens.ts";
 
@@ -94,6 +97,9 @@ class NodeLink implements ComputerLink {
   private dropped() {
     for (const [id, p] of this.pending) { clearTimeout(p.timer); p.reject(new Error(`computer "${this.name}" went offline`)); this.pending.delete(id); }
     this.withdraw();
+    this.appLeases.clear(); this.appsAsked = false;
+    for (const x of this.appPictures.values()) clearTimeout(x.timer);
+    this.appPictures.clear();
   }
 
   private withdraw() {
@@ -272,6 +278,79 @@ class NodeLink implements ComputerLink {
   /** Live output of this computer's chat session: forwarded while linked (missed output is in chat.history). */
   forwardChat(ev: Record<string, unknown>) { if (this.ws) this.send({ t: "chat", ev }); }
 
+  // ── the main agent's apps, shown at this computer (docs §23) ──
+  /** Apps a screen at this computer shows (app → until when), and whether its app has asked for the list at all:
+   *  only then are their events worth a frame. Forgotten with the link. */
+  private readonly appLeases = new Map<string, number>();
+  private appsAsked = false;
+  /** Pictures on their way to the computer, a piece at a time. */
+  private readonly appPictures = new Map<string, { type: string; body: Uint8Array; timer: ReturnType<typeof setTimeout> }>();
+  forwardApp(ev: { op?: unknown; app?: unknown }) {
+    if (!this.ws || !this.appsAsked) return;
+    // A changed or removed definition also changes the list; data and runs only matter to a screen that shows it.
+    if (ev.op !== "def" && ev.op !== "removed" && !((this.appLeases.get(String(ev.app)) ?? 0) > Date.now())) return;
+    this.send({ t: "app", ev: ev as Record<string, unknown> });
+  }
+  private async apps(a: Record<string, unknown>): Promise<unknown> {
+    const o = this.hub.apps;
+    if (!o) throw new Error("this daemon has no apps");
+    const { apps, store } = o, what = String(a.do ?? ""), device = { id: this.deviceId, name: this.name };
+    this.appsAsked = true;
+    const text = () => { const t = typeof a.text === "string" ? a.text.trim().slice(0, 20_000) : ""; if (!t) throw new Error("text is required"); return t; };
+    if (what === "list") return { apps: apps.list() };
+    if (what === "ask") return apps.ask(text(), device);
+    const id = String(a.id ?? "");
+    if (!APP_ID.test(id) || !store.has(id)) throw new Error(`there is no app "${id}"`);
+    switch (what) {
+      case "get": return { app: apps.view(id) };
+      case "open": {
+        const r = apps.open(id, typeof a.sub === "string" ? a.sub : undefined);
+        if (!r) throw new Error(`there is no app "${id}"`);
+        this.appLeases.set(id, Date.now() + r.ttlMs + 5000);
+        return r;
+      }
+      case "close": if (typeof a.sub === "string") apps.close(id, a.sub); this.appLeases.delete(id); return {};
+      case "action": {
+        const name = String(a.name ?? ""), params = a.params === undefined ? {} : a.params;
+        if (!ACTION_NAME.test(name)) throw new Error("no such action");
+        if (typeof params !== "object" || params === null || Array.isArray(params) || JSON.stringify(params).length > APP_PARAMS_MAX) throw new Error("params must be an object");
+        // The outcome as it is: a failed run is an answer, not a failed request.
+        return apps.run(id, name, params as Parameters<Apps["run"]>[2], { device });
+      }
+      case "say": return apps.say(id, text(), device);
+      case "pin": {
+        if (typeof a.pinned !== "boolean") throw new Error("pinned is required");
+        return { pinned: !!store.pin(id, { pinned: a.pinned }).pinned };
+      }
+      case "delete": store.delete(id); return {};
+      case "image": {
+        // A picture the app shows, fetched by this daemon and sent in pieces (a frame holds 8 MB at most).
+        const index = Number(a.index) || 0;
+        let token = typeof a.token === "string" ? a.token : "", p = this.appPictures.get(token);
+        if (!p) {
+          if (index !== 0) throw new Error("that picture is no longer kept (ask for it again)");
+          if (this.appPictures.size >= 8) throw new Error("too many pictures asked for at once");
+          const r = await apps.image(id, String(a.url ?? ""));
+          token = randomUUID();
+          p = { type: r.type, body: r.body, timer: setTimeout(() => this.appPictures.delete(token), 60_000) };
+          if (r.body.length > LINK_FILE_CHUNK) this.appPictures.set(token, p); else clearTimeout(p.timer);
+        }
+        const last = (index + 1) * LINK_FILE_CHUNK >= p.body.length;
+        if (last) { clearTimeout(p.timer); this.appPictures.delete(token); }
+        return { type: p.type, size: p.body.length, token, last, data: Buffer.from(p.body.subarray(index * LINK_FILE_CHUNK, (index + 1) * LINK_FILE_CHUNK)).toString("base64") };
+      }
+      case "file": {
+        // A file picked at the computer for a FilePicker (sent before with chat.file pieces): kept by the apps, which
+        // name it for the action.
+        const upload = String(a.upload ?? ""), u = this.uploads.get(upload);
+        if (!u) throw new Error("unknown upload (it expired, or the link dropped meanwhile; pick the file again)");
+        try { return { file: await apps.keepFile(id, device, String(a.name ?? "file"), Bun.file(u.path).stream()) }; }
+        finally { this.dropUpload(upload); }
+      }
+    }
+    throw new Error(`unknown apps request "${what}"`);
+  }
+
   /** Requests a node may make: only these. */
   private async serve(op: NodeOp, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
     const chatKey = `${COMPUTER_CHAT_PREFIX}${this.name}`;
@@ -306,6 +385,7 @@ class NodeLink implements ComputerLink {
         choices: this.hub.manager.console.openChoices(chatKey) };
     }
     if (op === "desktop.state" || op === "desktop.control" || op === "desktop.open") return this.hub.desktopFor(this, op, args);
+    if (op === "apps") return this.apps(args);
     if (op === "identity") return this.hub.identity ? await this.hub.identity() : { name: "UniQlaw" };
     if (op === "chat.choice") {
       // Only prompts of this computer's own chat.
@@ -463,8 +543,11 @@ export class NodeHub {
   readonly identity?: () => Promise<MainIdentity>;
   /** Where files sent from the computers' chats are kept (`<state>/attachments`, like the chat platforms'). */
   readonly attachmentsDir: string;
+  /** This daemon's apps, for the people at the computers (docs §23). */
+  readonly apps?: AppsApi;
 
-  constructor(readonly manager: ChannelManager, readonly log: Logger, readonly store: StateStore, o: { linkDownNoticeMs?: number; identity?: () => Promise<MainIdentity>; attachmentsDir?: string; desktop?: DesktopForComputers } = {}) {
+  constructor(readonly manager: ChannelManager, readonly log: Logger, readonly store: StateStore, o: { linkDownNoticeMs?: number; identity?: () => Promise<MainIdentity>; attachmentsDir?: string; desktop?: DesktopForComputers; apps?: AppsApi } = {}) {
+    if (o.apps) this.apps = o.apps;
     this.desktop = o.desktop;
     this.linkDownNoticeMs = o.linkDownNoticeMs ?? 60_000;
     this.screens = new RemoteScreens((computer) => this.linkOf(computer), log.child("screens"));
@@ -539,6 +622,7 @@ export class NodeHub {
   closed = false;
   private readonly onEvent = (ev: RuntimeEvent) => {
     // Everything live about a computer's chat session (transcript rows, turns, tools, replies, prompts).
+    if (ev.type === "app") { for (const l of this.links.values()) l.forwardApp(ev as unknown as { op?: unknown; app?: unknown }); return; }
     const key = "channelKey" in ev ? ev.channelKey : undefined;
     if (!key?.startsWith(COMPUTER_CHAT_PREFIX) || !CHAT_EVENTS.has(ev.type)) return;
     this.linkOf(key.slice(COMPUTER_CHAT_PREFIX.length))?.forwardChat(ev as unknown as Record<string, unknown>);

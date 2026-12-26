@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DBus, detectNodeAgents, isAlive, nodeSettingsPath, parseRoots, selfCommand, stateDirOf, writeNodeProject } from "@uniqlaw/daemon";
+import { takeOpenApp } from "./app-open.ts";
 import { autostartEnabled, setAutostart } from "./autostart.ts";
 import { locateNode, type NodeClient } from "./client.ts";
 import { Controller, type Command, type Intent } from "./controller.ts";
@@ -21,6 +22,8 @@ import { projectDirOf, startNodeDaemon, windowBinary } from "./launch.ts";
 import { runningResident } from "./resident.ts";
 
 const projectDir = projectDirOf(process.argv, process.cwd());
+/** Who asks a tile server for a map's pictures: this app, by name (no person, no computer). */
+const TILE_AGENT = "UniQlaw-desktop/0.1 (+https://github.com/hans00/uniqlaw)";
 const residentPid = Number(process.env.UNIQLAW_DESKTOP_RESIDENT) || undefined;
 /** The app's own command, for the autostart entry (the resident app, not this window). In an AppImage, the image
  *  file itself: the binary runs from a mount point that changes with every start. */
@@ -95,8 +98,26 @@ const controller = new Controller({
   fonts: { system: (l) => uiFamily(l), list: () => fontFamilies() },
   ...(uiFont ? { systemFont: { lang: startLang, family: uiFont } } : {}),
   pollMs: Number(process.env.UNIQLAW_DESKTOP_POLL_MS) || 1500,
+  // Apps: pictures and map tiles for the window; tiles come from the tile server itself, which asks callers to say
+  // which app they are (OpenStreetMap's tile policy); addresses open with the system's own handler.
+  appCacheDir: join(stateDirOf(projectDir), "app-pictures"),
+  // UNIQLAW_DESKTOP_TILES=0: maps without their pictures (tests never ask a tile server).
+  ...(process.env.UNIQLAW_DESKTOP_TILES === "0" ? {} : { fetchTile: async (url: string) => {
+    const r = await fetch(url, { headers: { "user-agent": TILE_AGENT }, signal: AbortSignal.timeout(20_000) });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const body = new Uint8Array(await r.arrayBuffer());
+    if (!body.length || body.length > 2 * 1024 * 1024) throw new Error("not a map tile");
+    return body;
+  } }),
+  openUrl: async (url) => {
+    if (!Bun.which("xdg-open")) return false;
+    const p = Bun.spawn(["xdg-open", url], { stdio: ["ignore", "ignore", "ignore"] });
+    return (await Promise.race([p.exited, Bun.sleep(4000).then(() => 0)])) === 0;
+  },
   send: sendLine,
 });
+/** The tray chose a pinned app (app-open.ts): show it. */
+const openAsked = () => { const a = takeOpenApp(stateDirOf(projectDir)); if (a) void controller.openApp(a.app, a.link); };
 
 // Intents from the window, one JSON object per line.
 void (async () => {
@@ -127,7 +148,8 @@ else {
 await controller.start();
 const a = process.argv.indexOf("--ask");
 if (a >= 0 && process.argv[a + 1] === "kill") sendLine({ t: "askKill" });
-process.on("SIGUSR1", () => sendLine({ t: "raise" }));
+openAsked();
+process.on("SIGUSR1", () => { sendLine({ t: "raise" }); openAsked(); });
 process.on("SIGUSR2", () => sendLine({ t: "askKill" }));
 // The window closed: this process is done. Gone with the resident app (quit, or killed) too.
 void view.exited.then(() => { controller.stop(); process.exit(0); });

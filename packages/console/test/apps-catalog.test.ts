@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { applyPatch, buildTree, depthOf, setAt, updateToPatch, type Component, type Json, type Obj, type TreeNode } from "../src/app/apps-model.ts";
-import { CATALOG, CATALOG_ID, COMPONENT_NAMES, COMPOSITES, MAX_DEPTH, NOT_DRAWN_YET, appSchemas, checkApp, componentsOf, expand, surfaceOf } from "../src/app/apps-catalog.ts";
+import { CATALOG, CATALOG_ID, COMPONENT_NAMES, COMPOSITES, MAX_DEPTH, NOT_DRAWN, notDrawnNote, appSchemas, checkApp, componentsOf, expand, surfaceOf } from "../src/app/apps-catalog.ts";
 import { arcPath, chartGeometry, dialValueAt, gaugeGeometry, niceScale, ringGeometry, shortNumber, snap } from "../src/app/apps-geometry.ts";
 import { LIVING_ROOM_ACTIONS, LIVING_ROOM_DATA, LIVING_ROOM_UI } from "./apps-fixtures.ts";
 
@@ -12,13 +12,12 @@ const SPEC = join(import.meta.dir, "a2ui");
 const nodes = (n: TreeNode | undefined): TreeNode[] => (n ? [n, ...n.children.flatMap(nodes)] : []);
 
 describe("the catalog", () => {
-  test("49 components: A2UI's 18 and 31 of ours", () => {
+  test("50 components: A2UI's 18 and 32 of ours", () => {
     expect(CATALOG.catalogId).toBe(CATALOG_ID);
-    expect(COMPONENT_NAMES.length).toBe(49);
+    expect(COMPONENT_NAMES.length).toBe(50);
     expect(COMPONENT_NAMES.slice(0, 18)).toEqual(["Text", "Image", "Icon", "Video", "AudioPlayer", "Row", "Column", "List", "Card", "Tabs", "Modal", "Divider", "Button", "TextField", "CheckBox", "ChoicePicker", "Slider", "DateTimeInput"]);
-    for (const name of [...COMPOSITES, ...NOT_DRAWN_YET]) expect(COMPONENT_NAMES).toContain(name);
-    // 37 drawn in the first stage, and CoverControl with them: it is made of components that are.
-    expect(COMPONENT_NAMES.filter((n) => !NOT_DRAWN_YET.includes(n)).length).toBe(38);
+    for (const name of [...COMPOSITES, ...Object.values(NOT_DRAWN).flat()]) expect(COMPONENT_NAMES).toContain(name);
+    expect(NOT_DRAWN.web).toEqual([]); // the console draws the whole catalog
   });
 
   test("it is a catalog by A2UI's own definition", () => {
@@ -72,29 +71,48 @@ describe("composite components", () => {
     expect(issues).toEqual([]);
     expect(unused).toEqual([]);
     const types = new Set(nodes(root).map((n) => n.type));
-    for (const t of ["Dial", "NumberInput", "SegmentedControl", "Switch", "Slider", "Grid", "Button", "Icon", "Stat", "Spacer"]) expect([t, types.has(t)]).toEqual([t, true]);
+    for (const t of ["Dial", "NumberInput", "SegmentedControl", "Switch", "Slider", "Grid", "Button", "Icon", "Tile", "Spacer", "Card"]) expect([t, types.has(t)]).toEqual([t, true]);
     expect(depthOf(root!)).toBeLessThan(MAX_DEPTH);
   });
 
-  test("a thermostat: a dial and a number field on the same value, the mode beside them", () => {
-    const parts = expand([{ id: "ac", component: "Thermostat", target: { "@path": "/t" }, current: 26, mode: { "@path": "/m" }, modes: [{ label: "Cool", value: "cool" }], action: { event: { name: "set" } }, weight: 2 }]);
-    expect(parts.map((p) => [p.id, p.component])).toEqual([["ac", "Column"], ["ac__dial", "Dial"], ["ac__info", "Row"], ["ac__cur", "Stat"], ["ac__set", "NumberInput"], ["ac__mode", "SegmentedControl"]]);
-    expect(parts[0]!.weight).toBe(2);
-    expect(parts[1]).toMatchObject({ value: { "@path": "/t" }, min: 16, max: 30, step: 0.5, action: { event: { name: "set" } } });
-    expect(parts[4]).toMatchObject({ value: { "@path": "/t" }, action: { event: { name: "set" } } });
+  test("a thermostat: a card with a dial and a number field on the same value, the mode beside them", () => {
+    const ac = (more: Obj): Component => ({ id: "ac", component: "Thermostat", target: { "@path": "/t" }, current: { "@path": "/now" }, humidity: 55, mode: { "@path": "/m" }, modes: [{ label: "Cool", value: "cool" }], action: { event: { name: "set" } }, weight: 2, ...more });
+    const parts = expand([ac({})]);
+    // No name: the readings are numbers of their own.
+    expect(parts.map((p) => [p.id, p.component])).toEqual([["ac", "Card"], ["ac__body", "Column"], ["ac__dial", "Dial"], ["ac__info", "Row"], ["ac__cur", "Stat"], ["ac__hum", "Stat"], ["ac__setrow", "Row"], ["ac__set", "NumberInput"], ["ac__mode", "SegmentedControl"]]);
+    expect(parts[0]).toMatchObject({ weight: 2, child: "ac__body" });
+    expect(parts[2]).toMatchObject({ value: { "@path": "/t" }, min: 16, max: 30, step: 0.5, action: { event: { name: "set" } } });
+    expect(parts.find((p) => p.id === "ac__set")).toMatchObject({ value: { "@path": "/t" }, action: { event: { name: "set" } } });
+    // With a name: a tile's head that says what the room is at, kept up to date from the data.
+    const named = expand([ac({ label: "Air" })]);
+    expect(named.map((p) => p.component)).toEqual(["Card", "Column", "Tile", "Dial", "Row", "NumberInput", "SegmentedControl"]);
+    expect(named[2]).toMatchObject({ icon: "thermostat", label: "Air", text: { "@call": "formatString", args: { value: "${/now} °C · 55%" } } });
+    expect(named[3]!.label).toBeUndefined();
+  });
+
+  test("a ready-made control is a card of its own, unless the app put it in one", () => {
+    const light: Component = { id: "l", component: "LightControl", on: true, label: "Desk", brightness: 40 };
+    expect(expand([light]).slice(0, 3).map((p) => [p.id, p.component])).toEqual([["l", "Card"], ["l__body", "Column"], ["l__on", "Switch"]]);
+    expect(expand([light])[2]).toMatchObject({ icon: "light", label: "Desk", text: "40%" });
+    // In a card, directly or deeper: no second one.
+    expect(expand([{ id: "c", component: "Card", child: "l" }, light])[1]).toMatchObject({ id: "l", component: "Column" });
+    expect(expand([{ id: "c", component: "Card", child: "col" }, { id: "col", component: "Column", children: ["l"] }, light])[2]).toMatchObject({ id: "l", component: "Column" });
+    // A grid of buttons is not a card: scenes sit on the page.
+    expect(expand([{ id: "g", component: "ButtonGrid", buttons: [{ label: "A", action: { event: { name: "a" } } }] }])[0]).toMatchObject({ id: "g", component: "Grid" });
   });
 
   test("a light's swatches run its colour action with the colour; without that action there are none", () => {
     const light = (more: Obj): Component => ({ id: "l", component: "LightControl", on: true, swatches: ["#ff0000"], ...more });
     const sw = expand([light({ colorAction: { event: { name: "color", context: { entity: "x" } } } })]).find((p) => p.id === "l__sw0")!;
     expect(sw).toMatchObject({ component: "Button", color: "#ff0000", action: { event: { name: "color", context: { entity: "x", color: "#ff0000" } } } });
-    expect(expand([light({})]).map((p) => p.id)).toEqual(["l", "l__on"]);
+    expect(expand([light({})]).map((p) => p.id)).toEqual(["l", "l__body", "l__on"]);
   });
 
   test("a d-pad is a 3 × 3 grid; a direction without an action is a gap", () => {
     const parts = expand([{ id: "p", component: "DPad", upAction: { event: { name: "k" } }, okAction: { event: { name: "k" } } }]);
-    expect(parts[0]).toMatchObject({ component: "Grid", columns: 3 });
-    expect((parts[0]!.children as string[]).length).toBe(9);
+    expect(parts[0]).toMatchObject({ component: "Card", child: "p__body" });
+    expect(parts[1]).toMatchObject({ component: "Grid", columns: 3, look: "pad" });
+    expect((parts[1]!.children as string[]).length).toBe(9);
     expect(parts.find((p) => p.id === "p__up")).toMatchObject({ component: "Button", repeat: true });
     expect(parts.find((p) => p.id === "p__left")).toMatchObject({ component: "Spacer" });
   });
@@ -149,10 +167,12 @@ describe("what app_save checks", () => {
     expect(r.warnings).toEqual([]); // "name" is relative to an item: not checked against the data
   });
 
-  test("components no end draws yet are allowed, and named", () => {
+  test("a component some end does not draw is allowed, and the save says where it is a placeholder", () => {
+    expect(notDrawnNote(["Map", "Text", "Map", "Video"], { web: [], phone: ["Map"], desktop: ["Map", "Video"] })).toBe("shown as a placeholder: in the phone app: Map; in the desktop app: Map, Video");
+    expect(notDrawnNote(["Text"], { web: [], phone: ["Map"], desktop: ["Map"] })).toBeUndefined();
     const r = checkApp([{ id: "root", component: "Map", markers: [] }], [], {});
     expect(r.errors).toEqual([]);
-    expect(r.warnings).toEqual([{ path: "/ui", message: "shown as a placeholder for now, on every device: Map" }]);
+    expect(r.warnings).toEqual(notDrawnNote(["Map"]) ? [{ path: "/ui", message: notDrawnNote(["Map"])! }] : []);
   });
 });
 

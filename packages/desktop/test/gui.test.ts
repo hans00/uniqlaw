@@ -15,6 +15,7 @@ import { runningResident } from "../src/resident.ts";
 import type { ViewState } from "../src/view.ts";
 import { DBus, Variant, isAlive, readRuntime } from "@uniqlaw/daemon";
 import { anotherMain, cleanup, cleanups, pairedNode, unpairedNode, waitFor } from "./pair.ts";
+import { GALLERY_ACTIONS, GALLERY_DATA, GALLERY_UI } from "../../console/test/apps-fixtures.ts";
 
 const isolated = process.env.UNIQLAW_GUI_TEST === "1" && !!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY && !!windowBinary();
 process.env.XDG_STATE_HOME = mkdtempSync(join(tmpdir(), "uq-desktop-gui-xdg-"));
@@ -50,7 +51,9 @@ async function launch(projectDir: string, env: Record<string, string> = {}) {
   } });
   const proc = Bun.spawn([...APP, "--project", projectDir], { stdio: ["ignore", "inherit", "inherit"],
     // English whatever the machine's locale (the test reads labels).
-    env: { ...process.env, LC_ALL: "", LC_MESSAGES: "", LANG: "C.UTF-8", LANGUAGE: "", UNIQLAW_WINDOW_TEST_SOCKET: sock, UNIQLAW_DESKTOP_POLL_MS: "300", UNIQLAW_COLOR_SCHEME: SCHEME, ...env } });
+    env: { ...process.env, LC_ALL: "", LC_MESSAGES: "", LANG: "C.UTF-8", LANGUAGE: "", UNIQLAW_WINDOW_TEST_SOCKET: sock, UNIQLAW_DESKTOP_POLL_MS: "300", UNIQLAW_COLOR_SCHEME: SCHEME,
+      // Maps without tiles: the test asks no tile server.
+      UNIQLAW_DESKTOP_TILES: "0", ...env } });
   cleanups.push(() => { server.stop(true); rmSync(dirname(sock), { recursive: true, force: true }); });
   cleanups.push(async () => { const pid = runningResident(projectDir); if (pid) process.kill(pid, "SIGTERM"); proc.kill(); await proc.exited; });
   const states = () => commands.filter((c): c is Extract<Command, { t: "state" }> => c.t === "state").map((c) => c.state);
@@ -244,4 +247,118 @@ test.skipIf(!isolated)("first run of an install: set up, the app runs UniQlaw it
   const again = await launch(dir, env);
   await again.until((x) => x.view === "pair", "pairing page again", 30_000);
   await shot("12-reopened");
+}, 120_000);
+
+test.skipIf(!isolated)("Apps: the main agent's app in the window, a switch pressed, pinned into the tray and opened from it", async () => {
+  const p = await pairedNode({ notifyBus: process.env.DBUS_SESSION_BUS_ADDRESS! });
+  // The agent's app, as its tools would have saved it: every component of the catalog; its actions keep a log.
+  const { AppStore } = await import("../../apps/src/store.ts");
+  const store = new AppStore({ projectDir: p.mainDir });
+  const actions = Object.fromEntries(GALLERY_ACTIONS.map((a) => [a, { type: "state", patch: [{ op: "add", path: "/log/-", value: a }] }]));
+  store.save("gallery", { manifest: { name: "Gallery", icon: "home", description: "Every component", actions },
+    ui: GALLERY_UI, data: { ...(GALLERY_DATA as Record<string, unknown>), log: [] } as never });
+  // A second one with the later components at the top, side by side (for the screenshot).
+  const later = [["cal", "timeline", "rating", "file"], ["map", "colour", "range", "video"]];
+  store.save("later", { manifest: { name: "Later ones", actions }, data: { ...(GALLERY_DATA as Record<string, unknown>), log: [] } as never,
+    ui: [{ id: "root", component: "Row", align: "start", children: ["left", "right"] }, { id: "left", component: "Column", weight: 1, children: later[0]! }, { id: "right", component: "Column", weight: 1, children: later[1]! },
+      ...GALLERY_UI.filter((c) => later.flat().includes(c.id))] });
+  // The rest of the gallery that is below the fold there, and the skill's example of a room (the ready-made controls).
+  const rest = [["dial", "search", "list", "item", "audio"], ["qr", "avatars", "avatar", "avatar_pic", "md", "image", "ask"]];
+  store.save("rest", { manifest: { name: "The rest", actions }, data: { ...(GALLERY_DATA as Record<string, unknown>), log: [] } as never,
+    ui: [{ id: "root", component: "Row", align: "start", children: ["left", "right"] }, { id: "left", component: "Column", weight: 1, children: ["dial", "search", "list", "audio"] },
+      { id: "right", component: "Column", weight: 1, children: ["qr", "avatars", "md", "image", "ask"] },
+      { id: "ask", component: "Button", child: "ask_t", confirm: "Turn everything off?", action: { event: { name: "set" } } }, { id: "ask_t", component: "Text", text: "All off" },
+      ...GALLERY_UI.filter((c) => rest.flat().includes(c.id))] });
+  const room = JSON.parse(readFileSync(join(import.meta.dir, "../../../skills/uniqlaw-apps/examples/living-room.json"), "utf8")) as { manifest: { sources?: unknown }; ui: never; data: never };
+  // Without its source: the test has no hub to ask.
+  delete room.manifest.sources;
+  store.save("living-room", room);
+  // The lower half of the room by itself (the window's screenshots show the top of a page), and the bills.
+  const ui = room.ui as unknown as { id: string; children?: string[] }[];
+  store.save("controls", { ...room, manifest: { ...room.manifest, name: "Controls" }, ui: ui.map((c) => (c.id === "root" ? { ...c, children: ["ac", "media", "blind", "tv"] } : c)) as never });
+  const bills = JSON.parse(readFileSync(join(import.meta.dir, "../../../skills/uniqlaw-apps/examples/bills.json"), "utf8")) as { manifest: { sources?: unknown }; ui: never; data: never };
+  delete bills.manifest.sources;
+  store.save("bills", bills);
+  const bus = await DBus.session();
+  cleanups.push(() => bus.close());
+  expect(await bus.requestName("org.kde.StatusNotifierWatcher")).toBe(true);
+  const items: string[] = [];
+  bus.export("/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher", { methods: { RegisterStatusNotifierItem: { in: "s", fn: (s) => { items.push(String(s)); } } } });
+  const menu = (id: number) => bus.call({ destination: items[0]!, path: "/MenuBar", interface: "com.canonical.dbusmenu", member: "Event", signature: "isvu", body: [id, "clicked", new Variant("i", 0), 0] });
+  const layout = async () => JSON.stringify(await bus.call({ destination: items[0]!, path: "/MenuBar", interface: "com.canonical.dbusmenu", member: "GetLayout", signature: "iias", body: [0, -1, []] }));
+  const app = await launch(p.nodeDir);
+  await app.until((x) => x.view === "app" && x.linked, "linked");
+  type Rows = Extract<Command, { t: "appRows" }>;
+  const rows = () => (app.commands.filter((c): c is Rows => c.t === "appRows").at(-1)?.rows ?? []);
+  const row = (key: string) => rows().find((r) => r.key === key);
+
+  // Chats | Apps: the agent's apps; choosing one shows it.
+  app.act({ t: "mode", value: "apps" });
+  await app.until((x) => x.mode === "apps" && x.apps.some((a) => a.id === "gallery"), "the app in the list");
+  await shot("13-apps");
+  app.act({ t: "selectApp", id: "later" });
+  await app.until((x) => x.app.id === "later" && !x.app.loading, "the other app opened");
+  await waitFor(() => !!row("cal") && !!row("map"), 10_000, "its rows");
+  await shot("13d-app-later");
+  app.act({ t: "selectApp", id: "rest" });
+  await app.until((x) => x.app.id === "rest" && !x.app.loading, "the third app opened");
+  await waitFor(() => !!row("dial") && !!row("qr"), 10_000, "its rows");
+  // A button that asks first shows the question in its place.
+  app.act({ t: "appPress", key: "ask", n: 1 });
+  await waitFor(() => row("ask")?.kind === "confirm", 10_000, "the question");
+  await shot("13e-app-rest");
+  app.act({ t: "selectApp", id: "living-room" });
+  await app.until((x) => x.app.id === "living-room" && !x.app.loading, "the room opened");
+  await waitFor(() => rows().some((r) => r.kind === "tile"), 10_000, "its rows");
+  expect(rows().filter((r) => r.kind === "note").map((r) => r.text)).toEqual([]);
+  // Its own colour, as this theme shows it; its cards as a grid of equal columns once the window has said how wide.
+  expect((await app.until((x) => x.app.id === "living-room", "the room")).app.accent).toMatch(/^#[0-9a-f]{6}$/);
+  await waitFor(() => rows().some((r) => r.key === "root#row1" || r.kind === "card" && (r.cell ?? 0) > 0), 10_000, "the cards laid out");
+  await shot("13f-app-living-room");
+  app.act({ t: "selectApp", id: "controls" });
+  await app.until((x) => x.app.id === "controls" && !x.app.loading, "the controls opened");
+  await waitFor(() => rows().some((r) => r.variant === "pad"), 10_000, "the pad");
+  await shot("13h-app-controls");
+  app.act({ t: "selectApp", id: "bills" });
+  await app.until((x) => x.app.id === "bills" && !x.app.loading, "the bills opened");
+  await waitFor(() => rows().some((r) => r.kind === "table"), 10_000, "its rows");
+  await shot("13i-app-bills");
+  // Back to all of them.
+  app.act({ t: "selectApp", id: "" });
+  await app.until((x) => x.app.id === "", "the wall of apps");
+  await shot("13j-apps-wall");
+  app.act({ t: "selectApp", id: "gallery" });
+  await app.until((x) => x.app.id === "gallery" && !x.app.loading, "the app opened");
+  await waitFor(() => !!row("switch"), 10_000, "its rows");
+  expect(rows().filter((r) => r.kind === "note").map((r) => r.text)).toEqual([]);
+  await shot("13a-app-inputs");
+
+  // A switch: shown at once, run by the main daemon as this computer's.
+  app.act({ t: "appPick", key: "switch", what: "switch", index: 0, value: "", n: 1 });
+  await waitFor(() => row("switch")?.on === true, 10_000, "the switch on");
+  await waitFor(() => JSON.stringify(store.load("gallery")?.data).includes('"log":["set"]'), 10_000, "the action ran");
+  // The second tab: stats, charts, a table.
+  app.act({ t: "appPick", key: "tabs#tabs", what: "tab", index: 1, value: "", n: 2 });
+  await waitFor(() => !!row("chart") && !row("switch"), 10_000, "the second tab");
+  await shot("13b-app-shows");
+  // A Modal's content takes the page's place, with a way back.
+  app.act({ t: "appPick", key: "modal", what: "open", index: 0, value: "", n: 3 });
+  await waitFor(() => rows().some((r) => r.kind === "close") && !row("tabs"), 10_000, "the modal");
+  await shot("13g-app-modal");
+  app.act({ t: "appPick", key: rows().find((r) => r.kind === "close")!.key, what: "close", index: 0, value: "", n: 4 });
+  await waitFor(() => !!row("tabs"), 10_000, "the page again");
+  app.act({ t: "appPick", key: "tabs#tabs", what: "tab", index: 0, value: "", n: 5 });
+  await waitFor(() => !!row("map"), 10_000, "the first tab again");
+
+  // Pinned: in the tray's menu; chosen there from the chats, the window is back at the app.
+  app.act({ t: "appAct", action: "pin" });
+  await app.until((x) => x.app.pinned, "pinned");
+  await waitFor(() => items.length === 1, 5000, "tray registered");
+  await waitFor(async () => (await layout()).includes("Gallery"), 20_000, "the app in the tray's menu");
+  app.act({ t: "mode", value: "chats" });
+  await app.until((x) => x.mode === "chats", "the chats");
+  await menu(100);
+  await app.until((x) => x.mode === "apps" && x.app.id === "gallery", "opened from the tray");
+  await waitFor(() => !!row("switch"), 10_000, "its rows again");
+  await shot("13c-app-from-tray");
 }, 120_000);

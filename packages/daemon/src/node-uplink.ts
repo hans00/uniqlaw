@@ -474,6 +474,40 @@ export class NodeUplink {
     ws.addEventListener("close", () => this.mainScreens.delete(ws));
     return ws;
   }
+  // ── the main agent's apps, for the person here (docs §23) ──
+  /** One request about the main agent's apps (`what`: list, get, open, close, action, say, pin, delete, ask). */
+  async apps<T = Record<string, unknown>>(what: string, args: Record<string, unknown> = {}): Promise<T> {
+    try { return await this.request<T>("apps", { ...args, do: what }, what === "action" ? 70_000 : undefined); }
+    catch (e) { throw e instanceof Error && e.message.includes('unknown request "apps"') ? new Error("the main agent's UniQlaw is too old to show its apps here (update it)") : e; }
+  }
+  /** A picture an app shows, fetched by the main daemon and brought here a piece at a time. */
+  async appImage(id: string, url: string): Promise<{ type: string; body: Buffer }> {
+    const parts: Buffer[] = [];
+    let token: string | undefined;
+    for (let index = 0; ; index++) {
+      const r = await this.apps<{ type: string; token: string; last: boolean; data: string }>("image", { id, url, index, ...(token ? { token } : {}) });
+      parts.push(Buffer.from(r.data, "base64"));
+      token = r.token;
+      if (r.last) return { type: r.type, body: Buffer.concat(parts) };
+      if (index > 8) throw new Error("the picture is too large");
+    }
+  }
+  /** A file picked here for an app's FilePicker: sent in pieces, then kept by the main daemon's apps. */
+  async appFile(id: string, file: { path: string; name: string }): Promise<unknown> {
+    const upload = crypto.randomUUID();
+    const fh = await open(file.path, "r");
+    try {
+      const buf = Buffer.alloc(FILE_CHUNK);
+      for (let index = 0; ; index++) {
+        const { bytesRead } = await fh.read(buf, 0, FILE_CHUNK, index * FILE_CHUNK);
+        await this.request("chat.file", { upload, index, data: buf.subarray(0, bytesRead).toString("base64") }, FILE_TIMEOUT_MS);
+        if (bytesRead < FILE_CHUNK) break;
+      }
+    } catch (e) { await this.request("chat.drop", { uploads: [upload] }).catch(() => { /* gone with the link */ }); throw e; }
+    finally { await fh.close(); }
+    try { return (await this.apps<{ file: unknown }>("file", { id, upload, name: file.name })).file; }
+    catch (e) { await this.request("chat.drop", { uploads: [upload] }).catch(() => { /* gone with the link */ }); throw e; }
+  }
   chatChoice(id: string, index: number) { return this.request<{ ok: boolean }>("chat.choice", { id, index }); }
 
   status() {
@@ -655,6 +689,11 @@ export class NodeUplink {
       const ev = f.ev;
       // Tagged with the link: two main daemons may call this computer by the same name.
       if (ev && typeof ev === "object" && CHAT_EVENTS.has(String(ev.type)) && String(ev.channelKey ?? "").startsWith(COMPUTER_CHAT_PREFIX)) this.o.manager.events.emit("event", { ...ev, link: this.id } as unknown as RuntimeEvent);
+      return;
+    }
+    // An app of the main agent this computer's app shows (docs §23): on /api/events too, tagged with the link.
+    if (f.t === "app") {
+      if (f.ev && typeof f.ev === "object" && f.ev.type === "app") this.o.manager.events.emit("event", { ...f.ev, link: this.id } as unknown as RuntimeEvent);
       return;
     }
     if (f.t === "res") {

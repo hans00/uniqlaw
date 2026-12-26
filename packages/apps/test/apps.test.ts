@@ -130,6 +130,53 @@ test("an agent action: the owner's words, then the app's data in one fenced line
   expect(agentText("a", "b", " go ", "")).toBe('I pressed "b" in my app "a".\ngo');
 });
 
+test("a picked file waits for its action, which gets the daemon's record of it; only the device that sent it", async () => {
+  const r = rig();
+  const calls: Record<string, unknown>[] = [];
+  r.tools.send_file = async (args) => { calls.push(args); return { ok: true }; };
+  r.store.save("scan", { manifest: { name: "Scan", actions: { read: { type: "agent", prompt: "Read this receipt." },
+    share: { type: "tool", tool: "send_file", args: { target: "telegram:1", path: "{{params.value.path}}", name: "{{params.value.name}}" } } } }, ui: ROOT, data: { title: "" } });
+  const bytes = (s: string) => new Response(s).body;
+  const f = await r.apps.keepFile("scan", ME.device, "../../re ceipt.JPG", bytes("jpeg bytes"));
+  expect(f).toEqual({ file: expect.any(String), name: expect.stringMatching(/ceipt\.JPG$/), size: 10, type: "image/jpeg" });
+  expect(f.name).not.toContain("/");
+  // Somebody else's device can't use it, and what a client claims about a file counts for nothing.
+  expect(await r.apps.run("scan", "read", { value: f }, { device: { id: "dev2", name: "Phone" } })).toMatchObject({ ok: false, error: "the file is no longer here (it is kept for an hour): pick it again" });
+  expect(await r.apps.run("scan", "read", { value: { ...f, name: "x", path: "/etc/passwd", size: 1 } }, ME)).toMatchObject({ ok: true });
+  const sent = r.sent[0]!;
+  expect(sent.attachments).toEqual([{ kind: "image", path: expect.stringContaining(join(".uniqlaw", "attachments", "apps")), name: f.name, mime: "image/jpeg" }]);
+  expect(readFileSync(sent.attachments![0]!.path, "utf8")).toBe("jpeg bytes");
+  expect(JSON.parse(sent.text.split("\n")[4]!)).toEqual({ params: { value: { ...f, path: sent.attachments![0]!.path } } });
+  // Taken once: the same id again is gone.
+  expect(await r.apps.run("scan", "read", { value: f }, ME)).toMatchObject({ ok: false });
+  // A tool action gets the path in its arguments.
+  const g = await r.apps.keepFile("scan", ME.device, "notes.txt", bytes("hello"));
+  expect(await r.apps.run("scan", "share", { value: g }, ME)).toMatchObject({ ok: true });
+  expect(calls).toEqual([{ target: "telegram:1", path: expect.stringMatching(/notes\.txt$/), name: "notes.txt" }]);
+  // Never used: gone after an hour. Empty, too large, or for no app: refused.
+  const h = await r.apps.keepFile("scan", ME.device, "late.pdf", bytes("%PDF"));
+  await r.time.advance(3600_001);
+  expect(await r.apps.run("scan", "read", { value: h }, ME)).toMatchObject({ ok: false });
+  expect(await r.apps.keepFile("scan", ME.device, "e", bytes("")).catch((e: Error) => e.message)).toBe("the file is empty");
+  expect(await r.apps.keepFile("nope", ME.device, "e", bytes("x")).catch((e: Error) => e.message)).toBe('there is no app "nope"');
+});
+
+test("a video or a sound is passed through from an address the app holds, with the part the player asked for", async () => {
+  const r = rig();
+  r.store.save("tv", { manifest: { name: "TV" }, ui: [{ id: "root", component: "Video", url: "http://cam.test/clip.mp4" }], data: { page: "http://cam.test/page" } });
+  r.respond((req) => req.url.endsWith("/page") ? new Response("<html>", { headers: { "content-type": "text/html" } })
+    : new Response("0123", { status: req.headers.range ? 206 : 200, headers: { "content-type": "video/mp4", "accept-ranges": "bytes", ...(req.headers.range ? { "content-range": "bytes 0-3/100" } : {}), "set-cookie": "a=b" } }));
+  const part = await r.apps.media("tv", "http://cam.test/clip.mp4", "bytes=0-3");
+  expect(part.status).toBe(206);
+  expect(part.headers).toEqual({ "content-type": "video/mp4", "content-range": "bytes 0-3/100", "accept-ranges": "bytes" });
+  expect(await new Response(part.body).text()).toBe("0123");
+  expect(r.requests[0]!.headers.range).toBe("bytes=0-3");
+  expect((await r.apps.media("tv", "http://cam.test/clip.mp4", "lines=1")).status).toBe(200); // not a byte range: not passed on
+  expect(r.requests[1]!.headers.range).toBeUndefined();
+  expect(await r.apps.media("tv", "http://cam.test/other.mp4").catch((e: Error) => e.message)).toBe("the app has nothing to play at that address");
+  expect(await r.apps.media("tv", "http://cam.test/page").catch((e: Error) => e.message)).toBe("not a video or a sound (text/html)");
+});
+
 test("what the owner types about an app goes to its session as their own words", async () => {
   const r = rig();
   r.store.save("mail", { manifest: { name: "Mail", session: "telegram:1" }, ui: ROOT, data: { title: "" } });
