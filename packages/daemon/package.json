@@ -12,6 +12,7 @@
     "@uniqlaw/computer-use": "workspace:*",
     "@uniqlaw/platform-telegram": "workspace:*",
     "@uniqlaw/provider-claude-tmux": "workspace:*",
+    "@uniqlaw/apps": "workspace:*",
     "@uniqlaw/scheduler": "workspace:*",
     "@uniqlaw/transcriber": "workspace:*",
     "@uniqlaw/provider-claude-sdk": "workspace:*",

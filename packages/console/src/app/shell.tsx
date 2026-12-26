@@ -3,6 +3,7 @@ import { useEffect, useState } from "preact/hooks";
 import { api, hubMode, instance, selectInstance, subscribe, type RuntimeEvent } from "./api.ts";
 import type { Me } from "./main.tsx";
 import { Sessions } from "./pages/sessions.tsx";
+import { Apps } from "./pages/apps.tsx";
 import { Jobs } from "./pages/jobs.tsx";
 import { Logs } from "./pages/logs.tsx";
 import { Devices } from "./pages/devices.tsx";
@@ -17,7 +18,7 @@ import { AgentFace, identity, loadIdentity } from "./identity.tsx";
 import { LANGS, N, lang, langChosen, setLang, t, type Lang } from "./i18n.ts";
 import { Instances, loadInstances, type HubInstance } from "./pages/instances.tsx";
 
-const TABS = { sessions: N("Sessions"), graph: N("Graph"), office: N("Office"), jobs: N("Jobs"), dreams: N("Dreams"), settings: N("Settings"), permissions: N("Permissions"), logs: N("Logs"), devices: N("Devices"), computers: N("Computers"), instances: N("Instances") } as const;
+const TABS = { sessions: N("Sessions"), apps: N("Apps"), graph: N("Graph"), office: N("Office"), jobs: N("Jobs"), dreams: N("Dreams"), settings: N("Settings"), permissions: N("Permissions"), logs: N("Logs"), devices: N("Devices"), computers: N("Computers"), instances: N("Instances") } as const;
 type Tab = keyof typeof TABS;
 const tabFromHash = (): Tab => { const h = location.hash.slice(1).split("/")[0]!; return h in TABS ? h as Tab : "sessions"; };
 
@@ -79,6 +80,7 @@ export function Shell({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) 
         {hub && !ready && tab.value === "devices" && <Devices me={me} />}
         {ready && tab.value !== "instances" && <>
         {tab.value === "sessions" && <Sessions />}
+        {tab.value === "apps" && <Apps />}
         {tab.value === "graph" && <Graph />}
         {tab.value === "office" && <Office />}
         {tab.value === "jobs" && <Jobs />}

@@ -62,7 +62,7 @@ export function legacySettingsFields(raw: unknown): string[] {
 
 /** The rules a tool group stands for (docs §10.5). UniQlaw's sub-agent tools are requests for `Agent`. */
 const SLOT_RULES: Record<Slot, string[]> = {
-  chat: ["UniQlaw(chat)"], memory: ["UniQlaw(memory)"], agents: ["Agent"], cron: ["UniQlaw(cron)"],
+  chat: ["UniQlaw(chat)"], memory: ["UniQlaw(memory)"], agents: ["Agent"], cron: ["UniQlaw(cron)"], apps: ["UniQlaw(apps)"],
   worker: ["UniQlaw(worker)"], xsession: ["UniQlaw(xsession)"], notify: ["UniQlaw(notify)"], config: ["UniQlaw(config)"],
   web: ["WebFetch", "WebSearch"], "files.read": ["Read"], "files.write": ["Edit"], bash: ["Bash"], other: ["Mcp"],
 };

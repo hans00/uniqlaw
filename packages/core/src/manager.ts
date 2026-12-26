@@ -862,6 +862,41 @@ export class ChannelManager {
       trusted: true, multiparty: false, text: o.text, attachments: o.attachments ?? [], receivedAt: Date.now() });
   }
 
+  /** An app's `agent` action (docs/design/apps.md §4.5): a trusted human message from the console to `channelKey`,
+   *  the app's own session `app:<id>` (made on first use) or an existing one. The text is the daemon's fixed line,
+   *  the action's prompt and a fenced data block; it is never read as a chat command. Replies, live output and
+   *  permission prompts go to the device that pressed, as with the console's chat. */
+  async appSend(o: { app: string; action: string; channelKey: string; text: string; deviceId: string; deviceName: string;
+    /** The text has a block of the app's data: the turn's content sources say so (`app-data`). */
+    carriesData: boolean }): Promise<void> {
+    if (o.channelKey.startsWith(`${CONSOLE_PLATFORM}:`)) throw new Error("not a session");
+    const own = o.channelKey === `app:${o.app}`;
+    if (!own && !this.deps.store.getSession(o.channelKey) && !this.runtimes.has(o.channelKey)) throw new Error(`unknown session ${o.channelKey}`);
+    if (isA2ASession(o.channelKey)) throw new Error("an app's action can't go to an A2A session");
+    const replyTarget = { platform: CONSOLE_PLATFORM, chatId: o.deviceId, threadId: o.channelKey };
+    const sender = { id: o.deviceId, name: o.deviceName };
+    const at = Date.now();
+    this.events.emit("event", { type: "message", dir: "in", platform: CONSOLE_PLATFORM, chat: o.channelKey, at } satisfies RuntimeEvent);
+    this.activity.noteHuman(o.channelKey, at);
+    await this.runtime(o.channelKey).enqueue({
+      origin: { kind: "human", platform: CONSOLE_PLATFORM, channelKey: o.channelKey, sender, replyTarget,
+        ref: { ...replyTarget, messageId: `in${at.toString(36)}` }, trusted: true, ...(o.carriesData ? { app: { id: o.app, action: o.action } } : {}) },
+      item: { text: o.text, receivedAt: at, sourceLine: renderSourceLine(CONSOLE_PLATFORM, sender) },
+      attachments: [],
+    });
+  }
+
+  /** A line the agent of `channelKey` sees at its next turn: what the owner did in an app with an action marked
+   *  `tell` (as notify leaves one for what was sent on a session's behalf). Nothing for a session that isn't there. */
+  appNote(channelKey: string, label: string, text: string): void {
+    if (!this.deps.store.getSession(channelKey) && !this.runtimes.has(channelKey)) return;
+    this.deps.store.pushPending(channelKey, "notify-echo", { label, text });
+  }
+
+  /** Something about an app changed (packages/apps): on to every listener of the events (the console's stream, the
+   *  hub, a computer's link). */
+  emitApp(ev: Extract<RuntimeEvent, { type: "app" }>): void { this.events.emit("event", ev); }
+
   async handleInbound(msg: InboundMessage): Promise<void> {
     this.events.emit("event", { type: "message", dir: "in", platform: msg.platform, chat: msg.channelKey, at: Date.now() } satisfies RuntimeEvent);
     // Before any command / not-addressed return: group chatter counts as activity too (heartbeat v2 idleWindow).

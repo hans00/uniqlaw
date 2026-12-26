@@ -9,6 +9,15 @@
         "typescript": "^7.0.2",
       },
     },
+    "packages/apps": {
+      "name": "@uniqlaw/apps",
+      "version": "0.1.0",
+      "dependencies": {
+        "@uniqlaw/console": "workspace:*",
+        "@uniqlaw/core": "workspace:*",
+        "zod": "^4.6.6",
+      },
+    },
     "packages/claude-common": {
       "name": "@uniqlaw/claude-common",
       "version": "0.1.0",
@@ -54,6 +63,7 @@
       },
       "devDependencies": {
         "@types/d3-force": "^3.0.10",
+        "preact-render-to-string": "^6.8.4",
       },
     },
     "packages/core": {
@@ -75,6 +85,7 @@
       "name": "@uniqlaw/daemon",
       "version": "0.1.0",
       "dependencies": {
+        "@uniqlaw/apps": "workspace:*",
         "@uniqlaw/computer-use": "workspace:*",
         "@uniqlaw/console": "workspace:*",
         "@uniqlaw/core": "workspace:*",
@@ -577,6 +588,8 @@
 
     "@typescript/typescript-win32-x64": ["@typescript/typescript-win32-x64@7.0.2", "", { "os": "win32", "cpu": "x64" }, "sha512-0BQ3HkAHHlKLSp1qRvf3SUhGpGsDuhB/jgFw75guyqbxJqEaS0Cw/VFO8i2nHglJUzQCRtMMR/IBAKE3ETMC4g=="],
 
+    "@uniqlaw/apps": ["@uniqlaw/apps@workspace:packages/apps"],
+
     "@uniqlaw/claude-common": ["@uniqlaw/claude-common@workspace:packages/claude-common"],
 
     "@uniqlaw/cli": ["@uniqlaw/cli@workspace:packages/cli"],
@@ -898,6 +911,8 @@
     "pkce-challenge": ["pkce-challenge@5.0.1", "", {}, "sha512-wQ0b/W4Fr01qtpHlqSqspcj3EhBvimsdh0KlHhH8HRZnMsEa0ea2fTULOXOS9ccQr3om+GcGRk4e+isrZWV8qQ=="],
 
     "preact": ["preact@10.29.8", "", { "peerDependencies": { "preact-render-to-string": ">=5" }, "optionalPeers": ["preact-render-to-string"] }, "sha512-ej2aVZ+vZ8WO7tvlQWRM9N63A0KzF9q4mWJfDUHgYaIofWY9hu74QdnQrjoPMmZi2/nZ5gN0bJCQF49xQqx09Q=="],
+
+    "preact-render-to-string": ["preact-render-to-string@6.8.4", "", { "peerDependencies": { "preact": ">=10 || >= 11.0.0-0" } }, "sha512-OsrJuD6MuGhgmrwdqjPU4iJaCLcgLLz9XUBVZmrjzqTgdLZ1dzlCOue+i2L4Tv9gSSw9rhTff5Zgu5lTfP4iZA=="],
 
     "proper-lockfile": ["proper-lockfile@4.1.2", "", { "dependencies": { "graceful-fs": "^4.2.4", "retry": "^0.12.0", "signal-exit": "^3.0.2" } }, "sha512-TjNPblN4BwAWMXU8s9AEz4JmQxnD1NNL7bNOY/AKUzyamc379FWASUhc/K1pL2noVb+XmZKLL68cjzLsiOAMaA=="],
 

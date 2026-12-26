@@ -191,6 +191,8 @@ export class McpGateway {
 
   /** Plugin-contributed tools (registered before sessions open, so prompts list them). */
   addTools(tools: GatewayTool[]) { this.extra.push(...tools); }
+  /** A plugin's tool by its name (an app's `tool` action calls it in the daemon, not through MCP). */
+  pluginTool(name: string): GatewayTool | undefined { return this.extra.find((t) => t.name === name); }
 
   /** Another MCP server's tools, replacing what it had (it may come up later than the daemon: sessions are told). */
   setForwarded(server: string, tools: ForwardedTool[]) {

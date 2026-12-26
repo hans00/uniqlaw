@@ -113,7 +113,7 @@ const groupChannelSchema = z.object(groupFields).partial();
 export type GroupMode = z.infer<typeof groupSchema>["mode"];
 
 /** Tool groups a channel can be given (see TOOL_GROUPS in channel-policy.ts for the concrete tools). */
-export const TOOL_GROUP_NAMES = ["chat", "memory", "web", "files.read", "files.write", "bash", "agents", "cron", "worker", "xsession", "notify", "config"] as const;
+export const TOOL_GROUP_NAMES = ["chat", "memory", "web", "files.read", "files.write", "bash", "agents", "cron", "apps", "worker", "xsession", "notify", "config"] as const;
 const channelPolicySchema = z.object({
   tools: movedToPermissions("channels.<key>.tools"),
   deny: movedToPermissions("channels.<key>.deny"),

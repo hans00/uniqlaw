@@ -87,6 +87,14 @@ export type RuntimeEvent =
   /** For phones (docs §22): a question waiting for an operator (`choice`: its id, `options`), that question settled
    *  (`done`), or a finished message to one phone (`phone`). Plain text, shortened; `at` always increases. */
   | { type: "alert"; id: string; kind: "choice" | "done" | "message"; phone?: string; channelKey: string; title: string; text: string;
-      choice?: string; options?: string[]; expiresAt?: number; at: number };
+      choice?: string; options?: string[]; expiresAt?: number; at: number }
+  /** Apps (docs/design/apps.md §4.6). `data`: the app's data changed, as a JSON Patch (RFC 6902) on the data as it
+   *  was at `seq` - 1; a client that misses a number fetches the whole app again. `def`: its definition changed
+   *  (`rev`). `removed`: deleted. `action`: one of its actions started or ended (`run` tells two runs apart;
+   *  `device`: who pressed, none for a source; `toast`: a line for whoever pressed). */
+  | { type: "app"; op: "data"; app: string; seq: number; patch: { op: string; path: string; from?: string; value?: unknown }[]; at: number }
+  | { type: "app"; op: "def" | "removed"; app: string; rev: number; at: number }
+  | { type: "app"; op: "action"; app: string; name: string; run: string; state: "start" | "ok" | "error"; error?: string; device?: string;
+      toast?: { text: string; tone?: string }; at: number };
 
 export type BusMode = "ask" | "trigger" | "notify" | "result" | "worker" | "a2a";

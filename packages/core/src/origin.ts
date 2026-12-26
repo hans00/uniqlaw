@@ -5,7 +5,10 @@ import type { Sender, Target, MsgRef } from "./platform.ts";
 export type Origin =
   | { kind: "human"; platform: string; channelKey: string; sender: Sender; replyTarget: Target; ref: MsgRef; trusted: boolean;
       /** The platform message id this message replied to (kept for later use; not printed). */
-      replyToMessageId?: string }
+      replyToMessageId?: string;
+      /** An app's `agent` action sent this (docs/design/apps.md §4.5): the owner pressed something in the app `id`.
+       *  The message carries values of the app's data as a quoted block, so the turn's content sources name it. */
+      app?: { id: string; action: string } }
   | { kind: "peer"; fromSession: string; hop: number;
       /** ask: answer goes back to fromSession as a task result (no platform output).
        *  trigger: answer goes to this session's own human (deliverTo).

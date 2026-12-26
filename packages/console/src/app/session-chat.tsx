@@ -83,7 +83,11 @@ function Tools({ calls, live, working }: { calls: ToolCall[]; live: Record<strin
   );
 }
 
-export function SessionChat({ channelKey, disabled, compact, profile, busy: busyAtStart }: { channelKey: string; disabled?: boolean; compact?: boolean; profile?: string; busy?: boolean }) {
+export function SessionChat({ channelKey, disabled, compact, profile, busy: busyAtStart, sendText, placeholder, fill }: { channelKey: string; disabled?: boolean; compact?: boolean; profile?: string; busy?: boolean;
+  /** Send what was typed some other way than as a console message to the session (an app's page: POST …/say). */
+  sendText?: (text: string) => Promise<unknown>; placeholder?: string;
+  /** Text to put in the box (an example the person picked); a new object each time. */
+  fill?: { text: string } }) {
   const [entries, setEntries] = useState<Entry[]>([]);
   const lastId = useRef(0);
   const listRef = useRef<HTMLDivElement>(null);
@@ -136,13 +140,15 @@ export function SessionChat({ channelKey, disabled, compact, profile, busy: busy
     void api<{ choices: Choice[] }>(`/api/sessions/${encodeURIComponent(channelKey)}/choices`).then((r) => setChoices(r.choices)).catch(() => {});
   }, [channelKey]);
   useEffect(() => { setWorking(!!busyAtStart); }, [busyAtStart]);
+  const box = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => { if (fill) { setMsg(fill.text); box.current?.focus(); } }, [fill]);
   // Pick up tool results once a turn is over (the live events carry them only while the page is open).
   useEffect(() => { if (!working && entries.some((e) => e.kind === "tool" && e.meta?.ok === undefined)) void refreshTools().catch(() => {}); }, [working]);
 
   const send = async () => {
     if (!msg.trim() || sending) return;
     setSending(true); setErr("");
-    try { await api(`/api/sessions/${encodeURIComponent(channelKey)}/send`, { text: msg }); setMsg(""); toBottom(); }
+    try { await (sendText ? sendText(msg) : api(`/api/sessions/${encodeURIComponent(channelKey)}/send`, { text: msg })); setMsg(""); toBottom(); }
     catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
     finally { setSending(false); }
   };
@@ -222,7 +228,7 @@ export function SessionChat({ channelKey, disabled, compact, profile, busy: busy
         </div>
       ))}
       <form class="composer" onSubmit={(e) => { e.preventDefault(); void send(); }}>
-        <textarea rows={2} value={msg} placeholder={t("Message {name} — the reply shows here only", { name: agent })} disabled={disabled}
+        <textarea ref={box} rows={2} value={msg} placeholder={placeholder ?? t("Message {name} — the reply shows here only", { name: agent })} disabled={disabled}
           onInput={(e) => setMsg((e.target as HTMLTextAreaElement).value)}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); void send(); } }} />
         <button class="primary" type="submit" disabled={sending || !msg.trim() || disabled}>{sending ? t("Sending…") : t("Send")}</button>

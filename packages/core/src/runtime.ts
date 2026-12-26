@@ -297,7 +297,8 @@ const SUBAGENT_TOOLS = new Set(["Task", "Agent"]);
 /** A queued message as the console shows it (docs §17 M8): who sent it, what they wrote, what it replies to. */
 function promptMsg(q: QueuedInput): Record<string, unknown> {
   const o = q.origin;
-  const from = o.kind === "human" ? { kind: "human", platform: o.platform, name: o.sender.name, ...(o.sender.username ? { username: o.sender.username } : {}), id: o.sender.id }
+  const from = o.kind === "human" ? { kind: "human", platform: o.platform, name: o.sender.name, ...(o.sender.username ? { username: o.sender.username } : {}), id: o.sender.id,
+      ...(o.app ? { app: `app:${o.app.id}`, action: o.app.action } : {}) }
     : o.kind === "peer" ? { kind: "peer", session: o.fromSession, mode: o.mode }
     : o.kind === "scheduler" ? { kind: "scheduler", job: o.job }
     : o.kind === "a2a" ? { kind: "a2a", remote: o.remote }
@@ -2152,6 +2153,7 @@ export class ChannelRuntime {
       else if (o.kind === "scheduler" && !onlyScheduled) out.push({ kind: "cron-message", id: o.job, at: now });
       else if (o.kind === "a2a") out.push({ kind: "a2a-message", id: o.remote, at: now });
       else if (o.kind === "human" && !o.trusted) out.push({ kind: "unlisted-sender", id: o.sender.name, at: now });
+      else if (o.kind === "human" && o.app) out.push({ kind: "app-data", id: `${o.app.id}/${o.app.action}`, at: now });
     }
     return out;
   }

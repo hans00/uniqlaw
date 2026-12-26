@@ -28,6 +28,8 @@ const OWN: Record<string, [emoji: string, title: string]> = {
   worker_start: ["👷", "Worker · start"], worker_stop: ["👷", "Worker · stop"],
   memory_write: ["🧠", "Memory · write"], memory_search: ["🧠", "Memory · search"], memory_get: ["🧠", "Memory · get"],
   cron_list: ["⏰", "Cron · list"], cron_save: ["⏰", "Cron · save"], cron_delete: ["⏰", "Cron · delete"],
+  app_list: ["🎛️", "Apps · list"], app_get: ["🎛️", "Apps · get"], app_save: ["🎛️", "Apps · save"], app_patch: ["🎛️", "Apps · patch"],
+  app_data: ["🎛️", "Apps · data"], app_history: ["🎛️", "Apps · history"], app_rollback: ["🎛️", "Apps · rollback"], app_delete: ["🎛️", "Apps · delete"],
   agenda_add: ["📅", "Agenda · add"], agenda_update: ["📅", "Agenda · update"], agenda_done: ["📅", "Agenda · done"], agenda_list: ["📅", "Agenda · list"],
   heartbeat_next: ["💓", "Heartbeat · next"],
   daemon_restart: ["🔄", "Daemon · restart"],

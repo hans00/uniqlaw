@@ -11,6 +11,8 @@ import { keyLabel, sessionLabel } from "../labels.ts";
 import { loadShown, saveShown, showing, useSession, type Extra } from "../session.ts";
 import { useColors } from "../theme.ts";
 import { AgentFace, ChoiceCard, Note, errorText } from "../ui.tsx";
+import Ionicons from "@expo/vector-icons/Ionicons";
+import { AppsList } from "./apps.tsx";
 
 const when = (ms?: number) => {
   if (!ms) return "";
@@ -20,9 +22,32 @@ const when = (ms?: number) => {
 const EXTRAS: { id: Extra; label: string }[] = [{ id: "worker", label: t("Workers") }, { id: "job", label: t("Cron & heartbeat") }, { id: "a2a", label: t("A2A") }];
 const RELOAD = new Set(["state", "turn_start", "turn_end", "message"]);
 
-export function HomeScreen({ navigation }: ScreenProps<"Home">) {
-  const { server, instances, instance, pick, identity, phone, live, onEvent, refresh } = useSession();
+/** Two tabs at the bottom: the chats, and the apps the agents made (docs/design/apps.md §5.4). */
+export function HomeScreen(props: ScreenProps<"Home">) {
   const c = useColors(), insets = useSafeAreaInsets();
+  const [tab, setTab] = useState<"chats" | "apps">("chats");
+  const tabs = [{ id: "chats" as const, label: t("Chats"), icon: "chatbubbles" as const }, { id: "apps" as const, label: t("Apps"), icon: "apps" as const }];
+  return (
+    <View style={{ flex: 1, backgroundColor: c.bg }}>
+      <View style={{ flex: 1 }}>{tab === "chats" ? <Chats {...props} /> : <AppsList {...props} />}</View>
+      <View accessibilityRole="tablist" style={[s.tabs, { backgroundColor: c.card, borderTopColor: c.line, paddingBottom: insets.bottom }]}>
+        {tabs.map((x) => {
+          const on = tab === x.id;
+          return (
+            <Pressable key={x.id} accessibilityRole="tab" accessibilityState={{ selected: on }} accessibilityLabel={x.label} onPress={() => setTab(x.id)} android_ripple={{ color: c.line, borderless: true }} style={s.tab}>
+              <Ionicons name={on ? x.icon : `${x.icon}-outline`} size={22} color={on ? c.accent : c.muted} />
+              <Text style={{ color: on ? c.accent : c.muted, fontSize: 12, fontWeight: on ? "700" : "500" }}>{x.label}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
+
+function Chats({ navigation }: ScreenProps<"Home">) {
+  const { server, instances, instance, pick, identity, phone, live, onEvent, refresh } = useSession();
+  const c = useColors();
   const [agents, setAgents] = useState<Agent[]>([]);
   const [choices, setChoices] = useState<Choice[]>([]);
   const [err, setErr] = useState("");
@@ -67,7 +92,7 @@ export function HomeScreen({ navigation }: ScreenProps<"Home">) {
 
   return (
     <SectionList style={{ backgroundColor: c.bg }} sections={sections} keyExtractor={(a) => a.name} stickySectionHeadersEnabled={false}
-      contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
+      contentContainerStyle={{ paddingBottom: 24 }}
       refreshControl={<RefreshControl refreshing={pulling} tintColor={c.accent} onRefresh={() => { setPulling(true); void Promise.all([refresh(), load()]).finally(() => setPulling(false)); }} />}
       ListHeaderComponent={
         <View style={{ padding: 16, gap: 14 }}>
@@ -124,6 +149,8 @@ export function HomeScreen({ navigation }: ScreenProps<"Home">) {
 const nameOf = (agents: Agent[], key: string) => { const a = agents.find((x) => x.name === key); return a ? sessionLabel(a).title : keyLabel(key); };
 
 const s = StyleSheet.create({
+  tabs: { flexDirection: "row", borderTopWidth: StyleSheet.hairlineWidth },
+  tab: { flex: 1, alignItems: "center", justifyContent: "center", gap: 2, minHeight: 56, paddingTop: 6, paddingBottom: 4 },
   chip: { paddingHorizontal: 14, minHeight: 40, justifyContent: "center", borderRadius: 20 },
   extra: { paddingHorizontal: 12, minHeight: 36, justifyContent: "center", borderRadius: 18, borderWidth: 1 },
   own: { flexDirection: "row", alignItems: "center", gap: 14, padding: 14, borderWidth: 1, borderRadius: 16, overflow: "hidden" },

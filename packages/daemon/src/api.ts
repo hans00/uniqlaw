@@ -21,6 +21,7 @@ import type { ChatReply, NodeLinkConfig } from "./node-uplink.ts";
 import type { NodePairing } from "./node-pair.ts";
 import { deliveryOf, type PhoneAlerts, type PhoneUploads, type FcmSender } from "./phone.ts";
 import { checkPermissions, readPermissionsDoc, writePermissionsDoc } from "./permissions-file.ts";
+import { appsRoute, type AppsApi } from "./apps-api.ts";
 import { MASK, maskSettings, readSettingsFile, readSettingsHistory, riskyChanges, settingsHistory, unmaskSettings, validateSettings, writeSettingsFile, type SchemaCheck } from "./settings-file.ts";
 
 export interface ApiOptions {
@@ -42,6 +43,8 @@ export interface ApiOptions {
   /** Phones (docs §22): their alerts, files on their way in, and the push sender when one is set up. */
   phone?: { alerts: PhoneAlerts; uploads: PhoneUploads; push?: FcmSender };
   modelProxy?: (req: Request, rest: string, deviceId: string) => Promise<Response>;
+  /** Apps (docs/design/apps.md): the routes under /api/apps. */
+  apps?: AppsApi;
   /** Graceful restart / reload (POST /api/restart, /api/reload). */
   restart?: RestartCoordinator;
   /** Gateway token → session (lets a caller prove it speaks for a session without web.token). */
@@ -515,6 +518,12 @@ export function startApi(o: ApiOptions) {
           if (req.method === "GET" && path === "/api/bus/recent") {
             const minutes = Math.min(Math.max(Number(url.searchParams.get("minutes") ?? 10) || 10, 1), 24 * 60);
             return json({ ok: true, routes: store.recentTaskRoutes(Date.now() - minutes * 60_000) });
+          }
+          // ── apps (docs/design/apps.md §4.7) ──
+          if (path === "/api/apps" || path.startsWith("/api/apps/")) {
+            if (!o.apps) return json({ ok: false, error: "apps are not available in this daemon" }, 404);
+            const c = callerOf(who, req);
+            return (await appsRoute(o.apps, req, path, { id: c.id, name: c.name }, json))!;
           }
           // ── jobs (docs §17 M9): list, create / edit / pause, delete, run now, preview a schedule ──
           if (path === "/api/jobs" || path.startsWith("/api/jobs/")) {

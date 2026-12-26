@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { DEFAULT_PERMISSIONS,
-  ChannelManager, McpGateway, StateStore, parsePermissionsFile, parseSettings, mcpToolAllowed, claudeToolLists,
+  ChannelManager, McpGateway, StateStore, TOOL_GROUPS, parsePermissionsFile, parseSettings, mcpToolAllowed, claudeToolLists,
   silentLogger, settingsWarnings, type GatewayTool, type InboundMessage, type Profile, type ProviderCapabilities,
 } from "../src/index.ts";
 import { CAPS, FakePlatform, FakeProvider, type Script } from "./fakes.ts";
@@ -232,4 +232,15 @@ test("DMs ignore group settings (allowFrom)", async () => {
   const r = setup({ groups: { allowFrom: ["tg:12345"] } });
   await r.mgr.handleInbound(dm("tg:5", "hi"));
   await until(() => r.provider.sessions.get("tg:5")?.sent.length === 1);
+});
+
+test("the app tools are a group of their own, at cron's level: off wherever the rules turn `apps` off", () => {
+  const all = ["app_list", "app_get", "app_save", "app_patch", "app_data", "app_history", "app_rollback", "app_delete"];
+  expect(TOOL_GROUPS.apps.mcp).toEqual(all);
+  for (const t of all) {
+    expect(mcpToolAllowed({ mode: "allow", groups: ["chat", "memory", "web"] }, t)).toBe(false);
+    expect(mcpToolAllowed({ mode: "allow", groups: ["apps"] }, t)).toBe(true);
+    expect(mcpToolAllowed({ mode: "deny", groups: ["apps"] }, t)).toBe(false);
+    expect(mcpToolAllowed(undefined, t)).toBe(true);
+  }
 });

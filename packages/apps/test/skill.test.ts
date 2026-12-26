@@ -1,0 +1,76 @@
+// The uniqlaw-apps skill is what agents write apps from: its examples must save as they are, and it must name every
+// component and icon the catalog has.
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { CATALOG, COMPONENT_NAMES, NOT_DRAWN_YET } from "@uniqlaw/console/apps-catalog";
+import { BASIC_ICON_NAMES, EXTRA_ICON_NAMES } from "../../console/src/app/apps-icons.ts";
+import type { Json } from "@uniqlaw/console/apps-model";
+import { AppStore } from "../src/index.ts";
+import { tempDir } from "./helpers.ts";
+
+const SKILL = readFileSync(join(import.meta.dir, "../../../skills/uniqlaw-apps/SKILL.md"), "utf8");
+
+test("the skill's examples are apps that save without a problem or a warning", () => {
+  const blocks = [...SKILL.matchAll(/```json\n([\s\S]*?)```/g)].map((m) => JSON.parse(m[1]!) as Record<string, unknown>).filter((b) => "ui" in b);
+  expect(blocks.length).toBe(2);
+  const store = new AppStore({ projectDir: tempDir() });
+  for (const b of blocks) {
+    const r = store.save(String(b.id), { manifest: b.manifest, ui: b.ui, data: b.data as Json }, "test");
+    expect(r).toMatchObject({ rev: 1, created: true, warnings: [] });
+  }
+  expect(store.list().map((a) => a.id)).toEqual(["bills", "desk-light"]);
+});
+
+test("the skill names every component and every icon, and says which are not drawn yet", () => {
+  for (const name of COMPONENT_NAMES) expect(SKILL).toContain(`\`${name}\``);
+  const notYet = SKILL.slice(SKILL.indexOf("### Not drawn yet"), SKILL.indexOf("## Manifest"));
+  for (const name of NOT_DRAWN_YET) expect(notYet).toContain(`\`${name}\``);
+  const icons = SKILL.slice(SKILL.indexOf("### Icons"), SKILL.indexOf("### Not drawn yet"));
+  for (const name of [...BASIC_ICON_NAMES, ...EXTRA_ICON_NAMES]) expect(icons).toMatch(new RegExp(`[\`\\s]${name}[\`\\s]`));
+});
+
+// The tables: `| \`Name\` | \`prop\`*, \`prop\` (words), … |`. A name in backticks in the second cell is a property; a star
+// says it must be given.
+test("every property the skill's tables name is one the component has, and the starred ones are the required ones", () => {
+  type Def = { properties?: Record<string, unknown>; required?: string[]; allOf?: Def[] };
+  const shape = (d: Def, props = new Set<string>(), required = new Set<string>()) => {
+    for (const k of Object.keys(d.properties ?? {})) props.add(k);
+    for (const k of d.required ?? []) required.add(k);
+    for (const x of d.allOf ?? []) shape(x, props, required);
+    return { props, required };
+  };
+  let rows = 0;
+  for (const line of SKILL.split("\n")) {
+    const m = /^\| ((?:`[A-Z][A-Za-z]+`(?:, )?)+) \| (.+) \|$/.exec(line);
+    if (!m) continue;
+    const names = [...m[1]!.matchAll(/`([A-Za-z]+)`/g)].map((x) => x[1]!).filter((n) => COMPONENT_NAMES.includes(n));
+    if (!names.length) continue;
+    rows++;
+    const named = [...m[2]!.matchAll(/`([A-Za-z]+)`(\*?)/g)].map((x) => ({ name: x[1]!, star: x[2] === "*" }));
+    for (const name of names) {
+      const { props, required } = shape(CATALOG.components[name] as Def);
+      required.delete("component");
+      for (const p of named) expect(`${name}.${p.name}: ${props.has(p.name)}`).toBe(`${name}.${p.name}: true`);
+      expect(`${name}: ${named.filter((p) => p.star).map((p) => p.name).sort()}`).toBe(`${name}: ${[...required].sort()}`);
+    }
+  }
+  expect(rows).toBeGreaterThan(35);
+});
+
+test("the actions and sources the skill writes out in a line are ones a manifest takes", () => {
+  const snippets = [...SKILL.matchAll(/`(\{"type": "[a-z]+",.*?\})`/g)].map((m) => JSON.parse(m[1]!) as { type: string });
+  expect(snippets.map((x) => x.type).sort()).toEqual(["agent", "http", "poll", "state", "tool"]);
+  const store = new AppStore({ projectDir: tempDir() });
+  const ui = [{ id: "root", component: "Text", text: "x" }];
+  for (const [i, x] of snippets.entries()) {
+    const manifest = x.type === "poll" ? { name: "x", actions: { read: { type: "http", url: "http://127.0.0.1:1/" } }, sources: { s: x } } : { name: "x", actions: { a: x } };
+    expect(store.save(`s${i}`, { manifest, ui, data: {} }, "test")).toMatchObject({ rev: 1 });
+  }
+});
+
+test("the tools the skill says an app can run are the ones the daemon gives it", () => {
+  const index = readFileSync(join(import.meta.dir, "../../daemon/src/index.ts"), "utf8");
+  for (const name of ["notify", "send_file", "agent_trigger", "cron_run"]) { expect(SKILL).toContain(`\`${name}\``); expect(index).toMatch(new RegExp(`(appOwnTools\\.${name} =|^\\s+${name}: \\()`, "m")); }
+  expect(index).toContain("[...TOOL_GROUPS.cron.mcp, ...TOOL_GROUPS.memory.mcp]");
+});

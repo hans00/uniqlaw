@@ -111,7 +111,7 @@ function urlArg(input: unknown): string | undefined {
 
 const MCP_GROUP = new Map<string, ToolGroup>();
 for (const [g, d] of Object.entries(TOOL_GROUPS) as [ToolGroup, (typeof TOOL_GROUPS)[ToolGroup]][]) for (const t of d.mcp) MCP_GROUP.set(t, g);
-const UNIQLAW_GROUPS = new Set<ToolGroup>(["chat", "memory", "cron", "worker", "xsession", "notify", "config"]);
+const UNIQLAW_GROUPS = new Set<ToolGroup>(["chat", "memory", "cron", "apps", "worker", "xsession", "notify", "config"]);
 
 /** A provider's tool call → a request in UniQlaw's terms. `tool` undefined = a tool UniQlaw can't name (an
  *  extension's): only `*` rules match it. MCP tools in Claude Code's naming (`mcp__<server>__<tool>`). */
