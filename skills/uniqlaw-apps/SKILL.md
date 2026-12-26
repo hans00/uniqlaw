@@ -1,6 +1,6 @@
 ---
 name: uniqlaw-apps
-description: Make and change the owner's UniQlaw apps — small screens they open in the Apps tab of the web console and the phone app: a remote for their devices, a tracker, a dashboard, a form. Read this before `app_save`, `app_patch` or `app_data`: it has the components (catalog `uniqlaw:apps/v1`), how bindings work, how actions (`state`, `http`, `tool`, `agent`) and sources (`poll`) are written, and worked examples.
+description: Make and change the owner's UniQlaw apps — small screens they open in the Apps tab of the web console, the phone app and the desktop app: a remote for their devices, a tracker, a dashboard, a form. Read this before `app_save`, `app_patch` or `app_data`: it has the components (catalog `uniqlaw:apps/v1`), how bindings work, how actions (`state`, `http`, `tool`, `agent`) and sources (`poll`) are written, and worked examples.
 ---
 
 # UniQlaw apps
@@ -132,6 +132,8 @@ A `FilePicker` hands the file to the daemon first; its action then runs with `pa
 A `Map` fits its markers and its route when `center` and `zoom` are left out. Its pictures come from OpenStreetMap unless the owner's settings name another source (`apps.mapTiles`); the device fetches them itself, so a map does not work without the internet.
 
 ### Not everywhere
+
+The web console, the phone app and the desktop app all draw every component. The desktop app's window is the plainest: dates are typed, a map is a still picture with a button that opens a maps app, video and audio open in the system's player, a file picker offers files but no camera, and a table shows its first 200 rows. If the owner mostly uses the desktop app, don't build the app around a map or a video.
 
 Free-form HTML apps, `command` and `mcp` actions and `ws` / `sse` sources are not available yet (a save that uses them says so).
 

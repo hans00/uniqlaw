@@ -116,7 +116,6 @@ export const COMPONENT_NAMES: string[] = Object.keys(CATALOG.components);
 export const COMPOSITES = ["Thermostat", "LightControl", "MediaControls", "ButtonGrid", "DPad", "CoverControl"];
 /** The ends that draw apps. */
 export type AppClient = "web" | "phone" | "desktop";
-const SECOND_STAGE = ["Video", "AudioPlayer", "Timeline", "Avatar", "QRCode", "Rating", "DateRange", "ColorPicker", "FilePicker", "Calendar", "Map"];
 /** In the catalog, and so allowed in an app, but not drawn by that end: a placeholder says so (design §4.3). Each
  *  end's renderer has a test that it draws everything else. */
 export const NOT_DRAWN: Record<AppClient, string[]> = {
