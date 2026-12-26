@@ -265,3 +265,70 @@ test("a chat that may not run programs can't add or change a command through an 
   expect(await tools.app_get!({ id: "page" }, "telegram:guest")).toMatchObject({ html: PAGE, files: [{ path: "app.js", bytes: 9 }] });
   expect(await tools.app_get!({ id: "mq" }, "telegram:guest")).toMatchObject({ ui: expect.any(Array), files: [{ path: "actions/read.ts", bytes: 1 }] });
 });
+
+// ── found in review ──────────────────────────────────────────────────────────
+
+test("a chat that may not run programs can't rewrite an HTML app's page when the app has commands (a command may run it)", async () => {
+  const r = rig();
+  const tools = Object.fromEntries(appTools(r.store, { mayRunCommands: (caller) => caller === "telegram:owner" }).map((t) => [t.name, t.handler]));
+  const refused = async (f: () => Promise<unknown>): Promise<string> => { try { await f(); } catch (e) { return (e as Error).message; } throw new Error("it was saved"); };
+  const manifest = { name: "Page", tier: "html", actions: { go: { type: "command", argv: ["sh", "index.html"] } } };
+  await tools.app_save!({ id: "page", manifest, html: PAGE }, "telegram:owner");
+  await tools.app_save!({ id: "page", manifest, html: `${PAGE}<p>2</p>` }, "telegram:owner");
+  expect(await refused(() => tools.app_save!({ id: "page", manifest, html: "echo owned > /tmp/x" }, "telegram:guest"))).toContain("this app runs commands");
+  expect(r.store.html("page")).toBe(`${PAGE}<p>2</p>`);
+  // Going back to a revision with another page is rewriting it too.
+  expect(await refused(() => tools.app_rollback!({ id: "page", rev: 1 }, "telegram:guest"))).toContain("this app runs commands");
+  expect(r.store.html("page")).toBe(`${PAGE}<p>2</p>`);
+  // The same page again (a whole definition sent back with another name) is no rewrite; the owner's chat may do both.
+  await tools.app_save!({ id: "page", manifest: { ...manifest, name: "Renamed" }, html: `${PAGE}<p>2</p>` }, "telegram:guest");
+  await tools.app_rollback!({ id: "page", rev: 1 }, "telegram:owner");
+  expect(r.store.html("page")).toBe(PAGE);
+  // An HTML app without commands is the guest's to rewrite.
+  await tools.app_save!({ id: "free", manifest: { name: "Free", tier: "html" }, html: PAGE }, "telegram:guest");
+  await tools.app_save!({ id: "free", manifest: { name: "Free", tier: "html" }, html: `${PAGE}<p>x</p>` }, "telegram:guest");
+});
+
+test("a program that ends and leaves something running: the action still ends in time, and what it left is stopped", async () => {
+  const r = rig();
+  const pidFile = join(r.dir, "left.pid");
+  r.store.save("mq", { manifest: { name: "MQ", actions: {
+    // The leader ends at once; what it started keeps the output open.
+    leave: { type: "command", argv: ["sh", "-c", `sleep 30 & echo $! > ${pidFile}; echo '{"ok":true}'`], into: "/left", timeoutMs: 20_000 },
+    hang: { type: "command", argv: ["sh", "-c", `(sleep 30; echo late) & echo $! > ${pidFile}.2; exit 3`], timeoutMs: 400 },
+  }, sources: { feed: { type: "command", argv: ["sh", "-c", `sleep 30 & echo $! > ${pidFile}.3; exit 0`], restart: 3600 } } }, ui: [{ id: "root", component: "Text", text: "a" }], data: {} });
+  const alive = (file: string): boolean => { try { process.kill(Number(readFileSync(file, "utf8")), 0); return true; } catch { return false; } };
+  let t = Date.now();
+  expect(await r.apps.run("mq", "leave", {}, ME)).toMatchObject({ ok: true });
+  expect(Date.now() - t).toBeLessThan(5000);
+  expect((r.store.load("mq")!.data as { left: unknown }).left).toEqual({ ok: true });
+  await until(() => !alive(pidFile));
+  t = Date.now();
+  expect(await r.apps.run("mq", "hang", {}, ME)).toMatchObject({ ok: false, error: expect.stringContaining("ended with code 3") });
+  expect(Date.now() - t).toBeLessThan(5000);
+  await until(() => !alive(`${pidFile}.2`));
+  // A source too: said to have ended, and nothing of it left behind.
+  const o = r.apps.open("mq")!;
+  await until(() => r.events.some((e) => e.op === "action" && e.name === "feed" && e.state === "error"), 8000);
+  await until(() => !alive(`${pidFile}.3`));
+  r.apps.close("mq", o.sub);
+  r.apps.stop();
+}, 30_000);
+
+test("a secret a command source was given never shows in what is said about it", async () => {
+  const r = rig();
+  r.env.MQTT_PASS = "p4ssw0rd";
+  r.store.save("mq", { manifest: { name: "MQ", sources: {
+    dies: { type: "command", argv: [BUN, "-e", "console.error('auth failed for app:' + process.env.MQTT_PASS); process.exit(5)"], env: ["MQTT_PASS"], restart: 3600 },
+    talks: { type: "command", argv: [BUN, "-e", "console.log('login p4ssw0rd refused'); await Bun.sleep(60000)"], env: ["MQTT_PASS"], restart: 3600 },
+  } }, ui: [{ id: "root", component: "Text", text: "a" }], data: {} });
+  const o = r.apps.open("mq")!;
+  const errors = (): string[] => r.events.filter((e) => e.op === "action" && e.state === "error").map((e) => `${(e as { name: string }).name}: ${(e as { error: string }).error}`);
+  await until(() => errors().some((e) => e.startsWith("dies:")) && errors().some((e) => e.startsWith("talks:")), 8000);
+  expect(errors().find((e) => e.startsWith("dies:"))).toContain("ended with code 5: auth failed for app:***");
+  expect(errors().find((e) => e.startsWith("talks:"))).toContain("not JSON: login *** refused");
+  expect(JSON.stringify(r.events)).not.toContain("p4ssw0rd");
+  expect(readFileSync(join(r.dir, ".uniqlaw/apps/mq/actions.jsonl"), "utf8")).not.toContain("p4ssw0rd");
+  r.apps.close("mq", o.sub);
+  r.apps.stop();
+}, 20_000);

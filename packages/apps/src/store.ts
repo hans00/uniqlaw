@@ -320,11 +320,12 @@ export class AppStore {
       else files.push([at.path, text]);
     }
     // Who may not run programs here can't get one run through an app either: not by a new command, and not by
-    // rewriting a file that an existing command runs.
+    // rewriting a file that an existing command runs. The page is such a file too (`sh index.html`).
     if (limits.noCommands && parsed.manifest) {
       const before = new Set(commandsOf(had?.manifest)), now = commandsOf(parsed.manifest);
       if (now.some((c) => !before.has(c))) issues.push({ path: "/manifest", message: limits.noCommands });
       else if (now.length && files.length) issues.push({ path: "/files", message: `this app runs commands: ${limits.noCommands}` });
+      else if (now.length && input.html !== undefined && input.html !== this.html(id)) issues.push({ path: "/html", message: `this app runs commands: ${limits.noCommands}` });
     }
     const data = input.data ?? (had ? had.data : got.data ?? {});
     const bytes = Buffer.byteLength(JSON.stringify(data));

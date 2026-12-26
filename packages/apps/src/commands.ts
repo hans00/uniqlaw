@@ -23,11 +23,15 @@ const startError = (argv: string[], e: unknown): string => {
   if (code === "EACCES") return `"${argv[0]}" may not be run (is it executable?)`;
   return `"${argv[0]}" did not start: ${e instanceof Error ? e.message : String(e)}`;
 };
-/** Stop a child and what it started: it leads its own process group. */
-function end(child: ChildProcess, signal: NodeJS.Signals): void {
-  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
-  try { process.kill(-child.pid, signal); } catch { try { child.kill(signal); } catch { /* gone */ } }
+/** Stop a child and what it started: it leads its own process group, which may outlive it (something it started
+ *  and left running), so the group is signalled whether or not the child itself is still there. `gone`: every
+ *  pipe is closed, nothing of the group holds one, and its number may be another's by now. */
+function end(child: ChildProcess, signal: NodeJS.Signals, gone = false): void {
+  if (child.pid === undefined || gone) return;
+  try { process.kill(-child.pid, signal); } catch { if (child.exitCode === null && child.signalCode === null) try { child.kill(signal); } catch { /* gone */ } }
 }
+/** How long what a program left running may still hold its output open after the program itself ended. */
+const LEFT_BEHIND_MS = 250;
 
 export interface RunOptions { argv: string[]; cwd: string; env: Record<string, string>; stdin: string; timeoutMs: number; maxBytes: number }
 
@@ -38,22 +42,26 @@ export function runCommand(o: RunOptions): Promise<string> {
     try { child = spawn(o.argv[0]!, o.argv.slice(1), { cwd: o.cwd, env: o.env, stdio: ["pipe", "pipe", "pipe"], detached: true }); }
     catch (e) { reject(new CommandError(startError(o.argv, e))); return; }
     const out: Buffer[] = [];
-    let size = 0, err = "", failed: string | undefined, done = false;
+    let size = 0, err = "", failed: string | undefined, done = false, closed = false, left: ReturnType<typeof setTimeout> | undefined;
     const finish = (error?: string): void => {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      clearTimeout(left);
       if (error !== undefined) reject(new CommandError(error)); else resolve(Buffer.concat(out).toString("utf8"));
     };
-    const timer = setTimeout(() => { failed = `did not finish within ${Math.round(o.timeoutMs / 100) / 10} s`; end(child, "SIGKILL"); }, o.timeoutMs);
+    const timer = setTimeout(() => { failed = `did not finish within ${Math.round(o.timeoutMs / 100) / 10} s`; end(child, "SIGKILL", closed); }, o.timeoutMs);
     child.on("error", (e) => finish(startError(o.argv, e)));
+    // The program ended; what it started may still hold its output. That is stopped too, so the action ends.
+    child.on("exit", () => { left = setTimeout(() => end(child, "SIGKILL", closed), LEFT_BEHIND_MS); });
     child.stdout!.on("data", (b: Buffer) => {
       size += b.byteLength;
-      if (size > o.maxBytes) { failed ??= `printed more than ${o.maxBytes} bytes`; end(child, "SIGKILL"); return; }
+      if (size > o.maxBytes) { failed ??= `printed more than ${o.maxBytes} bytes`; end(child, "SIGKILL", closed); return; }
       out.push(b);
     });
     child.stderr!.on("data", (b: Buffer) => { err = (err + b.toString("utf8")).slice(-2000); });
     child.on("close", (code, signal) => {
+      closed = true;
       if (failed) finish(failed);
       else if (code === 0) finish();
       else finish(`${signal ? `was stopped (${signal})` : `ended with code ${code}`}${tail(err) ? `: ${tail(err)}` : ""}`);
@@ -70,7 +78,7 @@ export interface StreamOptions { argv: string[]; cwd: string; env: Record<string
 
 /** Start a program that keeps printing lines. `stop` ends it (and what it started), and nothing is told after. */
 export function startStream(o: StreamOptions): { stop(): void } {
-  let child: ChildProcess | undefined, stopped = false, told = false, buf = "", err = "";
+  let child: ChildProcess | undefined, stopped = false, told = false, closed = false, buf = "", err = "";
   const ended = (why: string): void => { if (stopped || told) return; told = true; o.onEnd(why); };
   try { child = spawn(o.argv[0]!, o.argv.slice(1), { cwd: o.cwd, env: o.env, stdio: ["ignore", "pipe", "pipe"], detached: true }); }
   catch (e) { queueMicrotask(() => ended(startError(o.argv, e))); return { stop() { stopped = true; } }; }
@@ -86,16 +94,18 @@ export function startStream(o: StreamOptions): { stop(): void } {
       if (line) { try { o.onLine(line); } catch { /* the reader's own trouble */ } }
       if (stopped) return;
     }
-    if (buf.length > o.maxLine) { ended(`printed a line longer than ${o.maxLine} characters`); end(c, "SIGKILL"); }
+    if (buf.length > o.maxLine) { ended(`printed a line longer than ${o.maxLine} characters`); end(c, "SIGKILL", closed); }
   });
   c.stderr!.on("data", (b: Buffer) => { err = (err + b.toString("utf8")).slice(-2000); });
-  c.on("close", (code, signal) => ended(`${signal ? `was stopped (${signal})` : `ended with code ${code}`}${tail(err) ? `: ${tail(err)}` : ""}`));
+  // It ended by itself: what it left running goes with it, and the end is told even if that held the output open.
+  c.on("exit", () => { const t = setTimeout(() => end(c, "SIGKILL", closed), LEFT_BEHIND_MS); (t as { unref?: () => void }).unref?.(); });
+  c.on("close", (code, signal) => { closed = true; ended(`${signal ? `was stopped (${signal})` : `ended with code ${code}`}${tail(err) ? `: ${tail(err)}` : ""}`); });
   return {
     stop() {
       if (stopped) return;
       stopped = true;
-      end(c, "SIGTERM");
-      const t = setTimeout(() => end(c, "SIGKILL"), 2000);
+      end(c, "SIGTERM", closed);
+      const t = setTimeout(() => end(c, "SIGKILL", closed), 2000);
       (t as { unref?: () => void }).unref?.();
       c.on("close", () => clearTimeout(t));
     },

@@ -222,15 +222,18 @@ export class Apps {
         // Kept running: each line is a patch on the data. When it ends by itself it is started again after a while.
         const start = (): void => {
           if (stopped) return;
-          void this.commandEnvFor(id, s.env).then((env) => {
+          // What the program was given of the settings' env is never repeated in what is said about it.
+          let secrets: string[] = [];
+          const said = (text: string): string => redact(text, secrets).slice(0, 500);
+          void this.commandEnvFor(id, s.env, (v) => { secrets = v; }).then((env) => {
             if (stopped) return;
             streams.set(name, startStream({ argv: s.argv, cwd: this.d.store.dirOf(id), env, maxLine: SOURCE_LINE_MAX,
               onLine: (line) => {
                 try { this.sourceLine(id, line, s.into); this.sourceState(id, name, name, this.newId(), undefined); }
-                catch (e) { this.sourceState(id, name, name, this.newId(), message(e).slice(0, 500)); }
+                catch (e) { this.sourceState(id, name, name, this.newId(), said(message(e))); }
               },
               onEnd: (why) => {
-                this.sourceState(id, name, name, this.newId(), `"${s.argv[0]}" ${why}`.slice(0, 500));
+                this.sourceState(id, name, name, this.newId(), said(`"${s.argv[0]}" ${why}`));
                 if (!stopped) handles.set(name, this.timer.set(start, (s.restart ?? SOURCE_RESTART_S) * 1000));
               } }));
           }, (e) => { this.sourceState(id, name, name, this.newId(), message(e).slice(0, 500)); if (!stopped) handles.set(name, this.timer.set(start, (s.restart ?? SOURCE_RESTART_S) * 1000)); });
