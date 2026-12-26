@@ -131,6 +131,13 @@ test("what an HTML app's page says to the agent is data; its state is the data m
   await r.apps.message("plants", "x".repeat(MESSAGE_MAX + 50), ME.device);
   expect((JSON.parse(r.sent[1]!.text.split("\n")[3]!) as { message: string }).message.length).toBe(MESSAGE_MAX);
   await expect(r.apps.message("plain", "hi", ME.device)).rejects.toThrow("only an HTML app");
+  // A page that keeps writing: six a minute reach the agent, the rest are refused until the minute is over.
+  for (let i = 0; i < 4; i++) await r.apps.message("plants", `again ${i}`, ME.device);
+  await expect(r.apps.message("plants", "one more", ME.device)).rejects.toThrow("6 times within a minute");
+  expect(r.sent.length).toBe(6);
+  await r.time.advance(61_000);
+  await r.apps.message("plants", "later", ME.device);
+  expect(r.sent.length).toBe(7);
   r.events.length = 0;
   expect(r.apps.setState("plants", { b: [1, 2] })).toEqual({ seq: expect.any(Number) });
   expect(r.store.load("plants")!.data).toEqual({ b: [1, 2] });
