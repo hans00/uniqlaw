@@ -84,6 +84,10 @@ export const CHAT_EVENTS: ReadonlySet<string> = new Set(["console", "transcript"
 /** On a node, the main daemon's agents as remote agents: `main:<name>` (e.g. `main:telegram:123`, `main:worker:fix`). */
 export const MAIN_AGENT_PREFIX = "main:";
 
+/** What a worker calls the session that started it, in agent_ask / agent_trigger / notify / send_file (docs §8.6). On
+ *  a computer, for a worker a main daemon started, the main daemon resolves it (it knows who that was). */
+export const OWNER_ALIAS = "owner";
+
 /** Why a relayed tool can't reach the main daemon (typed, so an agent can tell waiting from giving up). */
 export const LINK_DOWN = "link_down: the main daemon can't be reached right now (the link is down); try again later";
 export const DISCONNECTED = "disconnected: the person at this computer disconnected it from the main daemon; nothing reaches the main daemon until they connect it again";
@@ -112,6 +116,9 @@ export type NodeFrame =
   | { t: "evt"; seq: number; type: "workers"; data: { workers: RemoteWorkerInfo[] } }
   /** A `notify` a session here made while the link was down (from the persisted outbox; `id` makes a replay post once). */
   | { t: "evt"; seq: number; type: "notify"; data: { id: string; from: string; target: string; text: string; at: number } }
+  /** What a worker here said at the end of a turn nobody asked for (a background task of its own came back, an agenda
+   *  wake, …), for the session of the main daemon that started it (`id` makes a replay deliver once). */
+  | { t: "evt"; seq: number; type: "worker.output"; data: { id: string; worker: string; why: string; text: string } }
   /** A reply of a worker to the main daemon's chat attached to it (`chat`: that chat's key there). */
   | { t: "evt"; seq: number; type: "attach.reply"; data: { chat: string; text: string } }
   | { t: "ack"; seq: number }

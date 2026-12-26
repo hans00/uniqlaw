@@ -398,7 +398,7 @@ export class McpGateway {
     };
 
     s.registerTool("agents_list", { description: "List other UniQlaw agent sessions you can reach (name, profile, provider, state).", inputSchema: {} },
-      wrap(async () => mgr.listAgents().filter((a) => a.name !== caller)));
+      wrap(async () => mgr.agentsFor(caller)));
 
     // How long a blocking call may hold the client: the cap, and only while the client waits (it can cancel the
     // call, or hang up).
@@ -411,7 +411,7 @@ export class McpGateway {
     s.registerTool("agent_ask", {
       description: "Ask another agent session something. Its answer comes back to YOU; no human sees it. wait=true (default) blocks until it answers; wait=false returns a taskId and the answer arrives later as a new message. "
         + "A blocking ask that takes long (minutes) also returns a taskId, and its answer then arrives as a new message too.",
-      inputSchema: { to: z.string().describe("agent name from agents_list"), message: z.string(), wait: z.boolean().optional() } },
+      inputSchema: { to: z.string().describe("agent name from agents_list; a worker reaches the session that started it as \"owner\""), message: z.string(), wait: z.boolean().optional() } },
       wrap(async ({ to, message, wait }, extra) => {
         const r = await mgr.ask(caller, to, message, wait ?? true, "ask", { wait: askWait(extra.signal) });
         if (r.result) return r.result.ok ? r.result.text : `failed: ${r.result.text}`;
@@ -468,7 +468,7 @@ export class McpGateway {
       } },
       wrap(async (a) => {
         // A file for another agent: what talking to other sessions (agent_ask) needs.
-        if (a.target && mgr.isAgentTarget(a.target)) {
+        if (a.target && mgr.isAgentTarget(a.target, caller)) {
           if (!groupAllowed(policy, "xsession")) throw new Error("this chat may not send files to other agents (its channel lacks the xsession tool group)");
           return mgr.sendFile(caller, a);
         }

@@ -721,7 +721,7 @@ export async function buildSystemPrompt(projectDir: string, settings: Settings, 
       .map(([name, p]) => ({ name, provider: p.provider, ...(p.model ? { model: p.model } : {}) }));
     fragments.push({ id: "workers", text: workersPrompt(roots, allowed, computers?.() ?? []) });
   }
-  if (session?.worker) fragments.push({ id: "worker-session", text: workerSessionPrompt(session.channelKey, session.cwd ?? projectDir, session.worker.owner) });
+  if (session?.worker) fragments.push({ id: "worker-session", text: workerSessionPrompt(session.channelKey, session.cwd ?? projectDir, session.worker.owner, { ownerOnMain: session.worker.ownerOnMain === true }) });
   return { fragments };
 }
 

@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  ATTACH_CHAT_PREFIX, CHAT_EVENTS, CHAT_OPS, type MainIdentity, COMPUTER_CHAT_PREFIX, DISCONNECTED, LINK_DOWN, MAIN_AGENT_PREFIX, NODE_PROTOCOL, UPLINK_PLATFORM, WORKER_PREFIX, parseFrame,
+  ATTACH_CHAT_PREFIX, CHAT_EVENTS, CHAT_OPS, type MainIdentity, COMPUTER_CHAT_PREFIX, DISCONNECTED, LINK_DOWN, MAIN_AGENT_PREFIX, NODE_PROTOCOL, OWNER_ALIAS, UPLINK_PLATFORM, WORKER_PREFIX, parseFrame,
   type ChannelManager, type ChoiceRequest, type Logger, type MsgRef, type NodeFrame, type NodeOp, type PlatformAdapter, type PlatformCapabilities,
   type RemoteWorkerInfo, type RuntimeEvent, type ComputerProfile, type StateStore, type Target, type NodeAccess,
 } from "@uniqlaw/core";
@@ -140,6 +140,8 @@ const OUTBOX_PREFIX = "uplink-outbox:";
 const SEQ_KEY = "uplink-seq";
 /** Notifies held while the link is down, at most (results are never dropped). */
 const MAX_QUEUED_NOTIFY = 200;
+/** Workers' own output held for the main daemon, at most: past it the oldest goes (a long time without the link). */
+const MAX_QUEUED_OUTPUT = 200;
 /** A relayed agent_ask waits as long as the answer takes (a long task), up to a day. */
 const RELAYED_ASK_MS = 24 * 3600_000;
 const ASK_PREFIX = "uplink-ask:";
@@ -355,6 +357,16 @@ export class NodeUplink {
       throw e;
     }
   },
+  /** agent_ask to a session the main daemon names itself (`owner`: who started the asking worker). */
+  ask: async (from: string, to: string, message: string, hop: number) => {
+    const r = await this.askMain(from, to, message, hop);
+    // A main daemon from before it knew `owner` looks for a session of that name.
+    if (!r.ok && to === OWNER_ALIAS && r.text.includes(`unknown agent "${OWNER_ALIAS}"`)) {
+      return { ok: false, text: `the main daemon's UniQlaw is too old to know who started you (update it); name one of its sessions instead (${MAIN_AGENT_PREFIX}<name> from agents_list)` };
+    }
+    return r;
+  },
+  workerOutput: (worker: string, o: { why: string; text: string }) => { this.workerOutput(worker, o); return true; },
   trigger: (from: string, to: string, prompt: string, hop: number, replyTo?: Target) =>
     this.relayed<{ taskId: string }>("agent.trigger", { from, to, prompt, hop, ...(replyTo ? { replyTo } : {}) }),
   /** The file in pieces (a link frame is at most 8 MB), then posted by the main daemon. */
@@ -887,11 +899,25 @@ export class NodeUplink {
     }
   }
 
+  /** What a worker of this main daemon said at the end of a turn nobody asked for (kept until acknowledged, like
+   *  results; the main daemon gives it to the session that started the worker). */
+  workerOutput(worker: string, o: { why: string; text: string }) {
+    const queued = [...this.unacked].filter(([, f]) => f.t === "evt" && f.type === "worker.output");
+    if (queued.length >= MAX_QUEUED_OUTPUT) {
+      const [seq] = queued[0]!;
+      this.o.log.warn("node: too many worker outputs waiting for the main daemon; the oldest is dropped", { main: this.o.config.main, waiting: queued.length });
+      this.unacked.delete(seq);
+      this.o.store.del(this.k(`${OUTBOX_PREFIX}${String(seq).padStart(12, "0")}`));
+    }
+    this.event({ type: "worker.output", data: { id: crypto.randomUUID(), worker: worker.startsWith(WORKER_PREFIX) ? worker.slice(WORKER_PREFIX.length) : worker, why: o.why, text: o.text } });
+  }
+
   /** A worker's reply to the main daemon's chat attached to it (kept until acknowledged, like results). */
   attachReply(chat: string, text: string) { this.event({ type: "attach.reply", data: { chat, text } }); }
 
   private event(e: { type: "task.done"; data: { mainTaskId: string; ok: boolean; text: string } } | { type: "workers"; data: { workers: RemoteWorkerInfo[] } }
     | { type: "attach.reply"; data: { chat: string; text: string } }
+    | { type: "worker.output"; data: { id: string; worker: string; why: string; text: string } }
     | { type: "notify"; data: { id: string; from: string; target: string; text: string; at: number } }) {
     const seq = ++this.seq;
     const f = { t: "evt", seq, ...e } as NodeFrame;
