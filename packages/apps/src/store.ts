@@ -13,6 +13,8 @@ import { CATALOG_ID, MAX_DATA_BYTES, checkApp, componentsOf } from "@uniqlaw/con
 export const APP_ID = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 export const ACTION_NAME = /^[A-Za-z][\w-]{0,63}$/;
 /** Copies of an app's definition kept in its `.history/`. */
+/** Not an app: the session `app:new` is where the owner asks for one before there is any (docs/design/apps.md §5.1). */
+export const NEW_APP = "new";
 export const HISTORY_KEEP = 20;
 /** The shortest a poll source may wait between two runs, in seconds. */
 export const MIN_POLL_SECONDS = 2;
@@ -107,10 +109,11 @@ export class AppStore {
   private now(): Date { return this.o.now?.() ?? new Date(); }
   private folder(id: string): string {
     if (!APP_ID.test(id)) throw new AppError(`"${id}" is not an app id: lower-case letters, digits and "-", at most 64`);
+    if (id === NEW_APP) throw new AppError(`"${NEW_APP}" is taken (it is where the owner asks for a new app): pick an id that says what the app is`);
     return join(this.dir, id);
   }
   private files(id: string) { const d = this.folder(id); return { dir: d, manifest: join(d, "app.json"), ui: join(d, "ui.json"), data: join(d, "data.json"), history: join(d, ".history") }; }
-  has(id: string): boolean { return APP_ID.test(id) && existsSync(join(this.dir, id, "app.json")); }
+  has(id: string): boolean { return APP_ID.test(id) && id !== NEW_APP && existsSync(join(this.dir, id, "app.json")); }
 
   ids(): string[] {
     let names: string[];

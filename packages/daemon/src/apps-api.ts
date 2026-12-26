@@ -2,15 +2,17 @@
 // call. A client names an app, an action and its parameters; the definition and everything it reaches stay here.
 //
 //   GET    /api/apps                       the list
+//   POST   /api/apps                       the owner asks for a new app  { text }  (to the session app:new)
 //   GET    /api/apps/<id>                  what a screen draws: the components, the data, each action's kind
 //   POST   /api/apps/<id>/open | close     a screen shows it / no longer does (sources run while one does)
 //   POST   /api/apps/<id>/actions/<name>   run an action  { params }
 //   POST   /api/apps/<id>/say              the owner's words about the app, to the session that looks after it
+//   GET    /api/apps/<id>/image?url=       a picture the app shows, fetched by the daemon
 //   GET    /api/apps/<id>/history          revisions that can be brought back
 //   POST   /api/apps/<id>/rollback         { rev }
 //   PUT    /api/apps/<id>/pin              { pinned?, order? }
 //   DELETE /api/apps/<id>                  moved to apps/.history/
-import { APP_ID, ACTION_NAME, AppError, type AppStore, type Apps } from "@uniqlaw/apps";
+import { APP_ID, ACTION_NAME, ActionError, AppError, type AppStore, type Apps } from "@uniqlaw/apps";
 
 export const APP_PARAMS_MAX = 64 * 1024;
 type Json = (v: unknown, status?: number) => Response;
@@ -21,7 +23,14 @@ export interface AppsApi { apps: Apps; store: AppStore }
 export async function appsRoute(o: AppsApi, req: Request, path: string, caller: { id: string; name: string }, json: Json): Promise<Response | undefined> {
   if (path !== "/api/apps" && !path.startsWith("/api/apps/")) return undefined;
   const { apps, store } = o;
-  if (path === "/api/apps") return req.method === "GET" ? json({ ok: true, apps: apps.list() }) : json({ ok: false, error: "not found" }, 404);
+  if (path === "/api/apps") {
+    if (req.method === "GET") return json({ ok: true, apps: apps.list() });
+    if (req.method !== "POST") return json({ ok: false, error: "not found" }, 404);
+    let text = "";
+    try { const b = JSON.parse((await req.text()).slice(0, APP_PARAMS_MAX)) as { text?: unknown }; if (typeof b.text === "string") text = b.text.trim().slice(0, 20_000); } catch { /* no text */ }
+    if (!text) return json({ ok: false, error: "text is required" }, 400);
+    try { return json({ ok: true, ...await apps.ask(text, caller) }); } catch (e) { return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 409); }
+  }
   const m = /^\/api\/apps\/([^/]+)(?:\/([a-z]+)(?:\/([^/]+))?)?$/.exec(path);
   if (!m || !APP_ID.test(m[1]!)) return json({ ok: false, error: "not found" }, 404);
   const id = m[1]!, verb = m[2], rest = m[3];
@@ -42,6 +51,11 @@ export async function appsRoute(o: AppsApi, req: Request, path: string, caller: 
     if (req.method === "GET" && verb === "history") {
       const app = store.load(id);
       return app ? json({ ok: true, rev: app.manifest.rev, kept: store.history(id) }) : missing();
+    }
+    if (req.method === "GET" && verb === "image") {
+      if (!store.has(id)) return missing();
+      const r = await apps.image(id, new URL(req.url).searchParams.get("url") ?? "");
+      return new Response(r.body, { headers: { "content-type": r.type, "cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; sandbox" } });
     }
     if (req.method !== "POST" && !(req.method === "PUT" && verb === "pin")) return json({ ok: false, error: "not found" }, 404);
     const b = await body();
@@ -78,6 +92,7 @@ export async function appsRoute(o: AppsApi, req: Request, path: string, caller: 
     return json({ ok: false, error: "not found" }, 404);
   } catch (e) {
     if (e instanceof AppError) return json({ ok: false, error: e.message }, 409);
+    if (e instanceof ActionError) return json({ ok: false, error: e.message }, 422);
     return json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 409);
   }
 }

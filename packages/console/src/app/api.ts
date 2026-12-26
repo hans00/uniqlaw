@@ -1,5 +1,6 @@
 // Same-origin JSON API client. Auth rides on the HttpOnly device cookie.
 import { signal } from "@preact/signals";
+import type { AppEvent } from "./apps-state.ts";
 
 /** True when this console is `uniqlaw hub` (docs §21): it manages instances and has no agent of its own. A daemon's
  *  console shows that daemon only. */
@@ -52,7 +53,8 @@ export type RuntimeEvent =
   | { type: "tool"; channelKey: string; op: "start" | "end"; id: string; name: string; title?: string; label?: string; ok?: boolean; summary?: string; at: number }
   | { type: "permission"; channelKey: string; op: "ask" | "done"; id: string; tool: string; at: number }
   | { type: "computer"; op: "start" | "end" | "control"; desktop?: string; channelKey?: string; at: number }
-  | { type: "message"; dir: "in" | "out"; platform: string; chat: string; at: number };
+  | { type: "message"; dir: "in" | "out"; platform: string; chat: string; at: number }
+  | AppEvent;
 
 /** Live event stream; reconnects on its own (EventSource). Returns a close function. */
 export function subscribe(on: (ev: RuntimeEvent) => void, onLive: (live: boolean) => void): () => void {
@@ -75,7 +77,7 @@ export function subscribeAt(url: string, on: (ev: RuntimeEvent) => void, onLive:
       for (const l of [...fresh.listeners]) try { l.on(ev); } catch (e) { console.error(e); }
     };
     const live = (v: boolean) => { fresh.live = v; for (const l of [...fresh.listeners]) l.onLive(v); };
-    for (const t of ["state", "turn_start", "turn_end", "transcript", "console", "bus", "tool", "permission", "message", "computer"]) es.addEventListener(t, handle as EventListener);
+    for (const t of ["state", "turn_start", "turn_end", "transcript", "console", "bus", "tool", "permission", "message", "computer", "app"]) es.addEventListener(t, handle as EventListener);
     es.addEventListener("hello", () => live(true));
     es.onerror = () => live(false);
   }

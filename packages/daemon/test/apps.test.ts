@@ -26,6 +26,8 @@ function hub() {
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
     const u = new URL(req.url);
     seen.push({ method: req.method, path: u.pathname, auth: req.headers.get("authorization"), body: await req.text() });
+    if (u.pathname === "/snap.jpg") return new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]), { headers: { "content-type": "image/jpeg" } });
+    if (u.pathname === "/page") return new Response("<script>alert(1)</script>", { headers: { "content-type": "text/html" } });
     if (req.headers.get("authorization") !== "Bearer hub-secret-token") return new Response("no", { status: 401 });
     if (req.method === "POST" && u.pathname === "/api/services/light/toggle") { on = !on; return Response.json([]); }
     if (u.pathname === "/api/states/light.desk") return Response.json({ state: on ? "on" : "off", attributes: { brightness: on ? 80 : 0 } });
@@ -204,4 +206,23 @@ test("the event stream carries app events by name", async () => {
   expect(buf).toMatch(/event: app\ndata: \{"type":"app","op":"def","app":"desk","rev":1,"at":\d+\}/);
   ctl.abort();
   await pump;
+});
+
+test("a picture an app shows is fetched by the daemon: only an address the app holds, only a picture", async () => {
+  const { tool, h, base, call } = await setup();
+  const saved = await tool("app_save", { id: "cam", manifest: { name: "Camera" }, data: { page: `${h.url}/page` },
+    ui: [{ id: "root", component: "Image", url: `${h.url}/snap.jpg`, refresh: 5 }] });
+  expect(saved.error).toBe(false);
+  const ok = await fetch(`${base}/api/apps/cam/image?url=${encodeURIComponent(`${h.url}/snap.jpg`)}`);
+  expect(ok.status).toBe(200);
+  expect(ok.headers.get("content-type")).toBe("image/jpeg");
+  expect(ok.headers.get("x-content-type-options")).toBe("nosniff");
+  expect(new Uint8Array(await ok.arrayBuffer())).toEqual(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]));
+  // An address the app does not hold: not fetched at all.
+  const before = h.seen.length;
+  expect(await call("GET", `/api/apps/cam/image?url=${encodeURIComponent(`${h.url}/api/states/light.desk`)}`)).toEqual({ status: 422, body: { ok: false, error: "the app has no picture at that address" } });
+  expect(h.seen.length).toBe(before);
+  // One it holds that is not a picture: refused, not passed on.
+  expect((await call("GET", `/api/apps/cam/image?url=${encodeURIComponent(`${h.url}/page`)}`)).body).toEqual({ ok: false, error: "not a picture (text/html)" });
+  expect((await call("GET", `/api/apps/nope/image?url=x`)).status).toBe(404);
 });

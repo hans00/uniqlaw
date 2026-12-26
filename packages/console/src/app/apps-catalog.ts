@@ -4,6 +4,7 @@
 // checks with it), the console, the phone app and the desktop app: relative imports only, no package.
 import { Schemas, a2uiSchemas, clone, getAt, type Catalog, type Component, type Issue, type Json, type Obj, type Surface } from "./apps-model.ts";
 import { A2UI_AGENT_TO_RENDERER, A2UI_BASIC_CATALOG, A2UI_COMMON_TYPES, A2UI_RENDERER_TO_AGENT } from "./apps-a2ui.ts";
+import { BASIC_ICON_NAMES, EXTRA_ICON_NAMES } from "./apps-icons.ts";
 
 export const CATALOG_ID = "uniqlaw:apps/v1";
 /** How deep a tree may be, the root being 0: the desktop window is compiled with this many levels (design §4.3). */
@@ -72,7 +73,7 @@ const OWN: Record<string, Obj> = {
   MediaControls: def("MediaControls", { title: STR, subtitle: STR, cover: STR, position: NUM, duration: NUM, volume: NUM,
     playAction: ACTION, pauseAction: ACTION, previousAction: ACTION, nextAction: ACTION, seekAction: ACTION, volumeAction: ACTION }),
   ButtonGrid: def("ButtonGrid", { columns: { type: "integer", minimum: 1, maximum: 12 }, buttons: { type: "array", minItems: 1, items: { type: "object",
-    properties: { label: STR, icon: { type: "string" }, active: BOOL, action: ACTION, confirm: STR }, required: ["label", "action"], additionalProperties: false } } }, ["buttons"]),
+    properties: { label: STR, icon: { type: "string", enum: [...BASIC_ICON_NAMES, ...EXTRA_ICON_NAMES] }, active: BOOL, action: ACTION, confirm: STR }, required: ["label", "action"], additionalProperties: false } } }, ["buttons"]),
   DPad: def("DPad", { upAction: ACTION, downAction: ACTION, leftAction: ACTION, rightAction: ACTION, okAction: ACTION, okLabel: STR, repeat: { type: "boolean" } }),
   CoverControl: def("CoverControl", { label: STR, position: NUM, openAction: ACTION, stopAction: ACTION, closeAction: ACTION, positionAction: ACTION, openLabel: STR, stopLabel: STR, closeLabel: STR }),
 };
@@ -98,6 +99,9 @@ function buildCatalog(): Catalog {
   const basic = clone(A2UI_BASIC_CATALOG);
   const components = basic.components as Obj;
   for (const [name, added] of Object.entries(ADDED)) Object.assign(propsOf(components[name] as Obj).properties as Obj, clone(added));
+  // More icons than the basic 59: what a home's devices need.
+  const names = ((propsOf(components.Icon as Obj).properties as Obj).name as Obj).oneOf as Obj[];
+  (names[0]!.enum as string[]).push(...EXTRA_ICON_NAMES);
   for (const [name, schema] of Object.entries(OWN)) components[name] = clone(schema);
   const defs = basic.$defs as Obj;
   defs.anyComponent = { oneOf: Object.keys(components).map((name) => ({ $ref: `#/components/${name}` })), discriminator: { propertyName: "component" } };

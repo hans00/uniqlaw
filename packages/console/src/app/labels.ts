@@ -45,6 +45,7 @@ function a2aCaller(c: string): string {
 export function keyLabel(key: string, chats?: Iterable<ChatInfo>): string {
   for (const c of chats ?? []) if (c.channelKey === key) return chatLabel(c);
   if (key.startsWith("worker:")) return `🛠 ${key.slice(7)}`;
+  if (key.startsWith("app:")) return `🎛️ ${key.slice(4)}`;
   if (key === "heartbeat") return t("Heartbeat");
   if (key.startsWith("cron:")) return t("Cron: {name}", { name: key.slice(5) });
   if (key.startsWith("a2a:")) {

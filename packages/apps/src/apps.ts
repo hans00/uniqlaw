@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import type { Logger } from "@uniqlaw/core";
 import { getAt, updateToPatch, type Component, type Json, type Obj, type PatchOp } from "@uniqlaw/console/apps-model";
-import { AppError, type AppAction, type AppStore, type AppSummary, type LoadedApp } from "./store.ts";
+import { AppError, type AppAction, type AppStore, type AppSummary, type LoadedApp, NEW_APP } from "./store.ts";
 import { TemplateError, envNames, fill, fillPointer, fillString, type TemplateContext } from "./template.ts";
 
 /** The `app` RuntimeEvent (core's transcript.ts), without importing its type here. */
@@ -44,6 +44,8 @@ export interface AppsDeps {
 export const LEASE_MS = 30_000;
 const HTTP_TIMEOUT_MS = 10_000;
 const HTTP_MAX_BYTES = 1024 * 1024;
+const IMAGE_MAX_BYTES = 8 * 1024 * 1024;
+const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp"]);
 const BLOCK_MAX = 100_000;
 const LOG_MAX_BYTES = 1024 * 1024;
 
@@ -280,6 +282,33 @@ export class Apps {
     return { session };
   }
 
+  /** A picture an app shows, fetched here: a screen's page may only load pictures from the daemon, and a camera on
+   *  the home network is reachable from here, not from a phone outside. Only an address the app itself holds (in
+   *  its components or its data) is fetched, so this is not a way to make the daemon fetch anything else. */
+  async image(id: string, url: string): Promise<{ type: string; body: Uint8Array<ArrayBuffer> }> {
+    const a = this.d.store.load(id);
+    if (!a) throw new AppError(`there is no app "${id}"`);
+    if (!/^https?:\/\//i.test(url) || !(holds(a.ui as Json, url) || holds(a.data, url))) throw new ActionError("the app has no picture at that address");
+    const f = this.d.fetch ?? fetch;
+    let res: Response;
+    try { res = await f(url, { signal: AbortSignal.timeout(HTTP_TIMEOUT_MS), redirect: "follow", headers: { accept: "image/*" } }); }
+    catch (e) { throw new ActionError(e instanceof Error && e.name === "TimeoutError" ? `no answer within ${HTTP_TIMEOUT_MS / 1000} s` : `the request failed: ${message(e)}`); }
+    if (!res.ok) { void res.body?.cancel().catch(() => {}); throw new ActionError(`HTTP ${res.status}`); }
+    const type = (res.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
+    // Pictures a browser draws without running anything (so no SVG).
+    if (!IMAGE_TYPES.has(type)) { void res.body?.cancel().catch(() => {}); throw new ActionError(`not a picture (${type || "no content type"})`); }
+    return { type, body: await readBytes(res, IMAGE_MAX_BYTES) };
+  }
+
+  /** The owner asks for a new app from the Apps page (§5.1), where there is no chat to ask in: their words go to
+   *  the session `app:new`. */
+  async ask(text: string, device: Device): Promise<{ session: string }> {
+    const session = `app:${NEW_APP}`;
+    await this.d.agentSend({ app: NEW_APP, action: "ask", channelKey: session, deviceId: device.id, deviceName: device.name, carriesData: false,
+      text: `Make me an app (the uniqlaw-apps skill says how; app_save makes it):\n${text}` });
+    return { session };
+  }
+
   private async request(url: string, init: RequestInit, timeoutMs: number): Promise<Json> {
     const f = this.d.fetch ?? fetch;
     let res: Response;
@@ -320,9 +349,14 @@ function redact(s: string, secrets: string[]): string {
   return out;
 }
 
-async function readCapped(res: Response, max: number): Promise<string> {
+const holds = (v: Json | undefined, text: string): boolean =>
+  typeof v === "string" ? v === text : Array.isArray(v) ? v.some((x) => holds(x, text)) : isObj(v) ? Object.values(v).some((x) => holds(x, text)) : false;
+
+const readCapped = async (res: Response, max: number): Promise<string> => Buffer.from(await readBytes(res, max)).toString("utf8");
+
+async function readBytes(res: Response, max: number): Promise<Uint8Array<ArrayBuffer>> {
   const reader = res.body?.getReader();
-  if (!reader) return "";
+  if (!reader) return new Uint8Array(0);
   const chunks: Uint8Array[] = [];
   let size = 0;
   for (;;) {
@@ -332,7 +366,10 @@ async function readCapped(res: Response, max: number): Promise<string> {
     if (size > max) { void reader.cancel().catch(() => {}); throw new ActionError(`the answer is larger than ${max} bytes`); }
     chunks.push(value);
   }
-  return Buffer.concat(chunks).toString("utf8");
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) { out.set(c, at); at += c.byteLength; }
+  return out;
 }
 
 function unref<T>(t: T): T { (t as { unref?: () => void }).unref?.(); return t; }

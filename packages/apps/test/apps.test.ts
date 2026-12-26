@@ -137,6 +137,14 @@ test("what the owner types about an app goes to its session as their own words",
   expect(r.sent[0]).toMatchObject({ channelKey: "telegram:1", carriesData: false, text: 'About my app "mail" (app_get reads it; app_patch, app_save and app_data change it):\nMake the title bigger' });
 });
 
+test("asking for a new app goes to the session app:new, and no app can be called that", async () => {
+  const r = rig();
+  expect(await r.apps.ask("A remote for the TV", ME.device)).toEqual({ session: "app:new" });
+  expect(r.sent[0]).toMatchObject({ app: "new", channelKey: "app:new", carriesData: false, text: expect.stringContaining("\nA remote for the TV") });
+  expect(() => r.store.save("new", { manifest: { name: "New" }, ui: ROOT, data: { title: "" } })).toThrow('"new" is taken');
+  expect(r.store.has("new")).toBe(false);
+});
+
 test("a poll source runs only while somebody has the app open", async () => {
   const r = rig();
   let temp = 20;
