@@ -42,6 +42,8 @@ describe("permissions", () => {
       expect(permissionModeFor(p, "acceptEdits")).toBe("acceptEdits");
       expect(permissionModeFor({ ...p, judge }, "auto")).toBe("auto");
       expect(permissionModeFor(p, "default")).toBe("default");
+      // ... but not for a remote caller's session: the profile's mode is left out there.
+      for (const m of ["auto", "acceptEdits", "bypassPermissions", "dontAsk"]) expect(permissionModeFor(p, m, { remote: true })).toBe("default");
     }
     expect(permissionModeFor(DEFAULT_PERMISSIONS, "acceptEdits")).toBe("acceptEdits");
     const s = buildPermissionArgs(DEFAULT_PERMISSIONS, { extraAllowed: ["mcp__uniqlaw"] });

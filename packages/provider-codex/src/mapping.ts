@@ -36,7 +36,8 @@ export type CodexApprovalPolicy = (typeof APPROVAL_POLICIES)[number];
  *  - else "untrusted": codex asks before any command it doesn't consider safe.
  * What codex asks about, the core gate answers from the rule table (an allow rule runs it, else the judge, then the
  * operator). The hook (codexHookDecision) applies the table to every call before that, asked or not.
- * `o.approvalPolicy` (profile.options.approvalPolicy) is taken as is.
+ * `o.approvalPolicy` (profile.options.approvalPolicy) is taken as is, except for a remote caller's session (inbound
+ * A2A): there it is not used, and the policy comes from the rules and the level as above.
  * The sandbox comes from the security level. Caveat (codex 0.174, checked): a command the gate approves runs outside it,
  * whether the operator approved it or an allow rule did, unless the permissions profile has path-rule deny entries;
  * an approved apply_patch likewise writes where the profile is read-only. Under "never" nothing is approved, so nothing
@@ -44,7 +45,7 @@ export type CodexApprovalPolicy = (typeof APPROVAL_POLICIES)[number];
  */
 export function policyFor(p: PermissionPolicy, cwd: string, toolPolicy?: ToolPolicy, pathRules?: CompiledPathRule[],
   o: { approvalPolicy?: CodexApprovalPolicy; remote?: boolean } = {}): CodexPolicy {
-  const approvalPolicy: AskForApproval = o.approvalPolicy
+  const approvalPolicy: AskForApproval = (o.remote ? undefined : o.approvalPolicy)
     ?? (allowsAll(p.rules) ? "never" : nativeAutonomy(p, { remote: o.remote }) === "auto" ? "on-request" : "untrusted");
   const roots = [cwd, ...(p.dirScope ?? [])];
   // Path rules need the profile too: without a tool policy it is the one equivalent to the level's legacy sandbox.
