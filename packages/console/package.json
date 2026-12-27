@@ -12,6 +12,7 @@
     "./apps-state": "./src/app/apps-state.ts",
     "./apps-geometry": "./src/app/apps-geometry.ts",
     "./apps-canvas": "./src/app/apps-canvas.ts",
+    "./apps-vega": "./src/app/apps-vega.ts",
     "./apps-qr": "./src/app/apps-qr.ts",
     "./apps-icons": "./src/app/apps-icons.ts",
     "./apps-bridge": "./src/app/apps-bridge.ts"
@@ -25,6 +26,8 @@
   "devDependencies": {
     "@types/d3-force": "^3.0.10",
     "jsqr": "^1.4.0",
-    "preact-render-to-string": "^6.8.4"
+    "preact-render-to-string": "^6.8.4",
+    "vega": "6",
+    "vega-lite": "6"
   }
 }

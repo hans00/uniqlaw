@@ -16,6 +16,7 @@ import { iconPath } from "@uniqlaw/console/apps-icons";
 import type { Json, Obj, TreeNode } from "@uniqlaw/console/apps-model";
 import { AppState, num, renewEvery, show, type AppDoc, type AppEvent, type AppSummary } from "@uniqlaw/console/apps-state";
 import { DRAG_SLOP, DragGate, Gesture, LONG_PRESS_MS, hitTest, isLocalAction, pointerParams, type GestureStep } from "@uniqlaw/console/apps-canvas";
+import { vegaTap } from "@uniqlaw/console/apps-vega";
 import { appRows, dateShape, emptyUi, DIAL, HUE, NO_APP, type AppHeadV, type AppItemV, type AppRowsView, type AppsV, type AppUi, type RowV } from "./app-view.ts";
 import type { OpenWebview, WebviewOut, WebviewWindow } from "./app-webview.ts";
 import type { NodeClient } from "./client.ts";
@@ -577,6 +578,12 @@ export class AppsController {
     const run = (step: GestureStep | undefined) => {
       if (!step) return;
       const c = node.component;
+      if (node.type === "VegaChart") {
+        // A chart is only looked at: a touch on a mark makes it say what it stands for, another puts that away.
+        const chart = this.view?.charts.get(key);
+        if (chart && step.events.includes("onTap")) { const on = vegaTap(chart, s.ui.charts.get(key), step.pointer.target); if (on === null) s.ui.charts.delete(key); else s.ui.charts.set(key, on); }
+        return;
+      }
       if (isObj(c.pointer) && typeof c.pointer["@path"] === "string") st.write(node, "pointer", step.pointer);
       for (const name of step.events) {
         const action = c[name];
@@ -686,7 +693,7 @@ export class AppsController {
         }
         break;
       }
-      case "appCanvas": if (node.type === "Canvas") this.pointer(s, st, node, i); break;
+      case "appCanvas": if (node.type === "Canvas" || node.type === "VegaChart") this.pointer(s, st, node, i); break;
       case "appPick": await this.pick(s, st, node, i);
     }
     this.drawRows();

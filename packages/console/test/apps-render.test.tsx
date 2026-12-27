@@ -5,7 +5,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { render } from "preact-render-to-string";
-import { COMPONENT_NAMES, COMPOSITES, NOT_DRAWN, expand } from "../src/app/apps-catalog.ts";
+import { COMPONENT_NAMES, COMPOSITES, NOT_DRAWN, OTHER_COMPONENT_NAMES, expand } from "../src/app/apps-catalog.ts";
 import { BASIC_ICON_NAMES, EXTRA_ICON_NAMES, ICONS, iconPath } from "../src/app/apps-icons.ts";
 import { AppSurface, type AppHost } from "../src/app/apps-render.tsx";
 import { AppState, type AppDoc } from "../src/app/apps-state.ts";
@@ -24,7 +24,9 @@ test("the renderer has a case for every component of the catalog, and for none i
   const source = ["apps-render.tsx", "apps-render2.tsx"].map((f) => readFileSync(join(import.meta.dir, "../src/app", f), "utf8")).join("\n");
   const drawn = new Set([...source.matchAll(/^    case "(\w+)":/gm)].map((m) => m[1]!));
   const expected = COMPONENT_NAMES.filter((n) => !COMPOSITES.includes(n) && !NOT_DRAWN.web.includes(n));
-  expect([...drawn].sort()).toEqual([...expected].sort());
+  // And A2UI's own VegaChart, which is of another catalog.
+  expect(OTHER_COMPONENT_NAMES).toEqual(["VegaChart"]);
+  expect([...drawn].sort()).toEqual([...expected, ...OTHER_COMPONENT_NAMES].sort());
   expect(NOT_DRAWN.web).toEqual([]);
   expect(expected.length + COMPOSITES.length).toBe(51);
 });
@@ -93,6 +95,19 @@ test("icons: every name the catalog has is path data and nothing else", () => {
   expect(iconPath("constructor")).toBeUndefined();
   expect(iconPath({ svgPath: "M0 0L10 10z" })).toBe("M0 0L10 10z");
   expect(iconPath({ svgPath: "url(#x)" })).toBeUndefined();
+});
+
+test("a VegaChart is a canvas of the chart's size, called what its spec says, and takes a pointer for its tooltips", () => {
+  const out = html(GALLERY_UI, GALLERY_DATA);
+  // 360 by the component's height; at most half as wide again.
+  expect(out).toMatch(/<canvas class="a-canvas a-vega can" role="img" aria-label="Share by device" style="aspect-ratio:360\/200;max-width:540px;">[^<]*Device[^<]*<\/canvas>/);
+  expect(out).not.toContain("This chart can't be drawn");
+  // One without tooltips only shows; one whose spec is outside the subset says so in its place.
+  const plain = html([{ id: "root", component: "VegaChart", "@catalogId": "https://a2ui.org/specification/v1_0/catalogs/vegachart/catalog.json", "@accessibility": { label: "Named by the app" },
+    spec: { data: { values: [{ a: 1 }] }, mark: "bar", encoding: { x: { field: "a", type: "ordinal" } } } }], {});
+  expect(plain).toMatch(/<canvas class="a-canvas a-vega" role="img" aria-label="Named by the app" style="aspect-ratio:360\/290;max-width:540px;">/);
+  const bad = html([{ id: "root", component: "VegaChart", spec: { mark: "boxplot" } }], {});
+  expect(bad).toContain("This chart can't be drawn");
 });
 
 // ---- Canvas
