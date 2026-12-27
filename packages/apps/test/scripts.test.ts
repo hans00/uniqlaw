@@ -199,6 +199,26 @@ test("a tick source runs its action on a beat while somebody has the app open, a
   r.apps.stop();
 });
 
+test("from a clock, a script can't start actions that reach outside faster than once a second", async () => {
+  const r = rig();
+  scripted(r, "sim", `function step(data) { return { data: { n: data.n + 1 }, actions: data.n % 2 ? ["mark"] : ["tell"] }; }`,
+    { actions: { tell: { type: "http", url: "http://x.test/tell", method: "POST" }, mark: { type: "state", patch: [{ op: "add", path: "/mark", value: true }] } } });
+  const clock = { source: "clock" };
+  expect(await r.apps.run("sim", "step", {}, clock)).toMatchObject({ ok: true });
+  expect(await r.apps.run("sim", "step", {}, clock)).toMatchObject({ ok: true });   // a change of its own data: as often as it likes
+  expect(await r.apps.run("sim", "step", {}, clock)).toMatchObject({ ok: false, error: expect.stringContaining("once a second at most") });
+  expect(r.requests.length).toBe(1);
+  r.time.now += 1000;
+  r.store.data("sim", [{ op: "replace", path: "/n", value: 0 }]);
+  expect(await r.apps.run("sim", "step", {}, clock)).toMatchObject({ ok: true });
+  expect(r.requests.length).toBe(2);
+  // A person's presses are not a clock.
+  r.store.data("sim", [{ op: "replace", path: "/n", value: 0 }]);
+  expect(await r.apps.run("sim", "step", {}, ME)).toMatchObject({ ok: true });
+  expect(r.requests.length).toBe(3);
+  r.apps.stop();
+});
+
 test("a tick whose script fails is told once, slows down, and goes on when it works again", async () => {
   const r = rig();
   scripted(r, "sim", `function step(data) { if (data.broken) throw new Error("no"); return { data: { ...data, n: data.n + 1 } }; }`, { sources: { clock: { type: "tick", every: 50, action: "step" } }, data: { n: 0, broken: true } });

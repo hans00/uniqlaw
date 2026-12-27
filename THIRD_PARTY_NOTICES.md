@@ -16,4 +16,11 @@ The web console also ships, bundled and unmodified:
 |---|---|---|
 | [noVNC](https://github.com/novnc/noVNC) (`@novnc/novnc` 1.7.0) | the screen of the agent's own desktop | MPL-2.0 (source: the npm package of that version; parts under other licenses are listed in its LICENSE.txt) |
 
+The daemon's binary also holds, bundled and unmodified:
+
+| package | use | license |
+|---|---|---|
+| [quickjs-emscripten](https://github.com/justjake/quickjs-emscripten) (`quickjs-emscripten-core` and `@jitl/quickjs-wasmfile-release-sync` 0.32.0) | the sandbox apps' scripts run in | MIT |
+| [QuickJS](https://bellard.org/quickjs/) (2025-09-13, compiled to WebAssembly inside the package above) | the JavaScript engine in that sandbox | MIT (Fabrice Bellard, Charlie Gordon) |
+
 Runtime dependencies installed by `bun install` keep their own licenses; see each package under `node_modules/`.

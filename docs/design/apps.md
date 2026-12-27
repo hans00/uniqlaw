@@ -753,6 +753,18 @@ A2UI v1.0 有哪些擴充點（以 repo 裡留存的 v1.0 schema 和 [a2ui-proje
 
   **推薦 C：腳本層先只在 daemon 跑。** 契約是純函式，輸入輸出都是 JSON，所以之後某一端有了可用的引擎，同一份 `logic.js` 可以搬過去在本地跑，app 不用改。現在的資料模型、動作、source 本來就都在 daemon，這也是改動最小的做法。
 - **誰可以加腳本。** `app_save` 的一般權限檢查就夠了，不比照 `command` 另外加關卡：腳本碰不到主機，它能叫的動作都已經在 manifest 裡。
+- **P6 已實作**（2026-12-27）。Spike 的結果在附錄 C；下面是做出來的樣子，以及和上面原設計不同的地方。
+  - **寫法。** 動作是 `{"type": "script", "function": "play", "timeoutMs"?}`（manifest 其他動作用的是 `type`，不是上面寫的 `kind`），source 是 `{"type": "tick", "every": 200, "action": "step"}`，`every` 的單位是**毫秒**（`poll` 是秒），最小 50。`tick` 只能接 `script` 或 `state` 動作。`logic.js` 用 `app_save` 的 `files` 送，和 `app.json`、`ui.json` 一起進每一版的歷史，`app_rollback` 會一起還原。
+  - **契約。** `function f(data, context)`，`context` 是 `{params, action, now, seed, source?}`。回 `{data}`（整個資料模型）或 `{patch}`，另外可以有 `toast` 和 `actions`（`["名稱"]` 或 `[{name, params}]`，一次最多 8 個；腳本叫腳本最多 3 層、一次操作總共 16 個；由 source 觸發時，`state` 和 `script` 以外、會碰到 app 外面的動作一秒最多一次，免得 `tick` 變成每秒 20 次的 `http` 或 `notify`）。什麼都不回就是沒有變化。回 `{data}` 時，daemon 拿它和呼叫前的資料做 diff，只把變了的地方當 patch 送給畫面：物件逐鍵比，長度沒變而且變動不到三分之一的陣列逐格比。14×14 的盤面一代大約 3.6 KB，不是整份 16 KB。
+  - **決定性。** 沙箱裡的 `Date.now()` 和不帶參數的 `new Date()` 是呼叫的那一刻（`context.now`），`Math.random()` 是從 `context.seed` 開始的固定數列。原設計寫「沒有 `Date.now()`、`Math.random()`」；實作改成「有，但由 host 決定」，因為 agent 寫的程式很自然會用到這兩個，拿掉只會多一種執行期錯誤。
+  - **每次呼叫都是新的 runtime。** 檔案最上層的變數每次都重新開始，要記住的東西只能放資料模型。成本是每次 0.2 ms 左右（附錄 C.1），換來的是腳本之間、呼叫之間沒有任何殘留。
+  - **上限。** 時間 250 ms（`timeoutMs` 最多 2000）；記憶體 64 MB；堆疊 256 KB；回傳 2 MB；資料模型照舊 1 MiB。同一個 app 的腳本一次只跑一個（一個接一個），所以連按不會互相蓋掉；整個 daemon 也只有一條腳本執行緒，等著跑的最多 64 個。
+  - **兩個原設計以為引擎會擋、實際上擋不住的地方**（附錄 C.2）：`setMemoryLimit` 在這個 build 裡只擋得住單次的大配置；逾時中斷在某些寫法下會晚很久才生效。所以記憶體上限改用 host 給的 `WebAssembly.Memory`（`maximum` 64 MB），時間上限多一層：腳本跑在一條 Worker 執行緒裡，超過時限 400 ms 還沒回來就把整條執行緒結束掉，下一次呼叫再開一條新的（約 8 ms）。Daemon 的事件迴圈因此不會被腳本卡住。
+  - **存檔時先讀一次。** `app_save` 會把 `logic.js` 放進沙箱跑一遍最上層（同樣的上限）：語法錯，或動作指到檔案裡沒有的函式，就不存，並回報哪一行。`app_patch` 和 `app_rollback` 改的是 manifest，同樣的問題用 warning 回報。
+  - **錯誤回報。** 按的人看到一行：函式名稱、錯誤、行號（`step: TypeError: … (logic.js line 12)`），`console.log` 的最後幾行附在後面。`tick` 的錯誤和其他 source 一樣只在開始失敗和恢復時各說一次，失敗期間改成一秒試一次。
+  - **`tick` 的寫檔。** 每次有變化都會寫 `data.json`（和其他動作一樣），沒有做延後寫入。50×40 的盤面（資料 168 KB）一次 tick 含寫檔約 10 ms；小盤面 2 ms 上下。之後真的有高頻又大的 app 再做。
+  - **打包。** Daemon 是 `bun build --compile` 的單一執行檔，Worker 的程式要當成另一個 entry point 一起編進去；三支打包腳本都加了，並有一個測試真的編一個小程式出來跑腳本。
+  - **沒做的。** 腳本不能在各端跑（Hans 已定案）；沒有讓 agent「試跑一次」的工具（存檔只檢查讀不讀得進去和函式在不在）；`app_get` 只列出 `logic.js` 的大小，內容要 agent 自己讀檔。
 - **借自 BRICKS 的概念。** BRICKS 是全原生的做法：畫面元件（Brick）、不可見的處理單元（Generator）、一個集中的資料（Property Bank），用 Event → Action 串起來；所有輸入輸出都經過資料，改資料可以用一個運算式（`PROPERTY_BANK_EXPRESSION`），另外有一張資料計算圖（來源：BRICKS MCP server 的 getting started 文件，2026-12-26）。對應過來：資料模型是唯一的介面（我們已經是這樣）；Generator 對應 manifest 的 source 和動作，`tick` source 對應它的 `GENERATOR_TICK`；運算式對應第一層的 function；腳本只做「資料進、資料出」，對應它的資料計算。我們不採用的是它的絕對定位格線和視覺化編輯器。
 
 ### 4.13 與標準的關係
@@ -828,6 +840,8 @@ A2UI v1.0 有哪些擴充點（以 repo 裡留存的 v1.0 schema 和 [a2ui-proje
 
 **P5 做完了**（2026-12-27）。實作的細節和跟原設計不同的地方寫在 §4.11 的「P5 已實作」。
 
+**P6 做完了**（2026-12-27）。Spike 的結果在附錄 C；實作和跟原設計不同的地方寫在 §4.12 的「P6 已實作」。
+
 哪些要先做 spike：
 
 | 原語 | 要不要 spike | 要回答的問題 |
@@ -843,8 +857,8 @@ A2UI v1.0 有哪些擴充點（以 repo 裡留存的 v1.0 schema 和 [a2ui-proje
 2026-12-26 新方向帶出的問題。每一題都有推薦，照推薦做的話不用回覆。
 
 1. ~~邏輯先只在 daemon 跑，可以嗎？~~ **已定案：可以**（見最前面的表）。
-2. **已經存在的 HTML app 和 `tier: "html"` 最後怎麼處理？**（§4.4）推薦：P4 起 skill 不再教（已經做了）；已經存在的照常打開；等 P6 做完，再決定要不要讓 `app_save` 拒絕新的 HTML app。
-3. **新的相依套件。** Daemon 加 `quickjs-emscripten`（MIT，wasm 約 500 KB），要等 P6 的 spike 才確定。推薦：spike 通過就加。桌面原本可能要加的 `tiny-skia` 和字型套件**不用加了**（§4.10 的 (c)）。
+2. **已經存在的 HTML app 和 `tier: "html"` 最後怎麼處理？**（§4.4）推薦：P4 起 skill 不再教（已經做了）；已經存在的照常打開；等 P6 做完，再決定要不要讓 `app_save` 拒絕新的 HTML app。**P6 做完了，現在可以決定。** 目前的狀態：`app_save` 仍然收 HTML app；skill 和給 agent 的那段說明都不再提 HTML（P6 把說明裡「畫不出來的可以是一張自己的網頁」改成了 Canvas 和腳本）。推薦：P7 接外部 MCP Apps 時一起決定，因為相容層那時才知道要留多少；在那之前不拒絕，免得已經會寫 HTML app 的 session 突然存不了。
+3. **新的相依套件。** ~~Daemon 加 `quickjs-emscripten`（MIT，wasm 約 500 KB），要等 P6 的 spike 才確定。推薦：spike 通過就加。~~ **P6 的 spike 通過，已經加了**：`quickjs-emscripten-core` 和 `@jitl/quickjs-wasmfile-release-sync`（都是 0.32.0，MIT；wasm 684 KB，內含的 QuickJS 也是 MIT），版本釘死，列在 `THIRD_PARTY_NOTICES.md`。沒有用整包的 `quickjs-emscripten`，因為它會把四種 build 都帶進來。桌面原本可能要加的 `tiny-skia` 和字型套件**不用加了**（§4.10 的 (c)）。
 4. **手機要不要換 Skia？**（§4.10、附錄 B.2）P4 的 spike 量出來：手機上 300 個節點以內拖曳是順的；1000 個節點、只有一個在動時約 20 fps，全部都在動時約 6 fps。Skia 只能解決原生重畫那一半；JS 這一側每次更新重算整個場景的成本換了也還在。推薦：先不換（app 不必多 4 到 6 MB），skill 已經教 agent 手機上會動的畫面控制在 300 個節點左右。如果之後真的有這種 app（P6 的遊戲最可能），先做 JS 這一側的增量更新，再看要不要 Skia。
 5. **Foundation catalog 還是 alpha，先照抄它的 function 名稱和簽章。**（§4.12）代價是它定版時如果改名，我們要跟著改一次 catalog 的版本。推薦：照抄，這比自己取名更接近標準。P4 已經照這樣做了。
 
@@ -1056,4 +1070,73 @@ Release build，800×600 的畫面，每一幀所有節點都換位置（最壞�
 | 拖曳的門檻 | 8 個畫面單位 | 和各平台的慣例同一級（Android 的 touch slop 是 8 dp） |
 | 長按 | 500 ms | 和各平台的預設同一級（400 到 500 ms） |
 | 手機上會動的畫面 | 建議 300 個節點以內 | B.2；寫在 skill 裡，不是驗證的上限 |
+
+## 附錄 C. P6（邏輯）spike 的結果
+
+2026-12-27。量測環境：同附錄 A 的桌機（Bun 1.5.0）；手機是 Pixel 7 Pro（測試機），裝的是另一個 application id 的 release APK，量完就移除；daemon 和 hub 是另外起的一份，不是正在用的那一份。原型的腳本在 draft PR 的 `spikes/apps-p6/`（不合併）。
+
+### C.1 引擎跑不跑得起來，每次呼叫多少錢
+
+`quickjs-emscripten-core` 0.32.0 加 `@jitl/quickjs-wasmfile-release-sync`（同步版、release build，wasm 684 KB，內含 Bellard 的 QuickJS 2025-09-13）。
+
+| 項目 | 結果 |
+|---|---|
+| 在 Bun 1.5.0 裡載入 | 可以，6.5 ms；整個行程的 RSS 約 36 MB |
+| 在 Bun 的 `Worker` 裡 | 可以；開一條新的約 8 ms |
+| 在 `bun build --compile` 的執行檔裡 | 可以。wasm 用 `import … with { type: "file" }` 帶進去；Worker 的程式要當另一個 entry point |
+| 每次開新的 runtime 和 context，跑一個很小的 `update` | 0.19 ms（經 Worker：0.13 ms） |
+| 同上，20×20 的 Life 走一代 | 0.79 ms |
+| 同上，50×40 的 Life 走一代，回 59 KB | 3.2 ms（經 Worker：3.5 ms） |
+| 留著 context 重複用 | 小的 `update` 0.005 ms |
+| 同一段程式直接在 JavaScriptCore 跑 | 0.10 ms（20×20），約快 30 倍 |
+
+結論：每次呼叫都開新的 runtime 也負擔得起，所以就這樣做（沒有殘留比省 0.2 ms 重要）。直譯器比 JIT 慢 30 倍，但這個量級的程式本來就是毫秒以內。
+
+正式實作裡，一次 `tick` 從頭到尾（腳本、diff、寫 `data.json`、發事件），盤面一直在變、而且腳本自己產生整份 Canvas 節點：
+
+| 盤面 | 一次 tick | 送給畫面的事件 | 資料模型 |
+|---|---|---|---|
+| 14×14 | 1.6 ms | 3.6 KB | 16 KB |
+| 20×20 | 2.3 ms | 7.2 KB | 33 KB |
+| 50×40 | 9.6 ms | 34 KB | 168 KB |
+
+### C.2 上限擋不擋得住
+
+| 測的東西 | 結果 |
+|---|---|
+| 無窮迴圈、`catch` 和 `finally` 裡的迴圈、災難性回溯的正規表示式 | 中斷處理器在時限到的時候停掉，誤差在幾毫秒內 |
+| 無限遞迴 | 「stack overflow」，立刻 |
+| 字串一直加倍 | 「string too long」或記憶體不足，立刻 |
+| **`setMemoryLimit(32 MB)`，然後一直配置 1 MB 的陣列** | **擋不住。** 這個 build 回報不了每塊配置的大小（「malloc_usable_size unavailable」），所以只有單次很大的配置會被拒絕；wasm 的堆積一路長到 1.2 到 2.1 GB |
+| **`function f() { try { return f(); } catch (e) { return f(); } }`，時限 100 ms** | **晚很久才停。** 跑了 1181 ms（堆疊 64 KB 時 330 ms）；整段時間中斷處理器只被問了 2 次 |
+
+兩個擋不住的各有對策，實作都用了：
+
+- **記憶體**：不讓引擎自己配 wasm 記憶體，由 host 給一塊 `new WebAssembly.Memory({ initial: 256, maximum: 1024 })`（64 MB）。上面每一種吃記憶體的寫法都變成乾淨的「out of memory」，host 沒事，重複幾輪 RSS 停在 67 MB，同一個 module 之後還能用。
+- **時間**：腳本跑在 Worker 裡，超過時限加一段寬限還沒回來就 `terminate()`。實測事件迴圈在腳本卡住時照常運作，執行緒在預定的時間被結束，重開約 9 ms。連續結束 20 條，RSS 每條多約 4 MB；會走到這一步的腳本是寫壞的，不是常態。
+
+### C.3 從手機點一下到畫面更新
+
+手機和桌機在同一個 Wi-Fi（ping：最小 4 ms，平均 10 到 15 ms，偶爾到 90 ms）。App 上一個按鈕，接一個 `state` 動作；在手機端量從按下去到 (a) POST 回來、(b) 資料事件到、(c) 下一幀畫完的時間，各點 40 次。
+
+| | 資料事件到 | POST 回來 | 畫完下一幀 |
+|---|---|---|---|
+| 直連 daemon | 中位數 21 ms，90% 在 27 ms 內，最大 99 ms | 24 / 30 / 102 ms | **33** / 41 / 110 ms |
+| 經 hub（同一台桌機） | 21 / 27 / 29 ms | 25 / 30 / 41 ms | **33** / 40 / 48 ms |
+
+Hub 在同一台機器上時多出來的時間量不出來；最大值的差別是 Wi-Fi 的抖動，不是路徑。換成 `script` 動作，daemon 這一側多的是 C.1 的一兩毫秒。
+
+把 skill 的 Life 範例（196 個節點，每 200 ms 一代，有 `transition`）放在同一支手機上跑 10 秒：畫了 356 幀，一幀的中位數 15 ms，90% 在 25 ms 內，99% 在 32 ms 內。
+
+### C.4 定下來的事
+
+| 項目 | 決定 | 依據 |
+|---|---|---|
+| 引擎 | `quickjs-emscripten-core` + `release-sync` 的 wasm，放 daemon | C.1 |
+| 「只在 daemon 跑」夠不夠 | **夠**，對回合制、點格子、每秒幾次到十幾次的模擬。點一下到畫完中位數 33 ms，在「感覺是立刻」的範圍內。跟著手指走的東西（拖曳）仍然用 function 層在畫面上做（§4.10），這一點沒有變 | C.3 |
+| `tick` 的最小間隔 | 50 ms（每秒 20 次） | 一次來回的 90% 在 30 ms 內，50 ms 一拍不會堆積；再快，Wi-Fi 的抖動就比間隔大了。和 P4 定的 `onDrag` 節流同一個數字。Skill 教的是 100 到 200 ms |
+| 每次呼叫開新的 runtime | 是 | C.1：0.2 ms |
+| 記憶體上限 | 64 MB，用 `WebAssembly.Memory` 的 `maximum` | C.2 |
+| 時間上限 | 250 ms，最多 2000 ms；之後 400 ms 內沒停就結束執行緒 | C.2 |
+| 遠端（不在同一個 Wi-Fi） | **沒量。** 經過 tunnel 或行動網路時來回時間會是這裡的幾倍，`tick` 的事件仍然會到，只是每一拍晚一點；回合制不受影響 | |
 

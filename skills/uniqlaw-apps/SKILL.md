@@ -346,7 +346,7 @@ function step(data) { data.t += 1; return { data }; }
 
 **Drawing what the rules made.** A component can't loop, so a board is drawn by the script: it writes the canvas's nodes into the data (`"nodes": {"@path": "/scene"}`), one node for each cell, **always the same number, in the same order, each with an `id`** — then a move sends only the nodes that changed, and a `transition` moves them smoothly. A tap comes back as `params.x`, `params.y` in the viewBox's coordinates (`onTap: {"event": {"name": "toggle"}}`): the script works out which cell that is.
 
-**A clock.** A `tick` source calls its action whether or not anything should move: return nothing while the game is paused or over (a call that changes nothing sends nothing). Five to ten times a second (`every` 100–200) is smooth for a board; faster than the screen can draw only costs battery. A tick that fails is tried again a second later, and the owner is told once.
+**A clock.** A `tick` source calls its action whether or not anything should move: return nothing while the game is paused or over (a call that changes nothing sends nothing). Five to ten times a second (`every` 100–200) is smooth for a board; faster than the screen can draw only costs battery. A tick that fails is tried again a second later, and the owner is told once. From a clock, `actions` that reach outside the app (`http`, `tool`, `command`) run once a second at most: ask for them when something happened, not on every beat.
 
 `examples/life.json` with `examples/life.logic.js` (saved as its `logic.js`) is a whole one: a board the owner taps, Run and Pause, a step every 200 ms, a random start.
 

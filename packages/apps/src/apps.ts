@@ -76,6 +76,8 @@ const SCRIPT_DEPTH = 3;
 const SCRIPT_CHAIN = 16;
 /** A tick whose action fails is tried again no sooner than this. */
 const TICK_RETRY_MS = 1000;
+/** From a source, a script's follow-up actions other than "state" and "script": no closer together than this. */
+const SOURCE_OUTSIDE_MS = 1000;
 
 /** What a client gets of an app: what it draws, and for each action only its kind. */
 export interface AppView {
@@ -112,6 +114,8 @@ export class Apps {
   private ownScripts?: Scripts;
   /** Each app's scripts run one after the other: a script answers the whole data, so two at once would lose one. */
   private lines = new Map<string, Promise<unknown>>();
+  /** When a source's script last started an action that reaches outside its app. */
+  private outside = new Map<string, number>();
 
   /** Where scripts run (the tools check and try them there too). */
   get scripts(): Scripts { return this.d.scripts ?? (this.ownScripts ??= new Scripts()); }
@@ -424,6 +428,13 @@ export class Apps {
           if (chain.depth + 1 > SCRIPT_DEPTH || chain.budget.left-- <= 0) throw new ActionError(`${action.function} started too many actions (scripts that start scripts): the most is ${SCRIPT_CHAIN}, ${SCRIPT_DEPTH} deep`);
           const app = this.d.store.load(id), target = app?.manifest.actions[next.name];
           if (!app || !target) throw new ActionError(`${action.function} asked for the action "${next.name}", which the app does not have`);
+          // A clock may beat twenty times a second; what reaches outside the app (a request, a tool, a program) may
+          // not follow it at that pace.
+          if ("source" in by && target.type !== "state" && target.type !== "script") {
+            const last = this.outside.get(id);
+            if (last !== undefined && this.now() - last < SOURCE_OUTSIDE_MS) throw new ActionError(`${action.function} asked for "${next.name}" (${target.type}) again within a second: from a clock, an action that reaches outside the app runs once a second at most`);
+            this.outside.set(id, this.now());
+          }
           await this.perform(app, next.name, target, next.params, { ...by, chain: { depth: chain.depth + 1, budget: chain.budget } }, usedSecrets, files);
         }
         return toasted ? { toast: toasted } : toast();
