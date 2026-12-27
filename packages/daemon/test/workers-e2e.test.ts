@@ -54,6 +54,8 @@ beforeAll(async () => {
       { rule: "Bash", action: "deny", scope: { profiles: ["main"] } },
       { rule: "Edit", action: "deny", scope: { profiles: ["main"] } },
       { rule: "*", action: "allow", scope: { profiles: ["sdk"] } },
+      // A `default` rule keeps the coder in Claude's asking mode (docs §10.5 "Levels and native modes").
+      { rule: "Bash", action: "default", scope: { profiles: ["coder"] } },
     ] }));
   daemon = await startDaemon(dir);
 });

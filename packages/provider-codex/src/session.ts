@@ -99,6 +99,7 @@ export class CodexSession implements AgentSession {
         model: this.model ?? null,
         effort: (this.o.effort as ReasoningEffort | undefined) ?? null,
         approvalPolicy: this.o.policy.approvalPolicy,
+        approvalsReviewer: "user",
         ...(this.o.policy.profile ? { permissions: this.o.policy.profile.id } : { sandboxPolicy: this.o.policy.sandboxPolicy }),
       });
       if (!this.activeTurnId) this.activeTurnId = r.turn.id;

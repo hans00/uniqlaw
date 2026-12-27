@@ -32,14 +32,14 @@ export class AgyProvider implements AgentProvider {
   capabilities(_p: Profile): ProviderCapabilities { return AGY_CAPABILITIES; }
 
   async open(spec: SessionSpec): Promise<AgentSession> {
-    const opts = spec.profile.options as { effort?: string };
+    const opts = spec.profile.options as { effort?: string; mode?: string };
     const cred = spec.profile.credentialResolved ? await resolveCredential(spec.profile.credentialResolved) : undefined;
     const home = this.cfg.isolateHome ? join(this.deps.stateDir, "agy-home", spec.instanceId) : undefined;
     const ce = credentialEnv(cred, home);
     for (const w of ce.warnings) this.deps.log.warn(w);
     // Permission rules (docs §10.5): whole tools turned off and compiled paths → --settings deny rules; the hook
     // applies the whole table to every tool call.
-    const perm = permissionArgs(spec.profile.permissions, spec.toolPolicy, spec.pathRules);
+    const perm = permissionArgs(spec.profile.permissions, spec.toolPolicy, spec.pathRules, opts.mode);
     const slug = spec.sessionId.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 80);
     // Project rules: which projects this conversation was given, kept across processes; a new conversation starts over.
     const claimsDir = join(this.deps.stateDir, "agy-project-rules", spec.instanceId, slug);
