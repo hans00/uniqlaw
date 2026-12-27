@@ -25,6 +25,7 @@ export interface NodeStatus {
    *  shows in `pairing` too. */
   paired?: boolean; pairing?: PairingState;
 }
+export interface LevelState { level: string; running: string; levels: string[] }
 export interface ChatEntry { id: number; kind: string; text: string; at: number; meta?: Record<string, unknown> }
 export interface ChatChoice { id: string; title: string; body?: string; options: string[]; expiresAt?: number }
 /** A desktop of an agent's own, as its daemon tells it (ComputerUse.state). */
@@ -78,6 +79,10 @@ export class NodeClient {
     const q = new URLSearchParams({ viewer, ...d });
     return { url: `${this.base.replace(/^http/, "ws")}${d.link === undefined ? "/api/computer/screen" : "/api/node/desktop/screen"}?${q}`, headers: this.token ? { authorization: `Bearer ${this.token}` } : {} };
   }
+  /** This computer's permission level (docs §10.5): what its file says, and what the running daemon started with. */
+  level() { return this.call<LevelState>("/api/permissions/level"); }
+  /** Saves it; the daemon then reloads by itself (`reload`: requested), unless it can't or has it already. */
+  setLevel(level: string) { return this.call<LevelState & { reload: "requested" | "unneeded" | "unavailable"; reloadError?: string }>("/api/permissions/level", { level, fromLabel: "desktop-app" }); }
   answer(id: string, choice: number) { return this.call<{ ok: true }>("/api/node", { action: "answer", id, choice }); }
   /** The main agent's avatar, or undefined when it has none. */
   async avatar(link?: string): Promise<{ type: string; body: Uint8Array } | undefined> {

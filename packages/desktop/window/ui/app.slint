@@ -820,6 +820,29 @@ component SettingRow inherits HorizontalLayout {
     @children
 }
 
+/// This computer's permission level (docs §10.5): the four levels, and under them what the picked one lets the
+/// agents here do by themselves. It is this computer's own setting, never a main agent's.
+component LevelChoice inherits VerticalLayout {
+    in property <string> level;
+    callback picked(string);
+    pure function note(l: string) -> string {
+        l == "locked" ? @tr("Agents here can only read. No edits, no commands, no web.")
+            : l == "strict" ? @tr("Agents here edit files in their folder, and each edit is asked first. No commands, no web.")
+            : l == "unrestricted" ? @tr("Agents here work by themselves anywhere on this computer.")
+            : @tr("Agents here work by themselves in their folder. Their own safeguards (Claude's auto mode, Codex's sandbox) stop risky steps or ask first.")
+    }
+    spacing: 8px;
+    HorizontalLayout {
+        alignment: start;
+        Choice {
+            options: [@tr("Locked"), @tr("Strict"), @tr("Moderate"), @tr("Unrestricted")];
+            selected: root.level == "locked" ? 0 : root.level == "strict" ? 1 : root.level == "unrestricted" ? 3 : 2;
+            picked(i) => { root.picked(i == 0 ? "locked" : i == 1 ? "strict" : i == 3 ? "unrestricted" : "moderate"); }
+        }
+    }
+    Text { text: root.note(root.level); color: Theme.muted; font-size: Theme.s; wrap: word-wrap; accessible-role: text; accessible-label: "level: " + root.level; }
+}
+
 /// A line between columns that can be dragged to resize one (`size`, kept between `low` and `high`; `left`: the
 /// column is left of the line).
 component Splitter inherits Rectangle {
@@ -1135,6 +1158,10 @@ component SettingsPage inherits Rectangle {
     in property <[string]> fonts;
     in property <int> font-index;
     in property <int> font-size;
+    in property <string> level;
+    in property <bool> level-pending;
+    in property <string> level-error;
+    callback set-level(string);
     callback back();
     callback set-theme(string);
     callback set-show-internal(bool);
@@ -1241,6 +1268,20 @@ component SettingsPage inherits Rectangle {
                             label: @tr("Show internal messages");
                             note: @tr("Messages between agents, and the replies to them");
                             VerticalLayout { alignment: center; Toggle { on: show-internal; label: "Show internal messages"; toggled(v) => { root.set-show-internal(v); } } }
+                        }
+                    }
+                    // This computer's own permission level; no row while its daemon hasn't said it (an older one).
+                    if level != "": Rectangle { height: 8px; }
+                    if level != "": Section { text: @tr("Permissions"); }
+                    if level != "": Group {
+                        VerticalLayout {
+                            padding-top: 12px;
+                            padding-bottom: 12px;
+                            spacing: 10px;
+                            Text { text: @tr("What agents on this computer may do by themselves"); color: Theme.fg; font-size: Theme.body; wrap: word-wrap; }
+                            LevelChoice { level: level; picked(l) => { root.set-level(l); } }
+                            if level-pending && level-error == "": Text { text: @tr("Saved. It applies once the turns running now have finished."); color: Theme.muted; font-size: Theme.s; wrap: word-wrap; accessible-role: text; accessible-label: "level pending"; }
+                            if level-error != "": Text { text: level-error; color: Theme.danger; font-size: Theme.s; wrap: word-wrap; accessible-role: text; accessible-label: "level error"; }
                         }
                     }
                     Rectangle { height: 8px; }
@@ -1850,9 +1891,13 @@ export component AppWindow inherits Window {
     in property <int> pair-reset;
     in property <string> setup-dir;
     in property <string> setup-agents;
+    in property <string> level;
+    in property <bool> level-pending;
+    in property <string> level-error;
     in property <string> unavailable-message;
     in-out property <string> setup-roots: "~";
     in-out property <bool> setup-at-login: true;
+    in-out property <string> setup-level: "moderate";
     in-out property <bool> settings-open;
     in-out property <bool> info-open;
     in-out property <bool> kill-open;
@@ -1928,7 +1973,8 @@ export component AppWindow inherits Window {
     callback unpair(string);
     callback set-at-login(bool);
     callback stop-all();
-    callback submit-setup(string, bool);
+    callback submit-setup(string, bool, string);
+    callback set-level(string);
     callback start-daemon();
     callback dismiss-error();
     callback attach();
@@ -2061,6 +2107,10 @@ export component AppWindow inherits Window {
                 fonts: root.fonts;
                 font-index: root.font-index;
                 font-size: root.font-size;
+                level: root.level;
+                level-pending: root.level-pending;
+                level-error: root.level-error;
+                set-level(l) => { root.set-level(l); }
                 set-theme(t) => { root.set-theme(t); }
                 set-show-internal(on) => { root.set-show-internal(on); }
                 set-lang(l) => { root.set-lang(l); }
@@ -2359,12 +2409,17 @@ export component AppWindow inherits Window {
         intro: @tr("Your main agent can start coding agents (workers) here, in the folders you allow.");
         Field { label: @tr("Folders workers may use (comma-separated)"); placeholder: "~"; text <=> root.setup-roots; }
         Text { text: root.setup-agents; color: Theme.muted; font-size: Theme.s; wrap: word-wrap; }
+        VerticalLayout {
+            spacing: 8px;
+            Text { text: @tr("What agents on this computer may do by themselves"); color: Theme.fg; font-size: Theme.m; wrap: word-wrap; }
+            LevelChoice { level: root.setup-level; picked(l) => { root.setup-level = l; } }
+        }
         HorizontalLayout {
             spacing: 12px;
             Text { text: @tr("Start UniQlaw when I log in"); color: Theme.fg; font-size: Theme.m; vertical-alignment: center; horizontal-stretch: 1; }
             Toggle { on: root.setup-at-login; label: "Start UniQlaw when I log in"; toggled(v) => { root.setup-at-login = v; } }
         }
-        HorizontalLayout { alignment: start; Btn { text: @tr("Set up and start"); accessible-label: "Set up and start"; primary: true; enabled: root.setup-roots != "" && !root.busy; clicked => { root.submit-setup(root.setup-roots, root.setup-at-login); } } }
+        HorizontalLayout { alignment: start; Btn { text: @tr("Set up and start"); accessible-label: "Set up and start"; primary: true; enabled: root.setup-roots != "" && !root.busy; clicked => { root.submit-setup(root.setup-roots, root.setup-at-login, root.setup-level); } } }
         if root.error != "": Text { text: root.error; color: Theme.danger; font-size: Theme.s; wrap: word-wrap; accessible-role: text; accessible-label: "error"; }
     }
 

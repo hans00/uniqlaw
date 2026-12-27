@@ -5,7 +5,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { DBus, detectNodeAgents, isAlive, nodeSettingsPath, parseRoots, selfCommand, stateDirOf, writeNodeProject } from "@uniqlaw/daemon";
+import { DBus, detectNodeAgents, isAlive, isPermissionLevel, nodeSettingsPath, parseRoots, selfCommand, stateDirOf, writeNodeProject } from "@uniqlaw/daemon";
 import { takeOpenApp } from "./app-open.ts";
 import { startWebview, webviewBinary } from "./app-webview.ts";
 import { autostartEnabled, setAutostart } from "./autostart.ts";
@@ -81,8 +81,9 @@ const sessionBus = DBus.session().catch(() => undefined);
 const controller = new Controller({
   locate,
   needsSetup: () => !existsSync(nodeSettingsPath(projectDir)),
-  setup: async (roots, atLogin) => {
-    writeNodeProject(projectDir, { roots: parseRoots(roots), agents: detectNodeAgents() }, process.env.HOME || homedir());
+  setup: async (roots, atLogin, level) => {
+    if (level !== undefined && !isPermissionLevel(level)) throw new Error(`"${level}" is not a permission level`);
+    writeNodeProject(projectDir, { roots: parseRoots(roots), agents: detectNodeAgents(), ...(level ? { level } : {}) }, process.env.HOME || homedir());
     if (atLogin) setAutostart(true, self, projectDir);
   },
   startDaemon: startAndLocate,

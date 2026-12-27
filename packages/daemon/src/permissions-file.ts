@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DEFAULT_PERMISSIONS_FILE, parsePermissionsFile, permissionsPath, permissionsWarnings } from "@uniqlaw/core";
+import { DEFAULT_PERMISSIONS_FILE, LEVEL_PRESETS, parsePermissionsFile, permissionsPath, permissionsWarnings, type SecurityLevel } from "@uniqlaw/core";
 
 const HISTORY_KEEP = 30;
 const etagOf = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 32);
@@ -41,4 +41,22 @@ export function writePermissionsDoc(projectDir: string, raw: Record<string, unkn
   writeFileSync(tmp, text, { mode: 0o600 });
   try { chmodSync(tmp, 0o600); renameSync(tmp, path); } catch (e) { rmSync(tmp, { force: true }); throw e; }
   return etagOf(text);
+}
+
+/** The levels, least to most the agents may do by themselves (docs §10.5). */
+export const PERMISSION_LEVELS = ["locked", "strict", "moderate", "unrestricted"] as const satisfies readonly SecurityLevel[];
+export const isPermissionLevel = (v: unknown): v is SecurityLevel => typeof v === "string" && Object.hasOwn(LEVEL_PRESETS, v);
+
+/** The level the file says (with none: the default's). Throws when the file can't be read or isn't valid. */
+export function readPermissionLevel(projectDir: string): SecurityLevel {
+  return parsePermissionsFile(readPermissionsDoc(projectDir).raw).level;
+}
+
+/** Sets the file's top-level `level` and leaves the rest of it (rules, judge, overrides) as it is; with no file yet,
+ *  the defaults are written with it. The running daemon keeps the level it started with until it reloads. */
+export function writePermissionLevel(projectDir: string, level: SecurityLevel): void {
+  if (!isPermissionLevel(level)) throw new Error(`"${String(level)}" is not a permission level (${PERMISSION_LEVELS.join(", ")})`);
+  const raw = { ...readPermissionsDoc(projectDir).raw, level };
+  parsePermissionsFile(raw);
+  writePermissionsDoc(projectDir, raw);
 }
