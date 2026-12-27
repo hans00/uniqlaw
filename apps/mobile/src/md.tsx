@@ -15,7 +15,7 @@ function spans(l: Inline[], c: Colors): ReactNode[] {
       case "text": return n.text;
       case "br": return "\n";
       // A tap copies it (copied.tsx says so), as in the web console and the desktop app.
-      case "code": return <Text key={i} accessibilityRole="button" accessibilityHint={t("Copy")} suppressHighlighting onPress={() => void copyText(n.text)} style={{ fontFamily: MONO, fontSize: 14, backgroundColor: c.chip }}>{n.text}</Text>;
+      case "code": return <Text key={i} accessibilityRole="button" accessibilityHint={t("Copy")} suppressHighlighting onPress={() => void copyText(n.text)} style={{ fontFamily: MONO, fontSize: 14, color: c.accent }}>{n.text}</Text>;
       case "link": return <Text key={i} accessibilityRole="link" style={{ color: c.accent, textDecorationLine: "underline" }} onPress={() => void Linking.openURL(n.href).catch(() => {})}>{spans(n.children, c)}</Text>;
       default: return <Text key={i} style={INLINE[n.t]}>{spans(n.children, c)}</Text>;
     }
