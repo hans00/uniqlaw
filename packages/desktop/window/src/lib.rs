@@ -86,11 +86,16 @@ pub struct DeskJ {
 #[derive(Deserialize, Default, Debug, Clone)]
 #[serde(rename_all = "camelCase", default)]
 /// accent: the app's own colour, "#rrggbb" ("": the window's).
-pub struct AppItemJ { pub id: String, pub name: String, pub icon: String, pub status: String, pub pinned: bool, pub problem: bool, pub accent: String, pub tag: String }
+pub struct AppItemJ { pub id: String, pub link: String, pub name: String, pub icon: String, pub status: String, pub pinned: bool, pub problem: bool, pub accent: String, pub tag: String }
 
 #[derive(Deserialize, Default, Debug, Clone)]
 #[serde(rename_all = "camelCase", default)]
-pub struct AppHeadJ { pub id: String, pub name: String, pub status: String, pub pinned: bool, pub agent: String, pub note: String, pub error: String, pub loading: bool, pub accent: String, pub accent_fg: String }
+/// A main agent's group of the apps: `apps` are its own by their `link`. avatar: a file ("": its initial).
+pub struct AppGroupJ { pub link: String, pub name: String, pub avatar: String, pub available: bool, pub note: String }
+
+#[derive(Deserialize, Default, Debug, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppHeadJ { pub id: String, pub link: String, pub name: String, pub status: String, pub pinned: bool, pub agent: String, pub note: String, pub error: String, pub loading: bool, pub accent: String, pub accent_fg: String }
 
 #[derive(Deserialize, Default, Debug, Clone)]
 #[serde(rename_all = "camelCase", default)]
@@ -152,6 +157,7 @@ pub struct State {
     /// `appRows`), its toasts, and what to say when none is shown.
     pub mode: String,
     pub apps: Vec<AppItemJ>,
+    pub app_groups: Vec<AppGroupJ>,
     pub app: AppHeadJ,
     pub app_toasts: Vec<ToastJ>,
     pub apps_hint: String,
@@ -811,11 +817,19 @@ impl Ui {
         let d = &s.desk;
         w.set_desk(DeskView { id: d.id.as_str().into(), name: d.name.as_str().into(), state: d.state.as_str().into(), note: d.note.as_str().into(), error: d.error.as_str().into(), mine: d.mine, held: d.held.as_str().into() });
         w.set_mode(if s.mode == "apps" { "apps".into() } else { "chats".into() });
-        w.set_apps(model(s.apps.iter().map(|a| AppItem { id: a.id.as_str().into(), name: a.name.as_str().into(), initial: initial(&a.name), icon: a.icon.as_str().into(),
-            status: a.status.as_str().into(), pinned: a.pinned, problem: a.problem, tag: a.tag.as_str().into(), own: apps::color(&a.accent).is_some(), accent: apps::color(&a.accent).unwrap_or_default() }).collect()));
+        // Every main agent's apps, a group each.
+        w.set_app_groups(model(s.app_groups.iter().map(|g| {
+            let av = self.avatar(&g.avatar);
+            AppGroup { link: g.link.as_str().into(), name: g.name.as_str().into(), initial: initial(&g.name), has_avatar: av.is_some(), avatar: av.unwrap_or_default(),
+                available: g.available, note: g.note.as_str().into(),
+                apps: model(s.apps.iter().filter(|a| a.link == g.link).map(|a| AppItem { id: a.id.as_str().into(), link: a.link.as_str().into(), name: a.name.as_str().into(), initial: initial(&a.name),
+                    icon: a.icon.as_str().into(), status: a.status.as_str().into(), pinned: a.pinned, problem: a.problem, tag: a.tag.as_str().into(), own: apps::color(&a.accent).is_some(),
+                    accent: apps::color(&a.accent).unwrap_or_default() }).collect()) }
+        }).collect()));
+        w.set_apps_any(!s.apps.is_empty() || s.app_groups.len() > 1);
         let a = &s.app;
         if a.id.is_empty() { w.set_app_deleting(false); }
-        w.set_app_open(AppHead { id: a.id.as_str().into(), name: a.name.as_str().into(), status: a.status.as_str().into(), pinned: a.pinned, agent: a.agent.as_str().into(),
+        w.set_app_open(AppHead { id: a.id.as_str().into(), link: a.link.as_str().into(), name: a.name.as_str().into(), status: a.status.as_str().into(), pinned: a.pinned, agent: a.agent.as_str().into(),
             note: a.note.as_str().into(), error: a.error.as_str().into(), loading: a.loading });
         // The app's own colour, for everything inside it.
         let tree = w.global::<AppTree>();
@@ -948,7 +962,7 @@ pub fn wire(ui: &Rc<Ui>, out: Rc<dyn Fn(Value)>) {
     let o = out.clone();
     w.on_set_mode(move |m| o(json!({ "t": "mode", "value": m.as_str() })));
     let o = out.clone();
-    w.on_select_app(move |id| o(json!({ "t": "selectApp", "id": id.as_str() })));
+    w.on_select_app(move |id, link| o(if id.is_empty() { json!({ "t": "selectApp", "id": "" }) } else { json!({ "t": "selectApp", "id": id.as_str(), "link": link.as_str() }) }));
     let o = out.clone();
     w.on_app_act(move |a| o(json!({ "t": "appAct", "action": a.as_str() })));
     let o = out.clone();

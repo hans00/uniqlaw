@@ -1620,9 +1620,11 @@ component Page inherits Rectangle {
 }
 
 
-/// An app of the main agent's, in the list (docs/design/apps.md §5.3). icon: SVG path commands ("": its initial).
+/// An app of a main agent's, in the list (docs/design/apps.md §5.3). link: its agent. icon: SVG path commands
+/// ("": its initial).
 export struct AppItem {
     id: string,
+    link: string,
     name: string,
     initial: string,
     icon: string,
@@ -1636,9 +1638,23 @@ export struct AppItem {
     accent: color,
 }
 
+/// A main agent's apps: a group of the list and of the wall. available: its link is up, so they can be opened.
+/// note: what to say under its name (why not, or that it has none; "": nothing).
+export struct AppGroup {
+    link: string,
+    name: string,
+    initial: string,
+    avatar: image,
+    has-avatar: bool,
+    available: bool,
+    note: string,
+    apps: [AppItem],
+}
+
 /// The app shown. note: where the agent's reply to an action shows; error: why it can't be shown.
 export struct AppHead {
     id: string,
+    link: string,
     name: string,
     status: string,
     pinned: bool,
@@ -1653,18 +1669,38 @@ export struct AppToast {
     tone: string,
 }
 
+/// The title of a main agent's apps: its avatar and name, and what there is to say about them (not connected, none).
+component AppGroupHead inherits HorizontalLayout {
+    in property <AppGroup> group;
+    in property <length> avatar: 22px;
+    spacing: 8px;
+    VerticalLayout { alignment: start; Avatar { source: group.avatar; has-image: group.has-avatar; initial: group.initial; size: root.avatar; opacity: group.available ? 1 : 0.5; } }
+    VerticalLayout {
+        alignment: center;
+        spacing: 2px;
+        horizontal-stretch: 1;
+        Text { text: group.name; color: Theme.muted; font-size: Theme.s; font-weight: 600; overflow: elide; height: max(root.avatar, self.preferred-height); vertical-alignment: center;
+            accessible-role: text; accessible-label: group.name; accessible-description: group.note; }
+        if group.note != "": Text { text: group.note; color: Theme.muted; font-size: Theme.s; wrap: word-wrap; accessible-role: text; accessible-label: group.note; }
+    }
+}
+
 component AppListRow inherits Rectangle {
     in property <AppItem> item;
     in property <bool> selected;
+    /// Its agent's link is up: it can be opened.
+    in property <bool> available: true;
     callback clicked();
     height: 60px;
     border-radius: 10px;
+    opacity: available ? 1 : 0.45;
     background: selected ? Theme.sel : ta.has-hover ? Theme.hover : Theme.hover.transparentize(100%);
     animate background { duration: Theme.fast; }
     accessible-role: list-item;
     accessible-label: item.name;
     accessible-description: item.status;
-    accessible-action-default => { root.clicked(); }
+    accessible-enabled: available;
+    accessible-action-default => { if available { root.clicked(); } }
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 10px;
@@ -1705,14 +1741,17 @@ component AppListRow inherits Rectangle {
             if item.status != "": Text { text: item.status; color: item.problem ? Theme.danger : Theme.muted; font-size: Theme.s; overflow: elide; }
         }
     }
-    ta := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+    ta := TouchArea { enabled: available; clicked => { root.clicked(); } mouse-cursor: pointer; }
 }
 
 /// An app as a tile of the wall of apps (no app chosen): its icon in a round patch of its colour, its name, one
 /// line about how things are.
 component AppTile inherits Rectangle {
     in property <AppItem> item;
+    /// Its agent's link is up: it can be opened.
+    in property <bool> available: true;
     callback clicked();
+    opacity: available ? 1 : 0.45;
     property <color> ink: item.own ? item.accent : Theme.accent;
     border-radius: 18px;
     border-width: 1px;
@@ -1725,7 +1764,8 @@ component AppTile inherits Rectangle {
     accessible-role: button;
     accessible-label: item.name;
     accessible-description: item.status;
-    accessible-action-default => { root.clicked(); }
+    accessible-enabled: available;
+    accessible-action-default => { if available { root.clicked(); } }
     Rectangle { background: @linear-gradient(160deg, root.ink.with-alpha(Theme.dark ? 0.16 : 0.12) 0%, root.ink.with-alpha(0) 55%); }
     Rectangle { background: ta.pressed ? Theme.pressed.with-alpha(0.5) : ta.has-hover ? Theme.hover.with-alpha(0.5) : transparent; }
     VerticalLayout {
@@ -1747,7 +1787,7 @@ component AppTile inherits Rectangle {
         Text { text: item.name; color: Theme.fg; font-size: Theme.body; font-weight: 700; overflow: elide; }
         Text { text: item.tag != "" && item.status != "" ? item.tag + " · " + item.status : item.tag + item.status; color: item.problem ? Theme.danger : Theme.muted; font-size: Theme.s; overflow: elide; }
     }
-    ta := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+    ta := TouchArea { enabled: available; clicked => { root.clicked(); } mouse-cursor: pointer; }
 }
 
 component MenuRow inherits Rectangle {
@@ -1791,18 +1831,24 @@ component AppPage inherits Rectangle {
     in property <[AppToast]> toasts;
     /// What to say when no app is shown (none yet, none chosen, not connected).
     in property <string> hint;
-    /// Every app, shown as a wall of tiles while none is chosen.
-    in property <[AppItem]> apps;
+    /// Every main agent's apps, shown as a wall of tiles while none is chosen: a title for each agent when there
+    /// are several, or when its apps can't be opened now.
+    in property <[AppGroup]> groups;
+    /// There is something to show on the wall (an app, or several agents).
+    in property <bool> any;
     /// A piece of code in the app's words was just copied.
     in property <bool> copied;
     callback act(string);
     callback tell(string);
     callback delete();
-    callback select(string);
+    /// An app's id and its agent's link ("", "": none, back to all of them).
+    callback select(string, string);
     /// How wide an app is drawn here (the app process lays its cards out for that).
     callback surface-width(float);
     property <bool> menu;
     property <bool> telling;
+    /// Under the app's name: whose it is when there are several agents, and how things are.
+    property <string> under: groups.length > 1 && app.agent != "" ? (app.status != "" ? app.agent + " · " + app.status : app.agent) : app.status;
     property <length> surface: max(280px, min(1180px, root.width - 36px));
     property <int> tile-cols: clamp(floor((root.width - 36px + 14px) / (210px + 14px)), 1, 6);
     property <length> tile-w: (min(1180px, root.width - 36px) - (tile-cols - 1) * 14px) / tile-cols;
@@ -1816,13 +1862,13 @@ component AppPage inherits Rectangle {
                 padding-left: 8px;
                 padding-right: 10px;
                 spacing: 6px;
-                VerticalLayout { alignment: center; IconButton { icon: @image-url("icons/back.svg"); label: "All apps"; clicked => { root.menu = false; root.select(""); } } }
+                VerticalLayout { alignment: center; IconButton { icon: @image-url("icons/back.svg"); label: "All apps"; clicked => { root.menu = false; root.select("", ""); } } }
                 VerticalLayout {
                     alignment: center;
                     horizontal-stretch: 1;
                     spacing: 1px;
                     Text { text: app.name; color: Theme.fg; font-size: Theme.l; font-weight: 600; overflow: elide; accessible-role: text; accessible-label: app.name; }
-                    if app.status != "": Text { text: app.status; color: Theme.muted; font-size: Theme.s; overflow: elide; }
+                    if root.under != "": Text { text: root.under; color: Theme.muted; font-size: Theme.s; overflow: elide; accessible-role: text; accessible-label: self.text; }
                 }
                 VerticalLayout { alignment: center; Btn { text: @tr("Refresh"); accessible-label: "Refresh app"; enabled: !app.loading; clicked => { root.act("refresh"); } } }
                 VerticalLayout { alignment: center; IconButton { icon: @image-url("icons/dots.svg"); label: "App menu"; tint: root.menu ? Theme.accent : Theme.muted; clicked => { root.menu = !root.menu; } } }
@@ -1870,25 +1916,36 @@ component AppPage inherits Rectangle {
                 }
             }
         }
-        if app.id == "" && apps.length > 0: ScrollView {
+        if app.id == "" && root.any: ScrollView {
             vertical-stretch: 1;
-            viewport-height: wall.height + 50px;
-            wall := Rectangle {
-                x: (parent.width - self.width) / 2;
-                y: 18px;
-                width: min(1180px, root.width - 36px);
-                height: ceil(apps.length / tile-cols) * (132px + 14px);
-                for a[i] in apps: AppTile {
-                    x: mod(i, tile-cols) * (tile-w + 14px);
-                    y: floor(i / tile-cols) * (132px + 14px);
-                    width: tile-w;
-                    height: 132px;
-                    item: a;
-                    clicked => { root.select(a.id); }
+            HorizontalLayout {
+                alignment: center;
+                VerticalLayout {
+                    width: min(1180px, root.width - 36px);
+                    padding-top: 18px;
+                    padding-bottom: 32px;
+                    spacing: 22px;
+                    alignment: start;
+                    for g in root.groups: VerticalLayout {
+                        spacing: 12px;
+                        if root.groups.length > 1 || !g.available: AppGroupHead { group: g; avatar: 28px; }
+                        if g.apps.length > 0: Rectangle {
+                            height: ceil(g.apps.length / tile-cols) * (132px + 14px) - 14px;
+                            for a[i] in g.apps: AppTile {
+                                x: mod(i, tile-cols) * (tile-w + 14px);
+                                y: floor(i / tile-cols) * (132px + 14px);
+                                width: tile-w;
+                                height: 132px;
+                                item: a;
+                                available: g.available;
+                                clicked => { root.select(a.id, a.link); }
+                            }
+                        }
+                    }
                 }
             }
         }
-        if app.id == "" && apps.length == 0: VerticalLayout {
+        if app.id == "" && !root.any: VerticalLayout {
             alignment: center;
             vertical-stretch: 1;
             padding: 24px;
@@ -2022,13 +2079,16 @@ export component AppWindow inherits Window {
     property <bool> wide: root.desk-wide && root.desk.id != "" && !root.settings-open && root.mode != "apps";
     /// Chats | Apps in the left column; the main agent's apps, the one shown and its toasts (its rows: AppTree).
     in property <string> mode: "chats";
-    in property <[AppItem]> apps;
+    in property <[AppGroup]> app-groups;
+    /// There is an app, or several agents: the wall of apps has something to show.
+    in property <bool> apps-any;
     in property <AppHead> app-open;
     in property <[AppToast]> app-toasts;
     in property <string> apps-hint;
     in-out property <bool> app-deleting;
     callback set-mode(string);
-    callback select-app(string);
+    /// An app's id and its agent's link.
+    callback select-app(string, string);
     callback app-act(string);
     callback app-width(float);
     callback app-tell(string);
@@ -2141,13 +2201,24 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
-                if root.mode == "apps": ListView {
-                    for a in root.apps: AppListRow {
-                        item: a;
-                        selected: a.id == root.app-open.id && !root.settings-open;
-                        width: parent.width - 16px;
-                        x: 8px;
-                        clicked => { root.settings-open = false; root.select-app(a.id); }
+                if root.mode == "apps": ScrollView {
+                    VerticalLayout {
+                        alignment: start;
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        padding-bottom: 8px;
+                        for g in root.app-groups: VerticalLayout {
+                            if root.app-groups.length > 1 || !g.available: Rectangle {
+                                height: gh.preferred-height + 16px;
+                                gh := AppGroupHead { group: g; x: 8px; y: 10px; width: parent.width - 16px; height: self.preferred-height; }
+                            }
+                            for a in g.apps: AppListRow {
+                                item: a;
+                                available: g.available;
+                                selected: a.id == root.app-open.id && a.link == root.app-open.link && !root.settings-open;
+                                clicked => { root.settings-open = false; root.select-app(a.id, a.link); }
+                            }
+                        }
                     }
                 }
                 if root.mode != "apps": ListView {
@@ -2211,8 +2282,9 @@ export component AppWindow inherits Window {
                 toasts: root.app-toasts;
                 copied: root.copied-shown;
                 hint: root.apps-hint;
-                apps: root.apps;
-                select(id) => { root.settings-open = false; root.select-app(id); }
+                groups: root.app-groups;
+                any: root.apps-any;
+                select(id, link) => { root.settings-open = false; root.select-app(id, link); }
                 surface-width(w) => { root.app-width(w); }
                 act(a) => { root.app-act(a); }
                 tell(t) => { root.app-tell(t); }

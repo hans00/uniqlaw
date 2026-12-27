@@ -132,10 +132,9 @@ function setup(o: { page?: unknown[]; mode?: string; webview?: false | "throws";
     appDelete: async (id: string) => { x.calls.push(`delete ${id}`); x.docs.delete(id); return {}; },
   }) as NodeClient;
   const c = new AppsController({
-    client: () => client, link: () => "", linked: () => true, agent: () => "Mo", t: () => EN, lang: () => "zh-TW", dark: () => x.dark,
+    client: () => client, links: () => [{ id: "", name: "Mo", linked: true, ...(o.main === null ? {} : { main: o.main ?? "http://mo.example:4100/" }) }], t: () => EN, lang: () => "zh-TW", dark: () => x.dark,
     send: (cmd) => x.rows.push(cmd), render: () => undefined, cacheDir: dir,
     openUrl: async (url) => { x.opened.push(url); return x.openOk; },
-    ...(o.main === null ? {} : { main: () => o.main ?? "http://mo.example:4100/" }),
     ...(o.webview === false ? {} : { openWebview: (w) => {
       x.urls.push(w.url);
       if (o.webview === "throws") throw new Error("spawn failed");
@@ -266,7 +265,7 @@ test("no process is left: another app chosen, Apps left, the app deleted, the wi
   expect([x.wins.length, texts(), buttons()]).toEqual([2, ["Shown in its own window, which is closed now."], [["html#open", "Open it again"]]]);
   const opens = x.calls.filter((l) => l.startsWith("open plants")).length;
   // (not held open at the main daemon meanwhile: its sources may stop)
-  c.sync(true);
+  c.sync([""]);
   await Bun.sleep(20);
   expect(x.calls.filter((l) => l.startsWith("open plants")).length).toBe(opens);
   await press("html#open");
@@ -350,11 +349,11 @@ test("the link came back: the same window stays, with the ticket asked for again
   const { c, x, open, shown } = setup({ page: HELLO });
   await open();
   await shown();
-  c.sync(true);
+  c.sync([""]);
   await Bun.sleep(30);
   expect([x.calls.at(-1), x.wins.length, alive(x.wins[0]!.pid)]).toEqual([`open plants - ${TICKET}`, 1, true]);
   x.ticket = "u".repeat(32);
-  c.sync(true);
+  c.sync([""]);
   await until(() => x.wins.length === 2, "a window for the new ticket");
   await until(() => !alive(x.wins[0]!.pid), "the old one gone");
   expect(x.urls[1]).toBe(`http://127.0.0.1:4100/api/node/apps/view/_/plants/${"u".repeat(32)}/index.html`);
