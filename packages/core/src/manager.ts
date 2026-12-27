@@ -2410,7 +2410,11 @@ export class ChannelManager {
    *  here and deleted when the turn that consumes it starts (ChannelRuntime → releaseDeferred), so a crash
    *  before that replays it again on the next start (prepare() unclaims stale claims). Returns how many. */
   async replayDeferred(): Promise<number> {
-    const rows = this.deps.store.claimDeferred();
+    const claimed = this.deps.store.claimDeferred();
+    // An interrupting message (QueuedInput.alone) goes first: a session's first replayed input starts its turn, and
+    // the message was to come before everything that waited.
+    const first = (payload: string) => { try { return (JSON.parse(payload) as QueuedInput).alone ? 0 : 1; } catch { return 1; } };
+    const rows = [...claimed].sort((x, y) => first(x.payload) - first(y.payload));
     for (const r of rows) {
       let input: QueuedInput;
       try { input = { ...(JSON.parse(r.payload) as QueuedInput), deferredId: r.id }; }

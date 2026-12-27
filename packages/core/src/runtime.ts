@@ -46,6 +46,9 @@ export interface QueuedInput {
   alone?: boolean;
 }
 
+/** How much of a segment that streamed without a final is kept for the result of a turn that is cut off. */
+const PARTIAL_MAX = 20_000;
+
 /** What an interrupting message did (ChannelRuntime.enqueueInterrupt). interrupted: the running turn was cut off;
  *  started: no turn was running, it started one as usual; queued: the turn goes on (`why`) and this is next. */
 export interface InterruptOutcome { outcome: "interrupted" | "started" | "queued"; why?: string }
@@ -157,6 +160,9 @@ interface TurnState {
   stalled?: boolean;
   /** The worker's owner cut this turn off with a new message (enqueueInterrupt): who, for the result its askers get. */
   interruptedBy?: string;
+  /** Text that streamed without a final yet, by segment (its end, at most PARTIAL_MAX): what a turn that is cut off
+   *  had said so far. Kept whether or not anything shows the stream (a worker's turn has no chat to stream to). */
+  partial?: Map<string, string>;
   startedAt: number;
   texts: string[];
   /** The turn's tool-status message, edited in place (one per turn). */
@@ -573,6 +579,14 @@ export class ChannelRuntime {
     // Draining for a restart: no new turn, no steer / interrupt into the running one; replayed after the restart.
     if (this.host.deferInput?.(this.channelKey, input)) return;
     const slash = isPassthroughSlashCommand(input.item.text) && input.origin.kind === "human";
+    // An interrupting message that was held over a restart (enqueueInterrupt): the turn it was to cut off is gone,
+    // but it is still first, and a turn of its own.
+    if (input.alone) {
+      this.queue.unshift(input);
+      if (this.state === "closed" || this.state === "opening") await this.ensureOpen();
+      else if (this.state === "idle") this.scheduleDrain(0);
+      return;
+    }
     if (this.state === "closed" || this.state === "opening") {
       this.push(input);
       await this.ensureOpen();
@@ -619,8 +633,9 @@ export class ChannelRuntime {
   async enqueueInterrupt(input: QueuedInput, by: string): Promise<InterruptOutcome> {
     this.touch();
     const restarting = "UniQlaw is restarting";
-    if (this.host.deferInput?.(this.channelKey, input)) return { outcome: "queued", why: `${restarting}; it is delivered after the restart` };
     const q: QueuedInput = { ...input, alone: true };
+    // Kept with its mark: replayed after the restart, it is still first and a turn of its own (enqueue).
+    if (this.host.deferInput?.(this.channelKey, q)) return { outcome: "queued", why: `${restarting}; it is delivered after the restart, before what else waits for this worker` };
     this.queue.unshift(q);
     if (this.state === "closed" || this.state === "opening") { await this.ensureOpen(); return { outcome: "started" }; }
     if (this.state === "idle") { this.scheduleDrain(0); return { outcome: "started" }; }
@@ -1166,7 +1181,7 @@ export class ChannelRuntime {
         return;
       case "text":
         if (ev.delta !== undefined && ev.final === undefined) { this.noteProgress({ delta: ev.delta, segment: ev.segmentId }); this.onDelta(ev.segmentId, ev.delta); return; }
-        if (ev.final !== undefined) await this.onFinalText(ev.final, ev.segmentId);
+        if (ev.final !== undefined) { this.turn?.partial?.delete(ev.segmentId); await this.onFinalText(ev.final, ev.segmentId); }
         return;
       case "thinking":
         if (ev.text.trim()) this.record("thinking", ev.text.trim());
@@ -1232,6 +1247,8 @@ export class ChannelRuntime {
 
   private onDelta(segmentId: string, delta: string) {
     if (!this.turn) return;
+    const partial = this.turn.partial ??= new Map<string, string>();
+    partial.set(segmentId, ((partial.get(segmentId) ?? "") + delta).slice(-PARTIAL_MAX));
     const st = this.streamTarget();
     if (!st) return;
     let seg = this.live.get(segmentId);
@@ -1679,7 +1696,7 @@ export class ChannelRuntime {
     this.cancelPermissions();
     this.hookEscalated = [];
     // Cut off by its owner: what streamed without a final is part of the output the askers get.
-    const unfinished = this.turn?.interruptedBy ? [...this.live.values()].map((seg) => this.liveView(seg.buf) ?? "").filter(Boolean) : [];
+    const unfinished = this.turn?.interruptedBy ? [...this.turn.partial?.values() ?? []].map((t) => extractReactions(stripSilentToken(t)).cleanText.trim()).filter(Boolean) : [];
     // Segments that streamed but never got a final (interrupt / error): freeze what was shown.
     for (const [id, seg] of [...this.live]) await this.finishLive(id, this.liveView(seg.buf));
     if (this.turn?.stalled) { reason = "error"; error = "stall"; }

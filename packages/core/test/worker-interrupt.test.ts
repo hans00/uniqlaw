@@ -27,6 +27,7 @@ afterEach(async () => {
 const script: Script = (input, s) => {
   const line = input.text.split("\n").at(-1) ?? "";
   if (line.startsWith("hang ")) { s.emit({ type: "text", segmentId: "a", final: `partial ${line.slice(5)}` }); return; }
+  if (line.startsWith("stream ")) { for (const d of ["writing ", line.slice(7), " now"]) s.emit({ type: "text", segmentId: "a", delta: d }); return; }
   if (line.startsWith("perm ")) { s.emit({ type: "permission_request", id: `p-${s.turnId()}`, tool: "Bash", input: { command: "rm -rf build" }, title: "Run a command" }); return; }
   s.emit({ type: "text", segmentId: "a", final: `did ${line}` }, { type: "turn_end", turnId: s.turnId(), reason: "done" });
 };
@@ -187,6 +188,36 @@ test("while UniQlaw drains for a restart nothing is interrupted: the message wai
   expect(c.interrupt).toContain("NOT interrupted (UniQlaw is restarting");
   expect(w.interrupted).toBe(0);
   expect(state(mgr, a).state).toBe("working");
+});
+
+test("held over a restart, the interrupting message is still first and a turn of its own", async () => {
+  const x = setup();
+  const { mgr } = x;
+  const { w } = await busyWorker(x);
+  mgr.beginDrain();
+  // An ordinary message is held first, then the interrupting one.
+  const b = await mgr.ask("tg:100", "worker:w", "task B", false);
+  const c = await mgr.ask("tg:100", "worker:w", "task C", false, "ask", { interrupt: true });
+  expect(c.interrupt).toContain("before what else waits");
+  expect(mgr.runtimes.get("worker:w")!.queueLength).toBe(0);
+  // "After the restart": both are replayed, C first although it was held last.
+  await mgr.endDrain();
+  w.emit({ type: "turn_end", turnId: w.turnId(), reason: "done" });
+  await until(() => state(mgr, b.taskId).state === "completed" && state(mgr, c.taskId).state === "completed");
+  expect(w.sent.length).toBe(3);
+  expect(w.sent[1]!.text).toContain("task C");
+  expect(w.sent[1]!.text).not.toContain("task B");
+  expect(w.sent[2]!.text).toContain("task B");
+  expect(w.interrupted).toBe(0);
+});
+
+test("the output up to the interrupt includes text that streamed without a final, though a worker's turn streams to no chat", async () => {
+  const x = setup();
+  const { mgr } = x;
+  const { a } = await busyWorker(x, "stream the report");
+  await Bun.sleep(20);
+  await mgr.ask("tg:100", "worker:w", "task C", true, "ask", { interrupt: true });
+  expect(state(mgr, a).result).toContain("Its output up to then:\n\nwriting the report now");
 });
 
 test("a full queue: refused instead of pushing a waiting message out", async () => {
