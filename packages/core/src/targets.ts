@@ -602,17 +602,37 @@ function inlineCodePaths(code: string, cwd: string): Raw[] {
   return out;
 }
 
-function extractShell(line: string, cwd: string, dialect: ShellDialect = "unknown"): { targets: Raw[]; unrecognized: string[] } {
+/** Files whose code inlineCodePaths reads (Python and JavaScript). */
+const CODE_FILE = /\.(pyw?|[cm]?js|[cm]?ts|[jt]sx)$/i;
+const SCRIPT_READ_MAX = 256 * 1024;
+/** How many scripts of one request are shown. */
+const SCRIPT_SOURCES_MAX = 2;
+/** What a script file holds now, for the scripts a request runs (see describeTargets); undefined = not shown. */
+export type ScriptSource = (abs: string) => string | undefined;
+
+function extractShell(line: string, cwd: string, dialect: ShellDialect = "unknown", scriptSource?: ScriptSource): { targets: Raw[]; unrecognized: string[] } {
   const analysis = analyzeShell(line, dialect);
   if (!analysis.parsed) return { targets: [], unrecognized: [`(${dialect} command: not parsed)`] };
   const targets: Raw[] = [];
   const unrecognized: string[] = [];
+  /** The directory a `cd` chose before each command (index = how many commands come before; the last entry is the
+   *  directory after all of them), and the script files the commands run. */
+  const dirs: { here?: string; lost: boolean }[] = [];
+  const runs: { t: Raw; cmd: number }[] = [];
+  const dirAt = (cmd: number | undefined) => dirs[Math.min(cmd ?? 0, dirs.length - 1)] ?? { lost: false };
+  /** A target named relative to the directory of its command. */
+  const placed = (t: Raw, cmd: number | undefined): Raw => {
+    const d = dirAt(cmd);
+    if (t.unresolved || !relative_(t) || (!d.here && !d.lost)) return t;
+    return { ...t, ...(d.here ? { id: join(d.here, t.id) } : { unresolved: true, reason: "relative to a directory a cd chose that is not known" }) };
+  };
   // `cd DIR && cmd …`: in a plain sequence the commands after a literal `cd` run in DIR, so their relative paths are
   // made absolute there. Anywhere else (pipes, subshells, `||`, control flow) the session cwd stays.
   // After a `cd` whose directory can't be read (`cd $D`, `cd -`), relative paths are unresolved.
   let here: string | undefined; let lost = false;
   const relative_ = (t: Raw) => t.kind === "path" && !isAbsolute(t.id) && !/^[~$`]/.test(t.id);
-  for (const words of analysis.commands) {
+  for (const [cmd, words] of analysis.commands.entries()) {
+    dirs.push({ ...(here !== undefined ? { here } : {}), lost });
     const [name, ...args] = words;
     if (!name) continue;
     if (name === "cd" && analysis.sequential) {
@@ -627,8 +647,10 @@ function extractShell(line: string, cwd: string, dialect: ShellDialect = "unknow
       if (got) {
         for (const t of got) {
           const rel = relative_(t);
-          targets.push({ via: words.slice(0, 3).join(" "), ...t, ...(rel && here ? { id: join(here, t.id) } : {}),
-            ...(rel && lost ? { unresolved: true, reason: "relative to a directory a cd chose that is not known" } : {}) });
+          const placedT: Raw = { via: words.slice(0, 3).join(" "), ...t, ...(rel && here ? { id: join(here, t.id) } : {}),
+            ...(rel && lost ? { unresolved: true, reason: "relative to a directory a cd chose that is not known" } : {}) };
+          targets.push(placedT);
+          if (t.kind === "path" && t.effect === "execute") runs.push({ t: placedT, cmd });
         }
         continue;
       }
@@ -638,27 +660,52 @@ function extractShell(line: string, cwd: string, dialect: ShellDialect = "unknow
     if (/[$`]/.test(name)) { targets.push({ kind: "process", effect: "execute", id: name, unresolved: true, reason: "command name comes from a variable or substitution", via: name }); continue; }
     const f = COMMAND_EXTRACTORS.get(name) ?? (name.startsWith("mkfs.") ? COMMAND_EXTRACTORS.get("mkfs") : undefined);
     const got = f?.(args, { name, cwd, analysis, wrappers: analysis.wrappers });
-    if (got) { for (const t of got) targets.push({ via: words.slice(0, 3).join(" "), ...t }); continue; }
+    if (got) { for (const t of got) { const own: Raw = { via: words.slice(0, 3).join(" "), ...t }; targets.push(own); if (t.kind === "path" && t.effect === "execute") runs.push({ t: own, cmd }); } continue; }
     if (!NO_TARGET.has(name)) unrecognized.push(f ? `${name} ${args.find((x) => !x.startsWith("-")) ?? ""}`.trim() : name);
   }
-  for (const ic of analysis.inlineCode) targets.push(...inlineCodePaths(ic.code, cwd).map((t) => ({ ...t, via: `inline ${ic.lang} code` })));
+  dirs.push({ ...(here !== undefined ? { here } : {}), lost });
+  const dirOf = (cmd: number | undefined) => dirAt(cmd).here ?? cwd;
+  /** The paths code names, as targets of the command that runs it (relative ones lie in that command's directory). */
+  const codeTargets = (code: string, cmd: number | undefined, via: string, mark: Record<string, unknown> = {}) =>
+    inlineCodePaths(code, dirOf(cmd)).map((t) => { const p = placed(t, cmd); return { ...p, details: { ...p.details, ...mark }, via }; });
+  for (const ic of analysis.inlineCode) targets.push(...codeTargets(ic.code, ic.cmd, `inline ${ic.lang} code`));
+  // A script a command runs: its code is a here-document of this very line (`cat > job.py <<EOF … ; python3 job.py`),
+  // or the file as it is now when `scriptSource` shows it. Either way the paths the code names become targets.
+  const written = new Map<string, { code: string; cmd: number }>();
+  for (const w of analysis.writtenCode) { const d = dirAt(w.cmd); if (isAbsolute(w.file) || !d.lost) written.set(absPath(w.file, d.here ?? cwd), w); }
+  for (const { t, cmd } of runs) {
+    if (t.unresolved || /[$`*?]/.test(t.id)) continue;
+    const abs = absPath(t.id, cwd);
+    const name = basename(abs);
+    const w = written.get(abs);
+    if (w && w.cmd < cmd) {
+      t.details = { ...t.details, writtenByThisCall: true };
+      if (CODE_FILE.test(name)) targets.push(...codeTargets(w.code, cmd, `code this call writes to ${name}`));
+      continue;
+    }
+    const source = scriptSource?.(abs);
+    if (source === undefined) continue;
+    t.details = { ...t.details, source };
+    if (CODE_FILE.test(name)) targets.push(...codeTargets(source, cmd, `code in ${name}`, { fromScript: true }));
+  }
   for (const r of analysis.redirects) {
     if (isSink(r.target)) continue;
-    targets.push({ ...P(r.target, r.op === "<" ? "read" : r.op === ">>" ? "modify" : existsSync(absPath(r.target, cwd)) ? "modify" : "create", { redirect: r.op }), via: `${r.op} redirect` });
+    const at = absPath(r.target, dirOf(r.cmd));
+    targets.push({ ...placed(P(r.target, r.op === "<" ? "read" : r.op === ">>" ? "modify" : existsSync(at) ? "modify" : "create", { redirect: r.op }), r.cmd), via: `${r.op} redirect` });
   }
   // `-o FILE` / `--output FILE` on any command writes that file.
-  for (const words of analysis.commands) {
+  for (const [cmd, words] of analysis.commands.entries()) {
     const o = optVal(words.slice(1), "--output", "--out", "-o");
-    if (o && !COMMAND_EXTRACTORS.has(words[0]!) && !o.startsWith("-") && !isSink(o) && words[0] !== "ssh") targets.push({ ...P(o, existsSync(absPath(o, cwd)) ? "modify" : "create", { outputFlag: true }), via: words[0]! });
+    if (o && !COMMAND_EXTRACTORS.has(words[0]!) && !o.startsWith("-") && !isSink(o) && words[0] !== "ssh") targets.push({ ...placed(P(o, existsSync(absPath(o, dirOf(cmd))) ? "modify" : "create", { outputFlag: true }), cmd), via: words[0]! });
   }
   return { targets, unrecognized: [...new Set(unrecognized)] };
 }
 
 /** Raw targets (no provenance) of a request: structured tool extractors, or the shell extractors for shell tools. */
-export function extractRaw(tool: string, input: unknown, cwd: string, dialect?: ShellDialect): { targets: Raw[]; unrecognized: string[] } {
+export function extractRaw(tool: string, input: unknown, cwd: string, dialect?: ShellDialect, scriptSource?: ScriptSource): { targets: Raw[]; unrecognized: string[] } {
   const cmds = shellCommands(tool, input);
   if (cmds.length) {
-    const all = cmds.map((c) => extractShell(c, cwd, dialect));
+    const all = cmds.map((c) => extractShell(c, cwd, dialect, scriptSource));
     return { targets: all.flatMap((x) => x.targets), unrecognized: [...new Set(all.flatMap((x) => x.unrecognized))] };
   }
   const o = input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : undefined;
@@ -849,7 +896,21 @@ KIND_PROVENANCE.set("remote-host", async (t) => { t.remote = true; });
  * bounded); paths that look like secrets also get a `secret-ish` target.
  */
 export async function describeTargets(tool: string, input: unknown, ctx: ProvenanceContext, max = 12): Promise<TargetReport> {
-  const raw = extractRaw(tool, input, ctx.cwd, ctx.dialect);
+  // A script this session created and now runs: what the file holds is what would run, so the judge is shown it
+  // (the agent's own writing; a file the session did not create is never read here, also one it only edited).
+  let shown_ = 0;
+  const scriptSource: ScriptSource = (abs) => {
+    if (shown_ >= SCRIPT_SOURCES_MAX || !ctx.ledger.createdPath(abs)) return undefined;
+    try {
+      const st = statSync(abs);
+      if (!st.isFile() || st.size > SCRIPT_READ_MAX) return undefined;
+      const text = readFileSync(abs, "utf8");
+      if (text.includes("\0")) return undefined;
+      shown_++;
+      return text;
+    } catch { return undefined; }
+  };
+  const raw = extractRaw(tool, input, ctx.cwd, ctx.dialect, scriptSource);
   const targets: RequestTarget[] = raw.targets.map((t) => ({ via: tool, ...t }));
   for (const t of [...targets]) {
     if (t.kind === "path" && !t.remote && SECRETISH.test(t.id)) targets.push({ kind: "secret-ish", effect: t.effect, id: t.id, via: t.via, ...(t.details?.metadataOnly ? { details: { metadataOnly: true } } : {}) });

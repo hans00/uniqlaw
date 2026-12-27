@@ -730,7 +730,8 @@ Outcomes, in order:
 3. **escalate** (the operator flow) in every other case: low score, judge error or timeout, a kind set to `"off"`,
    **any inbound A2A session or turn with an A2A origin (hard-coded: config cannot enable it)**, raw TUI dialog text,
    and the allow blockers, which are kept only where the judge did not see the request or cannot grant it:
-   - `input-altered`: redaction or a size cap (4000 chars a string, 8000 in all, 50 items, depth 6) changed what the
+   - `input-altered`: redaction or a size cap (16000 chars a string, 24000 in all, 50 items, depth 6: room for a script of a few hundred
+     lines written inline; raised from 4000 / 8000 on 2026-12-27, when such scripts were cut to a third) changed what the
      judge saw;
    - `empty-input`: nothing to judge once model-written fields are dropped (codex `fileChange` `{grantRoot}`, legacy
      `applyPatch` `{}`);
@@ -913,6 +914,19 @@ an explicit trust level:
   **namedInTask** (code): the task's own words name the target: the trusted human's message (not its quoted or
   pasted parts) or a scheduled job's prompt contains the path as written or relative to cwd, a distinctive file name
   (`datasets.yaml`, `bricks-jev`: with a `.`, `/`, `_` or `-`, as a whole word), or a URL's host.
+  **Scripts the agent writes and runs** (2026-12-27). Paths are placed in the directory a literal `cd` chose before
+  their command, for redirects, `-o` files and the paths inline code names as well as for arguments (redirects were
+  read against the session's cwd: after `cd out; cat > job.py <<EOF … ; python3 job.py` the judge saw `./job.py`
+  created and another, missing `out/job.py` run, and the ledger kept the wrong path, so a later `python3 job.py`
+  was not `createdThisSession`). A here-document a command writes to a file whole (`cat > f <<EOF`, `tee f <<EOF`;
+  `ShellAnalysis.writtenCode`) and a later command of the same line that runs that file: the execute target gets
+  `writtenByThisCall` and the paths the code names become targets (`fromInlineCode`), as for `python3 - <<EOF`. A
+  script the ledger says this session created, run by a later call: the execute target carries `source`, the
+  file's text as it is at that moment, before the call's own commands (a `sed -i` in front of the run) change it (untrusted, secrets masked, 6000 characters, `sourceTruncated` past that; two scripts
+  a request; files up to 256 KB), and the paths it names are targets with `fromScript`. A file the session did not
+  create is never read for this, also one it only edited; `writtenByThisCall` says the call writes the file first,
+  not that nothing after changes it: the judge reads `input` for that. The judge's question tells it where the code is in each case; before, it pointed at
+  `actionTrace`, which never holds a here-document's text.
   **createdThisSession** comes from the session ledger: what this session's observed actions created (Write, `mkdir`,
   `touch`, `>` redirects, `-o`/`--output` files, packages, `docker run`, `tmux new`), with spoof checks:
   - paths by their **resolved real path** (a link the agent made to elsewhere is not "its" target), counted when a

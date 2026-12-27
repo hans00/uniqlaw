@@ -67,10 +67,15 @@ export interface ShellAnalysis extends ShellShape {
   remote: { via: string; host: string; commands: string[][] }[];
   /** Text of `#` comments (outside quotes). */
   comments: string[];
-  /** File redirections and their targets (`> out.txt` overwrites, `>> log` appends, `< in` reads). */
-  redirects: { op: ">" | ">>" | "<"; target: string }[];
-  /** Code handed to an interpreter (`python3 -c '…'`, `node -e '…'`, `python3 - <<EOF`): read for the paths it names. */
-  inlineCode: { lang: string; code: string }[];
+  /** File redirections and their targets (`> out.txt` overwrites, `>> log` appends, `< in` reads). `cmd`: how many of
+   *  `commands` come before the command it belongs to (a `cd` among those sets its directory). */
+  redirects: { op: ">" | ">>" | "<"; target: string; cmd?: number }[];
+  /** Code handed to an interpreter (`python3 -c '…'`, `node -e '…'`, `python3 - <<EOF`): read for the paths it names.
+   *  `cmd` as in `redirects`. */
+  inlineCode: { lang: string; code: string; cmd?: number }[];
+  /** A here-document a command writes to a file as its whole content (`cat > job.py <<EOF`, `tee job.py <<EOF`):
+   *  when a later command runs that file, its code is in this command line. `cmd` as in `redirects`. */
+  writtenCode: { file: string; code: string; cmd: number }[];
   /** Command words written as a path outside the system binary directories (`.venv/bin/pip`, `./run.sh`), as written. */
   localCommands: string[];
   /** Script files named by a literal path (`bash scripts/x.sh`, `python3 job.py`, `./run.sh`, `. env.sh`): the file is
@@ -390,7 +395,7 @@ const DOCKER_ARGS = new Set(["-e", "--env", "-v", "--volume", "-w", "--workdir",
 const SSH_OPT_ARGS = new Set(["-p", "-i", "-l", "-o", "-F", "-J", "-L", "-R", "-D", "-W", "-b", "-c", "-E", "-e", "-I", "-m", "-O", "-Q", "-S", "-w", "-B"]);
 
 const emptyAnalysis = (dialect: ShellDialect): ShellAnalysis => ({
-  commands: [], remote: [], comments: [], redirects: [], inlineCode: [], localCommands: [], scriptFiles: [], sequential: true, segments: 0, hasSubstitution: false, hasPipeToShell: false, wrappers: [],
+  commands: [], remote: [], comments: [], redirects: [], inlineCode: [], writtenCode: [], localCommands: [], scriptFiles: [], sequential: true, segments: 0, hasSubstitution: false, hasPipeToShell: false, wrappers: [],
   unresolvable: false, unresolvableReasons: [], dialect, parsed: isParsedDialect(dialect), dialectSwitches: [],
 });
 
@@ -410,11 +415,14 @@ export function analyzeShell(src: string, dialect: ShellDialect = "bash", depth 
   if (!ok) unres("unbalanced quotes or here-document");
   // zsh glob qualifiers run code (`*(e:'…':)`, `*(+f)`); an unknown shell may be zsh.
   if (wordParen && (dialect === "zsh" || dialect === "unknown")) unres("zsh glob qualifier or pattern group");
-  for (const t of toks) if (t.t === "redir") out.redirects.push({ op: t.op, target: t.target });
   if (subs.length || !sequentialCd(toks)) out.sequential = false;
   const merge = (a: ShellAnalysis) => {
     out.sequential &&= a.sequential;
-    out.commands.push(...a.commands); out.comments.push(...a.comments); out.redirects.push(...a.redirects); out.remote.push(...a.remote); out.inlineCode.push(...a.inlineCode); out.localCommands.push(...a.localCommands); out.scriptFiles.push(...a.scriptFiles);
+    // Positions among the commands (`cmd`) move with the commands they are merged after.
+    const off = out.commands.length;
+    const at = <T extends { cmd?: number }>(x: T) => ({ ...x, cmd: (x.cmd ?? 0) + off });
+    out.commands.push(...a.commands); out.comments.push(...a.comments); out.redirects.push(...a.redirects.map(at)); out.remote.push(...a.remote); out.inlineCode.push(...a.inlineCode.map(at));
+    out.writtenCode.push(...a.writtenCode.map(at)); out.localCommands.push(...a.localCommands); out.scriptFiles.push(...a.scriptFiles);
     out.hasSubstitution ||= a.hasSubstitution; out.hasPipeToShell ||= a.hasPipeToShell;
     for (const r of a.unresolvableReasons) unres(r);
     out.wrappers.push(...a.wrappers); out.dialectSwitches.push(...a.dialectSwitches);
@@ -422,18 +430,25 @@ export function analyzeShell(src: string, dialect: ShellDialect = "bash", depth 
   if (subs.length) out.hasSubstitution = true;
   for (const s of subs) merge(analyzeShell(s, dialect, depth + 1));
   // Simple commands: words between separators, with what feeds their stdin.
-  let seg: Seg = { words: [], piped: false, heredocs: [], herestrings: [], stdinFile: false };
+  let seg: Seg = plainSeg([]);
   const segments: Seg[] = [];
-  const close = (next: Seg) => { if (seg.words.length) segments.push(seg); seg = next; };
+  const close = (next: Seg) => { if (seg.words.length || seg.redirs.length) segments.push(seg); seg = next; };
   for (const t of toks) {
-    if (t.t === "op" && SEP_OPS.has(t.v)) { close({ words: [], piped: t.v === "|" || t.v === "|&", heredocs: [], herestrings: [], stdinFile: false }); continue; }
+    if (t.t === "op" && SEP_OPS.has(t.v)) { close({ ...plainSeg([]), piped: t.v === "|" || t.v === "|&" }); continue; }
     if (t.t === "w") seg.words.push(t.w);
     else if (t.t === "heredoc") seg.heredocs.push(t.body);
     else if (t.t === "herestring") seg.herestrings.push(t.w);
-    else if (t.t === "redir" && t.op === "<") seg.stdinFile = true;
+    else if (t.t === "redir") { seg.redirs.push({ op: t.op, target: t.target }); if (t.op === "<") seg.stdinFile = true; }
   }
   close(seg);
-  for (const s of segments) runSimple(s, dialect, depth, out, merge, unres);
+  for (const s of segments) {
+    const cmd = out.commands.length;
+    const inline = out.inlineCode.length;
+    if (s.words.length) runSimple(s, dialect, depth, out, merge, unres);
+    for (const r of s.redirs) out.redirects.push({ ...r, cmd });
+    for (const ic of out.inlineCode.slice(inline)) ic.cmd ??= cmd;
+    for (const file of heredocFiles(s)) out.writtenCode.push({ file, code: s.heredocs[0]!, cmd });
+  }
   out.segments = out.commands.length + out.remote.reduce((n, r) => n + r.commands.length, 0);
   out.wrappers = [...new Set(out.wrappers)];
   out.dialectSwitches = [...new Set(out.dialectSwitches)];
@@ -450,8 +465,23 @@ function braceExpand(w: Word): string[] | undefined | null {
   return m[2]!.split(",").map((alt) => m[1]! + alt + m[3]!);
 }
 
-type Seg = { words: Word[]; piped: boolean; heredocs: string[]; herestrings: Word[]; stdinFile: boolean };
-const plainSeg = (words: Word[]): Seg => ({ words, piped: false, heredocs: [], herestrings: [], stdinFile: false });
+type Seg = { words: Word[]; piped: boolean; heredocs: string[]; herestrings: Word[]; stdinFile: boolean; redirs: { op: ">" | ">>" | "<"; target: string }[] };
+const plainSeg = (words: Word[]): Seg => ({ words, piped: false, heredocs: [], herestrings: [], stdinFile: false, redirs: [] });
+
+/** The files a command writes its one here-document to, whole: `cat > f <<EOF` (no file arguments, not appended)
+ *  and `tee f <<EOF`. A name that comes from a variable or substitution is not one. */
+function heredocFiles(s: Seg): string[] {
+  if (s.heredocs.length !== 1 || s.piped) return [];
+  const words = s.words.slice(Math.max(0, s.words.findIndex((w) => !isAssign(w))));
+  const first = words[0];
+  if (!first || first.dyn) return [];
+  const name = base(first.value);
+  const args = words.slice(1);
+  const literal = (f: string) => !!f && !/[$`*?]/.test(f);
+  if (name === "cat" && args.every((w) => !w.dyn && w.value.startsWith("-"))) return s.redirs.filter((r) => r.op === ">" && literal(r.target)).map((r) => r.target);
+  if (name === "tee" && !args.some((w) => w.dyn || /^(-[A-Za-z]*a[A-Za-z]*|--append)$/.test(w.value))) return args.filter((w) => !w.value.startsWith("-") && literal(w.value)).map((w) => w.value);
+  return [];
+}
 
 /** Value of option `-x val` / `-xval` / `--long val` / `--long=val` at args[k], or undefined. `short`: the option's
  *  letter, matched also at the end of a cluster (`-avze ssh`). Returns [value, words consumed]. */
