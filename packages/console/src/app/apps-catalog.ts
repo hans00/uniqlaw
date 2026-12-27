@@ -2,10 +2,11 @@
 // plus 31 of our own, as JSON Schema; what an app's components must satisfy before they are saved; and the composite
 // components, which are rewritten here into plain ones so that no end has to draw them. Shared by the daemon (app_save
 // checks with it), the console, the phone app and the desktop app: relative imports only, no package.
-import { Schemas, a2uiSchemas, clone, getAt, type Catalog, type Component, type Issue, type Json, type Obj, type Surface } from "./apps-model.ts";
+import { Schemas, a2uiSchemas, clone, getAt, resolve, type Catalog, type Component, type Issue, type Json, type Obj, type Surface } from "./apps-model.ts";
 import { A2UI_AGENT_TO_RENDERER, A2UI_BASIC_CATALOG, A2UI_COMMON_TYPES, A2UI_FOUNDATION_FUNCTIONS, A2UI_RENDERER_TO_AGENT } from "./apps-a2ui.ts";
 import { MAX_CANVAS_DEPTH, MAX_CANVAS_NODES, NODE_TYPES, canvasScene, parseColor, parsePath, parseTransform, TONE_NAMES, type Palette } from "./apps-canvas.ts";
 import { BASIC_ICON_NAMES, EXTRA_ICON_NAMES } from "./apps-icons.ts";
+import { VEGA_CATALOG_ID, VEGA_HEIGHT, checkVega, vegaChart } from "./apps-vega.ts";
 
 export const CATALOG_ID = "uniqlaw:apps/v1";
 /** How deep a tree may be, the root being 0: the desktop window is compiled with this many levels (design §4.3). */
@@ -184,10 +185,23 @@ export function notDrawnNote(types: string[], table: Record<AppClient, string[]>
   return parts.length ? `shown as a placeholder: ${parts.map((x) => `in ${names[x.c]}: ${x.list.join(", ")}`).join("; ")}` : undefined;
 }
 
+/** A2UI's own VegaChart catalog (design §4.11), as it is published: one component, whose `spec` is Vega-Lite. A
+ *  component of it says so with `@catalogId`, as A2UI v1.0 has it for a surface of more than one catalog. */
+export const VEGA_CATALOG: Catalog = { $schema: "https://json-schema.org/draft/2020-12/schema", $id: VEGA_CATALOG_ID, protocolVersion: "1.0", catalogId: VEGA_CATALOG_ID,
+  components: { VegaChart: { type: "object", properties: { component: { const: "VegaChart" }, spec: { $ref: "common_types.json#/$defs/DynamicValue" }, height: { $ref: "common_types.json#/$defs/DynamicNumber", default: VEGA_HEIGHT } }, required: ["component", "spec"] } } };
+/** The components of the other catalogs that are drawn. */
+export const OTHER_COMPONENT_NAMES: string[] = Object.keys(VEGA_CATALOG.components);
+/** The catalogs every end draws (A2UI's `supportedCatalogIds`): ours, and VegaChart's. */
+export const SUPPORTED_CATALOG_IDS: string[] = [CATALOG_ID, VEGA_CATALOG_ID];
+
 let cached: Schemas | undefined;
 /** The A2UI v1.0 schemas with our catalog put in. */
 export function appSchemas(): Schemas {
-  return (cached ??= a2uiSchemas({ common: A2UI_COMMON_TYPES, agentToRenderer: A2UI_AGENT_TO_RENDERER, rendererToAgent: A2UI_RENDERER_TO_AGENT }, CATALOG));
+  if (cached) return cached;
+  // One document to check against: our catalog's components and the other catalogs', each by its name.
+  const all = clone(CATALOG), components = all.components as Obj;
+  for (const [name, schema] of Object.entries(VEGA_CATALOG.components)) { components[name] = clone(schema); (((all.$defs as Obj).anyComponent as Obj).oneOf as Obj[]).push({ $ref: `#/components/${name}` }); }
+  return (cached = a2uiSchemas({ common: A2UI_COMMON_TYPES, agentToRenderer: A2UI_AGENT_TO_RENDERER, rendererToAgent: A2UI_RENDERER_TO_AGENT }, all as Catalog));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -471,6 +485,22 @@ export function checkApp(components: Json | undefined, actions: string[], data: 
     const found = checkCanvas(c, data);
     for (const issue of found.errors) errors.push({ path: `/ui/${c.id}${issue.path}`, message: issue.message });
     for (const issue of found.warnings) warnings.push({ path: `/ui/${c.id}${issue.path}`, message: issue.message });
+  }
+  // Which catalog a component is of: ours when it does not say, and then only the ones that are drawn.
+  for (const c of valid) {
+    const of = c["@catalogId"], own = c.component in VEGA_CATALOG.components ? VEGA_CATALOG_ID : CATALOG_ID;
+    if (of === undefined ? own !== CATALOG_ID : of !== own) errors.push({ path: `/ui/${c.id}${of === undefined ? "" : "/@catalogId"}`, message: own === CATALOG_ID ? `${c.component} is of this app's own catalog: leave "@catalogId" out` : `${c.component} is of another catalog: add "@catalogId": "${own}"` });
+    if (c.component !== "VegaChart") continue;
+    // The spec as it is written is refused when it is outside the subset. One that is in the data is only what the
+    // data has now, and the data changes without the app being saved: that is said, and the chart says it too.
+    const from = isObj(c.spec) && typeof c.spec["@path"] === "string" ? c.spec["@path"] : undefined, spec = from !== undefined ? getAt(data, from) : c.spec;
+    if (spec === undefined || (isObj(c.spec) && typeof c.spec["@call"] === "string")) continue;
+    const found = checkVega(spec, "/spec");
+    for (const issue of found.errors) (from === undefined ? errors : warnings).push({ path: `/ui/${c.id}${issue.path}`, message: from === undefined ? issue.message : `the spec in the data (${from}) can't be drawn: ${issue.message}` });
+    for (const issue of found.warnings) warnings.push({ path: `/ui/${c.id}${issue.path}`, message: issue.message });
+    if (found.errors.length) continue;
+    const drawn = vegaChart(resolve(spec, { data, scope: "" }), { height: typeof c.height === "number" ? c.height : undefined });
+    if (drawn.error) warnings.push({ path: `/ui/${c.id}/spec`, message: `with the data as it is now: ${drawn.error}` });
   }
   const later = notDrawnNote(expand(valid).map((c) => c.component));
   if (later) warnings.push({ path: "/ui", message: later });

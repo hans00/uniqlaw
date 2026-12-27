@@ -702,6 +702,16 @@ A2UI v1.0 有哪些擴充點（以 repo 裡留存的 v1.0 schema 和 [a2ui-proje
 - **超出子集的 spec 在存檔時就拒絕**，錯誤訊息指出是哪個屬性，讓 agent 改寫。寫出來的 spec 仍然是合法的 Vega-Lite，所以模型本來就會寫，貼到 Vega 的線上編輯器也能看。有一篇論文量過「驗證後重試」對 Vega-Lite 有效（最多五輪後視覺化錯誤率 0.0%，[arXiv 2601.15385](https://arxiv.org/html/2601.15385v1)）；這支持「拒絕並讓 agent 重寫」的做法，不代表模型寫 Vega-Lite 比寫別的格式好。
 - **怎麼畫。** 共用模組裡的編譯器把 spec 加資料算成 §4.10 的 Canvas 節點（軸、格線、圖例、mark），文字寬度用同一個估算函式，所以三端的版面相同。桌面那一端由 TS 那一側編譯後把節點送給視窗，和現在的做法一樣。`tooltip` 用 Canvas 的 `pointer`。
 - **測試。** 真的 Vega 當對照組，只在測試裡用（devDependency）：同一份 spec 由 Vega 在 Bun 裡不帶 DOM 跑出 scenegraph，和我們的輸出比刻度、位置、數量。Vega 在 Bun 裡這樣跑得起來，一張疊層的長條圖編譯約 13–20 毫秒（2026-12-26 實測，Bun 1.3.9；要用 1.5.0 再確認）。官方的 Vega-Lite JSON Schema 有 1.9 MB，也只在測試裡用。
+- **P5 已實作**（2026-12-27）。`console/src/app/apps-vega.ts`（驗證和編譯）和 `apps-vega-data.ts`（刻度、數字和時間的格式、aggregate、bin、stack），都不 import 套件。和上面寫的不一樣、或上面沒寫到的地方：
+  - **多做的**：channel `xOffset` / `yOffset`（並排的長條）、`text`、`facet` / `row` / `column`；transform `fold`（寬表轉長表，不用運算式）；scale 的 `scheme`（`tableau10`、`viridis`、`blues` 等 27 個）。
+  - **大小**：圖照 spec 的 `width`（沒寫就是 360）和元件的 `height`（預設 290，A2UI 定的）編譯成一個 viewBox，再由 Canvas 等比例縮放，最多放大到 1.5 倍。所以同一張圖在三端的版面完全一樣，字會跟著縮放。圖例固定放在圖的下面，y 軸的標題放在圖的上面（橫著寫），和 Vega 的預設位置不同。
+  - **Tooltip 不用 `pointer` 綁定**：`pointer` 是 app 的資料，圖表自己的狀態不該寫進去。改成元件自己記「現在是哪一個 mark」：三端都是點一下顯示、再點一下或點別處收起來；web 另外支援滑鼠移過去就顯示。不會送任何東西到 daemon。
+  - **存檔時的檢查**：寫死在元件裡的 spec 超出子集是**錯誤**，指出屬性的路徑（`/ui/<id>/spec/transform/0/calculate`）。整份 spec 綁到資料（`{"@path": …}`）時只是**警告**，因為資料之後還會變，存檔時擋不住；畫面上那張圖會顯示「This chart can't be drawn」和第一個原因，app 其他部分照常。只影響外觀的屬性（`config`、`axis` 的樣式等）是警告，會被忽略。
+  - **`@catalogId`**：`VegaChart` 一定要寫 `"@catalogId": "https://a2ui.org/specification/v1_0/catalogs/vegachart/catalog.json"`，沒寫是錯誤（訊息裡有要加的那一行）。`SUPPORTED_CATALOG_IDS` 是三端共用的清單。
+  - **和 Vega 刻意不同的地方**：`text` mark 的數字有千分位（Vega 沒有）；`rule` 畫在固定值（`datum`）時只畫一條（Vega 每列資料畫一條，疊在一起）；分類的顏色預設用我們自己的色盤（十色，深淺兩種底色上都看得清楚），不是 Vega 的 `tableau10`；軸、格線和文字的顏色跟著主題。
+  - **上限**：一張圖編譯出來超過約 1940 個節點（Canvas 的上限 2000 減掉軸和圖例）就不畫，顯示原因。
+  - **差異測試**（`console/test/apps-vega.test.ts`）：25 張圖（疊層、並排、折線、面積、散佈、直方圖、熱圖、圓餅、layer、facet、concat、時間軸、各種 transform）由 vega-lite 6 編譯、vega 6 不帶 DOM 跑出 scenegraph，比 mark 的數量、位置、大小（容許 0.5 個單位）和軸的刻度文字。刻度、數字格式、時間格式、bin 另外直接和 `vega.scale`、`vega.format`、`vega.bin` 比。26 份超出子集的 spec 各自被拒絕在正確的路徑上。Bun 1.5.0 下 Vega 照樣跑得起來。編譯一張圖 0.2–4 毫秒。
+  - **三端實測**：web console（Chrome）、桌面視窗（Xvfb，`gui.test.ts` 新增 13m、13n 兩步）、手機（Pixel 7 Pro）都畫得出來，tooltip 都能點出來。
 - **現有的 `Chart` 元件留著。** 六種簡單的圖已經做好，寫起來也短；之後可以把它改成內部轉成 Vega-Lite 子集再走同一個編譯器，但不急。
 - **不採用的：** ECharts 的 option（Apache-2.0，可以不帶 DOM 輸出 SVG 字串，但 gzip 後 368 KB，而且輸出是 SVG 字串不是我們的節點）、Chart.js（只畫 canvas）、Plotly（gzip 後 1.44 MB）、Observable Plot（是 JS API，不是 JSON）、自訂規格（模型不認識，沒有任何好處）。
 
@@ -815,6 +825,8 @@ A2UI v1.0 有哪些擴充點（以 repo 裡留存的 v1.0 schema 和 [a2ui-proje
 順序是 Canvas、圖表、邏輯：圖表的輸出就是 Canvas 的節點，邏輯畫東西也是寫 Canvas 的節點，所以 Canvas 要先有。
 
 **P4 做完了**（2026-12-27）。Spike 的結果在附錄 B；照它改的地方：桌面的做法（§4.10）、節點上限和 `onDrag` 的節流（§4.10）、手機不換 Skia（§4.10）。
+
+**P5 做完了**（2026-12-27）。實作的細節和跟原設計不同的地方寫在 §4.11 的「P5 已實作」。
 
 哪些要先做 spike：
 

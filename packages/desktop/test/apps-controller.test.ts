@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expand } from "@uniqlaw/console/apps-catalog";
+import { VEGA_CATALOG_ID, vegaChart } from "@uniqlaw/console/apps-vega";
 import type { Component, Json } from "@uniqlaw/console/apps-model";
 import type { AppDoc, AppSummary } from "@uniqlaw/console/apps-state";
 import { AppsController, type AppRowsCommand, type AppsDeps } from "../src/apps-controller.ts";
@@ -487,6 +488,32 @@ test("a canvas: a tap says what it was on; a drag moves what the app bound to th
   // The drag's end is an action of the manifest: it carries the knob as it is on this screen, and the pointer.
   expect(x.actions).toEqual([{ name: "set", params: { what: "knob", value: 190, x: 150, y: 55, startX: 60, startY: 50, target: "knob" }, link: "" }]);
   c.stop();
+});
+
+test("a chart: a click on a mark makes it say what it stands for; another click, or one next to it, puts that away", async () => {
+  const spec = { data: { values: { "@path": "/rows" } }, mark: "bar", encoding: { x: { field: "k", type: "nominal" }, y: { field: "v", type: "quantitative" }, tooltip: [{ field: "k" }, { field: "v" }] } };
+  const data = { rows: [{ k: "a", v: 3 }, { k: "b", v: 5 }] };
+  const { x, row, say, open } = setup(doc({ ui: expand(ui({ id: "board", component: "VegaChart", "@catalogId": VEGA_CATALOG_ID, spec })), data }));
+  await open();
+  expect(row("board")).toMatchObject({ kind: "canvas", flag: true, w: 360, h: 290 });
+  // Where the second bar is, as the shared module lays the chart out.
+  const cell = vegaChart({ ...spec, data: { values: data.rows } }).cells[0]!, bar = cell.marks[0]!.items[1]!, bx = cell.plot.x + Number(bar.x) + Number(bar.width) / 2, by = cell.plot.y + Number(bar.y) + Number(bar.height) / 2;
+  const tap = async (px: number, py: number) => { await say.canvas("board", px, py, "down"); await say.canvas("board", px, py, "up"); };
+  expect(row("board").text).not.toContain(">k: b</text>");
+  await tap(bx, by);
+  expect(row("board").text).toContain(">k: b</text>");
+  expect(row("board").text).toContain(">v: 5</text>");
+  await tap(bx, by);
+  expect(row("board").text).not.toContain(">k: b</text>");
+  await tap(bx, by);
+  await tap(2, 2);
+  expect(row("board").text).not.toContain(">k: b</text>");
+  // A drag over it is not a click, and nothing of a chart goes to the daemon.
+  await say.canvas("board", bx, by, "down");
+  await say.canvas("board", bx + 40, by, "move");
+  await say.canvas("board", bx + 40, by, "up");
+  expect(row("board").text).not.toContain(">k: b</text>");
+  expect(x.actions).toEqual([]);
 });
 
 test("a canvas: a long press, and drags that go to the daemon at a pace", async () => {

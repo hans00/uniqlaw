@@ -17,6 +17,7 @@ import type { ViewState } from "../src/view.ts";
 import { DBus, Variant, isAlive, readRuntime } from "@uniqlaw/daemon";
 import { anotherMain, cleanup, cleanups, pairedNode, unpairedNode, waitFor } from "./pair.ts";
 import { GALLERY_ACTIONS, GALLERY_DATA, GALLERY_UI } from "../../console/test/apps-fixtures.ts";
+import { VEGA_CATALOG_ID, vegaChart } from "@uniqlaw/console/apps-vega";
 
 const isolated = process.env.UNIQLAW_GUI_TEST === "1" && !!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY && !!windowBinary();
 process.env.XDG_STATE_HOME = mkdtempSync(join(tmpdir(), "uq-desktop-gui-xdg-"));
@@ -283,6 +284,14 @@ test.skipIf(!isolated)("Apps: the main agent's app in the window, a switch press
   // The gallery's two canvases at the top of a page of their own.
   store.save("drawing", { manifest: { name: "Drawing", actions }, data: { ...(GALLERY_DATA as Record<string, unknown>), log: [] } as never,
     ui: [{ id: "root", component: "Column", children: ["canvas", "canvas_data"] }, ...GALLERY_UI.filter((c) => c.id === "canvas" || c.id === "canvas_data")] });
+  // Charts written as Vega-Lite (A2UI's VegaChart), reading the app's rows.
+  const sales = ["North", "South", "East", "West"].flatMap((region, r) => ["Tea", "Coffee", "Cocoa"].map((product, i) => ({ region, product, units: 60 + ((r * 37 + i * 53) % 90) })));
+  const barsSpec = { description: "Units by region", data: { values: { "@path": "/sales" } }, mark: "bar", encoding: { x: { field: "region", type: "nominal" }, y: { field: "units", type: "quantitative", aggregate: "sum" },
+    color: { field: "product", type: "nominal" }, tooltip: [{ field: "region" }, { field: "product" }, { field: "units", aggregate: "sum" }] } };
+  const ringSpec = { description: "Share by product", data: { values: { "@path": "/sales" } }, mark: { type: "arc", innerRadius: 45 }, encoding: { theta: { field: "units", type: "quantitative", aggregate: "sum" }, color: { field: "product", type: "nominal" } } };
+  const vega = (id: string, spec: unknown) => ({ id, component: "VegaChart", "@catalogId": VEGA_CATALOG_ID, height: 220, spec });
+  store.save("charts", { manifest: { name: "Charts", icon: "chart" }, data: { sales } as never,
+    ui: [{ id: "root", component: "Column", children: ["bars_card", "ring_card"] }, { id: "bars_card", component: "Card", child: "bars" }, { id: "ring_card", component: "Card", child: "ring" }, vega("bars", barsSpec), vega("ring", ringSpec)] as never });
   const bus = await DBus.session();
   cleanups.push(() => bus.close());
   expect(await bus.requestName("org.kde.StatusNotifierWatcher")).toBe(true);
@@ -341,6 +350,20 @@ test.skipIf(!isolated)("Apps: the main agent's app in the window, a switch press
   app.act({ t: "appCanvas", key: "canvas", x: 150, y: 54, scale: 2, phase: "up", n: 4 });
   await waitFor(() => JSON.stringify(store.load("drawing")?.data).includes('"log":["set"]'), 10_000, "the drag's end ran its action");
   await shot("13l-app-canvas-dragged");
+  // Charts: drawn as canvases; a click on a bar makes it say what it stands for.
+  app.act({ t: "selectApp", id: "charts" });
+  await app.until((x) => x.app.id === "charts" && !x.app.loading, "the charts opened");
+  await waitFor(() => row("bars")?.kind === "canvas" && row("ring")?.kind === "canvas", 10_000, "the charts as canvases");
+  expect(row("bars")).toMatchObject({ w: 360, h: 220, max: 540, flag: true, label: "Units by region" });
+  expect(row("ring")).toMatchObject({ flag: false, label: "Share by product" });
+  for (const word of ["North", "Cocoa", "Sum of units"]) expect(row("bars")!.text).toContain(`>${word}</text>`);
+  await shot("13m-app-charts");
+  const cell = vegaChart({ ...barsSpec, data: { values: sales } } as never, { height: 220 }).cells[0]!, bar = cell.marks[0]!.items[4]!, bx = cell.plot.x + Number(bar.x) + Number(bar.width) / 2, by = cell.plot.y + Number(bar.y) + Number(bar.height) / 2;
+  app.act({ t: "appCanvas", key: "bars", x: bx, y: by, scale: 1.5, phase: "down", n: 5 });
+  app.act({ t: "appCanvas", key: "bars", x: bx, y: by, scale: 1.5, phase: "up", n: 6 });
+  await waitFor(() => /<text[^>]*>region: \w+<\/text>/.test(row("bars")?.text ?? ""), 10_000, "what the bar says");
+  expect(row("bars")!.text).toMatch(/>Sum of units: \d+<\/text>/);
+  await shot("13n-app-chart-touched");
   // Back to all of them.
   app.act({ t: "selectApp", id: "" });
   await app.until((x) => x.app.id === "", "the wall of apps");

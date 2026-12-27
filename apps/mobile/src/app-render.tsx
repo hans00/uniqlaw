@@ -15,6 +15,7 @@ import * as ImagePicker from "expo-image-picker";
 import { useAudioPlayer, useAudioPlayerStatus } from "expo-audio";
 import { VideoView, useVideoPlayer } from "expo-video";
 import { buildTree, type Json, type Obj, type TreeNode } from "../../../packages/console/src/app/apps-model.ts";
+import { vegaCanvas, vegaChart, vegaTap } from "../../../packages/console/src/app/apps-vega.ts";
 import { appSchemas } from "../../../packages/console/src/app/apps-catalog.ts";
 import { DRAG_SLOP, DragGate, Gesture, LONG_PRESS_MS, Pictures, Tween, canvasScene, canvasSize, hitTest, isLocalAction, pointerParams, sceneImages, toViewBox, transitionOf, viewBoxOf, type CanvasEvent, type GestureStep, type Palette } from "../../../packages/console/src/app/apps-canvas.ts";
 import { canvasLayers, defEls, nodeEl, pictureName, type SvgEl } from "./app-canvas.ts";
@@ -70,7 +71,7 @@ const Room = createContext(0);
 function useTile(): string { const c = useColors(), inCard = useContext(InCard); return inCard ? surfaces(c).tile : blend(c.fg, c.bg, c.dark ? 0.09 : 0.07); }
 /** The same, tinted with the accent: something that is on. */
 function useTint(): string { const c = useColors(), inCard = useContext(InCard); return inCard ? surfaces(c).tint : blend(c.accent, c.bg, c.dark ? 0.2 : 0.14); }
-const WIDE = new Set(["Tile", "TextField", "Slider", "Search", "Chart", "Table", "Map", "Canvas", "Calendar", "Markdown", "Card", "Column", "List", "Grid", "Tabs", "Accordion", "Banner", "Video", "AudioPlayer", "Timeline", "ChoicePicker", "DateTimeInput", "DateRange", "ColorPicker"]);
+const WIDE = new Set(["Tile", "TextField", "Slider", "Search", "Chart", "VegaChart", "Table", "Map", "Canvas", "Calendar", "Markdown", "Card", "Column", "List", "Grid", "Tabs", "Accordion", "Banner", "Video", "AudioPlayer", "Timeline", "ChoicePicker", "DateTimeInput", "DateRange", "ColorPicker"]);
 
 /** The whole app: its tree from "root". */
 export function AppSurface({ host }: { host: AppHost }) {
@@ -148,6 +149,7 @@ function Draw({ n, host, top }: P & { top: boolean }) {
     case "Calendar": return <Calendar n={n} host={host} />;
     case "Map": return <MapBox n={n} host={host} />;
     case "Canvas": return <CanvasBox n={n} host={host} />;
+    case "VegaChart": return <VegaChartBox n={n} host={host} />;
   }
   return <Placeholder text={t("Unknown component: {component}", { component: n.type })} />;
 }
@@ -983,16 +985,27 @@ const CanvasLayer = memo(function CanvasLayer({ els, defs, width, height, viewBo
   </View>;
 }, (a, b) => a.defs === b.defs && a.width === b.width && a.height === b.height && a.viewBox === b.viewBox && a.els.length === b.els.length && a.els.every((e, i) => e === b.els[i]));
 
-function CanvasBox({ n, host }: P) {
-  const c = useColors(), ink = useContext(Ink) ?? c.fg, o = n.component, [room, onLayout] = useWidth(), win = useWindowDimensions();
+/** A chart (design §4.11): its spec worked out into a Canvas's nodes. The mark that was touched says what it
+ *  stands for; a touch on it again, or next to it, puts that away. */
+function VegaChartBox({ n, host }: P) {
+  const [active, setActive] = useState<string | null>(null);
+  const spec = host.state.value(n, "spec"), height = host.state.value(n, "height"), key = JSON.stringify([spec, height]);
+  const chart = useMemo(() => vegaChart(spec, { height, active }), [key, active]);
+  return <CanvasBox n={n} host={host} drawn={{ component: vegaCanvas(chart), nodes: chart.nodes as Json, label: chart.label, tap: (target) => setActive((old) => vegaTap(chart, old, target)) }} />;
+}
+/** What a view of a Canvas draws when it is not a Canvas component's own nodes: a chart's. */
+interface Drawn { component: Obj; nodes: Json; label: string; tap(target: string | null): void }
+
+function CanvasBox({ n, host, drawn }: P & { drawn?: Drawn }) {
+  const c = useColors(), ink = useContext(Ink) ?? c.fg, o = drawn ? drawn.component : n.component, [room, onLayout] = useWidth(), win = useWindowDimensions();
   const palette = useMemo<Palette>(() => ({ fg: ink, neutral: toneColor("neutral", c), info: toneColor("info", c), success: toneColor("success", c), warning: toneColor("warning", c), error: toneColor("error", c) }), [ink, c]);
-  const input = { viewBox: o.viewBox, nodes: host.state.value(n, "nodes"), defs: o.defs }, key = JSON.stringify(input);
+  const input = { viewBox: o.viewBox, nodes: drawn ? drawn.nodes : host.state.value(n, "nodes"), defs: o.defs }, key = JSON.stringify(input);
   const scene = useMemo(() => canvasScene(input, palette), [key, palette]);
   const box = viewBoxOf(o.viewBox) ?? [0, 0, 100, 100], size = canvasSize(box, room || 1, o.width, Math.round(win.height * 0.8));
   const tween = useRef(new Tween()), frame = useRef(0), [, tick] = useState(0), last = useRef<unknown>(undefined);
   const gesture = useRef(new Gesture()), gate = useRef(new DragGate()), long = useRef<ReturnType<typeof setTimeout> | undefined>(undefined), from = useRef({ px: 0, py: 0, x: 0, y: 0 });
-  const live = useRef({ n, host, scene, size });
-  live.current = { n, host, scene, size };
+  const live = useRef({ n, host, scene, size, drawn });
+  live.current = { n, host, scene, size, drawn };
   // A new scene: there at once, or over the transition's time from what was showing.
   if (last.current !== scene) { last.current = scene; tween.current.set(scene, transitionOf(o.transition), Date.now()); }
   const now = Date.now(), shown = tween.current.frame(now) ?? scene, moving = tween.current.moving(now);
@@ -1023,7 +1036,8 @@ function CanvasBox({ n, host }: P) {
   const drags = bound || o.onDragStart !== undefined || o.onDrag !== undefined || o.onDragEnd !== undefined, any = drags || o.onTap !== undefined || o.onLongPress !== undefined;
   const run = (step: GestureStep | undefined): void => {
     if (!step) return;
-    const { n: node, host: h } = live.current, oo = node.component;
+    const { n: node, host: h, drawn: own } = live.current, oo = node.component;
+    if (own) { if (step.events.includes("onTap")) own.tap(step.pointer.target); return; }
     if (isObj(oo.pointer) && typeof oo.pointer["@path"] === "string") h.write(node, "pointer", step.pointer);
     for (const name of step.events as CanvasEvent[]) {
       const action = oo[name];
@@ -1053,7 +1067,7 @@ function CanvasBox({ n, host }: P) {
     onResponderRelease: (e: GestureResponderEvent) => { const p = at(e); end(gesture.current.up(p.x, p.y)); },
     onResponderTerminate: () => end(gesture.current.cancel()),
   } : {};
-  const label = a11y(n, host);
+  const label = a11y(n, host) ?? drawn?.label;
   return <View onLayout={onLayout} style={{ alignSelf: "stretch", alignItems: "center" }}>
     {room > 0 ? <View {...touch} accessible accessibilityRole="image" accessibilityLabel={label} style={{ width: size.width, height: size.height }}>
       {els.map((layer, i) => <CanvasLayer key={i} els={layer} defs={defs} width={size.width} height={size.height} viewBox={box.join(" ")} />)}
