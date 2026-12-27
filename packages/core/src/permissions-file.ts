@@ -120,7 +120,8 @@ export type NativeAutonomy = "ask" | "auto";
  *  - a remote caller drives the session (inbound A2A): nobody there is trusted with the provider's own judgement.
  * A judge does not (it did until 2026-12-28): it reviews what the provider's mode still asks about, before the
  * operator, and is not asked about every step the mode settles by itself.
- * A profile that names its provider's mode itself is not asked here (the provider takes the profile's).
+ * A profile that names its provider's mode itself is not asked here (the provider takes the profile's), except for a
+ * remote caller's session: there the providers leave the profile's mode out and ask here.
  */
 export function nativeAutonomy(p: PermissionPolicy, o: { remote?: boolean } = {}): NativeAutonomy {
   if (p.level !== "moderate" && p.level !== "unrestricted") return "ask";

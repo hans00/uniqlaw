@@ -35,6 +35,10 @@ test("policy mapping by level: the sandbox and the approval policy (docs §10.5 
   expect(at("locked", {}, { approvalPolicy: "on-request" })).toBe("on-request");
   expect(at("moderate", {}, { approvalPolicy: "untrusted" })).toBe("untrusted");
   expect(at("moderate", { rules: table([{ rule: "*", action: "allow" }]) }, { approvalPolicy: "untrusted" })).toBe("untrusted");
+  // ... but not for a remote caller's session: the profile's setting is left out, the rules and the level decide.
+  expect(at("moderate", {}, { approvalPolicy: "on-request", remote: true })).toBe("untrusted");
+  expect(at("unrestricted", {}, { approvalPolicy: "never", remote: true })).toBe("untrusted");
+  expect(at("moderate", { rules: table([{ rule: "*", action: "allow" }]) }, { approvalPolicy: "on-request", remote: true })).toBe("never");
 });
 
 test("thread config disables cross-session features and wires the gateway", () => {

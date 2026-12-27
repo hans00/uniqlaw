@@ -40,6 +40,10 @@ test("no whole tool off → no deny rules; locked → plan mode; `allow *` adds 
   expect(permissionArgs(DEFAULT_PERMISSIONS, toolPolicyOf(DEFAULT_PERMISSIONS.rules)).settings.permissions.deny).toBeUndefined();
   expect(permissionArgs(perms([], { level: "locked" })).flags).toEqual(["--mode", "plan"]);
   expect(permissionArgs(allowAll(perms([]))).flags).toEqual([]);
+  // The profile's own mode is taken as is, but not for a remote caller's session (the level names it there).
+  expect(permissionArgs(perms([]), undefined, undefined, "auto").flags).toEqual(["--mode", "auto"]);
+  expect(permissionArgs(perms([]), undefined, undefined, "auto", { remote: true }).flags).toEqual([]);
+  expect(permissionArgs(perms([], { level: "locked" }), undefined, undefined, "auto", { remote: true }).flags).toEqual(["--mode", "plan"]);
   const strict = perms([], { level: "strict" });
   expect(permissionArgs(strict, toolPolicyOf(strict.rules)).settings.permissions.deny).toEqual(["command(*)", "read_url(*)", "execute_url(*)"]);
   // a whole-tool deny with an exception under it isn't off: the hook holds it
