@@ -234,7 +234,7 @@ with full history. So which adapter Claude uses is just a profile setting. Note:
 the jsonl can be very large (it contains `api-request-blob`), so the tail must not read from the beginning.
 
 **Common rules for the Claude adapters (M0 findings)**:
-- **Always set `permissionMode` explicitly**. The user's global settings may have `defaultMode: "auto"`; if unset, the classifier approves directly and our approval is skipped.
+- **Always set `permissionMode` explicitly**. The user's global settings may have `defaultMode: "auto"`; if unset, the classifier approves directly and our approval is skipped. Which mode is set comes from the level (§10.5 "Levels and native modes"), not from the user's settings.
 - **Bus tools get lazy-loaded** (hidden behind ToolSearch) → set them to always-load, or list the tool names directly in the system prompt.
 - **Native messaging socket (unresolved risk)**: `disallowedTools` removes `ListAgents` / `SendMessage`, but interactive mode (tmux) and SDK mode still open `messaging_socket_path` (`-p` mode does not). M1 testing: the binary contains `CLAUDE_CODE_MESSAGING_SOCKET` / `CLAUDE_CODE_MESSAGING_TOKEN`; setting them changes nothing in `-p` init, interactive mode not verified; no public off switch found (`disableMessagingBeyondOwnAgents` is an internal API). **Consequence**: other Claude sessions on the same machine can send messages into a uniqlaw session; that turn has no origin, so core treats it as background output and sends it, per `backgroundNotify`, to the last chat counterpart (which could put external content into the user's chat). **Mitigation direction** (to be verified in M1.5): a separate `CLAUDE_CONFIG_DIR` per instance (peer discovery may be scoped to the config directory); or send unsolicited turns of unknown origin to the operator only.
 - **User hooks carry context across sessions** (for example claude-mem injects previous content in the same cwd) → profile options: a separate cwd per channel, or `settingSources` without `user`.
@@ -982,8 +982,8 @@ interrupted (60 s at most). Judge off: no hook, and the launch flags stay exactl
 Checked on claude 2.1.322: the hook fires in `default` mode only when a dialog would appear; `{}`, an error or an
 unreachable daemon fall through to the dialog; an allow is not remembered; `--settings` hooks also apply under
 `--setting-sources ""`; `disableAllHooks: true` in any settings layer turns it off (then the dialog path works as
-before). Claude runs in `default` permission mode (§10.5), so the hook sees every request Claude would ask about
-(unless `profile.options.permissionMode` overrides it).
+before). With a judge set Claude runs in `default` permission mode (§10.5 "Levels and native modes"), so the hook
+sees every request Claude would ask about (unless `profile.options.permissionMode` overrides it).
 
 **Backends** (`judge.provider`; settings in `judge.options`, `credential` / `model` at the top level are shorthands).
 Every backend asks the same yes/no question (`JUDGE_QUESTION` in core, with `true` / `false` criteria, over the
@@ -1270,6 +1270,72 @@ For one session (channel key, kind, profile):
 | `strict` | moderate's + `deny Bash` · `deny WebFetch` · `deny WebSearch` |
 | `locked` | `deny Edit(**)` · `deny Bash` · `deny WebFetch` · `deny WebSearch` · `deny Mcp` · `deny Agent` |
 
+#### Levels and native modes (2026-12-27)
+
+A provider has a mode of its own for what it does without asking: Claude Code's permission mode, codex's approval
+policy and sandbox, Antigravity's agent mode. The **level** of the instance's own `permissions.json` picks it, on every
+instance for itself (a paired computer reads its own file, §18.4), so one setting says how far an agent goes alone
+whichever coding agent runs. Before this, Claude always ran in `default` and codex in `untrusted`, and every request
+no rule decided came to the operator, also on a computer whose owner had only wanted its agent to get on with the work.
+
+A level answers two things. **The boundary**, held by the provider itself where it can: the preset's rules, as its
+sandbox or as tools turned off (unchanged). **Inside the boundary, who settles a request no rule decides**:
+
+- `moderate`, `unrestricted` → **auto**: the provider's own automatic mode. The level says the agent may work on its
+  own in what it can reach; asking a person about every command there is what the lower levels are for.
+- `strict`, `locked` → **ask**: the provider's asking mode; each such request goes to the judge and the operator.
+
+Three things keep a session at **ask** whatever the level (`nativeAutonomy`), because each says somebody else decides:
+
+- **a judge is set** (`judge`, shadow too): the requests have to reach it. One automatic reviewer, and it is the one
+  the operator configured, with their thresholds, their description of the environment and the audit log (§10.4);
+- **the table has a `default` rule for the session**: such a rule is written to be asked about something
+  (`default Bash(git push *)`), and a provider's automatic mode would settle it without asking;
+- **a remote caller drives the session** (inbound A2A): nothing there is left to a provider's own judgement.
+
+The rule table and the judge work as before under every mode: the live check answers `allow` / `deny` for every call
+before the provider's mode is consulted, and what the provider still asks about passes the core gate.
+
+| Level | Claude Code (claude-tmux, claude-sdk): `--permission-mode` | Codex: sandbox, approval policy | Antigravity (agy): `--mode` | pi, opencode, other ACP agents |
+|---|---|---|---|---|
+| `locked` | `default`. Only reading is left (the preset's tools are off through `--tools`); what Claude still asks about, a read outside its folders, is for a person. Not `plan`: a plan-mode session works towards a plan to be approved, not an answer. Not `dontAsk`: it would refuse those reads with nobody seeing the request. | `read-only`, no network; `untrusted`. The sandbox is the preset (no writes, no network); asking stays on because this level is for sessions that are not trusted to go on alone. | `plan`: agy's read-only mode (as before; checked on 1.5.30). | No mode of their own (below). |
+| `strict` | `default`. The preset leaves edits in the workspace as `default`, to be asked; `acceptEdits` and `auto` would both take exactly those without asking. | `workspace-write` on the workspace, no network; `untrusted`. The shell is off altogether (`deny Bash` → tool policy); what is left that codex asks about goes to the gate. | none named. agy can ask nobody: the hook answers every call from the rules, and what they leave open is refused with a note under any mode. | |
+| `moderate` | `auto`. Claude's classifier settles what it would have asked about and blocks what it finds risky; the workspace boundary of the preset is still the hook's (`deny Edit(**)` outside it holds under `auto`). Not `acceptEdits`: it would still ask about every command. | `workspace-write` with network; `on-request`: what the sandbox allows runs without asking, and codex asks only to go beyond it (codex's own "Auto" preset). The preset's boundary is the sandbox itself, so nothing inside it needs a person. | none named: headless, agy then runs in its `auto` mode where its terminal sandbox works and in its default mode elsewhere. Naming `auto` would fail where there is no sandbox. | |
+| `unrestricted` | `auto`. No preset, but still Claude's own review. Never `bypassPermissions` by the level: it removes Claude's review and reaches protected paths, and an `allow *` rule already gets "ask nothing" through the hook. | `danger-full-access`; `on-request`, which with no sandbox to leave asks nothing. Never codex's bypass flag: the hook has to stay. | none named, as for moderate. Never `--dangerously-skip-permissions`: it turns the terminal sandbox off. | |
+
+- **Codex, in every row**: `never` when the rules allow everything (the last whole `*` rule is `allow`), as before.
+  `approvalsReviewer` is always `user`: with `approvals_reviewer = "auto_review"` in the user's own config, codex's
+  reviewer would settle every request under `on-request` before it reached the gate (seen on 0.179).
+- **pi** has no approvals and no sandbox ("Pi does not ask before every tool call"; its docs name a container as the
+  boundary). The adapter's own `tool_call` gate is the whole of it: the level's tools off, read-only tools run, the
+  rest goes to core. Nothing to pick.
+- **opencode** has permission rules and no sandbox; its `plan` agent is a way of working, not a permission mode. The
+  session's rules are the table (everything asked first, then the table in order). Other ACP agents: the core gate.
+- **A profile that names the mode itself keeps it**, at any level and whatever keeps the session at ask:
+  `options.permissionMode` (claude-tmux, claude-sdk: `default` · `acceptEdits` · `plan` · `auto` · `dontAsk` ·
+  `bypassPermissions`), `options.approvalPolicy` (codex: `untrusted` · `on-request` · `never`), `options.mode` (agy:
+  `plan` · `accept-edits` · `auto`). Codex's sandbox has no override: the path rules compile into it.
+- **Where Claude's `auto` is not available** (an older model, `permissions.disableAutoMode` in managed settings) Claude
+  starts the session in its manual mode by itself, which is what this session had before.
+- **Under `auto`, a call Claude's classifier blocks** is refused to the model with the reason. In the TUI (claude-tmux),
+  after 3 blocks in a row or 20 in a session Claude asks again, and that dialog reaches the gate like any other.
+- **What changes for an instance that updates**: sessions at `moderate` / `unrestricted` with no judge and no `default`
+  table rule stop asking the operator about what the provider now settles. To keep asking: a profile with
+  `options.permissionMode: "default"` / `options.approvalPolicy: "untrusted"`, the level `strict`, a judge, or a
+  `default` rule for what should be asked.
+
+Read for this on 2026-12-27: Claude Code's `permission-modes`, `permissions`, `cli-reference`, `headless` and Agent SDK
+`permissions` pages (code.claude.com/docs); codex's `agent-approvals-security`, `sandboxing`, `permissions`, `hooks`,
+`config-reference` and `app-server` pages (learn.chatgpt.com/docs) and its app-server schema; Antigravity's
+`permissions`, `sandbox`, `hooks`, `cli/reference` and `cli/headless` pages (antigravity.google/docs); pi's `usage.md`,
+`security.md`, `cli.md` and `extensions.md`; opencode's `permissions`, `agents` and `acp` pages. Checked here: codex
+0.179 with a fake Responses API (`live-rules.e2e.test.ts`): under `on-request` a command in the workspace runs unasked,
+a write outside it is refused by the sandbox with nobody asked, and a command that asks to leave the sandbox reaches the
+gate (denied: not run; allowed: run). Not checked against the real programs: Claude Code under `auto` through these
+adapters (claude-sdk: whether `canUseTool` is called for a call the classifier blocks is not in its docs), and agy
+(its headless default is from its docs). Codex's docs call `untrusted` retired in favour of a project `trust_level`;
+its app-server schema still lists it and 0.179 takes it (the e2e tests run on it), so it stays until that changes.
+
 #### The file
 
 ```jsonc
@@ -1318,7 +1384,7 @@ table in its own form, so what it does without asking is bound too:
 | pi | — (whole tools off: `excludeTools`) | its `tool_call` gate decides every call (built-in, extension, MCP) with the whole table: deny → blocked, allow → runs, `default` / no match → core (judge, operator) for what pi would ask about (read-only tools and UniQlaw's own tools run); `tool_result` drops grep / find / ls lines under a Read deny. `liveRules`. Verified on pi-coding-agent 1.8.0 (faux model, real harness): `deny Bash(rm *)` blocks `echo a && rm …` while `echo` runs unasked, a Read deny with a `default` exception holds for read / grep / find |
 | opencode / acp preset | permission rules (last match wins, native), in the config (and on the session for serve, so the user's own config can't reopen anything): everything asked first (read-only tools allowed), then the table in order (whole tools, paths relative to the worktree, command patterns, `<server>_*` MCP ids, `uniqlaw_<tool>`); `default` → asked. A tool with command or domain rules is never allowed natively (opencode doesn't unwrap commands): it asks and core decides | plugin: `tool.execute.before` decides every call with the table (deny → the call fails; the rest is left to opencode's own ask, which reaches core); `tool.execute.after` drops grep / glob results under a Read deny. `liveRules`. Verified on opencode 1.19.0 (serve and acp, real model): `deny Bash(rm *)` blocks `rm` and `sh -c "rm …"` while `echo` runs; `deny Read(.uniqlaw/**)` + `default Read(.uniqlaw/settings.json)` holds for read, grep and glob. Over ACP opencode asks with an empty input, so core sees a read ask without its path |
 | agy | `--settings` deny rules: whole tools off + compiled paths (`read_file` / `write_file`, held by the terminal sandbox for commands too); `locked` → plan mode; never `--dangerously-skip-permissions` | PreToolUse hook (workspace `hooks.json`, every call, subagents too): `deny` → deny; `allow` → `auto_approve` (sandbox stays on); `default` / no match → reads, web search, a command's output and UniQlaw tools go to agy, the rest is denied with a note the agent can pass on (agy can't reach an operator; `force_ask` ends a headless turn). So under agy a `default` exception reopens reads only: to let writes or commands through, write `allow`. `BypassSandbox` refused when the table has Read / Edit deny rules. Verified on 1.5.30 headless (`agy.e2e.test.ts`). Gaps: a failing hook fails open (the deny rules stay); nothing unmatched ever reaches the judge or an operator |
-| codex | permissions-profile entries in the OS sandbox (paths; shell included); whole tools off → thread features; a rule that denies `WebSearch` turns `web_search` off; approval policy `never` when the rules allow everything (the last whole `*` rule is `allow`), else `untrusted` | PreToolUse hook in the thread config (`hooks` + its trust hash, learned from a probe thread; every executed call: shell, nested code-mode calls, `apply_patch`, `view_image`, MCP, `spawn_agent`; subagent threads carry it): `deny` → deny; under `never`, `default` → deny with a note (nobody is asked); else nothing, and what codex asks about goes through the core gate. Verified on 0.174 with a fake Responses API (`live-rules`, `tool-policy`, `path-rules` e2e). Gaps: hook can only deny; a crash or timeout fails open (the sandbox stays); what codex considers safe, or the user's own execpolicy allows, runs unasked, so a `default` rule on it reaches nobody; **a command approved under `untrusted` runs outside the sandbox** (codex 0.174, operator's approval or an allow rule; path-rule deny entries aside), which is why `allow *` maps to `never`; hosted `web_search` is never seen (on or off only) |
+| codex | permissions-profile entries in the OS sandbox (paths; shell included); whole tools off → thread features; a rule that denies `WebSearch` turns `web_search` off; approval policy `never` when the rules allow everything (the last whole `*` rule is `allow`), else by the level (`on-request` or `untrusted`, "Levels and native modes") | PreToolUse hook in the thread config (`hooks` + its trust hash, learned from a probe thread; every executed call: shell, nested code-mode calls, `apply_patch`, `view_image`, MCP, `spawn_agent`; subagent threads carry it): `deny` → deny; under `never`, `default` → deny with a note (nobody is asked); else nothing, and what codex asks about goes through the core gate. Verified on 0.174 with a fake Responses API (`live-rules`, `tool-policy`, `path-rules` e2e). Gaps: hook can only deny; a crash or timeout fails open (the sandbox stays); what codex considers safe, or the user's own execpolicy allows, runs unasked, so a `default` rule on it reaches nobody; **a command approved under `untrusted` runs outside the sandbox** (codex 0.174, operator's approval or an allow rule; path-rule deny entries aside), which is why `allow *` maps to `never`; hosted `web_search` is never seen (on or off only) |
 | other ACP agents | — | core gate only (what they ask about): no `toolPolicy`, `pathRules` or `liveRules`, so a table rule that denies or asks (UniQlaw's own tools aside) opens with a warning (strict: refused) |
 
 **Compiling** (for deny-first native forms and sandboxes): path exceptions are expanded against existing files
@@ -1354,8 +1420,8 @@ then `decide(rules, ruleRequest(tool, input))`: `deny` → refused with the rule
 exceptions after it, or an allow with a narrower deny after it, becomes `default`.
 
 **On Claude Code** (built; checked on claude 2.1.346 TUI and `-p`, Agent SDK 0.3.316 with its bundled claude
-2.1.316). Claude always runs in its `default` permission mode (`profile.options.permissionMode` stays as a raw
-override, which a paired computer's workers follow: §18.4a); the level doesn't pick it. Rules can't rely on `canUseTool` (only called when Claude would ask), so the live
+2.1.316). Claude's permission mode is `default` or `auto`, picked by the level ("Levels and native modes" above;
+`profile.options.permissionMode` stays as a raw override). Rules can't rely on `canUseTool` (only called when Claude would ask), so the live
 check is a **PreToolUse hook on both claude-sdk and claude-tmux** (claude-common `rules-hook.ts`), which runs for every
 call, subagents' included, and answers with core `decide` from the session's rules: `deny` →
 `permissionDecision: "deny"` with the rule as the reason (the model sees it as the tool's error), `allow` → `"allow"`
@@ -1719,8 +1785,8 @@ Goal: give agents a computer they can drive, like ChatGPT dots (a computer of it
 │ uniqlaw node (systemd --user) = satellite │◄──────────────────────►│ node registry / leases   │
 │  ├ core: sessions, workers, kv, outbox    │  mux: control (tasks,  │ main agent, chats        │
 │  ├ provider adapters (unchanged)          │  approvals), events,   │ approval routing (§8.4)  │
-│  │   claude / codex / opencode / pi …     │  files, VNC            │ judge (⚠️ see §18.5)      │
-│  ├ approval broker (local deny rules)     │                        │ hub, VNC proxy, console  │
+│  │   claude / codex / opencode / pi …     │  files, VNC            │ its own judge (§18.4)    │
+│  ├ permission gate: own rules, own judge  │                        │ hub, VNC proxy, console  │
 │  ├ MCP gateway (local; relays to main)    │                        └──────────────────────────┘
 │  ├ GUI driver MCP + Guard                 │
 │  ├ desktop: own (Xvnc) or the user's      │
@@ -1798,44 +1864,11 @@ attached ──link lost──► detached (keeps running) ──reconnect──
 
 - **The work belongs to the node, not to the link.** The provider, its adapter, the approval broker, the gateway and the driver are all local to that machine, so a dropped link stops nothing. The main agent's task stays WORKING (not failed); it is told once "worker X is offline, still running". `agent_ask`s to the worker are queued in the main daemon until it is back.
 - **The link is what resumes.** Everything the node sends (runtime events, approval requests, results, queued `send`s) goes into a sequenced, bounded **outbox**; on reconnect the main daemon acknowledges its last sequence number and the node replays the rest, and each request the main daemon sends carries an id the node applies once (the C0 pipe prototype, moved from provider stdio to this layer). A2A tasks are fetched with `GetTask` after the replay.
-- **Approvals** are the node's: its broker applies core's deterministic rules (§10.4) locally, then asks, in order: the main daemon while attached (which routes the request per §8.4, to the human at the top of the delegation chain, judge included); while detached, the person at that computer (desktop notification / tray dialog); otherwise it waits, or denies per `timeoutSec`. An approval answered locally is replayed to the main daemon as already answered, never asked again. Requests still open when the link returns are offered both ways; the first answer wins.
+- **Permissions are the node's own** (corrected 2026-12-27): a computer is an instance with its own `.uniqlaw/permissions.json`, set there (§18.6b) and never taken from a main daemon. Its level picks its workers' native modes (§10.5 "Levels and native modes"), its rules decide, and **its own judge, if it has one, judges** (§10.4); the main daemon's level, rules and judge say nothing about a computer's workers. A request the node's gate leaves open is then for a person, and the main daemon only finds that person: `askComputerApproval` asks the human at the top of the delegation chain (§8.4) and runs no judge. Why not the main daemon's judge as well: the request crosses the link as the text for a person (title and body), not as the tool call a judge reads; that judge's settings describe the main daemon's machine and bar, not this computer's; and a computer paired with several main daemons (§18.8) would be judged differently per owner for the same action. This text used to say "judge included", which the code never did.
+- **Approvals** are the node's: its gate applies its rules and its judge locally, then asks, in order: the main daemon while attached (which routes the request per §8.4, to the human at the top of the delegation chain); while detached, the person at that computer (desktop notification / tray dialog); otherwise it waits, or denies per `timeoutSec`. An approval answered locally is replayed to the main daemon as already answered, never asked again. Requests still open when the link returns are offered both ways; the first answer wins.
 - **Nothing is lost**: transcript, approvals and the result stay on the node; the result reaches the main agent as an async result (§8.3), marked as work done while offline. If the main daemon stays away, the node keeps the result until it is fetched or expires; the user can `uniqlaw attach` on that machine.
 - §11.4's health monitor treats a proxy worker that is `detached` like `held`: nothing is respawned or reconnected from the main daemon; the node's own health monitor keeps watching its processes.
 - Daemon restarts on either side use the same reconnect path.
-
-### 18.4a What a computer's workers take from the main daemon's permissions (2026-12-27)
-
-A computer is a satellite instance, so a worker there is opened with **that computer's** settings: its own profiles
-(`.uniqlaw/settings.json` there; a packaged install writes `claude` → claude-tmux and `codex` → codex with no options,
-§18.6d) and its own `.uniqlaw/permissions.json` (none: the defaults, level `moderate`, no judge). That stays: the
-rule table is what the computer's owner allows on their own machine, it is enforced there (the provider's native
-form, the live check and the core gate all run on the computer, §10.5), and it has to hold while the link is down or
-the computer is disconnected. The main daemon's table is not copied over. What no rule there decides is asked of the
-main daemon's people over the link (§18.4), and at the computer.
-
-One thing did not follow and should: the **Claude Code permission mode**. The level does not pick it (§10.5); it is
-`profile.options.permissionMode`, so a main daemon whose profiles say `"auto"` ran its own agents in auto mode while
-the workers it started on a computer ran in `default`, and every request Claude's classifier would have settled came
-to the operator as a prompt. Now:
-
-- In its welcome the main daemon names, for each profile the computer offered on claude-tmux / claude-sdk, the mode a
-  worker of that profile would have here (`followedPermissionModes`): the mode of the main daemon's profile **of the
-  same name**; where it has no Claude Code profile of that name, the mode of its default profile (`bindings.default`).
-- The computer applies it to the workers **that main daemon started** (the owner chain of §18.8; a worker started on
-  the computer itself follows nobody), and only where its own profile sets no `options.permissionMode`: the
-  computer's own setting wins, `"default"` included, which is how a computer opts out.
-- `bypassPermissions` is never taken from a main daemon (dropped on both sides): with it nobody is asked at all, and
-  that is the computer's own to set. Anything that is not a known mode is dropped too.
-- The computer keeps the last welcome's modes (kv, per link), so a worker reopened while the link is down starts as
-  before. A change on the main daemon arrives with the next welcome and applies when a worker's session is next
-  opened (claude-tmux respawns a reattached claude whose launch flags changed). The profile is worked out again at
-  every open (`RuntimeHost.profileAtOpen`), since a session's runtime is kept and was made with the modes known then.
-- The computer's rule table still binds a worker in auto mode: the PreToolUse hook answers every call, and a `deny`
-  holds under `auto` (§10.5).
-- Codex, pi, opencode and agy have no such mode: what they ask about follows from the rules (codex: approval policy
-  `never` when the table allows everything, else `untrusted`), so for them the computer's permissions.json is the
-  whole answer, as before.
-- A main daemon or computer from before this sends or reads no modes; nothing changes for that pair.
 
 ### 18.5 GUI drivers and the Guard
 
@@ -1868,7 +1901,7 @@ agent-desktop's refs give most of the "observe again before acting" rule: a ref 
 2. **Otherwise, the main daemon's login through a model proxy**: the node gets no secret. Its provider is pointed at a local endpoint on the node (Claude Code `ANTHROPIC_BASE_URL`; Codex `openai_base_url` / `chatgpt_base_url`, both present in codex-cli 0.174), which relays over the link to the main daemon, which adds the credential (API key or the `provider-login` OAuth token, refreshed only there) and forwards to the provider's API. Costs: every model call crosses the link (stalls on link down, §18.4), and the main daemon sees the traffic volume. ⚠️ C2 (with the proxy): check that both CLIs run with no local login against such an endpoint, for API-key and subscription logins.
 3. API keys pushed to the node's credential store: possible, not offered by default (the secret leaves the daemon).
 
-The judge (§10.4) runs on the main daemon; while detached or disconnected a node falls back to its policy and the person at the computer.
+The judge (§10.4) of a computer is its own (§18.4), so it works the same attached, detached or disconnected; what it leaves open waits for a person: through the main daemon while attached, else the person at the computer.
 
 ⚠️ Image content in MCP tool results (screenshots) differs per adapter. New capability `toolResultImages`; polyfill: save the image, return its path plus the accessibility text. Done 2026-12-24 (§18.6i).
 

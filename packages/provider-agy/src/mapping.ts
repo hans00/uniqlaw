@@ -56,10 +56,15 @@ const GROUP_RULES: Partial<Record<ToolGroup, string[]>> = {
  * Session permissions → agy flags and `--settings` rules. The rule table itself is applied by the PreToolUse hook
  * (hookDecision); natively only what holds without it: deny rules for the tool groups the rules turn off entirely
  * (SessionSpec.toolPolicy) and for the compiled paths (pathRuleArgs), so a hook that fails (agy fails open) still
- * leaves those. `locked` → plan mode. Never --dangerously-skip-permissions, even under an `allow *` rule: it turns the
- * terminal sandbox off; an allow rule is the hook answering `auto_approve` instead.
+ * leaves those. The mode (docs §10.5 "Levels and native modes"): `locked` → plan mode; the other levels name none, which
+ * headless is agy's `auto` where its terminal sandbox works and its default mode elsewhere (agy can't ask anybody, so
+ * the hook settles every call either way). `mode` (profile.options.mode) is taken as is. Never
+ * --dangerously-skip-permissions, even under an `allow *` rule: it turns the terminal sandbox off; an allow rule is
+ * the hook answering `auto_approve` instead.
  */
-export function permissionArgs(p: PermissionPolicy, toolPolicy?: ToolPolicy, pathRules?: SessionPathRules): PermissionArgs {
+export const AGY_MODES = ["plan", "accept-edits", "auto"] as const;
+export function permissionArgs(p: PermissionPolicy, toolPolicy?: ToolPolicy, pathRules?: SessionPathRules, mode?: string): PermissionArgs {
+  if (mode !== undefined && !(AGY_MODES as readonly string[]).includes(mode)) throw new Error(`options.mode "${mode}" is not one of ${AGY_MODES.join(", ")}`);
   const allow = [`mcp(${MCP_SERVER_NAME}/*)`]; // bus tools always reachable
   const deny = new Set<string>();
   if (toolPolicy) {
@@ -68,7 +73,7 @@ export function permissionArgs(p: PermissionPolicy, toolPolicy?: ToolPolicy, pat
     if (!groupAllowed(toolPolicy, "web") || !groupAllowed(toolPolicy, "bash")) deny.add("execute_url(*)");
   }
   for (const r of pathRuleArgs(pathRules)) deny.add(r);
-  const flags = p.level === "locked" ? ["--mode", "plan"] : [];
+  const flags = mode ? ["--mode", mode] : p.level === "locked" ? ["--mode", "plan"] : [];
   return { settings: { permissions: { allow, ...(deny.size ? { deny: [...deny] } : {}) } }, flags };
 }
 
