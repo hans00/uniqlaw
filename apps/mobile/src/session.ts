@@ -69,8 +69,11 @@ export interface Session {
   server: Server;
   instances: Instance[];
   instance: Instance;
+  /** Chats and Apps both show the one picked. */
   pick(id: string): void;
   identity: Identity;
+  /** Who each instance's agent is, by its id, as far as it has answered. */
+  identities: Record<string, Identity>;
   phone?: PhoneState & { via: Delivery };
   /** This phone on every instance, by its id. */
   phones: Record<string, PhoneState & { via: Delivery }>;

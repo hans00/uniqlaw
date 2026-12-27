@@ -82,4 +82,5 @@ export default {
   "Open it again": "開き直す",
   "Copy": "コピー",
   "Copied": "コピーしました",
+  "Switch agent": "エージェントを切り替える",
 } as Record<string, string>;

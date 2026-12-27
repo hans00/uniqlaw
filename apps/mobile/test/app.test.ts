@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parseAddress } from "../src/address.ts";
+import { agentRows, canSwitch, identityOf } from "../src/agents.ts";
 import { saysCopied, appIcon, blend, buttonShape, cardGridColumns, clock, columnWeight, dateKind, dateOf, dateShown, dateText, fetched, fileName, fillsRow, flowRows, gridColumns, listColumns, mapsLink, nextSort, ownColors, pick, rangeReady, seriesColor, sliderAt, sliderShare, sliderStep, slides, sortRows, surfaces, tileAgent, toneColor, toneOf, uploadPath, zoomBy } from "../src/app-logic.ts";
 import { PAGE_SHIM, PageLink, deliverScript, mayLoad, pageHost, ticketGone, viewAddress, type BridgeJson, type Rpc } from "../src/app-web.ts";
 import { appPage, appRow, changesApps, drawnHere } from "../src/apps.ts";
@@ -378,4 +379,41 @@ describe("an app made of a page of its own", () => {
 
 test("a tap on inline code: the app says Copied where the phone does not say so itself", () => {
   expect([saysCopied("ios", "18.2"), saysCopied("android", 32), saysCopied("android", 33), saysCopied("android", "35")]).toEqual([false, false, true, true]);
+});
+
+describe("the agents under the title", () => {
+  const inst = (id: string, online = true) => ({ id, name: id, prefix: `/i/${id}`, online });
+  const three = [inst("claw-1"), inst("claw-3", false), inst("bench")];
+  const known = { "claw-1": { name: "小默 (Xiao Mo)", avatar: "a1" }, bench: { name: "bench", emoji: "🧪" } };
+
+  test("one agent: nothing to switch to; several: a list", () => {
+    expect(canSwitch([])).toBe(false);
+    expect(canSwitch([inst("main")])).toBe(false);
+    expect(canSwitch(three)).toBe(true);
+  });
+  test("every instance is a row: who it is, its instance's name where that says more, and its connection", () => {
+    const rows = agentRows(three, "claw-1", known, true);
+    expect(rows.map((r) => [r.identity.name, r.sub, r.state, r.picked, r.disabled])).toEqual([
+      ["小默 (Xiao Mo)", "claw-1 · online", "online", true, false],
+      ["claw-3", "offline", "offline", false, true],   // never answered who it is: its instance's name, said once
+      ["bench", "online", "online", false, false],
+    ]);
+    expect(rows[0]!.identity.avatar).toBe("a1");
+    expect(rows.map((r) => r.instance.id)).toEqual(["claw-1", "claw-3", "bench"]);
+  });
+  test("exactly the one on screen is marked; while its events don't arrive it is connecting, the others are not", () => {
+    const rows = agentRows(three, "bench", known, false);
+    expect(rows.map((r) => r.picked)).toEqual([false, false, true]);
+    expect(rows.map((r) => r.state)).toEqual(["online", "offline", "connecting"]);
+    expect(rows[2]!.sub).toBe("Connecting…");
+  });
+  test("the one on screen can be tapped even when it went away; no row is marked for an id nobody has", () => {
+    expect(agentRows(three, "claw-3", known, false).map((r) => [r.state, r.disabled])).toEqual([["online", false], ["offline", false], ["online", false]]);
+    expect(agentRows(three, "gone", known, true).some((r) => r.picked)).toBe(false);
+  });
+  test("who an instance is before it answered: its name, and on a daemon without one, UniQlaw", () => {
+    expect(identityOf(inst("claw-3"), known)).toEqual({ name: "claw-3" });
+    expect(identityOf({ id: "main", name: "", prefix: "", online: true }, {})).toEqual({ name: "UniQlaw" });
+    expect(identityOf(inst("claw-1"), known).name).toBe("小默 (Xiao Mo)");
+  });
 });
