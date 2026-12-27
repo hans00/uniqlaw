@@ -118,7 +118,13 @@ export class Apps {
   private outside = new Map<string, number>();
 
   /** Where scripts run (the tools check and try them there too). */
-  get scripts(): Scripts { return this.d.scripts ?? (this.ownScripts ??= new Scripts()); }
+  get scripts(): Scripts {
+    if (this.d.scripts) return this.d.scripts;
+    // Stopped: whoever still asks gets an engine that refuses, not a new thread.
+    if (this.stopped && !this.ownScripts) { this.ownScripts = new Scripts(); this.ownScripts.stop(); }
+    return (this.ownScripts ??= new Scripts());
+  }
+  private stopped = false;
 
   constructor(private d: AppsDeps) {
     this.off = d.store.onChange((c) => {
@@ -143,8 +149,9 @@ export class Apps {
     for (const file of [...this.waiting.keys()]) this.dropFile(file);
     if (this.sweeper !== undefined) this.timer.clear(this.sweeper);
     this.sweeper = undefined;
+    // Script actions that wait their turn find this when it comes, and neither run nor write.
+    this.stopped = true;
     this.ownScripts?.stop();
-    this.ownScripts = undefined;
   }
 
   list(): AppSummary[] { return this.d.store.list(); }
@@ -408,6 +415,7 @@ export class Apps {
       case "script": {
         // Read the data when its turn comes, not when it was asked: the script before it may have changed it.
         const { answer, toasted } = await this.inLine(id, async () => {
+          if (this.stopped) throw new ActionError("the daemon is stopping");
           const code = this.d.store.logic(id);
           if (code === undefined) throw new ActionError(`the app has no ${LOGIC_FILE}: send it with app_save, in files`);
           // Other writers (a state action, a poll's answer, app_data) don't wait in this line: the data may change
@@ -422,6 +430,7 @@ export class Apps {
             const r = await this.scripts.run({ code, fn: action.function, data: given, context, now: context.now as number, seed: context.seed as number, ...(action.timeoutMs !== undefined ? { timeoutMs: action.timeoutMs } : {}) });
             for (const line of r.logs) this.d.log.debug("app script", { app: id, action: name, line });
             if (!r.ok) throw new ActionError(`${action.function}: ${r.error}${r.logs.length ? ` · it logged: ${r.logs.slice(-3).join(" | ")}` : ""}`);
+            if (this.stopped) throw new ActionError("the daemon is stopping");
             const answer = scriptAnswer(r.value, given, action.function);
             if ("error" in answer) throw new ActionError(answer.error);
             try { if (answer.patch.length) this.d.store.data(id, answer.patch); }
@@ -434,7 +443,10 @@ export class Apps {
         });
         // What it asked to run next: the app's own actions, as whoever ran this one, after the script let go.
         const chain = by.chain ?? { depth: 0, budget: { left: SCRIPT_CHAIN } };
+        // An agent action among them: its session, so the screen can open the conversation the reply is in.
+        let session: string | undefined;
         for (const next of answer.actions) {
+          if (this.stopped) throw new ActionError("the daemon is stopping");
           if (chain.depth + 1 > SCRIPT_DEPTH || chain.budget.left-- <= 0) throw new ActionError(`${action.function} started too many actions (scripts that start scripts): the most is ${SCRIPT_CHAIN}, ${SCRIPT_DEPTH} deep`);
           const app = this.d.store.load(id), target = app?.manifest.actions[next.name];
           if (!app || !target) throw new ActionError(`${action.function} asked for the action "${next.name}", which the app does not have`);
@@ -445,9 +457,10 @@ export class Apps {
             if (last !== undefined && this.now() - last < SOURCE_OUTSIDE_MS) throw new ActionError(`${action.function} asked for "${next.name}" (${target.type}) again within a second: from a clock, an action that reaches outside the app runs once a second at most`);
             this.outside.set(id, this.now());
           }
-          await this.perform(app, next.name, target, next.params, { ...by, chain: { depth: chain.depth + 1, budget: chain.budget } }, usedSecrets, files);
+          const did = await this.perform(app, next.name, target, next.params, { ...by, chain: { depth: chain.depth + 1, budget: chain.budget } }, usedSecrets, files);
+          session = did.session ?? session;
         }
-        return toasted ? { toast: toasted } : toast();
+        return { ...(toasted ? { toast: toasted } : toast()), ...(session !== undefined ? { session } : {}) };
       }
       case "agent": {
         if (!("device" in by)) throw new ActionError("only a person can run an agent action");

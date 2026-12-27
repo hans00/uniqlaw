@@ -145,7 +145,8 @@ export function AppScreen({ navigation, route }: ScreenProps<"App">) {
         if (r.toast) toast(r.toast);
         if (o?.revert !== undefined) state.sent(o.revert);
         // The agent's reply, and what it asks, are in its chat: the app's own, or the one the action names.
-        if (req.agent) chat(r.session);
+        // (also when a script handed the agent a prompt: the answer then names the session).
+        if (req.agent || r.session) chat(r.session);
         return true;
       }
       if (o?.revert !== undefined) { state.revert(o.revert); redraw(); }

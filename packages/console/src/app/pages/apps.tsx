@@ -252,8 +252,9 @@ function AppScreen({ id }: { id: string }) {
       if (r.ok) {
         if (r.toast) toast(r.toast);
         if (o?.revert !== undefined) state.sent(o.revert);
-        // An agent action may name another session than the app's: its reply and its questions are there.
-        if (req.agent) { const to = r.session && r.session !== state.doc.session ? r.session : undefined; setOther(to); otherRef.current = to; setPanel(true); }
+        // An agent action may name another session than the app's: its reply and its questions are there. A script
+        // may have handed the agent a prompt too (an agent action among those it asked for): the answer says so.
+        if (req.agent || r.session) { const to = r.session && r.session !== state.doc.session ? r.session : undefined; setOther(to); otherRef.current = to; setPanel(true); }
         return true;
       }
       if (o?.revert !== undefined) { state.revert(o.revert); redraw(); }

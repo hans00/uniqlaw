@@ -198,6 +198,30 @@ function first(data) { ${slow} data.list[0].done = true; data.runs = (data.runs 
   r.apps.stop();
 });
 
+test("script actions that wait their turn when the runtime stops neither run nor write, and no engine is started for them", async () => {
+  const r = rig();
+  scripted(r, "slow", `function step(data) { for (let i = 0; i < 6000000; i++) {} return { data: { n: data.n + 1 }, actions: ["mark"] }; }`,
+    { actions: { step: { type: "script", function: "step", timeoutMs: 2000 }, mark: { type: "state", patch: [{ op: "add", path: "/mark", value: true }] } } });
+  const first = r.apps.run("slow", "step", {}, ME), second = r.apps.run("slow", "step", {}, ME), third = r.apps.run("slow", "step", {}, ME);
+  await new Promise((x) => setTimeout(x, 15));
+  r.apps.stop();
+  for (const done of await Promise.all([first, second, third])) expect(done).toMatchObject({ ok: false, error: expect.stringContaining("the daemon is stopping") });
+  expect(r.store.load("slow")!.data).toEqual({ n: 0 });
+  // Whoever asks afterwards gets the same answer, not a new thread.
+  expect(await r.apps.scripts.run({ code: "function f() {}", fn: "f", data: {}, context: {}, now: 0, seed: 0 })).toMatchObject({ ok: false, error: "the daemon is stopping" });
+  expect(await r.apps.run("slow", "step", {}, ME)).toMatchObject({ ok: false, error: "the daemon is stopping" });
+});
+
+test("a script that hands the agent a prompt: the answer names the session, as an agent action's own does", async () => {
+  const r = rig();
+  scripted(r, "quiz", `function step(data) { return { data: { n: data.n + 1 }, actions: data.n >= 1 ? [{ name: "judge", params: { score: data.n + 1 } }] : [] }; }`,
+    { actions: { judge: { type: "agent", prompt: "The game is over: say something about the score.", session: "telegram:9" } } });
+  expect(await r.apps.run("quiz", "step", {}, ME)).toEqual({ ok: true, run: expect.any(String) });
+  expect(await r.apps.run("quiz", "step", {}, ME)).toEqual({ ok: true, run: expect.any(String), session: "telegram:9" });
+  expect(r.sent).toMatchObject([{ app: "quiz", action: "judge", channelKey: "telegram:9", deviceId: "dev1", text: expect.stringContaining('{"params":{"score":2}}') }]);
+  r.apps.stop();
+});
+
 test("calls that wait when the engine is stopped are refused, and no new thread is started for them", async () => {
   let made = 0;
   const workers: { onmessage: ((ev: { data: unknown }) => void) | null; terminated: boolean }[] = [];
