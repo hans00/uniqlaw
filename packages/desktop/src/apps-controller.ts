@@ -617,7 +617,7 @@ export class AppsController {
       if (this.shown !== s) return true;
       if (r.toast) this.toast(r.toast);
       // The reply to an agent action is in the app's own conversation, which this window doesn't show.
-      if (req.agent) { s.note = this.t("Sent to {name}. The reply is in this app's conversation, which the web console and the phone show; what the app shows here changes when {name} is done.", { name: this.d.agent() || this.t("the agent") }); this.d.render(); }
+      if (req.agent || r.session) { s.note = this.t("Sent to {name}. The reply is in this app's conversation, which the web console and the phone show; what the app shows here changes when {name} is done.", { name: this.d.agent() || this.t("the agent") }); this.d.render(); }
       return true;
     } catch (e) {
       if (revert !== undefined) st.revert(revert);

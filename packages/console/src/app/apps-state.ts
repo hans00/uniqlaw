@@ -9,7 +9,7 @@ export interface AppSummary { id: string; name: string; icon?: string; descripti
 /** GET /api/apps/<id>. */
 export interface AppDoc extends AppSummary {
   catalog: string; session: string;
-  actions: Record<string, { type: "state" | "http" | "tool" | "agent" | "command" | "mcp" }>;
+  actions: Record<string, { type: "state" | "http" | "tool" | "agent" | "command" | "script" | "mcp" }>;
   ui: Component[]; data: Json; seq: number;
   /** Where a Map's pictures come from (the settings' `apps.mapTiles`): an address with {z}, {x}, {y}, and the
    *  credit to show on the map. */

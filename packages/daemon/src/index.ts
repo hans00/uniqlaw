@@ -1,7 +1,7 @@
 // Daemon bootstrap: settings → instance lock → plugins → manager → gateway → HTTP API.
 import { existsSync, readFileSync } from "node:fs";
 import type { CronScheduler, DreamingScheduler } from "@uniqlaw/scheduler";
-import { AppStore, Apps, appTools, appsPromptFragment, type AppTool } from "@uniqlaw/apps";
+import { AppStore, Apps, appTools, appsPromptFragment, type AppTool, type Scripts } from "@uniqlaw/apps";
 import { z } from "zod";
 import { basename, join, resolve } from "node:path";
 import {
@@ -392,7 +392,9 @@ const ds = settings.computers.desktop!;
     // ── apps (docs/design/apps.md): the store, the agents' tools, and the actions and sources run here ──
     const appStore = new AppStore({ projectDir });
     // A chat that may not run programs here (no `bash` tool group) can't get one run through an app's command either.
-    gateway.addTools(appTools(appStore, { mayRunCommands: (caller) => groupAllowed(manager.toolPolicy(caller), "bash") }));
+    // The apps runtime is made below; a tool is only called long after.
+    let appScripts: (() => Scripts) | undefined;
+    gateway.addTools(appTools(appStore, { mayRunCommands: (caller) => groupAllowed(manager.toolPolicy(caller), "bash"), scripts: () => appScripts!() }));
     // What an app's `tool` action may call, as the app (`app:<id>`): tools that tell or schedule, and the memory. Not
     // the tools that change apps, start workers or restart the daemon.
     const appOwnTools: Record<string, AppTool> = {
@@ -416,6 +418,7 @@ const ds = settings.computers.desktop!;
       toolNames: () => [...Object.keys(appOwnTools), ...appPluginTools()],
       agentSend: (o) => manager.appSend(o), note: (key, label, text) => manager.appNote(key, label, text),
       tiles: () => settings.apps.mapTiles });
+    appScripts = () => apps.scripts;
     cleanups.push(() => apps.stop());
 
     const restart = new RestartCoordinator({ manager, store, log: log.child("restart"), settings,

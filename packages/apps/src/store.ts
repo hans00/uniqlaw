@@ -5,12 +5,14 @@
 //   apps/<id>/ui.json     the components          apps/.history/<time>-<id>/         a deleted app
 //   apps/<id>/data.json   the data model
 //   apps/<id>/index.html  an HTML app's page (tier "html"), with its other files beside it; actions/ holds scripts
+//   apps/<id>/logic.js    the functions its "script" actions run, in a sandbox (kept with each revision)
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { PatchError, applyPatch, clone, equal, getAt, type Component, type Issue, type Json, type Obj, type PatchOp } from "@uniqlaw/console/apps-model";
 import { CATALOG_ID, MAX_DATA_BYTES, checkApp, componentsOf } from "@uniqlaw/console/apps-catalog";
 import { TemplateError, fillString } from "./template.ts";
+import { LOGIC_FILE, SCRIPT_MAX_MS } from "./scripts.ts";
 
 export const APP_ID = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 export const ACTION_NAME = /^[A-Za-z][\w-]{0,63}$/;
@@ -20,6 +22,9 @@ export const NEW_APP = "new";
 export const HISTORY_KEEP = 20;
 /** The shortest a poll source may wait between two runs, in seconds. */
 export const MIN_POLL_SECONDS = 2;
+/** The shortest time between two runs of a `tick` source (design appendix C). */
+export const MIN_TICK_MS = 50;
+const SCRIPT_NAME = /^[A-Za-z_$][\w$]{0,63}$/;
 /** The longest a command action may run. */
 export const MAX_COMMAND_MS = 300_000;
 /** An HTML app's page, and each other file a tool writes into an app's folder. */
@@ -62,14 +67,23 @@ const commandAction = z.object({
   type: z.literal("command"), argv, env: envList.optional(), into: pointer.optional(), pick: pointer.optional(),
   timeoutMs: z.number().int().min(100).max(MAX_COMMAND_MS).optional(), ...common,
 }).strict();
-const action = z.discriminatedUnion("type", [stateAction, httpAction, commandAction, toolAction, agentAction]);
+/** A function of the app's logic.js, run in a sandbox (design §4.12): it gets the data model and a context, and
+ *  answers the data as it is now. */
+const scriptAction = z.object({
+  type: z.literal("script"), function: z.string().regex(SCRIPT_NAME, "a function's name: letters, digits, _ and $"),
+  timeoutMs: z.number().int().min(10).max(SCRIPT_MAX_MS).optional(), ...common,
+}).strict();
+const action = z.discriminatedUnion("type", [stateAction, httpAction, commandAction, toolAction, scriptAction, agentAction]);
 export type AppAction = z.infer<typeof action>;
 
 const pollSource = z.object({ type: z.literal("poll"), every: z.number().min(MIN_POLL_SECONDS).max(86_400), action: z.string(), into: pointer.optional() }).strict();
 /** A program that keeps running while a screen shows the app: each line it prints is JSON, a patch on the data
  *  (one operation or a list), or with `into` a value put there. Started again when it ends. */
 const commandSource = z.object({ type: z.literal("command"), argv, env: envList.optional(), into: pointer.optional(), restart: z.number().min(1).max(3600).optional() }).strict();
-const source = z.discriminatedUnion("type", [pollSource, commandSource]);
+/** A clock for the app's logic: a script (or state) action run every so many milliseconds while a screen shows
+ *  the app. */
+const tickSource = z.object({ type: z.literal("tick"), every: z.number().int().min(MIN_TICK_MS).max(3_600_000), action: z.string() }).strict();
+const source = z.discriminatedUnion("type", [pollSource, commandSource, tickSource]);
 export type AppSource = z.infer<typeof source>;
 
 /** The path of a file in an app's folder as a tool or a screen may name it, or what is wrong with it. `own`: a
@@ -175,6 +189,8 @@ export class AppStore {
   dirOf(id: string): string { return this.folder(id); }
   /** An HTML app's page, or undefined when it has none. */
   html(id: string): string | undefined { try { return readFileSync(this.files(id).html, "utf8"); } catch { return undefined; } }
+  /** The app's logic.js, when it has one. */
+  logic(id: string): string | undefined { try { return readFileSync(join(this.files(id).dir, LOGIC_FILE), "utf8"); } catch { return undefined; } }
   /** The other files of an app's folder (not the store's own, not hidden ones), with their sizes. */
   otherFiles(id: string): { path: string; bytes: number }[] {
     const out: { path: string; bytes: number }[] = [], root = this.files(id).dir;
@@ -273,7 +289,7 @@ export class AppStore {
       const type = typeof raw === "object" && raw !== null ? (raw as Obj).type : undefined;
       if (typeof type === "string" && LATER_ACTIONS[type]) { issues.push({ path: `/manifest/actions/${name}`, message: `"${type}" ${LATER_ACTIONS[type]}` }); continue; }
       const p = action.safeParse(raw);
-      if (!p.success) { issues.push(...zodIssues(p.error, `/manifest/actions/${name}`).map((i) => i.path.endsWith("/type") ? { ...i, message: 'must be "state", "http", "command", "tool" or "agent"' } : i)); continue; }
+      if (!p.success) { issues.push(...zodIssues(p.error, `/manifest/actions/${name}`).map((i) => i.path.endsWith("/type") ? { ...i, message: 'must be "state", "http", "command", "tool", "script" or "agent"' } : i)); continue; }
       actions[name] = p.data;
     }
     const sources: Record<string, AppSource> = {};
@@ -281,12 +297,13 @@ export class AppStore {
       const type = typeof raw === "object" && raw !== null ? (raw as Obj).type : undefined;
       if (typeof type === "string" && LATER_SOURCES[type]) { issues.push({ path: `/manifest/sources/${name}`, message: `"${type}" ${LATER_SOURCES[type]}` }); continue; }
       const p = source.safeParse(raw);
-      if (!p.success) { issues.push(...zodIssues(p.error, `/manifest/sources/${name}`).map((i) => i.path.endsWith("/type") ? { ...i, message: 'must be "poll" or "command"' } : i)); continue; }
+      if (!p.success) { issues.push(...zodIssues(p.error, `/manifest/sources/${name}`).map((i) => i.path.endsWith("/type") ? { ...i, message: 'must be "poll", "tick" or "command"' } : i)); continue; }
       if (p.data.type === "command") { sources[name] = p.data; continue; }
       const target = actions[p.data.action];
       if (!target) issues.push({ path: `/manifest/sources/${name}/action`, message: `the action "${p.data.action}" is not defined` });
+      else if (p.data.type === "tick") { if (target.type !== "script" && target.type !== "state") issues.push({ path: `/manifest/sources/${name}/action`, message: `a tick runs a "script" or a "state" action; "${p.data.action}" is "${target.type}" (for a request every few seconds use a "poll" source)` }); }
       else if (target.type === "agent") issues.push({ path: `/manifest/sources/${name}/action`, message: "a source can't run an \"agent\" action: use a cron job, whose agent calls app_data" });
-      else if (!p.data.into && !("into" in target && target.into) && target.type !== "state") issues.push({ path: `/manifest/sources/${name}`, message: "has nowhere to put the result: give \"into\" here or on the action" });
+      else if (!p.data.into && !("into" in target && target.into) && target.type !== "state" && target.type !== "script") issues.push({ path: `/manifest/sources/${name}`, message: "has nowhere to put the result: give \"into\" here or on the action" });
       sources[name] = p.data;
     }
     const { actions: _a, sources: _s, ...rest } = top.data;
@@ -327,6 +344,11 @@ export class AppStore {
       else if (now.length && files.length) issues.push({ path: "/files", message: `this app runs commands: ${limits.noCommands}` });
       else if (now.length && input.html !== undefined && input.html !== this.html(id)) issues.push({ path: "/html", message: `this app runs commands: ${limits.noCommands}` });
     }
+    // A script action runs a function of logic.js: the file has to be there once this is saved.
+    const scripted = Object.entries(parsed.manifest?.actions ?? {}).filter(([, a]) => a.type === "script").map(([k]) => k);
+    const logic = files.find(([path]) => path === LOGIC_FILE);
+    if (scripted.length && (logic ? logic[1] === null : !existsSync(join(f.dir, LOGIC_FILE))))
+      issues.push({ path: `/files/${LOGIC_FILE}`, message: `is missing: the action "${scripted[0]}" runs a function of it. Send it in files: {"${LOGIC_FILE}": "function …"}` });
     const data = input.data ?? (had ? had.data : got.data ?? {});
     const bytes = Buffer.byteLength(JSON.stringify(data));
     if (bytes > MAX_DATA_BYTES) issues.push({ path: "/data", message: `is ${bytes} bytes; the most is ${MAX_DATA_BYTES}. Keep large data in a file of the app's folder` });
@@ -434,7 +456,7 @@ export class AppStore {
     const f = this.files(id);
     const to = join(f.history, `${this.now().toISOString().replace(/[:.]/g, "-")}-r${rev}`);
     mkdirSync(to, { recursive: true });
-    for (const name of ["app.json", "ui.json", "index.html", "data.json"]) if (existsSync(join(f.dir, name))) cpSync(join(f.dir, name), join(to, name));
+    for (const name of ["app.json", "ui.json", "index.html", "data.json", LOGIC_FILE]) if (existsSync(join(f.dir, name))) cpSync(join(f.dir, name), join(to, name));
     const all = this.snapshots(id);
     for (const old of all.slice(0, Math.max(0, all.length - HISTORY_KEEP))) rmSync(join(f.history, old.name), { recursive: true, force: true });
   }
@@ -467,7 +489,11 @@ export class AppStore {
     const wasHtml = typeof manifest === "object" && manifest !== null && !Array.isArray(manifest) && manifest.tier === "html";
     let page: string | undefined;
     if (wasHtml) try { page = readFileSync(join(from, "index.html"), "utf8"); } catch { throw new AppError(`revision ${rev} of "${id}" has no index.html kept`); }
-    const r = this.save(id, wasHtml ? { manifest, html: page! } : { manifest, ui: readJson(join(from, "ui.json")) }, by, limits);
+    // The logic belongs to the definition: the revision's own comes back with it, or goes when it had none.
+    let logic: string | null = null;
+    try { logic = readFileSync(join(from, LOGIC_FILE), "utf8"); } catch { /* it had none */ }
+    const files = logic !== null || existsSync(join(this.files(id).dir, LOGIC_FILE)) ? { files: { [LOGIC_FILE]: logic } } : {};
+    const r = this.save(id, wasHtml ? { manifest, html: page!, ...files } : { manifest, ui: readJson(join(from, "ui.json")), ...files }, by, limits);
     return { rev: r.rev, from: rev, warnings: r.warnings };
   }
 

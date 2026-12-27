@@ -305,6 +305,10 @@ test.skipIf(!isolated)("Apps: the main agent's app in the window, a switch press
   const vega = (id: string, spec: unknown) => ({ id, component: "VegaChart", "@catalogId": VEGA_CATALOG_ID, height: 220, spec });
   store.save("charts", { manifest: { name: "Charts", icon: "chart" }, data: { sales } as never,
     ui: [{ id: "root", component: "Column", children: ["bars_card", "ring_card"] }, { id: "bars_card", component: "Card", child: "bars" }, { id: "ring_card", component: "Card", child: "ring" }, vega("bars", barsSpec), vega("ring", ringSpec)] as never });
+  // An app with rules of its own (logic.js in the daemon's sandbox) and a clock.
+  const lifeDir = join(import.meta.dir, "../../../skills/uniqlaw-apps/examples");
+  const life = JSON.parse(readFileSync(join(lifeDir, "life.json"), "utf8")) as { manifest: never; ui: never; data: never };
+  store.save("life", { manifest: life.manifest, ui: life.ui, data: life.data, files: { "logic.js": readFileSync(join(lifeDir, "life.logic.js"), "utf8") } });
   const bus = await DBus.session();
   cleanups.push(() => bus.close());
   expect(await bus.requestName("org.kde.StatusNotifierWatcher")).toBe(true);
@@ -377,6 +381,24 @@ test.skipIf(!isolated)("Apps: the main agent's app in the window, a switch press
   await waitFor(() => /<text[^>]*>region: \w+<\/text>/.test(row("bars")?.text ?? ""), 10_000, "what the bar says");
   expect(row("bars")!.text).toMatch(/>Sum of units: \d+<\/text>/);
   await shot("13n-app-chart-touched");
+  // A game: a tap on the board runs a function of its logic.js in the daemon, and a clock moves it on.
+  type Life = { gen: number; alive: number; running: boolean; cells: number[] };
+  const lifeData = (): Life => store.load("life")!.data as unknown as Life;
+  app.act({ t: "selectApp", id: "life" });
+  await app.until((x) => x.app.id === "life" && !x.app.loading, "the game opened");
+  await waitFor(() => row("board")?.kind === "canvas" && (row("board")!.text ?? "").includes('id="c195"'), 10_000, "the board");
+  await shot("13o-app-game");
+  // The cell at column 7, row 10: 20 units a cell.
+  app.act({ t: "appCanvas", key: "board", x: 150, y: 210, scale: 1.5, phase: "down", n: 7 });
+  app.act({ t: "appCanvas", key: "board", x: 150, y: 210, scale: 1.5, phase: "up", n: 8 });
+  await waitFor(() => lifeData().cells[10 * 14 + 7] === 1 && lifeData().alive === 9, 10_000, "the tapped cell is alive");
+  await waitFor(() => /9 alive/.test(JSON.stringify(rows())), 10_000, "the count on the screen");
+  app.act({ t: "appPress", key: "run", n: 9 });
+  await waitFor(() => lifeData().gen >= 5, 10_000, "five generations went by");
+  await waitFor(() => /Generation (?:[5-9]|\d\d)/.test(JSON.stringify(rows())), 10_000, "the generations on the screen");
+  await shot("13p-app-game-running");
+  app.act({ t: "appPress", key: "clear", n: 10 });
+  await waitFor(() => lifeData().alive === 0 && !lifeData().running, 10_000, "cleared and stopped");
   // Back to all of them.
   app.act({ t: "selectApp", id: "" });
   await app.until((x) => x.app.id === "", "the wall of apps");

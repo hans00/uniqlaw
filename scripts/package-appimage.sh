@@ -14,7 +14,8 @@ work=$(mktemp -d)
 trap 'rm -rf "${work:?}"' EXIT
 app=$work/UniQlaw.AppDir
 mkdir -p "$app/usr/bin"
-bun build --compile --minify "$root/packages/cli/src/main.ts" --outfile "$app/usr/bin/uniqlaw" --external @fugood/whisper.node \
+# The second entry point is the thread apps' scripts run in (packages/apps/src/scripts.ts finds it in the binary).
+bun build --compile --minify "$root/packages/cli/src/main.ts" "$root/packages/apps/src/script-worker.ts" --outfile "$app/usr/bin/uniqlaw" --external @fugood/whisper.node \
   --external '@fugood/dns-sd-darwin-*' --external '@fugood/dns-sd-win32-*' --external '@fugood/dns-sd-linux-arm64-*' --external '@fugood/dns-sd-linux-x64-musl'
 sh "$root/packages/desktop/scripts/build.sh" "$app/usr/bin/uniqlaw-desktop"
 cp "$root/packages/desktop/assets/uniqlaw.svg" "$app/uniqlaw.svg"
