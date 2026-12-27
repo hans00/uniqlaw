@@ -121,7 +121,10 @@ export class Resident {
     for (const l of links) {
       // A link that is down, or a main daemon without apps: what was known of it stays.
       const r = l.linked ? await c.apps(l.id).catch(() => undefined) : undefined;
-      if (r) out.push(...r.apps.filter((a) => a.pinned).map((a) => ({ id: a.id, name: a.name, link: l.id })));
+      // Several agents: the menu says whose app each is.
+      const of = s.links && s.links.length > 1 ? s.links.find((x) => x.id === l.id) : undefined, whose = of ? linkLabel(of) : undefined;
+      // The order is the window's: agent after agent, each one's pinned apps as its daemon orders them.
+      if (r) out.push(...r.apps.filter((a) => a.pinned).map((a) => ({ id: a.id, name: a.name, link: l.id, ...(whose ? { agent: whose } : {}) })));
       else out.push(...this.pinned.filter((a) => a.link === l.id));
     }
     return (this.pinned = out);

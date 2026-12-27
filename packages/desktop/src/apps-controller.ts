@@ -1,4 +1,5 @@
-// Apps in the window (docs/design/apps.md §5.3): the main agent's apps in the left column, one of them on the right.
+// Apps in the window (docs/design/apps.md §5.3): every main agent's apps in the left column, a group for each agent,
+// and one of them on the right. Which chat is open does not matter here: an app is reached through its own agent's link.
 // The apps live on the main daemon; this side reaches them through the node daemon's loopback API, which relays
 // over the link (client.ts `app…`). What an app holds is the shared `AppState`; what the window draws is the flat
 // rows of app-view.ts, sent apart from the rest of the state (`appRows`), with the count of the last intent seen.
@@ -17,14 +18,15 @@ import type { Json, Obj, TreeNode } from "@uniqlaw/console/apps-model";
 import { AppState, num, renewEvery, show, type AppDoc, type AppEvent, type AppSummary } from "@uniqlaw/console/apps-state";
 import { DRAG_SLOP, DragGate, Gesture, LONG_PRESS_MS, hitTest, isLocalAction, pointerParams, type GestureStep } from "@uniqlaw/console/apps-canvas";
 import { vegaTap } from "@uniqlaw/console/apps-vega";
-import { appRows, dateShape, emptyUi, DIAL, HUE, NO_APP, type AppHeadV, type AppItemV, type AppRowsView, type AppsV, type AppUi, type RowV } from "./app-view.ts";
+import { appRows, dateShape, emptyUi, DIAL, HUE, NO_APP, type AppGroupV, type AppHeadV, type AppItemV, type AppRowsView, type AppsV, type AppUi, type RowV } from "./app-view.ts";
 import type { OpenWebview, WebviewOut, WebviewWindow } from "./app-webview.ts";
 import type { NodeClient } from "./client.ts";
 import type { Lang, T } from "./i18n.ts";
 
 /** What the window reports about apps (window/src/lib.rs, window/src/apps.rs). `n` counts the intents about rows. */
 export type AppsIntent =
-  | { t: "mode"; value: string } | { t: "selectApp"; id: string } | { t: "appAct"; action: string } | { t: "appTell"; text: string }
+  /** selectApp: `link` is the app's main agent (without it: the first agent that has an app of that id). */
+  | { t: "mode"; value: string } | { t: "selectApp"; id: string; link?: string } | { t: "appAct"; action: string } | { t: "appTell"; text: string }
   | { t: "appInput"; key: string; part: string; value: string | number | boolean; n: number } | { t: "appCommit"; key: string; n: number }
   | { t: "appPress"; key: string; n: number } | { t: "appPick"; key: string; what: string; index: number; value: string; n: number }
   | { t: "appPoint"; key: string; x: number; y: number; phase: string; n: number }
@@ -37,10 +39,14 @@ export const APPS_INTENTS = new Set(["mode", "selectApp", "appAct", "appTell", "
 /** The app's rows for the window; ack: the last intent about a row this was made after. */
 export type AppRowsCommand = { t: "appRows"; rows: RowV[]; ack: number };
 
+/** A main agent this computer is paired with: its link's id, its name, whether its link is up, its avatar's file
+ *  ("": none) and the address of its daemon (its console is there; "": not known). */
+export interface AppsLink { id: string; name: string; linked: boolean; avatar?: string; main?: string }
+
 export interface AppsDeps {
   client(): NodeClient | undefined;
-  /** The main agent the window is on (its link's id), whether its link is up, and its name. */
-  link(): string; linked(): boolean; agent(): string;
+  /** The main agents, in the order the chats are listed. */
+  links(): AppsLink[];
   t(): T; lang(): Lang;
   /** Whether the window is in its dark theme (an app's own colour is adjusted to read on it). Default: dark. */
   dark?(): boolean;
@@ -59,8 +65,6 @@ export interface AppsDeps {
   /** Opens an HTML app's own window (app-webview.ts). Without it, or when it gives none, such an app can only be
    *  opened in the browser. */
   openWebview?: OpenWebview;
-  /** The address of the main daemon the window is on (its console is there), when this computer knows one. */
-  main?(): string;
   now?(): Date;
 }
 
@@ -112,18 +116,15 @@ interface Shown {
   dirty: Set<string>;
 }
 
+/** A main agent's apps as last listed. at: when they were last asked for (0: not yet, or to be asked again). */
+interface Listed { apps: AppSummary[]; error: string; at: number; loading: boolean; again: boolean }
+
 export class AppsController {
   mode: "chats" | "apps" = "chats";
-  private list: AppSummary[] = [];
+  /** Each main agent's apps, by link. A link that is down keeps what was last listed. */
+  private lists = new Map<string, Listed>();
   /** How wide the window draws an app, once it has said. */
   private width = 0;
-  private listLink: string | undefined;
-  private listError = "";
-  private listAt = 0;
-  private listLoading = false;
-  private listAgain = false;
-  /** The app last shown for each main agent. */
-  private chosen = new Map<string, string>();
   private shown?: Shown;
   private toasts: { id: number; text: string; tone: "info" | "error"; timer: Timer }[] = [];
   private toastId = 0;
@@ -157,61 +158,68 @@ export class AppsController {
 
   // ── the list ──
 
-  /** After every status: the list for the agent the window is on; `back`: its link just came back. */
-  sync(back = false) {
+  private listed(link: string): Listed {
+    let l = this.lists.get(link);
+    if (!l) this.lists.set(link, l = { apps: [], error: "", at: 0, loading: false, again: false });
+    return l;
+  }
+  private linkOf(id: string): AppsLink | undefined { return this.d.links().find((l) => l.id === id); }
+  private agentOf(link: string): string { return this.linkOf(link)?.name || this.t("the agent"); }
+  private summary(s: { id: string; link: string }): AppSummary | undefined { return this.lists.get(s.link)?.apps.find((a) => a.id === s.id); }
+
+  /** After every status: each agent's list, asked for now and then; `back`: the links that just came back. */
+  sync(back: Iterable<string> = []) {
     if (this.mode !== "apps" || this.stopped) return;
-    const link = this.d.link();
-    if (this.listLink !== link) {
-      this.listLink = link; this.list = []; this.listError = ""; this.listAt = 0;
-      this.leave();
-      this.shown = undefined;
-      this.drawRows();
+    const links = this.d.links(), backs = new Set(back), s = this.shown;
+    // An agent this computer is no longer paired with: its apps go, and the one of them that is shown. (No agents
+    // at all is no status yet, or the node daemon on its way back: nothing is dropped for that.)
+    if (links.length) {
+      for (const id of [...this.lists.keys()]) if (!links.some((l) => l.id === id)) this.lists.delete(id);
+      if (s && !links.some((l) => l.id === s.link)) { this.leave(); this.shown = undefined; this.view = undefined; this.drawRows(); this.d.render(); }
     }
-    if (!this.d.linked()) return;
-    if (back || Date.now() - this.listAt > LIST_EVERY_MS) void this.loadList();
+    for (const l of links) if (l.linked && (backs.has(l.id) || Date.now() - this.listed(l.id).at > LIST_EVERY_MS)) void this.loadList(l.id);
     // The main daemon forgot this screen when the link dropped: say again that it shows the app.
-    if (back && this.shown) { this.shown.sub = undefined; void this.open(this.shown); }
-    else if (!this.shown && this.chosen.has(link) && this.list.some((a) => a.id === this.chosen.get(link))) void this.select(this.chosen.get(link)!);
+    if (this.shown && backs.has(this.shown.link)) { this.shown.sub = undefined; void this.open(this.shown); }
   }
 
-  private async loadList() {
-    const c = this.d.client(), link = this.d.link();
+  private async loadList(link: string) {
+    const c = this.d.client(), li = this.listed(link);
     if (!c) return;
-    if (this.listLoading) { this.listAgain = true; return; }
-    this.listLoading = true;
-    this.listAt = Date.now();
+    if (li.loading) { li.again = true; return; }
+    li.loading = true;
+    li.at = Date.now();
     try {
       const r = await c.apps(link);
-      if (this.d.link() !== link) return;
       // Pinned first, as the daemon orders them among themselves.
-      this.list = [...r.apps.filter((a) => a.pinned), ...r.apps.filter((a) => !a.pinned)];
-      this.listError = "";
+      li.apps = [...r.apps.filter((a) => a.pinned), ...r.apps.filter((a) => !a.pinned)];
+      li.error = "";
       const s = this.shown;
-      if (s && s.link === link) { const a = this.list.find((x) => x.id === s.id); if (a) { s.name = a.name; if (s.html) this.titleHtml(s, s.html); } }
-    } catch (e) { if (this.d.link() === link) this.listError = msg(e); }
+      if (s && s.link === link) { const a = li.apps.find((x) => x.id === s.id); if (a) { s.name = a.name; if (s.html) this.titleHtml(s, s.html); } }
+    } catch (e) { li.error = msg(e); }
     finally {
-      this.listLoading = false;
-      if (this.listAgain) { this.listAgain = false; void this.loadList(); }
+      li.loading = false;
+      if (li.again) { li.again = false; void this.loadList(link); }
     }
     this.d.render();
-    this.sync();
   }
+
+  /** Every list is asked for again at the next sync. */
+  private stale() { for (const l of this.lists.values()) l.at = 0; }
 
   setMode(mode: string) {
     const next = mode === "apps" ? "apps" : "chats";
     if (next === this.mode) return;
     this.mode = next;
-    if (next === "apps") { this.listAt = 0; this.sync(); if (this.shown) void this.open(this.shown); }
+    if (next === "apps") { this.stale(); this.sync(); if (this.shown) void this.open(this.shown); }
     else this.leave();
     this.d.render();
   }
 
-  /** Opens the window's Apps at an app (the tray's pinned apps). */
-  async openApp(id: string) {
-    this.chosen.set(this.d.link(), id);
-    if (this.mode !== "apps") { this.mode = "apps"; this.listAt = 0; }
+  /** Opens the window's Apps at an app (the tray's pinned apps), of the main agent `link`. */
+  async openApp(id: string, link?: string) {
+    if (this.mode !== "apps") { this.mode = "apps"; this.stale(); }
     this.sync();
-    await this.select(id);
+    await this.select(id, link);
     this.d.render();
   }
 
@@ -231,10 +239,13 @@ export class AppsController {
     this.closeHtml(s);
   }
 
-  async select(id: string) {
-    const link = this.d.link();
+  /** Shows an app of the main agent `link`; without a link, of the first agent that lists an app of that id (else
+   *  of the agent whose app is shown, else of the first agent). */
+  async select(id: string, link?: string) {
     // None: back to all of them.
-    if (!id) { this.leave(); this.shown = undefined; this.chosen.delete(link); this.view = undefined; this.drawRows(); this.d.render(); return; }
+    if (!id) { this.leave(); this.shown = undefined; this.view = undefined; this.drawRows(); this.d.render(); return; }
+    const links = this.d.links();
+    link ??= links.find((l) => this.lists.get(l.id)?.apps.some((a) => a.id === id))?.id ?? this.shown?.link ?? links[0]?.id ?? "";
     if (this.shown?.id === id && this.shown.link === link) {
       const s = this.shown;
       // Chosen again: an HTML app's window comes back (or to the front).
@@ -243,10 +254,9 @@ export class AppsController {
       return;
     }
     this.leave();
-    const a = this.list.find((x) => x.id === id);
+    const a = this.summary({ id, link });
     const s: Shown = { id, link, name: a?.name ?? id, ui: emptyUi(), loading: true, at: new Map(), timers: new Map(), gestures: new Map(), refresh: new Map(), dirty: new Set() };
     this.shown = s;
-    this.chosen.set(link, id);
     this.view = undefined;
     this.drawRows();
     this.d.render();
@@ -316,9 +326,9 @@ export class AppsController {
     if (this.shown !== s) return;
     this.leave();
     this.shown = undefined;
-    this.chosen.delete(s.link);
     this.view = undefined;
-    this.list = this.list.filter((a) => a.id !== s.id);
+    const li = this.lists.get(s.link);
+    if (li) li.apps = li.apps.filter((a) => a.id !== s.id);
     this.toast(this.t("“{name}” was deleted.", { name: s.name }));
     this.drawRows();
     this.d.render();
@@ -326,10 +336,11 @@ export class AppsController {
 
   /** An event of the node's stream (`type: "app"`), from the main daemon of `link`. */
   onEvent(ev: { type: string; link?: unknown; [k: string]: unknown }) {
-    if (ev.type !== "app" || String(ev.link ?? "") !== this.listLink || this.mode !== "apps") return;
+    const link = String(ev.link ?? "");
+    if (ev.type !== "app" || this.mode !== "apps" || !this.linkOf(link)) return;
     const e = ev as unknown as AppEvent, s = this.shown;
-    if (e.op === "def" || e.op === "removed") void this.loadList();
-    if (!s || !s.state || e.app !== s.id || e.op === "action") return;
+    if (e.op === "def" || e.op === "removed") void this.loadList(link);
+    if (!s || !s.state || s.link !== link || e.app !== s.id || e.op === "action") return;
     const r = s.state.apply(e);
     if (r === "data") { this.drawRows(); s.html?.bridge?.dataChanged(); }
     else if (r === "reload") void this.reload(s);
@@ -423,7 +434,7 @@ export class AppsController {
 
   /** The main daemon's console at this app, for the browser: where an HTML app opens when no window here can. */
   private consoleUrl(s: Shown): string | undefined {
-    const main = this.d.main?.() ?? "";
+    const main = this.linkOf(s.link)?.main ?? "";
     return /^https?:\/\/[^/]/i.test(main) ? `${main.replace(/[?#].*$/, "").replace(/\/+$/, "")}/#apps/${encodeURIComponent(s.id)}` : undefined;
   }
 
@@ -467,21 +478,30 @@ export class AppsController {
 
   /** What the rest of the window's state says about apps. */
   viewState(): AppsV {
-    const t = this.t, s = this.shown, agent = this.d.agent() || t("the agent");
+    const t = this.t, s = this.shown, links = this.d.links();
     const dark = this.d.dark?.() ?? true;
     // The theme changed: a Canvas is drawn in the theme's colours.
     if (this.drawnDark !== dark) { this.drawnDark = dark; if (this.view?.canvases.size) this.drawRows(); }
     // The theme changed: an HTML app's page is told.
     if (s?.html?.win && s.html.dark !== dark) { s.html.dark = dark; s.html.bridge?.contextChanged(); }
+    // A group for each main agent, in the chats' order. One whose link is down stays, with the apps it last listed:
+    // they can't be opened until the link is back (`available`), and the group says why.
+    const appGroups = links.map((l): AppGroupV => {
+      const li = this.lists.get(l.id), name = l.name || t("the agent");
+      const note = !l.linked ? t("Not connected to {name}: its apps show when the link is back.", { name }) : li?.error ? li.error
+        : li?.apps.length ? "" : li?.at && !li.loading ? t("No apps yet. Ask {name} in the chat to make one.", { name }) : t("Loading…");
+      return { link: l.id, name: l.name, avatar: l.avatar ?? "", available: l.linked, note };
+    });
     // An HTML app is marked: it opens a window of its own, which is heavier than the others.
-    const apps = this.list.map((a): AppItemV => ({ id: a.id, name: a.name, icon: iconPath(a.icon) ?? "", status: a.error ?? a.status ?? a.description ?? "", pinned: a.pinned, problem: !!a.error,
-      accent: accentFor(a.accent, dark)?.accent ?? "", tag: a.tier === "html" ? t("Web page") : "" }));
-    const hint = !this.d.linked() ? t("Not connected to {name}: its apps show when the link is back.", { name: agent }) : this.listError ? this.listError
-      : !this.list.length ? (this.listAt && !this.listLoading ? t("No apps yet. Ask {name} in the chat to make one.", { name: agent }) : t("Loading…")) : t("Choose an app on the left.");
-    const doc = s?.state?.doc, own = s ? accentFor(doc?.accent ?? this.list.find((a) => a.id === s.id)?.accent, dark) : undefined;
-    const app: AppHeadV = s ? { accent: own?.accent ?? "", accentFg: own?.fg ?? "", id: s.id, name: s.name, status: doc?.status ?? doc?.description ?? "", pinned: doc?.pinned ?? this.list.find((a) => a.id === s.id)?.pinned ?? false, agent,
-      note: s.note ?? "", error: s.error ?? doc?.error ?? this.view?.problem ?? "", loading: s.loading } : NO_APP;
-    return { mode: this.mode, apps, app, appToasts: this.toasts.map((x) => ({ text: x.text, tone: x.tone })), appsHint: hint, tooDeep: t("Nested too deep to show here.") };
+    const apps = links.flatMap((l) => (this.lists.get(l.id)?.apps ?? []).map((a): AppItemV => ({ id: a.id, link: l.id, name: a.name, icon: iconPath(a.icon) ?? "", status: a.error ?? a.status ?? a.description ?? "",
+      pinned: a.pinned, problem: !!a.error, accent: accentFor(a.accent, dark)?.accent ?? "", tag: a.tier === "html" ? t("Web page") : "" })));
+    // What the app's place says while none is shown and there is none to show: the one agent's reason, else that
+    // nothing is known yet.
+    const hint = apps.length ? t("Choose an app on the left.") : appGroups.length === 1 ? appGroups[0]!.note : appGroups.length ? "" : t("Loading…");
+    const doc = s?.state?.doc, listed = s && this.summary(s), own = s ? accentFor(doc?.accent ?? listed?.accent, dark) : undefined;
+    const app: AppHeadV = s ? { accent: own?.accent ?? "", accentFg: own?.fg ?? "", id: s.id, link: s.link, name: s.name, status: doc?.status ?? doc?.description ?? "", pinned: doc?.pinned ?? listed?.pinned ?? false,
+      agent: this.agentOf(s.link), note: s.note ?? "", error: s.error ?? doc?.error ?? this.view?.problem ?? "", loading: s.loading } : NO_APP;
+    return { mode: this.mode, apps, appGroups, app, appToasts: this.toasts.map((x) => ({ text: x.text, tone: x.tone })), appsHint: hint, tooDeep: t("Nested too deep to show here.") };
   }
 
   // ── rows ──
@@ -618,7 +638,7 @@ export class AppsController {
       if (this.shown !== s) return true;
       if (r.toast) this.toast(r.toast);
       // The reply to an agent action is in the app's own conversation, which this window doesn't show.
-      if (req.agent || r.session) { s.note = this.t("Sent to {name}. The reply is in this app's conversation, which the web console and the phone show; what the app shows here changes when {name} is done.", { name: this.d.agent() || this.t("the agent") }); this.d.render(); }
+      if (req.agent || r.session) { s.note = this.t("Sent to {name}. The reply is in this app's conversation, which the web console and the phone show; what the app shows here changes when {name} is done.", { name: this.agentOf(s.link) }); this.d.render(); }
       return true;
     } catch (e) {
       if (revert !== undefined) st.revert(revert);
@@ -644,11 +664,11 @@ export class AppsController {
     const c = this.d.client(), s = this.shown, t = this.t;
     switch (i.t) {
       case "mode": this.setMode(i.value); return;
-      case "selectApp": await this.select(i.id); return;
+      case "selectApp": await this.select(i.id, i.link); return;
       case "appWidth": { const w = Math.round(i.width); if (w > 0 && w !== this.width) { this.width = w; this.drawRows(); } return; }
       case "appTell": {
         if (!c || !s || !i.text.trim()) return;
-        try { await c.appSay(s.id, i.text.trim(), s.link); s.note = t("Sent to {name}. The reply is in this app's conversation, which the web console and the phone show; what the app shows here changes when {name} is done.", { name: this.d.agent() || t("the agent") }); }
+        try { await c.appSay(s.id, i.text.trim(), s.link); s.note = t("Sent to {name}. The reply is in this app's conversation, which the web console and the phone show; what the app shows here changes when {name} is done.", { name: this.agentOf(s.link) }); }
         catch (e) { this.toast(msg(e), "error"); }
         this.d.render();
         return;
@@ -658,9 +678,9 @@ export class AppsController {
         if (i.action === "dismissNote") { s.note = undefined; this.d.render(); return; }
         if (!c) return;
         try {
-          if (i.action === "refresh") { s.loading = true; this.d.render(); await Promise.all([this.reload(s), this.loadList()]); s.loading = false; }
-          else if (i.action === "pin") { const pinned = !(s.state?.doc.pinned ?? this.list.find((a) => a.id === s.id)?.pinned ?? false); await c.appPin(s.id, pinned, s.link); await Promise.all([this.reload(s), this.loadList()]); }
-          else if (i.action === "delete") { await c.appDelete(s.id, s.link); this.gone(s); await this.loadList(); }
+          if (i.action === "refresh") { s.loading = true; this.d.render(); await Promise.all([this.reload(s), this.loadList(s.link)]); s.loading = false; }
+          else if (i.action === "pin") { const pinned = !(s.state?.doc.pinned ?? this.summary(s)?.pinned ?? false); await c.appPin(s.id, pinned, s.link); await Promise.all([this.reload(s), this.loadList(s.link)]); }
+          else if (i.action === "delete") { await c.appDelete(s.id, s.link); this.gone(s); await this.loadList(s.link); }
         } catch (e) { s.loading = false; this.toast(msg(e), "error"); }
         this.d.render();
         return;
@@ -902,6 +922,6 @@ export class AppsController {
     }
   }
 
-  /** The pinned apps of the agent the window is on, for whoever lists them (tests). */
-  pinned(): AppSummary[] { return this.list.filter((a) => a.pinned); }
+  /** The pinned apps of every agent, for whoever lists them (tests). */
+  pinned(): AppSummary[] { return [...this.lists.values()].flatMap((l) => l.apps.filter((a) => a.pinned)); }
 }

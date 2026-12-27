@@ -203,6 +203,34 @@ test.skipIf(!isolated)("first run: the app pairs this computer; one more main ag
   app.act({ t: "select", id: second });
   await app.until((x) => x.current === second, "second chat open");
   await shot("8b-two-main-agents");
+  // Apps: both agents' apps, a group for each, whichever chat is open (the second's here); an app is opened through
+  // its own agent's link, and two agents' apps of one id are two apps.
+  const { AppStore } = await import("../../apps/src/store.ts");
+  const small = (name: string, icon: string, status: string, words: string) => ({ manifest: { name, icon, status }, data: {} as never,
+    ui: [{ id: "root", component: "Column", children: ["card"] }, { id: "card", component: "Card", child: "words" }, { id: "words", component: "Text", text: words }] as never });
+  const mine = new AppStore({ projectDir: p.mainDir }), theirs = new AppStore({ projectDir: b.mainDir });
+  mine.save("lights", small("Lights", "light", "2 on", "The lights of the first agent."));
+  mine.save("bills", small("Bills", "receipt", "1 due", "The bills."));
+  theirs.save("lights", small("Studio lights", "light", "All off", "The lights of the second agent."));
+  theirs.save("plants", small("Plants", "water", "", "The plants."));
+  app.act({ t: "mode", value: "apps" });
+  v = await app.until((x) => x.mode === "apps" && x.apps.length === 4, "both agents' apps");
+  expect(v.appGroups.map((g) => [g.link, g.available, g.note])).toEqual([["", true, ""], [second, true, ""]]);
+  expect(v.apps.map((a) => [a.link, a.id]).sort()).toEqual([["", "bills"], ["", "lights"], [second, "lights"], [second, "plants"]].sort());
+  await shot("8d-apps-of-two-agents");
+  app.act({ t: "selectApp", id: "lights", link: "" });
+  v = await app.until((x) => x.app.id === "lights" && x.app.link === "" && !x.app.loading, "the first agent's app");
+  await waitFor(() => app.commands.some((c) => c.t === "appRows" && c.rows.some((r) => r.text === "The lights of the first agent.")), 10_000, "its words");
+  // The chat that is open is still the second agent's.
+  expect([v.current, v.app.name]).toEqual([second, "Lights"]);
+  app.act({ t: "selectApp", id: "lights", link: second });
+  v = await app.until((x) => x.app.id === "lights" && x.app.link === second && !x.app.loading, "the second agent's app of that id");
+  await waitFor(() => app.commands.filter((c) => c.t === "appRows").at(-1)!.rows.some((r) => r.text === "The lights of the second agent."), 10_000, "its words");
+  expect(v.app.name).toBe("Studio lights");
+  await shot("8e-app-of-another-agent");
+  app.act({ t: "selectApp", id: "" });
+  app.act({ t: "mode", value: "chats" });
+  await app.until((x) => x.mode === "chats", "the chats again");
   // Revoke only the second main agent's access, then give it back.
   app.act({ t: "access", link: second, on: false });
   v = await app.until((x) => x.chats[1]!.state === "disconnected", "second revoked");

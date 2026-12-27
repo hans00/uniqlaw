@@ -8,7 +8,7 @@ import { expand } from "@uniqlaw/console/apps-catalog";
 import { VEGA_CATALOG_ID, vegaChart } from "@uniqlaw/console/apps-vega";
 import type { Component, Json } from "@uniqlaw/console/apps-model";
 import type { AppDoc, AppSummary } from "@uniqlaw/console/apps-state";
-import { AppsController, type AppRowsCommand, type AppsDeps } from "../src/apps-controller.ts";
+import { AppsController, type AppRowsCommand, type AppsDeps, type AppsLink } from "../src/apps-controller.ts";
 import type { NodeClient } from "../src/client.ts";
 import { EN } from "../src/i18n.ts";
 import type { RowV } from "../src/view.ts";
@@ -31,14 +31,18 @@ function setup(app: AppDoc = doc(), more: Partial<AppsDeps> = {}) {
     fail: undefined as string | undefined,
     toast: undefined as string | undefined,
     link: "", linked: true,
+    /** The main agents, when there are several (else one: `link`, `linked`). */
+    links: undefined as AppsLink[] | undefined,
+    /** Each agent's apps, by link, when they differ (else `list` for all). */
+    lists: undefined as Record<string, AppSummary[]> | undefined,
     rows: [] as AppRowsCommand[],
     renders: 0,
     opened: [] as string[],
     subs: 0,
   };
   const client = {
-    apps: async (link?: string) => { x.calls.push(`list ${link}`); return { apps: x.list }; },
-    appOpen: async (id: string, sub?: string) => { x.calls.push(`open ${id} ${sub ?? "-"}`); if (id !== x.app.id) throw new Error(`there is no app "${id}"`); return { sub: sub ?? `s${++x.subs}`, ttlMs: 60_000, app: x.app }; },
+    apps: async (link?: string) => { x.calls.push(`list ${link}`); return { apps: x.lists?.[link ?? ""] ?? x.list }; },
+    appOpen: async (id: string, sub?: string, link?: string) => { x.calls.push(`open ${id} ${sub ?? "-"}${link ? ` @${link}` : ""}`); if (id !== x.app.id) throw new Error(`there is no app "${id}"`); return { sub: sub ?? `s${++x.subs}`, ttlMs: 60_000, app: x.app }; },
     appClose: async (id: string, sub: string) => { x.calls.push(`close ${id} ${sub}`); return {}; },
     appGet: async (id: string) => { x.calls.push(`get ${id}`); return { app: x.app }; },
     appAction: async (_id: string, name: string, params: Record<string, unknown>, link?: string) => {
@@ -53,7 +57,7 @@ function setup(app: AppDoc = doc(), more: Partial<AppsDeps> = {}) {
     appFile: async (id: string, path: string) => { x.calls.push(`file ${id} ${path}`); await (x as { onFile?: () => Promise<void> }).onFile?.(); return { file: "f1", name: "bill.pdf", size: 3, type: "application/pdf" }; },
   } as unknown as NodeClient;
   const c = new AppsController({
-    client: () => client, link: () => x.link, linked: () => x.linked, agent: () => "Mo", t: () => EN, lang: () => "en",
+    client: () => client, links: () => x.links ?? [{ id: x.link, name: "Mo", linked: x.linked }], t: () => EN, lang: () => "en",
     send: (cmd) => x.rows.push(cmd), render: () => { x.renders++; }, cacheDir: dir, now: () => new Date(2026, 11, 26, 10, 0),
     openUrl: async (url) => { x.opened.push(url); return true; }, ...more,
   });
@@ -255,18 +259,69 @@ test("the link came back: the main daemon forgot this screen, so the list and th
   x.calls.length = 0;
   x.linked = false;
   c.sync();
-  expect(c.viewState().appsHint).toBe("Not connected to Mo: its apps show when the link is back.");
+  // Its group stays, with the apps it last listed, and says why they can't be opened.
+  expect(c.viewState()).toMatchObject({ appGroups: [{ link: "", name: "Mo", available: false, note: "Not connected to Mo: its apps show when the link is back." }], app: { id: "g" } });
+  expect(c.viewState().apps.map((a) => a.id)).toEqual(["g", "old"]);
   x.linked = true;
-  c.sync(true);
+  c.sync([x.link]);
   await tick();
   expect(x.calls.sort()).toEqual(["list ", "open g -"]);
-  // Another main agent: its own list, and the first one's app is let go.
+  // This computer is no longer paired with that agent, but with another: its apps go, and the one of them shown.
   x.calls.length = 0;
   x.link = "k2";
   c.sync();
   await tick();
   expect(x.calls).toEqual(["close g s2", "list k2"]);
   expect(c.viewState().app.id).toBe("");
+  c.stop();
+});
+
+test("several main agents: a group each in the chats' order, an app is opened through its own agent's link, and a link that is down keeps its group", async () => {
+  const { c, x, row } = setup();
+  x.links = [{ id: "", name: "Mo", linked: true, avatar: "/tmp/mo.png" }, { id: "k2", name: "Bo", linked: true }, { id: "k3", name: "Cy", linked: false }];
+  // Two agents have an app of one id: which one is meant is said by its link.
+  x.lists = { "": x.list, k2: [{ id: "g", name: "Gallery of Bo", tier: "ui", rev: 1, pinned: false }] };
+  c.setMode("apps");
+  await tick();
+  // (an agent whose link is down is not asked)
+  expect(x.calls.sort()).toEqual(["list ", "list k2"]);
+  expect(c.viewState().apps.map((a) => [a.link, a.id, a.name])).toEqual([["", "g", "Gallery"], ["", "old", "Old"], ["k2", "g", "Gallery of Bo"]]);
+  expect(c.viewState().appGroups).toEqual([
+    { link: "", name: "Mo", avatar: "/tmp/mo.png", available: true, note: "" },
+    { link: "k2", name: "Bo", avatar: "", available: true, note: "" },
+    { link: "k3", name: "Cy", avatar: "", available: false, note: "Not connected to Cy: its apps show when the link is back." },
+  ]);
+  await c.handle({ t: "selectApp", id: "g", link: "k2" });
+  await tick();
+  expect(x.calls.at(-1)).toBe("open g - @k2");
+  expect(c.viewState().app).toMatchObject({ id: "g", link: "k2", agent: "Bo" });
+  // The other agent's app of that id changes: not this one.
+  c.onEvent({ type: "app", link: "", op: "data", app: "g", seq: 2, patch: [{ op: "replace", path: "/title", value: "Mo's" }], at: 0 });
+  await tick();
+  expect(row("heading").text).toBe("Gallery");
+  c.onEvent({ type: "app", link: "k2", op: "data", app: "g", seq: 2, patch: [{ op: "replace", path: "/title", value: "Bo's" }], at: 0 });
+  await tick();
+  expect(row("heading").text).toBe("Bo's");
+  // The first agent's app of that id: the other is let go, this one opened through its link.
+  x.calls.length = 0;
+  await c.handle({ t: "selectApp", id: "g", link: "" });
+  await tick();
+  expect(x.calls).toEqual(["close g s1", "open g -"]);
+  expect(c.viewState().app).toMatchObject({ id: "g", link: "", agent: "Mo" });
+  // The second agent's link drops: its group stays with what it last listed; the first agent's app stays shown.
+  x.links = [x.links[0]!, { ...x.links[1]!, linked: false }, x.links[2]!];
+  x.calls.length = 0;
+  c.sync();
+  await tick();
+  expect(x.calls).toEqual([]);
+  expect(c.viewState().apps.map((a) => [a.link, a.id])).toEqual([["", "g"], ["", "old"], ["k2", "g"]]);
+  expect(c.viewState().appGroups[1]).toEqual({ link: "k2", name: "Bo", avatar: "", available: false, note: "Not connected to Bo: its apps show when the link is back." });
+  expect(c.viewState().app.id).toBe("g");
+  // Back: that agent's list is asked for again, and not the app shown, which is another's.
+  x.links = [x.links[0]!, { ...x.links[1]!, linked: true }, x.links[2]!];
+  c.sync(["k2"]);
+  await tick();
+  expect(x.calls).toEqual(["list k2"]);
   c.stop();
 });
 

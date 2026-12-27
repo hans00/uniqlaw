@@ -66,6 +66,9 @@ test("pinned apps are in the menu, above Open window; at most ten", () => {
   expect(new Set(items.map((m) => m.id)).size).toBe(items.length);
   expect(items.findIndex((m) => m.app)).toBeLessThan(items.findIndex((m) => m.action === "open"));
   expect(menuItems({ connection: "connected", approvals: 0, workers: 0 }).some((m) => m.app)).toBe(false);
+  // Several main agents: whose app each is, in the order given (the window's: agent after agent).
+  expect(menuItems({ connection: "connected", approvals: 0, workers: 0, apps: [{ id: "bills", name: "Bills", link: "", agent: "Mo" }, { id: "bills", name: "Bills", link: "k2", agent: "Bo" }] })
+    .filter((m) => m.app).map((m) => [m.label, m.app!.link])).toEqual([["Bills · Mo", ""], ["Bills · Bo", "k2"]]);
 });
 
 test.skipIf(!haveDbus)("the tray registers with the watcher, and the desktop reads it and clicks its menu", async () => {
