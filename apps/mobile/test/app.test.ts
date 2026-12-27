@@ -5,7 +5,7 @@ import { parseAddress } from "../src/address.ts";
 import { appIcon, blend, buttonShape, cardGridColumns, clock, columnWeight, dateKind, dateOf, dateShown, dateText, fetched, fileName, fillsRow, flowRows, gridColumns, listColumns, mapsLink, nextSort, ownColors, pick, rangeReady, seriesColor, sliderAt, sliderShare, sliderStep, slides, sortRows, surfaces, tileAgent, toneColor, toneOf, uploadPath, zoomBy } from "../src/app-logic.ts";
 import { PAGE_SHIM, PageLink, deliverScript, mayLoad, pageHost, ticketGone, viewAddress, type BridgeJson, type Rpc } from "../src/app-web.ts";
 import { appPage, appRow, changesApps, drawnHere } from "../src/apps.ts";
-import { COMPONENT_NAMES, COMPOSITES, NOT_DRAWN } from "../../../packages/console/src/app/apps-catalog.ts";
+import { COMPONENT_NAMES, COMPOSITES, NOT_DRAWN, OTHER_COMPONENT_NAMES } from "../../../packages/console/src/app/apps-catalog.ts";
 import { ICONS } from "../../../packages/console/src/app/apps-icons.ts";
 import { EMPTY, addEntries, onLive } from "../src/chat-state.ts";
 import { desktopsIn, desktopsOf } from "../src/desktops.ts";
@@ -180,10 +180,11 @@ describe("the phone's own renderer of apps", () => {
   test("draws every component of the catalog it doesn't list as a placeholder", () => {
     const src = readFileSync(join(import.meta.dir, "../src/app-render.tsx"), "utf8");
     const drawn = new Set([...src.matchAll(/^\s*case "(\w+)":/gm)].map((m) => m[1]!));
-    const due = COMPONENT_NAMES.filter((n) => !COMPOSITES.includes(n) && !NOT_DRAWN.phone.includes(n));
+    // The catalog's own, and A2UI's VegaChart, which is of another catalog.
+    const due = [...COMPONENT_NAMES.filter((n) => !COMPOSITES.includes(n) && !NOT_DRAWN.phone.includes(n)), ...OTHER_COMPONENT_NAMES];
     expect(due.filter((n) => !drawn.has(n))).toEqual([]);
-    // And no case for a name the catalog doesn't have (a typo would hide a component).
-    expect([...drawn].filter((n) => !COMPONENT_NAMES.includes(n))).toEqual([]);
+    // And no case for a name the catalogs don't have (a typo would hide a component).
+    expect([...drawn].filter((n) => !COMPONENT_NAMES.includes(n) && !OTHER_COMPONENT_NAMES.includes(n))).toEqual([]);
     expect(NOT_DRAWN.phone).toEqual([]);
   });
   test("an app's icon: an emoji, a drawing of the set, or the first letter", () => {

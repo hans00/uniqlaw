@@ -14,7 +14,7 @@
     }
   },
   "ui": [
-    { "id": "root", "component": "Column", "children": ["stats", "list_card", "months_card", "next_card", "tools"] },
+    { "id": "root", "component": "Column", "children": ["stats", "list_card", "months_card", "kinds_card", "next_card", "tools"] },
 
     { "id": "stats", "component": "Grid", "columns": 3, "minColumnWidth": 160, "children": ["month_card", "due_card", "year_card"] },
     { "id": "month_card", "component": "Card", "child": "month" },
@@ -52,6 +52,17 @@
     { "id": "months_title", "component": "Text", "text": "#### By month" },
     { "id": "months", "component": "Chart", "type": "bar", "data": { "@path": "/months" }, "x": "month",
       "series": [{ "key": "home", "label": "Home" }, { "key": "other", "label": "Other" }], "height": 220 },
+
+    { "id": "kinds_card", "component": "Card", "child": "kinds_col" },
+    { "id": "kinds_col", "component": "Column", "children": ["kinds_title", "kinds"] },
+    { "id": "kinds_title", "component": "Text", "text": "#### Paid and due" },
+    { "id": "kinds", "component": "VegaChart", "@catalogId": "https://a2ui.org/specification/v1_0/catalogs/vegachart/catalog.json", "height": 220,
+      "spec": { "description": "Paid and due, by what it was for", "data": { "values": { "@path": "/bills" } }, "mark": { "type": "bar", "cornerRadius": 3 },
+        "encoding": {
+          "y": { "field": "what", "type": "nominal", "sort": "-x", "title": null },
+          "x": { "field": "amount", "type": "quantitative", "aggregate": "sum", "title": null, "axis": { "format": ",.0f" } },
+          "color": { "field": "state", "type": "nominal", "sort": ["paid", "due"], "legend": { "title": null } },
+          "tooltip": [{ "field": "what", "title": "Bill" }, { "field": "state", "title": "State" }, { "field": "amount", "aggregate": "sum", "title": "Amount", "format": ",.0f" }] } } },
 
     { "id": "next_card", "component": "Card", "child": "next_col" },
     { "id": "next_col", "component": "Column", "children": ["next_title", "next"] },

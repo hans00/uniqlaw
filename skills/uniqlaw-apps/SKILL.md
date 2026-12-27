@@ -269,9 +269,53 @@ with `"set": {"type": "state", "patch": [{"op": "add", "path": "/level", "value"
 
 Everything that reaches a device or a secret is still an **action** in the manifest: the drawing only says which one. Screen readers get the canvas as a picture: give it `@accessibility: {label}` saying what it shows.
 
+## Charts from rows (`VegaChart`)
+
+`Chart` draws six plain charts from numbers that are already worked out. When the chart has to work them out itself — sums by a field, a histogram, a share of a whole, bars stacked or side by side, several small charts, a line over real dates — write it as **Vega-Lite**: the `VegaChart` component holds a Vega-Lite spec and every screen draws it the same way.
+
+| component | properties |
+|---|---|
+| `VegaChart` | `@catalogId`*: `"https://a2ui.org/specification/v1_0/catalogs/vegachart/catalog.json"` (it is A2UI's own component, of another catalog: always write this line), `spec`* (the Vega-Lite spec, or a path to one), `height` (290) |
+
+```json
+{ "id": "by_kind", "component": "VegaChart", "@catalogId": "https://a2ui.org/specification/v1_0/catalogs/vegachart/catalog.json", "height": 240,
+  "spec": { "description": "Paid and due, by what it was for",
+    "data": { "values": { "@path": "/bills" } },
+    "mark": "bar",
+    "encoding": {
+      "y": { "field": "what", "type": "nominal", "sort": "-x", "title": null },
+      "x": { "field": "amount", "type": "quantitative", "aggregate": "sum", "title": "Amount" },
+      "color": { "field": "state", "type": "nominal" },
+      "tooltip": [{ "field": "what" }, { "field": "state" }, { "field": "amount", "aggregate": "sum", "format": ",.0f" }] } } }
+```
+
+**The rows** are `"data": {"values": …}`: written out, or bound to the app's data (`{"@path": "/bills"}`), so the chart follows the data. Dates are ISO strings (`"2026-12-30"`, `"2026-12-30T08:00:00"`). There is no `"url"`: a source or an action fills the data, the chart reads it.
+
+**What is drawn** is a part of Vega-Lite. A spec that uses anything else is not saved, and the answer names the property; write that part another way.
+
+- **Marks**: `bar`, `line`, `area`, `point`, `circle`, `arc`, `rect`, `rule`, `text`, `tick` (a name, or `{"type": …, "color", "opacity", "size", "strokeWidth", "strokeDash", "interpolate": linear / monotone / step, "point": true, "innerRadius", "cornerRadius", "fontSize", "align", "baseline", "dx", "dy", "tooltip": true}`).
+- **Channels**: `x`, `y`, `x2`, `y2`, `xOffset`, `yOffset` (bars side by side), `color`, `size` (of points), `opacity`, `theta` (of an arc), `order`, `text`, `tooltip` (one, or a list), and `facet`, `row`, `column` (one small chart for each value).
+- **A channel** is `{"field", "type"}`, or `{"value": …}` (the same for every mark), or `{"datum": …}` (a place on the scale: a rule at 120). `type`: `quantitative`, `temporal`, `nominal`, `ordinal`. With them: `aggregate` (`count`, `sum`, `mean`, `average`, `median`, `min`, `max`, `distinct`, `valid`, `missing`, `variance`, `stdev`, `q1`, `q3`), `bin` (`true`, `{"maxbins"}`, `{"step"}`), `timeUnit` (`year`, `quarter`, `month`, `date`, `day`, `hours`, `minutes`, `seconds` and what they make together: `yearmonth`, `monthdate`, `hoursminutes`), `stack` (`"zero"`, `"normalize"`, `"center"`, `false`), `sort` (`"ascending"`, `"descending"`, `"-y"`, a list of values, `null`, `{"field", "op", "order"}`), `scale` (`domain`, `zero`, `nice`, `range`, `scheme`, `reverse`, `padding`), `axis` and `legend` (`title`, `format`, and for an axis `labelAngle`, `grid`, `tickCount`, `labels`, `values`; `null` leaves it out), `title`, `format` (`",.0f"`, `".1%"`, `"%b %d"`).
+- **Transforms** (`"transform": [...]`, before the marks): `filter` as an object (`{"field": "state", "equal": "due"}`, `"lt"`, `"lte"`, `"gt"`, `"gte"`, `"range": [a, b]`, `"oneOf": [...]`, `"valid": true`, and `{"and": [...]}`, `{"or": [...]}`, `{"not": …}`), `aggregate` (`[{"op", "field", "as"}]` with `groupby`), `bin`, `timeUnit`, `stack`, `fold` (columns into rows: `{"fold": ["home", "other"]}` gives `key` and `value`).
+- **Several at once**: `layer` (marks over each other: bars with a `rule` for the target, bars with `text` on them), `facet` with `spec` or the `facet` / `row` / `column` channel (a grid of small charts), `concat`, `hconcat`, `vconcat` (charts next to each other).
+- **Colours**: leave them out and the series get the app's colours, a number gets a ramp. `scale.scheme` takes `viridis`, `blues`, `greens`, `reds`, `oranges`, `purples`, `greys`, `teals`, `yellowgreenblue`, `redyellowgreen`, `blueorange`, `redblue`, `magma`, `inferno`, `plasma`; `scale.range` takes your own. A colour that is in the data: `"scale": null`.
+
+**Not there, and what to write instead**:
+
+- Expressions: `calculate`, a `filter` written as a string, `condition`. Work the value out where the data is written (the action, the source, your `app_data`) and use it as a field; filter with an object.
+- `params` and selections (brushing, zooming, a legend that filters). What the owner chooses is an input of the app: a `ChoicePicker` or `SegmentedControl` bound to the data, and the rows the chart reads follow it.
+- Maps (`projection`, `geoshape`): the `Map` component.
+- `repeat`, `resolve`: write the charts out in a `concat`, or `fold` the fields and `facet`. `boxplot`, `errorbar`, `errorband`: aggregate, then `bar`, `rule` and `tick` in a `layer`.
+- `window`, `joinaggregate`, `lookup`, `pivot`, `impute`, `density`, `regression`, `loess`, `quantile`; scales other than the one a field gets by itself (no `log`, `sqrt`, `pow`); `week` and `utc…` time units.
+- `config`, `background`, `padding`, `autosize`, fonts and most styling of axes and legends are left out with a warning: the chart takes the app's colours and font, light and dark.
+
+**How it is laid out.** A chart is worked out 360 wide (a phone's width) and as high as `height`, and then drawn as large as its place allows, up to half as large again; `"width"` in the spec is the width it is worked out in (600 fits more bars and more labels, and is smaller on a phone). The legend is under the chart. A mark with a `tooltip` says it when it is touched or clicked (on the web, when the mouse is over it). At most about 1900 marks: more are not drawn and the chart says so — `aggregate`, `bin` or `filter` first.
+
+Give it a `description` (or the component an `@accessibility: {label}`): that is what a screen reader says. `Chart` stays the short way for a plain line, bar, area, pie, scatter or sparkline of numbers you already have.
+
 ## Making it look good
 
-An app should look like a control panel or a dashboard, not like a form. The renderers do the styling; what you decide is the **structure**. Whole apps to copy from are next to this file: `examples/living-room.json` (a room's remote: scenes, readings, lights, air, music, a TV pad, a chart), `examples/bills.json` (a tracker: numbers at a glance, a table, a chart, a timeline, a form in a modal, a receipt for you to read) and `examples/board.json` (drawings the owner drags, in cards). Read the one that is closer to what was asked before you write.
+An app should look like a control panel or a dashboard, not like a form. The renderers do the styling; what you decide is the **structure**. Whole apps to copy from are next to this file: `examples/living-room.json` (a room's remote: scenes, readings, lights, air, music, a TV pad, a chart), `examples/bills.json` (a tracker: numbers at a glance, a table, a chart, a Vega-Lite chart that sums the table's rows, a timeline, a form in a modal, a receipt for you to read) and `examples/board.json` (drawings the owner drags, in cards). Read the one that is closer to what was asked before you write.
 
 - **The root is a `Column` of `Card`s.** A column at the top of the app (or of a tab) that holds two or more cards becomes a grid of cards: one column on a phone, two to four on a wide screen. What is not a card in it (a heading, a row of scenes, a grid of numbers) takes the whole width. Never one long column of bare inputs.
 - **One thing per card**: a device, a number, a list, a chart. A card with a `Table`, `Chart`, `Map` or `Calendar` in it is given two columns where there is room.

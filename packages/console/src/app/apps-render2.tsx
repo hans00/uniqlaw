@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Json, Obj, TreeNode } from "./apps-model.ts";
 import { DRAG_SLOP, DragGate, Gesture, LONG_PRESS_MS, Tween, canvasScene, hitTest, isLocalAction, pointerParams, toViewBox, transitionOf, viewBoxOf, type CanvasEvent, type GestureStep, type Palette, type Scene, Pictures } from "./apps-canvas.ts";
 import { paintScene, sceneText, type Ctx2D } from "./apps-canvas-web.ts";
+import { vegaCanvas, vegaChart, vegaTouch } from "./apps-vega.ts";
 import { MAX_ZOOM, addMonths, calendarMarks, calendarWeeks, dayKey, initials, isHex, mapPan, mapView, monthKey, monthOf, pinPath, starPath, tileUrl, timelineItems, weekdayOrder, type LatLon } from "./apps-geometry.ts";
 import { iconPath } from "./apps-icons.ts";
 import { qrCode, qrPath } from "./apps-qr.ts";
@@ -35,6 +36,7 @@ export function drawLater(n: TreeNode, host: AppHost): JSX.Element | undefined {
     case "Calendar": return <Calendar n={n} host={host} />;
     case "Map": return <MapView n={n} host={host} />;
     case "Canvas": return <CanvasView n={n} host={host} />;
+    case "VegaChart": return <VegaChartView n={n} host={host} />;
   }
   return undefined;
 }
@@ -216,15 +218,32 @@ function paletteOf(el: Element): Palette {
 }
 const PICTURES = new Pictures<{ source: HTMLImageElement; width: number; height: number }>();
 
-function CanvasView({ n, host }: P) {
-  const c = n.component, ref = useRef<HTMLCanvasElement>(null), spare = useRef<HTMLCanvasElement | undefined>(undefined);
+/** A chart (design §4.11): its spec worked out into a Canvas's nodes. The mark under the pointer, or the one that
+ *  was touched, says what it stands for. */
+function VegaChartView({ n, host }: P) {
+  const [active, setActive] = useState<string | null>(null);
+  const spec = host.state.value(n, "spec"), height = host.state.value(n, "height"), key = JSON.stringify([spec, height]);
+  const chart = useMemo(() => vegaChart(spec, { height, active }), [key, active]), mouse = useRef(false);
+  // A finger's touch on the mark that is saying something puts that away. A mouse is over a mark before it clicks
+  // it, so the mark is saying it already: there a click leaves it.
+  const touch = (target: string | null, tap: boolean): void => {
+    if (!tap) mouse.current = true;
+    setActive((old) => vegaTouch(chart, old, target, tap, mouse.current));
+  };
+  return <CanvasView n={n} host={host} drawn={{ component: vegaCanvas(chart), nodes: chart.nodes as Json, label: chart.label, touch }} />;
+}
+/** What a view of a Canvas draws when it is not a Canvas component's own nodes: a chart's. */
+interface Drawn { component: Obj; nodes: Json; label: string; touch(target: string | null, tap: boolean): void }
+
+function CanvasView({ n, host, drawn }: P & { drawn?: Drawn }) {
+  const c = drawn ? drawn.component : n.component, ref = useRef<HTMLCanvasElement>(null), spare = useRef<HTMLCanvasElement | undefined>(undefined);
   const [palette, setPalette] = useState<Palette>(FALLBACK), [, loaded] = useState(0);
-  const input = { viewBox: c.viewBox, nodes: host.state.value(n, "nodes"), defs: c.defs }, key = JSON.stringify(input) + JSON.stringify(palette);
+  const input = { viewBox: c.viewBox, nodes: drawn ? drawn.nodes : host.state.value(n, "nodes"), defs: c.defs }, key = JSON.stringify(input) + JSON.stringify(palette);
   const scene = useMemo(() => canvasScene(input, palette), [key]);
   const tween = useRef(new Tween()), frame = useRef(0), gesture = useRef(new Gesture()), gate = useRef(new DragGate()), long = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const live = useRef({ n, host, scene });
-  live.current = { n, host, scene };
-  const box = viewBoxOf(c.viewBox) ?? [0, 0, 100, 100];
+  const live = useRef({ n, host, scene, drawn });
+  live.current = { n, host, scene, drawn };
+  const box = viewBoxOf(c.viewBox) ?? [0, 0, 100, 100], over = useRef<string | null>(null);
 
   const paint = (): void => {
     const el = ref.current, now = performance.now(), shown = tween.current.frame(now);
@@ -279,7 +298,8 @@ function CanvasView({ n, host }: P) {
   const drags = bound || c.onDragStart !== undefined || c.onDrag !== undefined || c.onDragEnd !== undefined, any = drags || c.onTap !== undefined || c.onLongPress !== undefined;
   const run = (step: GestureStep | undefined): void => {
     if (!step) return;
-    const { n: node, host: h } = live.current, cc = node.component;
+    const { n: node, host: h, drawn: own } = live.current, cc = node.component;
+    if (own) { if (step.events.includes("onTap")) own.touch(step.pointer.target, true); return; }
     if (isBinding(cc.pointer)) h.write(node, "pointer", step.pointer);
     for (const name of step.events) {
       const action = cc[name];
@@ -299,13 +319,18 @@ function CanvasView({ n, host }: P) {
       clearTimeout(long.current);
       long.current = setTimeout(() => run(gesture.current.long()), LONG_PRESS_MS);
     },
-    onPointerMove: (e: PointerEvent) => { if (!gesture.current.active) return; const p = at(e); run(gesture.current.move(p.x, p.y, DRAG_SLOP / p.scale)); },
+    onPointerMove: (e: PointerEvent) => {
+      // A mouse over a chart: the mark it is on says what it is, without a click.
+      if (!gesture.current.active) { const own = live.current.drawn; if (own && e.pointerType === "mouse") { const p = at(e), on = hitTest(live.current.scene, p.x, p.y); if (on !== over.current) { over.current = on; own.touch(on, false); } } return; }
+      const p = at(e); run(gesture.current.move(p.x, p.y, DRAG_SLOP / p.scale));
+    },
+    onPointerLeave: (e: PointerEvent) => { const own = live.current.drawn; if (own && e.pointerType === "mouse" && over.current !== null) { over.current = null; own.touch(null, false); } },
     onPointerUp: (e: PointerEvent) => { clearTimeout(long.current); const p = at(e); run(gesture.current.up(p.x, p.y)); },
     onPointerCancel: () => { clearTimeout(long.current); run(gesture.current.cancel()); },
     onContextMenu: (e: Event) => { if (c.onLongPress !== undefined) e.preventDefault(); },
   } : {};
-  const width = typeof c.width === "number" ? c.width : undefined, name = accessibleName(n, host);
-  return <canvas ref={ref} class={`a-canvas${any ? " can" : ""}`} role="img" aria-label={name || sceneText(scene) || undefined} {...pointer}
+  const width = typeof c.width === "number" ? c.width : undefined, name = accessibleName(n, host) || (drawn ? drawn.label : "");
+  return <canvas ref={ref} class={`a-canvas${drawn ? " a-vega" : ""}${any ? " can" : ""}`} role="img" aria-label={name || sceneText(scene) || undefined} {...pointer}
     style={`aspect-ratio:${box[2]}/${box[3]};${width ? `max-width:${width}px;` : ""}${drags ? "touch-action:none;" : ""}`}>{sceneText(scene)}</canvas>;
 }
 const isBinding = (v: Json | undefined): boolean => typeof v === "object" && v !== null && !Array.isArray(v) && typeof v["@path"] === "string";

@@ -241,7 +241,9 @@ test("every component of the catalog has a row kind, and the window a branch for
   expect(NOT_DRAWN.desktop).toEqual([]);
   const expected = COMPONENT_NAMES.filter((n) => !COMPOSITES.includes(n) && !NOT_DRAWN.desktop.includes(n));
   expect(expected.filter((n) => !ROW_KINDS[n])).toEqual([]);
-  expect(Object.keys(ROW_KINDS).filter((n) => !expected.includes(n))).toEqual([]);
+  // A2UI's VegaChart is of another catalog, and is drawn as the Canvas its spec comes to.
+  expect(Object.keys(ROW_KINDS).filter((n) => !expected.includes(n))).toEqual(["VegaChart"]);
+  expect(ROW_KINDS.VegaChart).toBe("canvas");
   // Rows that hold others are drawn by the generated levels (window/build.rs); every other kind is a leaf with a
   // branch of its own in window/ui/apps.slint.
   const rows = [...galleryRows(), ...drawn(LIVING_ROOM_UI, LIVING_ROOM_DATA).rows];
@@ -481,6 +483,22 @@ test("a canvas is a row whose text is the scene as an SVG document, in the windo
   expect(rowOf(first.rows, "canvas_data").text).toContain(`fill="${CANVAS_PALETTE.dark.warning}"`);
   // The light theme: its colours.
   expect(rowOf(at(1000, GALLERY_DATA, false).rows, "canvas").text).toContain(`fill="${CANVAS_PALETTE.light.fg}">Canvas text`);
+});
+
+test("a VegaChart is a canvas row: the chart as an SVG document, and what a touched mark says in it", () => {
+  const u = emptyUi();
+  const at = () => appRows(new AppState(appDoc(GALLERY_UI, GALLERY_DATA)), u, { t: EN, lang: "en", today: "2026-12-26", image: () => undefined, tile: () => undefined, dark: true, font: "Noto Sans", now: 1000 });
+  const first = at(), row = rowOf(first.rows, "vega");
+  // The chart's own size (360 wide, the component's height), at most half as wide again; it wants the pointer.
+  expect(row).toMatchObject({ kind: "canvas", plain: true, w: 360, h: 200, min: 0, step: 0, max: 540, value: CANVAS_MAX_HEIGHT, flag: true, label: "Share by device" });
+  for (const word of ["Desk", "Lamp", "Device", "share", "on", "off"]) expect(row.text).toContain(`>${word}</text>`);
+  expect(row.text).not.toContain("Device: Lamp");
+  const chart = first.charts.get("vega")!, [bar] = Object.entries(chart.tips).find(([, lines]) => lines[0] === "name: Lamp")!;
+  expect(chart.tips[bar]).toEqual(["name: Lamp", "share: 20"]);
+  u.charts.set("vega", bar);
+  const said = rowOf(at().rows, "vega").text!;
+  expect(said).toContain(">name: Lamp</text>");
+  expect(said).toContain(">share: 20</text>");
 });
 
 test("a canvas with a transition is drawn on its way: the rows say there is another frame to come", () => {
