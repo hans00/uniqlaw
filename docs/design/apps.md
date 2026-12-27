@@ -1073,7 +1073,7 @@ Release build，800×600 的畫面，每一幀所有節點都換位置（最壞�
 
 ## 附錄 C. P6（邏輯）spike 的結果
 
-2026-12-27。量測環境：同附錄 A 的桌機（Bun 1.5.0）；手機是 Pixel 7 Pro（測試機），裝的是另一個 application id 的 release APK，量完就移除；daemon 和 hub 是另外起的一份，不是正在用的那一份。原型的腳本在 draft PR 的 `spikes/apps-p6/`（不合併）。
+2026-12-27。量測環境：同附錄 A 的桌機（Bun 1.5.0）；手機是 Pixel 7 Pro（測試機），裝的是另一個 application id 的 release APK，量完就移除；daemon 和 hub 是另外起的一份，不是正在用的那一份。原型的腳本在 draft PR [#59](https://github.com/hans00/uniqlaw/pull/59) 的 `spikes/apps-p6/`（不合併）。
 
 ### C.1 引擎跑不跑得起來，每次呼叫多少錢
 
