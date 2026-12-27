@@ -10,7 +10,8 @@ set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:-$here/dist/uniqlaw-desktop}
 mkdir -p "$(dirname "$out")"
-bun build --compile --minify "$here/src/main.ts" --outfile "$out" --external @fugood/whisper.node \
+# The second entry point is the thread apps' scripts run in (packages/apps/src/scripts.ts finds it in the binary).
+bun build --compile --minify "$here/src/main.ts" "$here/../../packages/apps/src/script-worker.ts" --outfile "$out" --external @fugood/whisper.node \
   --external '@fugood/dns-sd-darwin-*' --external '@fugood/dns-sd-win32-*' --external '@fugood/dns-sd-linux-arm64-*' --external '@fugood/dns-sd-linux-x64-musl'
 # In its own folder, so its rust-toolchain.toml (the Rust it needs) applies.
 "$here/window/patch-slint.sh"

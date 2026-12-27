@@ -1,7 +1,7 @@
 // The uniqlaw-apps skill is what agents write apps from: its examples must save as they are, and it must name every
 // component and icon the catalog has.
 import { expect, test } from "bun:test";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { CANVAS_NODE_TYPES, CATALOG, COMPONENT_NAMES, NOT_DRAWN } from "@uniqlaw/console/apps-catalog";
 import { MAX_CANVAS_NODES } from "@uniqlaw/console/apps-canvas";
@@ -10,10 +10,11 @@ import { AGGREGATES, TIME_PARTS } from "../../console/src/app/apps-vega-data.ts"
 import { BASIC_ICON_NAMES, EXTRA_ICON_NAMES } from "../../console/src/app/apps-icons.ts";
 import { A2UI_FOUNDATION_FUNCTIONS } from "../../console/src/app/apps-a2ui.ts";
 import type { Json } from "@uniqlaw/console/apps-model";
-import { AppStore } from "../src/index.ts";
+import { AppStore, MIN_TICK_MS, SCRIPT_MAX_MS, SCRIPT_MS } from "../src/index.ts";
+import { SCRIPT_ACTIONS_MAX } from "../src/scripts.ts";
 import { expand } from "@uniqlaw/console/apps-catalog";
 import { flowsAsCards } from "@uniqlaw/console/apps-geometry";
-import { tempDir } from "./helpers.ts";
+import { rig, tempDir } from "./helpers.ts";
 
 const SKILL = readFileSync(join(import.meta.dir, "../../../skills/uniqlaw-apps/SKILL.md"), "utf8");
 
@@ -32,12 +33,15 @@ test("the skill's examples are apps that save without a problem or a warning", (
 test("the skill's showcase apps save, use the layout the skill teaches, and the skill names each of them", () => {
   const dir = join(import.meta.dir, "../../../skills/uniqlaw-apps/examples");
   const files = readdirSync(dir).filter((f) => f.endsWith(".json")).sort();
-  expect(files).toEqual(["bills.json", "board.json", "living-room.json"]);
+  expect(files).toEqual(["bills.json", "board.json", "life.json", "living-room.json"]);
   const store = new AppStore({ projectDir: tempDir() });
   for (const f of files) {
     expect(SKILL).toContain(`examples/${f}`);
     const b = JSON.parse(readFileSync(join(dir, f), "utf8")) as { id: string; manifest: { accent?: string; status?: string }; ui: { id: string; component: string; children?: unknown }[]; data: Json };
-    const r = store.save(b.id, { manifest: b.manifest, ui: b.ui, data: b.data }, "test");
+    // An app with logic has it beside it, as <name>.logic.js: it is saved as the app's logic.js.
+    const logic = join(dir, f.replace(/\.json$/, ".logic.js"));
+    if (existsSync(logic)) expect(SKILL).toContain(`examples/${f.replace(/\.json$/, ".logic.js")}`);
+    const r = store.save(b.id, { manifest: b.manifest, ui: b.ui, data: b.data, ...(existsSync(logic) ? { files: { "logic.js": readFileSync(logic, "utf8") } } : {}) }, "test");
     // Only "this end shows a placeholder" may be said about them.
     expect(r.warnings.filter((w) => !w.message.startsWith("shown as a placeholder"))).toEqual([]);
     expect(b.manifest.accent).toMatch(/^#[0-9a-f]{6}$/);
@@ -120,13 +124,15 @@ test("every property the skill's tables name is one the component has, and the s
 
 test("the actions and sources the skill writes out in a line are ones a manifest takes", () => {
   const snippets = [...SKILL.matchAll(/`(\{"type": "[a-z]+",.*?\})`/g)].map((m) => JSON.parse(m[1]!) as { type: string });
-  expect(snippets.map((x) => x.type).sort()).toEqual(["agent", "command", "command", "http", "poll", "state", "tool"]);
+  expect(snippets.map((x) => x.type).sort()).toEqual(["agent", "command", "command", "http", "poll", "script", "state", "tick", "tool"]);
   const store = new AppStore({ projectDir: tempDir() });
   const ui = [{ id: "root", component: "Text", text: "x" }];
   for (const [i, x] of snippets.entries()) {
-    const source = x.type === "poll" || (x.type === "command" && JSON.stringify(x).includes("listen.sh"));
-    const manifest = source ? { name: "x", actions: { read: { type: "http", url: "http://127.0.0.1:1/" } }, sources: { s: x } } : { name: "x", actions: { a: x } };
-    expect(store.save(`s${i}`, { manifest, ui, data: {} }, "test")).toMatchObject({ rev: 1 });
+    const source = x.type === "poll" || x.type === "tick" || (x.type === "command" && JSON.stringify(x).includes("listen.sh"));
+    const logic = { files: { "logic.js": "function play() {}\nfunction step() {}" } };
+    const manifest = x.type === "tick" ? { name: "x", actions: { step: { type: "script", function: "step" } }, sources: { s: x } }
+      : source ? { name: "x", actions: { read: { type: "http", url: "http://127.0.0.1:1/" } }, sources: { s: x } } : { name: "x", actions: { a: x } };
+    expect(store.save(`s${i}`, { manifest, ui, data: {}, ...(x.type === "tick" || x.type === "script" ? logic : {}) }, "test")).toMatchObject({ rev: 1 });
   }
 });
 
@@ -159,4 +165,67 @@ test("the tools the skill says an app can run are the ones the daemon gives it",
   const index = readFileSync(join(import.meta.dir, "../../daemon/src/index.ts"), "utf8");
   for (const name of ["notify", "send_file", "agent_trigger", "cron_run"]) { expect(SKILL).toContain(`\`${name}\``); expect(index).toMatch(new RegExp(`(appOwnTools\\.${name} =|^\\s+${name}: \\()`, "m")); }
   expect(index).toContain("[...TOOL_GROUPS.cron.mcp, ...TOOL_GROUPS.memory.mcp]");
+});
+
+// The showcase with logic is played here: every function its actions name is there, and the game goes as it says.
+test("the skill's game runs: its rules are in logic.js, and a tick moves it on", async () => {
+  const dir = join(import.meta.dir, "../../../skills/uniqlaw-apps/examples");
+  const b = JSON.parse(readFileSync(join(dir, "life.json"), "utf8")) as { id: string; manifest: { actions: Record<string, { type: string; function: string }>; sources: Record<string, Json> }; ui: Json; data: Json };
+  const logic = readFileSync(join(dir, "life.logic.js"), "utf8");
+  const r = rig();
+  r.store.save("life", { manifest: b.manifest, ui: b.ui, data: b.data, files: { "logic.js": logic } });
+  expect(await r.apps.scripts.check(logic, Object.values(b.manifest.actions).map((a) => a.function))).toEqual({ ok: true, missing: [] });
+  type Life = { gen: number; alive: number; running: boolean; cells: number[]; scene: { fill: string }[] };
+  const data = (): Life => r.store.load("life")!.data as unknown as Life;
+  const me = { device: { id: "d", name: "Phone" } };
+  // What the file ships with is what its own rules draw.
+  expect(data()).toMatchObject({ gen: 0, alive: 8, running: false });
+  expect(data().scene.filter((n) => n.fill === "success").length).toBe(8);
+  // A tap on the cell at column 5, row 6 (20 units a cell).
+  expect(await r.apps.run("life", "toggle", { x: 110, y: 125 }, me)).toMatchObject({ ok: true });
+  expect(data().cells[6 * 14 + 5]).toBe(1);
+  expect(data().alive).toBe(9);
+  expect(await r.apps.run("life", "toggle", { x: 110, y: 125 }, me)).toMatchObject({ ok: true });
+  expect(await r.apps.run("life", "toggle", { x: 999, y: -5 }, me)).toMatchObject({ ok: true });
+  expect(data().alive).toBe(8);
+  // The clock does nothing until it runs; then each beat is a generation, sent as the few squares that turned.
+  expect(await r.apps.run("life", "tick", {}, { source: "clock" })).toMatchObject({ ok: true });
+  expect(data().gen).toBe(0);
+  await r.apps.run("life", "run", {}, me);
+  r.events.length = 0;
+  await r.apps.run("life", "tick", {}, { source: "clock" });
+  expect(data()).toMatchObject({ gen: 1, running: true });
+  const sent = r.events.filter((e) => e.op === "data").flatMap((e) => (e.op === "data" ? e.patch : []));
+  expect(sent.length).toBeLessThan(40);
+  expect(sent.every((o) => o.path === "/gen" || o.path === "/alive" || /^\/cells(\/\d+)?$/.test(o.path) || /^\/scene\/\d+\/fill(-opacity)?$/.test(o.path))).toBe(true);
+  // Random is the dice the daemon gives; clear stops and says so.
+  await r.apps.run("life", "random", {}, me);
+  expect(data().alive).toBeGreaterThan(20);
+  expect(await r.apps.run("life", "clear", {}, me)).toMatchObject({ ok: true, toast: "Cleared" });
+  expect(data()).toMatchObject({ gen: 0, alive: 0, running: false });
+  // An empty board does not move: the clock stops by itself.
+  await r.apps.run("life", "run", {}, me);
+  await r.apps.run("life", "tick", {}, { source: "clock" });
+  expect(data().running).toBe(false);
+  r.apps.stop();
+});
+
+test("the skill's logic section: its snippet is JavaScript the sandbox takes, and its numbers are the code's", async () => {
+  const section = SKILL.slice(SKILL.indexOf("## Logic (`logic.js`)"), SKILL.indexOf("## Making it look good"));
+  expect(section.length).toBeGreaterThan(1000);
+  const js = /```js\n([\s\S]*?)```/.exec(section)![1]!;
+  const r = rig();
+  r.store.save("counter", { manifest: { name: "Counter", actions: { play: { type: "script", function: "play" }, step: { type: "script", function: "step" } }, sources: { clock: { type: "tick", every: 200, action: "step" } } },
+    ui: [{ id: "root", component: "Text", text: "x" }], data: { score: 8, over: false, t: 0 }, files: { "logic.js": js } });
+  const me = { device: { id: "d", name: "Phone" } };
+  expect(await r.apps.run("counter", "play", { points: 1 }, me)).toMatchObject({ ok: true });
+  expect(await r.apps.run("counter", "play", { points: 1 }, me)).toMatchObject({ ok: true, toast: "You win" });
+  expect(await r.apps.run("counter", "play", { points: 1 }, me)).toMatchObject({ ok: true });
+  expect(await r.apps.run("counter", "step", {}, { source: "clock" })).toMatchObject({ ok: true });
+  expect(r.store.load("counter")!.data).toEqual({ score: 10, over: true, t: 1 });
+  r.apps.stop();
+  expect(section).toContain(`${SCRIPT_MS} ms a call`);
+  expect(section).toContain(`\`timeoutMs\` (${SCRIPT_MAX_MS} at most)`);
+  expect(section).toContain(`(${SCRIPT_ACTIONS_MAX} at most)`);
+  expect(SKILL).toContain(`(${MIN_TICK_MS} at least)`);
 });

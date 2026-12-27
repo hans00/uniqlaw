@@ -89,7 +89,7 @@ export class Scripts {
 
   private thread(): MinimalWorker {
     if (this.worker) return this.worker;
-    const w: MinimalWorker = this.o.make ? this.o.make() : (new Worker(new URL("./script-worker.ts", import.meta.url).href) as unknown as MinimalWorker);
+    const w: MinimalWorker = this.o.make ? this.o.make() : (new Worker(workerUrl()) as unknown as MinimalWorker);
     w.unref?.();
     w.onmessage = (ev) => { const r = ev.data as ScriptReply; this.fresh = false; if (this.current?.id === r.id) this.current.settle(r); };
     w.onerror = (ev) => {
@@ -106,6 +106,14 @@ export class Scripts {
     this.worker = undefined;
     if (w) { w.onmessage = null; w.onerror = null; w.terminate(); }
   }
+}
+
+/** Where the thread's program is. From source it is the file beside this one. In a compiled binary (`bun build
+ *  --compile`, where this module is part of one bundle) it is the extra entry point the build names, which Bun
+ *  keeps under its path from the folder all entry points share: `packages/` (scripts/package-*.sh). */
+function workerUrl(): string {
+  const bundled = !/\/scripts\.[cm]?[jt]s$/.test(new URL(import.meta.url).pathname);
+  return new URL(bundled ? "./apps/src/script-worker.ts" : "./script-worker.ts", import.meta.url).href;
 }
 
 const clampMs = (ms: number | undefined): number => Math.max(10, Math.min(SCRIPT_MAX_MS, Math.floor(ms ?? SCRIPT_MS)));

@@ -11,7 +11,8 @@ pkg=$work/uniqlaw
 mkdir -p "$pkg/DEBIAN" "$pkg/usr/bin" "$pkg/usr/share/applications" "$pkg/usr/share/icons/hicolor/scalable/apps"
 # Native modules the programs don't load from a binary (whisper.cpp: transcription runs with an installed binding only).
 # dns-sd (A2A LAN discovery): the linux-x64-gnu addon is embedded; the other platforms' packages are left out.
-bun build --compile --minify "$root/packages/cli/src/main.ts" --outfile "$pkg/usr/bin/uniqlaw" --external @fugood/whisper.node \
+# The second entry point is the thread apps' scripts run in (packages/apps/src/scripts.ts finds it in the binary).
+bun build --compile --minify "$root/packages/cli/src/main.ts" "$root/packages/apps/src/script-worker.ts" --outfile "$pkg/usr/bin/uniqlaw" --external @fugood/whisper.node \
   --external '@fugood/dns-sd-darwin-*' --external '@fugood/dns-sd-win32-*' --external '@fugood/dns-sd-linux-arm64-*' --external '@fugood/dns-sd-linux-x64-musl'
 sh "$root/packages/desktop/scripts/build.sh" "$pkg/usr/bin/uniqlaw-desktop"
 cp "$root/packages/desktop/assets/uniqlaw.svg" "$pkg/usr/share/icons/hicolor/scalable/apps/uniqlaw.svg"
