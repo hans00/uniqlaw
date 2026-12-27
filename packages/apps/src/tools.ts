@@ -6,7 +6,8 @@ import { z } from "zod";
 import type { GatewayTool } from "@uniqlaw/core";
 import { getAt, type Json, type PatchOp } from "@uniqlaw/console/apps-model";
 import { NOT_DRAWN, type AppClient } from "@uniqlaw/console/apps-catalog";
-import { MAX_FILE_BYTES, MAX_HTML_BYTES, type AppStore, type SaveLimits } from "./store.ts";
+import { AppError, MAX_FILE_BYTES, MAX_HTML_BYTES, type AppStore, type SaveLimits } from "./store.ts";
+import { LOGIC_FILE, type Scripts } from "./scripts.ts";
 
 const id = z.string().describe("the app's id: lower-case letters, digits and \"-\"");
 const ops = z.array(z.object({ op: z.enum(["add", "remove", "replace", "move", "copy", "test"]), path: z.string(), from: z.string().optional(), value: z.json().optional() }))
@@ -29,7 +30,22 @@ const HTML_INLINE = 60_000;
 
 /** `mayRunCommands`: whether the chat that calls may run programs on this machine at all (its channel has the
  *  `bash` tool group). One that may not can't add or change an app's commands either. */
-export function appTools(store: AppStore, o: { mayRunCommands?: (caller: string) => boolean } = {}): GatewayTool[] {
+export function appTools(store: AppStore, o: { mayRunCommands?: (caller: string) => boolean; /** Where apps' scripts run: with it, a save reads logic.js first. */ scripts?: () => Scripts } = {}): GatewayTool[] {
+  // What is wrong with an app's logic.js for the script actions that use it: it can't be read at all, or a
+  // function an action names is not in it. Asked of the sandbox itself (nothing here reads JavaScript).
+  const logicIssues = async (code: string | undefined, manifest: unknown): Promise<{ path: string; message: string }[]> => {
+    const actions = typeof manifest === "object" && manifest !== null && !Array.isArray(manifest) ? (manifest as { actions?: unknown }).actions : undefined;
+    const uses = Object.entries(typeof actions === "object" && actions !== null && !Array.isArray(actions) ? actions as Record<string, unknown> : {})
+      .flatMap(([name, a]) => { const x = a as { type?: unknown; function?: unknown } | null; return x && x.type === "script" && typeof x.function === "string" ? [{ name, fn: x.function }] : []; });
+    if (code === undefined || !o.scripts) return [];
+    const r = await o.scripts().check(code, [...new Set(uses.map((u) => u.fn))]);
+    if (!r.ok) return [{ path: `/files/${LOGIC_FILE}`, message: r.error }];
+    return uses.filter((u) => r.missing.includes(u.fn)).map((u) => ({ path: `/manifest/actions/${u.name}/function`, message: `${LOGIC_FILE} has no function "${u.fn}" (write it as \`function ${u.fn}(data, context) { … }\` at the top of the file)` }));
+  };
+  const logicWarnings = async (id: string): Promise<{ path: string; message: string }[]> => {
+    const app = store.load(id);
+    return app ? logicIssues(store.logic(id), app.manifest).catch(() => []) : [];
+  };
   const limits = (caller: string): SaveLimits => (o.mayRunCommands && !o.mayRunCommands(caller)
     ? { noCommands: "this chat may not run programs on this machine (its channel lacks the bash tool group), so it can't add or change an app's commands or the files they run. Use an \"http\" action, or ask the owner" } : {});
   const warn = (w: { path: string; message: string }[]) => (w.length ? { warnings: w.map((i) => `${i.path}: ${i.message}`) } : {});
@@ -58,9 +74,13 @@ export function appTools(store: AppStore, o: { mayRunCommands?: (caller: string)
       description: "Create an app or replace its definition. manifest: {name, icon?, description?, session?, actions?, sources?}. ui: the list of components (catalog uniqlaw:apps/v1), one with id \"root\". data: the data model to start with, or to replace the current one (left as it is when omitted). For a free-form page instead of components: manifest.tier \"html\" and html (the page), no ui. files: other text files of its folder. Everything is checked first, and nothing is saved if anything is wrong: the answer lists every problem. Read the uniqlaw-apps skill before the first app.",
       inputSchema: { id, manifest: z.record(z.string(), z.json()), ui: z.json().optional().describe("the components: a list, each {id, component, …}. Not for an HTML app"),
         html: z.string().max(MAX_HTML_BYTES).optional().describe("an HTML app's page (index.html), when the manifest's tier is \"html\""),
-        files: z.record(z.string(), z.string().max(MAX_FILE_BYTES).nullable()).optional().describe("other text files of the app's folder, by path: a script a command runs (\"actions/read.ts\"), a stylesheet or script of an HTML app (\"app.js\"). null removes one. Files not named stay"),
+        files: z.record(z.string(), z.string().max(MAX_FILE_BYTES).nullable()).optional().describe("other text files of the app's folder, by path: the functions its script actions run (\"logic.js\"), a script a command runs (\"actions/read.ts\"), a stylesheet or script of an HTML app (\"app.js\"). null removes one. Files not named stay"),
         data: z.json().optional() },
       handler: async (a, caller) => {
+        // The logic as it will be after this save: the one sent, or the one the app has.
+        const sent = (a.files as Record<string, string | null> | undefined)?.[LOGIC_FILE];
+        const wrong = await logicIssues(sent === null ? undefined : sent ?? store.logic(String(a.id)), a.manifest);
+        if (wrong.length) throw new AppError(`The app "${String(a.id)}" was not saved:`, wrong);
         const r = store.save(String(a.id), { manifest: a.manifest, ...(a.ui !== undefined ? { ui: a.ui } : {}), ...(typeof a.html === "string" ? { html: a.html } : {}),
           ...(a.files !== undefined ? { files: a.files as Record<string, string | null> } : {}), ...(a.data !== undefined ? { data: a.data as Json } : {}) }, caller, limits(caller));
         return { saved: a.id, rev: r.rev, created: r.created, ...warn(r.warnings) };
@@ -68,7 +88,7 @@ export function appTools(store: AppStore, o: { mayRunCommands?: (caller: string)
     { name: "app_patch",
       description: "Change part of an app's definition with JSON Patch, instead of sending it all again. file \"ui.json\": paths may start with a component's id (\"/temp/label\"; add \"/newId\" with the component as value puts one in; remove \"/oldId\"). file \"app.json\": the manifest (\"/actions/refresh\", \"/name\"). Checked and saved like app_save.",
       inputSchema: { id, file: z.enum(["app.json", "ui.json"]), ops },
-      handler: async (a, caller) => { const r = store.patch(String(a.id), a.file as "app.json" | "ui.json", a.ops as PatchOp[], caller, limits(caller)); return { saved: a.id, rev: r.rev, ...warn(r.warnings) }; } },
+      handler: async (a, caller) => { const r = store.patch(String(a.id), a.file as "app.json" | "ui.json", a.ops as PatchOp[], caller, limits(caller)); return { saved: a.id, rev: r.rev, ...warn([...r.warnings, ...(a.file === "app.json" ? await logicWarnings(String(a.id)) : [])]) }; } },
     { name: "app_data",
       description: "Change an app's data model with JSON Patch; every screen showing the app updates at once. To set a value, `add` at its path (it replaces what is there); \"/list/-\" appends to a list. This is how you (or a cron job of yours) put new information into an app.",
       inputSchema: { id, ops },
@@ -77,7 +97,7 @@ export function appTools(store: AppStore, o: { mayRunCommands?: (caller: string)
       handler: async (a) => ({ app: a.id, rev: store.load(String(a.id))?.manifest.rev, kept: store.history(String(a.id)) }) },
     { name: "app_rollback", description: "Bring back an earlier revision of an app's definition (from app_history) as a new revision. The data model is not touched.",
       inputSchema: { id, rev: z.number().int().nonnegative() },
-      handler: async (a, caller) => { const r = store.rollback(String(a.id), Number(a.rev), caller, limits(caller)); return { app: a.id, rev: r.rev, restored: r.from, ...warn(r.warnings) }; } },
+      handler: async (a, caller) => { const r = store.rollback(String(a.id), Number(a.rev), caller, limits(caller)); return { app: a.id, rev: r.rev, restored: r.from, ...warn([...r.warnings, ...await logicWarnings(String(a.id))]) }; } },
     { name: "app_delete", description: "Remove an app from the owner's apps. Its folder is kept under apps/.history/, so it can be put back by hand.", inputSchema: { id },
       handler: async (a) => ({ deleted: a.id, keptAt: store.delete(String(a.id)).movedTo }) },
   ];

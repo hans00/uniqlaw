@@ -10,6 +10,7 @@ import { AppError, type AppAction, type AppStore, type AppSummary, type LoadedAp
 import { CommandError, commandEnv, runCommand, startStream } from "./commands.ts";
 import { SDK_PATH, sdkServed, viewType } from "./view.ts";
 import { TemplateError, envNames, fill, fillPointer, fillString, type TemplateContext } from "./template.ts";
+import { LOGIC_FILE, Scripts, scriptAnswer } from "./scripts.ts";
 
 /** The `app` RuntimeEvent (core's transcript.ts), without importing its type here. */
 export type AppEvent =
@@ -45,6 +46,10 @@ export interface AppsDeps {
   /** How long an open lasts without being renewed. */
   leaseMs?: number;
   timers?: { set(f: () => void, ms: number): unknown; clear(h: unknown): void };
+  /** Where apps' scripts run; one of its own is made when none is given. */
+  scripts?: Scripts;
+  /** A script's dice: a number for each call (tests give a fixed one). */
+  seed?: () => number;
 }
 
 export const LEASE_MS = 30_000;
@@ -66,6 +71,11 @@ export const MESSAGE_MAX = 20_000;
 /** How often an HTML app's page may write to the agent by itself. */
 export const MESSAGES_PER_MINUTE = 6;
 const LOG_MAX_BYTES = 1024 * 1024;
+/** A script's answer may name actions to run next, and those may be scripts: this deep, and this many in all. */
+const SCRIPT_DEPTH = 3;
+const SCRIPT_CHAIN = 16;
+/** A tick whose action fails is tried again no sooner than this. */
+const TICK_RETRY_MS = 1000;
 
 /** What a client gets of an app: what it draws, and for each action only its kind. */
 export interface AppView {
@@ -81,7 +91,7 @@ export interface AppView {
  *  hub's prefix comes before it). Good while that screen keeps the app open. */
 export interface AppViewAddress { ticket: string; url: string }
 export type RunResult = { ok: true; run: string; toast?: string; session?: string } | { ok: false; run: string; error: string };
-type By = { device: Device } | { source: string; into?: string };
+type By = ({ device: Device } | { source: string; into?: string }) & { /** Runs asked for by a script: how deep this one is, and how many more may follow in all. */ chain?: { depth: number; budget: { left: number } } };
 
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -99,6 +109,12 @@ export class Apps {
   private sweeper: unknown;
   private off: () => void;
   private counter = 0;
+  private ownScripts?: Scripts;
+  /** Each app's scripts run one after the other: a script answers the whole data, so two at once would lose one. */
+  private lines = new Map<string, Promise<unknown>>();
+
+  /** Where scripts run (the tools check and try them there too). */
+  get scripts(): Scripts { return this.d.scripts ?? (this.ownScripts ??= new Scripts()); }
 
   constructor(private d: AppsDeps) {
     this.off = d.store.onChange((c) => {
@@ -123,6 +139,8 @@ export class Apps {
     for (const file of [...this.waiting.keys()]) this.dropFile(file);
     if (this.sweeper !== undefined) this.timer.clear(this.sweeper);
     this.sweeper = undefined;
+    this.ownScripts?.stop();
+    this.ownScripts = undefined;
   }
 
   list(): AppSummary[] { return this.d.store.list(); }
@@ -239,6 +257,16 @@ export class Apps {
           }, (e) => { this.sourceState(id, name, name, this.newId(), message(e).slice(0, 500)); if (!stopped) handles.set(name, this.timer.set(start, (s.restart ?? SOURCE_RESTART_S) * 1000)); });
         };
         start();
+        continue;
+      }
+      if (s.type === "tick") {
+        // Paced from start to start, so a script's own time is not added to the beat; never two at once.
+        const beat = (): void => {
+          if (stopped) return;
+          const started = this.now();
+          void this.run(id, s.action, {}, { source: name }).then((r) => { if (!stopped) handles.set(name, this.timer.set(beat, r.ok ? Math.max(5, s.every - (this.now() - started)) : Math.max(s.every, TICK_RETRY_MS))); });
+        };
+        handles.set(name, this.timer.set(beat, s.every));
         continue;
       }
       const loop = (): void => {
@@ -373,6 +401,33 @@ export class Apps {
         put(result === undefined ? null : (JSON.parse(JSON.stringify(result)) as Json));
         return toast();
       }
+      case "script": {
+        // Read the data when its turn comes, not when it was asked: the script before it may have changed it.
+        const { answer, toasted } = await this.inLine(id, async () => {
+          const code = this.d.store.logic(id);
+          if (code === undefined) throw new ActionError(`the app has no ${LOGIC_FILE}: send it with app_save, in files`);
+          const now = this.d.store.load(id);
+          if (!now) throw new ActionError(`there is no app "${id}"`);
+          const context: Obj = { params, action: name, now: this.now(), seed: (this.d.seed?.() ?? randomBytes(4).readUInt32LE(0)) >>> 0, ...("source" in by ? { source: by.source } : {}) };
+          const r = await this.scripts.run({ code, fn: action.function, data: now.data, context, now: context.now as number, seed: context.seed as number, ...(action.timeoutMs !== undefined ? { timeoutMs: action.timeoutMs } : {}) });
+          for (const line of r.logs) this.d.log.debug("app script", { app: id, action: name, line });
+          if (!r.ok) throw new ActionError(`${action.function}: ${r.error}${r.logs.length ? ` · it logged: ${r.logs.slice(-3).join(" | ")}` : ""}`);
+          // Nothing awaited from here to the write: the answer is about the data it was given.
+          const answer = scriptAnswer(r.value, now.data, action.function);
+          if ("error" in answer) throw new ActionError(answer.error);
+          if (answer.patch.length) this.d.store.data(id, answer.patch);
+          return { answer, toasted: answer.toast };
+        });
+        // What it asked to run next: the app's own actions, as whoever ran this one, after the script let go.
+        const chain = by.chain ?? { depth: 0, budget: { left: SCRIPT_CHAIN } };
+        for (const next of answer.actions) {
+          if (chain.depth + 1 > SCRIPT_DEPTH || chain.budget.left-- <= 0) throw new ActionError(`${action.function} started too many actions (scripts that start scripts): the most is ${SCRIPT_CHAIN}, ${SCRIPT_DEPTH} deep`);
+          const app = this.d.store.load(id), target = app?.manifest.actions[next.name];
+          if (!app || !target) throw new ActionError(`${action.function} asked for the action "${next.name}", which the app does not have`);
+          await this.perform(app, next.name, target, next.params, { ...by, chain: { depth: chain.depth + 1, budget: chain.budget } }, usedSecrets, files);
+        }
+        return toasted ? { toast: toasted } : toast();
+      }
       case "agent": {
         if (!("device" in by)) throw new ActionError("only a person can run an agent action");
         const session = this.sessionOf(id, action.session ?? a.manifest.session);
@@ -387,6 +442,14 @@ export class Apps {
         return { session };
       }
     }
+  }
+
+  /** One at a time for each app. */
+  private inLine<T>(id: string, f: () => Promise<T>): Promise<T> {
+    const next = (this.lines.get(id) ?? Promise.resolve()).then(f, f);
+    const tail = next.catch(() => undefined).finally(() => { if (this.lines.get(id) === tail) this.lines.delete(id); });
+    this.lines.set(id, tail);
+    return next;
   }
 
   /** What the owner typed about an app, to the session that looks after it (§5.1): their own words, no data. */
