@@ -339,6 +339,13 @@ describe("a script the call or the session wrote", () => {
     // A redirect before the cd, and one after a cd nobody can read.
     const lost = await describe_(`echo a > first.txt; cd "$D"; echo b > second.txt`, cwd);
     expect(only(lost, "path").map((t) => [t.id, t.effect, !!t.unresolved])).toEqual([["first.txt", "create", false], ["second.txt", "create", true]]);
+    // A cd inside a shell of its own ends with that shell: what follows is where it was (arguments too).
+    const child = await describe_(`bash -c 'cd /tmp; echo in > inner.txt'; echo ok > marker; cat notes.md; sh <<'S'\ncd /var\nS\necho z > last.txt`, cwd);
+    expect(only(child, "path").map((t) => [t.id, t.effect])).toEqual([["notes.md", "read"], ["/tmp/inner.txt", "create"], ["marker", "create"], ["last.txt", "create"]]);
+    const nested = await describe_(`/bin/bash -lc 'cd out/a; bash -c "cd /tmp; true"; echo x > kept.txt'`, cwd);
+    expect(only(nested, "path").map((t) => t.id)).toEqual([join(cwd, "out/a/kept.txt")]);
+    // eval runs in the shell itself.
+    expect(only(await describe_(`eval 'cd out/a'; echo x > e.txt`, cwd), "path").map((t) => t.id)).toEqual([join(cwd, "out/a/e.txt")]);
     // No cd: nothing moves (and a subshell's cd does not either).
     expect(only(await describe_(`(cd sub; true); echo a > x.txt`, cwd), "path").map((t) => t.id)).toEqual(["x.txt"]);
   });

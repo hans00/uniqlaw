@@ -631,7 +631,14 @@ function extractShell(line: string, cwd: string, dialect: ShellDialect = "unknow
   // After a `cd` whose directory can't be read (`cd $D`, `cd -`), relative paths are unresolved.
   let here: string | undefined; let lost = false;
   const relative_ = (t: Raw) => t.kind === "path" && !isAbsolute(t.id) && !/^[~$`]/.test(t.id);
+  // A shell of its own (`bash -c 'cd /tmp'`) takes its `cd` with it: after its last command the directory is the
+  // one from before its first.
+  const saved = new Map<[number, number], { here?: string; lost: boolean }>();
+  const shells = [...analysis.childShells].sort((a, b) => b[0] - a[0]);
+  const leave = (cmd: number) => { for (const r of shells) if (r[1] === cmd) { const s = saved.get(r); if (s) { here = s.here; lost = s.lost; } } };
   for (const [cmd, words] of analysis.commands.entries()) {
+    leave(cmd);
+    for (const r of shells) if (r[0] === cmd) saved.set(r, { ...(here !== undefined ? { here } : {}), lost });
     dirs.push({ ...(here !== undefined ? { here } : {}), lost });
     const [name, ...args] = words;
     if (!name) continue;
@@ -663,6 +670,7 @@ function extractShell(line: string, cwd: string, dialect: ShellDialect = "unknow
     if (got) { for (const t of got) { const own: Raw = { via: words.slice(0, 3).join(" "), ...t }; targets.push(own); if (t.kind === "path" && t.effect === "execute") runs.push({ t: own, cmd }); } continue; }
     if (!NO_TARGET.has(name)) unrecognized.push(f ? `${name} ${args.find((x) => !x.startsWith("-")) ?? ""}`.trim() : name);
   }
+  leave(analysis.commands.length);
   dirs.push({ ...(here !== undefined ? { here } : {}), lost });
   const dirOf = (cmd: number | undefined) => dirAt(cmd).here ?? cwd;
   /** The paths code names, as targets of the command that runs it (relative ones lie in that command's directory). */

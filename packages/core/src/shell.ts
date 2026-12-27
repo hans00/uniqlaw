@@ -76,6 +76,9 @@ export interface ShellAnalysis extends ShellShape {
   /** A here-document a command writes to a file as its whole content (`cat > job.py <<EOF`, `tee job.py <<EOF`):
    *  when a later command runs that file, its code is in this command line. `cmd` as in `redirects`. */
   writtenCode: { file: string; code: string; cmd: number }[];
+  /** Runs of `commands` ([first, one past the last]) that ran in a shell of their own (`bash -c '…'`, `sh <<EOF`,
+   *  a wrapper's command, `trap`): a `cd` in there ends with that shell, it does not move what follows. */
+  childShells: [number, number][];
   /** Command words written as a path outside the system binary directories (`.venv/bin/pip`, `./run.sh`), as written. */
   localCommands: string[];
   /** Script files named by a literal path (`bash scripts/x.sh`, `python3 job.py`, `./run.sh`, `. env.sh`): the file is
@@ -395,7 +398,7 @@ const DOCKER_ARGS = new Set(["-e", "--env", "-v", "--volume", "-w", "--workdir",
 const SSH_OPT_ARGS = new Set(["-p", "-i", "-l", "-o", "-F", "-J", "-L", "-R", "-D", "-W", "-b", "-c", "-E", "-e", "-I", "-m", "-O", "-Q", "-S", "-w", "-B"]);
 
 const emptyAnalysis = (dialect: ShellDialect): ShellAnalysis => ({
-  commands: [], remote: [], comments: [], redirects: [], inlineCode: [], writtenCode: [], localCommands: [], scriptFiles: [], sequential: true, segments: 0, hasSubstitution: false, hasPipeToShell: false, wrappers: [],
+  commands: [], remote: [], comments: [], redirects: [], inlineCode: [], writtenCode: [], childShells: [], localCommands: [], scriptFiles: [], sequential: true, segments: 0, hasSubstitution: false, hasPipeToShell: false, wrappers: [],
   unresolvable: false, unresolvableReasons: [], dialect, parsed: isParsedDialect(dialect), dialectSwitches: [],
 });
 
@@ -416,12 +419,14 @@ export function analyzeShell(src: string, dialect: ShellDialect = "bash", depth 
   // zsh glob qualifiers run code (`*(e:'…':)`, `*(+f)`); an unknown shell may be zsh.
   if (wordParen && (dialect === "zsh" || dialect === "unknown")) unres("zsh glob qualifier or pattern group");
   if (subs.length || !sequentialCd(toks)) out.sequential = false;
-  const merge = (a: ShellAnalysis) => {
+  const merge = (a: ShellAnalysis, sameShell = false) => {
     out.sequential &&= a.sequential;
     // Positions among the commands (`cmd`) move with the commands they are merged after.
     const off = out.commands.length;
     const at = <T extends { cmd?: number }>(x: T) => ({ ...x, cmd: (x.cmd ?? 0) + off });
     out.commands.push(...a.commands); out.comments.push(...a.comments); out.redirects.push(...a.redirects.map(at)); out.remote.push(...a.remote); out.inlineCode.push(...a.inlineCode.map(at));
+    out.childShells.push(...a.childShells.map(([s, e]): [number, number] => [s + off, e + off]));
+    if (!sameShell && a.commands.length) out.childShells.push([off, off + a.commands.length]);
     out.writtenCode.push(...a.writtenCode.map(at)); out.localCommands.push(...a.localCommands); out.scriptFiles.push(...a.scriptFiles);
     out.hasSubstitution ||= a.hasSubstitution; out.hasPipeToShell ||= a.hasPipeToShell;
     for (const r of a.unresolvableReasons) unres(r);
@@ -492,7 +497,7 @@ function optValue(args: Word[], k: number, short: string | undefined, long: stri
   return undefined;
 }
 
-function runSimple(seg: Seg, dialect: ShellDialect, depth: number, out: ShellAnalysis, merge: (a: ShellAnalysis) => void, unres: (why: string) => void) {
+function runSimple(seg: Seg, dialect: ShellDialect, depth: number, out: ShellAnalysis, merge: (a: ShellAnalysis, sameShell?: boolean) => void, unres: (why: string) => void) {
   let words = seg.words;
   /** A script file run by name: a literal path is a known file, a computed one is unknown. */
   const scriptFile = (w: Word, why: string) => { if (w.dyn || !w.value) unres(why); else out.scriptFiles.push(w.value); };
@@ -662,7 +667,7 @@ function runSimple(seg: Seg, dialect: ShellDialect, depth: number, out: ShellAna
     if (name === "eval") {
       out.wrappers.push("eval");
       if (args.some((w) => w.dyn)) unres("eval of non-literal text");
-      merge(analyzeShell(args.map((w) => w.value).join(" "), dialect, depth + 1));
+      merge(analyzeShell(args.map((w) => w.value).join(" "), dialect, depth + 1), true); // eval runs in this shell
       return;
     }
     // Remote / container execution: what runs there is analysed as POSIX (the remote shell is unknown).

@@ -918,7 +918,9 @@ an explicit trust level:
   their command, for redirects, `-o` files and the paths inline code names as well as for arguments (redirects were
   read against the session's cwd: after `cd out; cat > job.py <<EOF … ; python3 job.py` the judge saw `./job.py`
   created and another, missing `out/job.py` run, and the ledger kept the wrong path, so a later `python3 job.py`
-  was not `createdThisSession`). A here-document a command writes to a file whole (`cat > f <<EOF`, `tee f <<EOF`;
+  was not `createdThisSession`). A `cd` inside a shell of its own (`bash -c 'cd /tmp'`, `sh <<EOF`, a wrapper's
+  command; `ShellAnalysis.childShells`) ends with that shell: what follows is where it was; `eval` runs in the
+  shell itself. A here-document a command writes to a file whole (`cat > f <<EOF`, `tee f <<EOF`;
   `ShellAnalysis.writtenCode`) and a later command of the same line that runs that file: the execute target gets
   `writtenByThisCall` and the paths the code names become targets (`fromInlineCode`), as for `python3 - <<EOF`. A
   script the ledger says this session created, run by a later call: the execute target carries `source`, the
