@@ -179,6 +179,7 @@ export class Controller {
     if (d.systemFont) { this.systemFonts.set(d.systemFont.lang, d.systemFont.family); this.lastSystemFont = d.systemFont.family; }
     this.apps = new AppsController({
       client: () => this.client, t: () => this.t, lang: () => this.lang(),
+      known: () => !!this.status,
       links: () => linksOf(this.status).map((l) => ({ id: l.id, name: linkLabel(l), linked: l.linked, avatar: this.avatars.get(l.id) ?? "", main: l.main })),
       dark: () => (this.prefs.theme === "system" ? this.system ?? "dark" : this.prefs.theme) === "dark",
       font: () => this.prefs.font || (this.systemFonts.get(this.lang()) ?? this.lastSystemFont),

@@ -47,6 +47,9 @@ export interface AppsDeps {
   client(): NodeClient | undefined;
   /** The main agents, in the order the chats are listed. */
   links(): AppsLink[];
+  /** The node daemon has said which agents there are (so none is none, not "not known yet"). Default: when there
+   *  is one. */
+  known?(): boolean;
   t(): T; lang(): Lang;
   /** Whether the window is in its dark theme (an app's own colour is adjusted to read on it). Default: dark. */
   dark?(): boolean;
@@ -171,9 +174,10 @@ export class AppsController {
   sync(back: Iterable<string> = []) {
     if (this.mode !== "apps" || this.stopped) return;
     const links = this.d.links(), backs = new Set(back), s = this.shown;
-    // An agent this computer is no longer paired with: its apps go, and the one of them that is shown. (No agents
-    // at all is no status yet, or the node daemon on its way back: nothing is dropped for that.)
-    if (links.length) {
+    // An agent this computer is no longer paired with: its apps go, and the one of them that is shown (its window
+    // too, for an HTML app), also when it was the last one. Without a status (none yet, or the node daemon on its
+    // way back) nothing is known, and nothing is dropped.
+    if (this.d.known?.() ?? links.length > 0) {
       for (const id of [...this.lists.keys()]) if (!links.some((l) => l.id === id)) this.lists.delete(id);
       if (s && !links.some((l) => l.id === s.link)) { this.leave(); this.shown = undefined; this.view = undefined; this.drawRows(); this.d.render(); }
     }

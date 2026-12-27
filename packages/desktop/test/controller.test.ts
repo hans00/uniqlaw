@@ -364,6 +364,27 @@ test("Chats | Apps: every main agent's apps, a group each; an app's rows go to t
   c.stop();
 });
 
+test("Apps: the last agent is unpaired: the app shown is let go; no status at all drops nothing", async () => {
+  const one = status({ links: [{ ...status().links![1]!, identity: { name: "Bo" } }] });
+  const { c, n } = await started(undefined, undefined, (x) => { x.status = one; });
+  await c.handle({ t: "mode", value: "apps" });
+  await c.handle({ t: "selectApp", id: "desk", link: "k2" });
+  await Bun.sleep(5);
+  expect(c.view().app).toMatchObject({ id: "desk", link: "k2" });
+  // The node daemon is away for a moment: what is shown stays.
+  const status0 = n.status;
+  (n as { status?: NodeStatus }).status = undefined;
+  await c.refresh().catch(() => undefined);
+  expect(c.view().app.id).toBe("desk");
+  // Unpaired: the status is there and has no agent.
+  n.status = { ...status0, paired: false, linked: false, links: [] } as NodeStatus;
+  n.appCalls.length = 0;
+  await c.refresh();
+  await Bun.sleep(5);
+  expect(n.appCalls).toEqual(["close desk"]);
+  c.stop();
+});
+
 test("Apps: an agent's group has the avatar its chat has", async () => {
   const dir = mkdtempSync(join(tmpdir(), "uq-avatars-"));
   const withAvatar = status({ links: [status().links![0]!, { ...status().links![1]!, identity: { name: "Bo", avatar: "h1" } }] });
