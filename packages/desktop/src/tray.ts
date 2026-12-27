@@ -18,7 +18,8 @@ export interface TrayState { connection: Connection; computer?: string; approval
   /** The main agents' pinned apps (docs/design/apps.md §5.3): choosing one opens the window at it. */
   apps?: TrayApp[] }
 export interface TrayApp { id: string; name: string; /** The main agent it is of (a link's id). */ link: string;
-  /** That agent's name, when this computer is paired with several: the menu says whose app it is. */ agent?: string }
+  /** That agent's name, when this computer is paired with several: the menu says whose app it is. */ agent?: string;
+  /** Its agent's link is down: listed, and can't be chosen (as in the window's list). */ off?: boolean }
 export interface TrayActions { toggle(): void; stopAll(): void; computerUse(): void; open(): void; quit(): void; openApp(id: string, link: string): void }
 /** The most pinned apps the menu lists, and the id of the first one's item. */
 export const TRAY_APPS_MAX = 10;
@@ -46,7 +47,7 @@ export function menuItems(s: TrayState): MenuItem[] {
   items.push({ id: 5, label: !s.workers ? t("Stop all") : s.workers === 1 ? t("Stop all (1 worker)") : t("Stop all ({n} workers)", { n: s.workers }), enabled: known, action: "stopAll" });
   if (s.computerUse) items.push({ id: 9, label: t(s.computerUse === "halted" ? "Resume computer use" : "Stop computer use"), action: "computerUse" });
   const apps = (s.apps ?? []).slice(0, TRAY_APPS_MAX);
-  if (apps.length) items.push({ id: 10, separator: true }, ...apps.map((app, i): MenuItem => ({ id: APP_ITEM + i, label: app.agent ? `${app.name} · ${app.agent}` : app.name, app })));
+  if (apps.length) items.push({ id: 10, separator: true }, ...apps.map((app, i): MenuItem => ({ id: APP_ITEM + i, label: app.agent ? `${app.name} · ${app.agent}` : app.name, app, ...(app.off ? { enabled: false } : {}) })));
   items.push({ id: 6, separator: true }, { id: 7, label: t("Open window"), action: "open" }, { id: 8, label: t("Quit"), action: "quit" });
   return items;
 }
@@ -181,7 +182,7 @@ export class Tray {
 
   private click(id: number) {
     const m = menuItems(this.state).find((x) => x.id === id);
-    if (m?.app) this.actions.openApp(m.app.id, m.app.link);
+    if (m?.app) { if (m.enabled !== false) this.actions.openApp(m.app.id, m.app.link); }
     else if (m?.action && m.enabled !== false) this.actions[m.action]();
   }
 }

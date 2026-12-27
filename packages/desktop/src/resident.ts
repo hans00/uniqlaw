@@ -125,7 +125,7 @@ export class Resident {
       const of = s.links && s.links.length > 1 ? s.links.find((x) => x.id === l.id) : undefined, whose = of ? linkLabel(of) : undefined;
       // The order is the window's: agent after agent, each one's pinned apps as its daemon orders them.
       if (r) out.push(...r.apps.filter((a) => a.pinned).map((a) => ({ id: a.id, name: a.name, link: l.id, ...(whose ? { agent: whose } : {}) })));
-      else out.push(...this.pinned.filter((a) => a.link === l.id));
+      else out.push(...this.pinned.filter((a) => a.link === l.id).map(({ off: _, ...a }) => ({ ...a, ...(l.linked ? {} : { off: true }) })));
     }
     return (this.pinned = out);
   }

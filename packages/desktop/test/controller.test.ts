@@ -1,5 +1,8 @@
 // The window's logic against a stand-in node API: replying to a message, a worker's session, unread counts.
 import { expect, test } from "bun:test";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ChatEntry, DeskRef, Desks, LiveEvent, NodeClient, NodeStatus } from "../src/client.ts";
 import { Controller, type Command } from "../src/controller.ts";
 import { DEFAULT_PREFS, type Prefs } from "../src/prefs.ts";
@@ -14,6 +17,8 @@ const status = (over: Partial<NodeStatus> = {}): NodeStatus => ({
 /** The node's API as the controller uses it; `fail` makes the next sends fail. */
 function fakeNode() {
   const n = {
+    /** The main agents' avatars, by link. */
+    avatars: new Map<string, Uint8Array>(),
     status: status(),
     chat: new Map<string, ChatEntry[]>([["", [
       { id: 1, kind: "prompt", text: "x", at: 1, meta: { msgs: [{ at: 1, text: "my question", from: desk }] } },
@@ -38,7 +43,7 @@ function fakeNode() {
   };
   const client = {
     status: async () => n.status,
-    avatar: async () => undefined,
+    avatar: async (link = "") => (n.avatars.has(link) ? { type: "image/png", body: n.avatars.get(link)! } : undefined),
     chatHistory: async (after: number, link = "") => ({ key: "", entries: (n.chat.get(link) ?? []).filter((e) => e.id > after), choices: [] }),
     chatSend: async (...a: unknown[]) => { if (n.fail) throw new Error("link down"); n.sends.push(a); return { key: "" }; },
     chatFile: async (id: string) => { n.downloads.push(id); if (n.fail) throw new Error("link down"); return new TextEncoder().encode(`body of ${id}`); },
@@ -357,6 +362,19 @@ test("Chats | Apps: every main agent's apps, a group each; an app's rows go to t
   expect(c.view()).toMatchObject({ mode: "apps", current: "k2", app: { id: "desk", link: "" } });
   expect(n.appCalls.at(-1)).toBe("open desk ");
   c.stop();
+});
+
+test("Apps: an agent's group has the avatar its chat has", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "uq-avatars-"));
+  const withAvatar = status({ links: [status().links![0]!, { ...status().links![1]!, identity: { name: "Bo", avatar: "h1" } }] });
+  const { c } = await started(undefined, undefined, (n) => { n.status = withAvatar; n.avatars.set("k2", new Uint8Array([1, 2, 3])); }, { avatarDir: dir });
+  await c.handle({ t: "mode", value: "apps" });
+  await Bun.sleep(10);
+  const v = c.view();
+  expect(v.appGroups.map((g) => [g.link, g.name, g.avatar])).toEqual(v.chats.map((x) => [x.id, x.name, x.avatar]));
+  expect([v.appGroups[0]!.avatar, existsSync(v.appGroups[1]!.avatar), v.appGroups[1]!.avatar.startsWith(dir)]).toEqual(["", true, true]);
+  c.stop();
+  rmSync(dir, { recursive: true, force: true });
 });
 
 test("the tray's pinned app for a window that has just opened: kept until the main agents are known, then shown through its agent's link", async () => {
