@@ -254,6 +254,19 @@ fn url_end(l: &str, i: usize) -> Option<usize> {
         if !matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"' | ']' | '*') { break; }
         end -= c.len_utf8();
     }
+    // An address that is all of what `_…_`, `__…__` or `~~…~~` holds: the closing marks are not part of it (in
+    // md-parse.ts the emphasis is matched first, as it starts before the address).
+    let before = &l[..i];
+    for mark in ["__", "_", "~~"] {
+        let Some(outside) = before.strip_suffix(mark) else { continue };
+        let Some(inside) = rest[scheme..end].strip_suffix(mark) else { continue };
+        let c = mark.chars().next().unwrap_or('_');
+        if outside.chars().next_back().is_some_and(|p| p.is_alphanumeric() || p == c) || inside.contains(c) || inside.is_empty() { continue; }
+        // What follows the closing marks is not a word (else it is no emphasis: "_https://a/b_c").
+        if c == '_' && rest[end..].chars().next().is_some_and(char::is_alphanumeric) { continue; }
+        end -= mark.len();
+        break;
+    }
     (rest[scheme..end].chars().count() >= 2).then_some(i + end)
 }
 

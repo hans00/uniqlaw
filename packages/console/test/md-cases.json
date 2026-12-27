@@ -12,6 +12,9 @@
     { "text": "[https://shown.example](https://real.example/x)", "urls": ["https://real.example/x"] },
     { "text": "in `https://code.example` it is code", "urls": [] },
     { "text": "**https://example.com/bold**", "urls": ["https://example.com/bold"] },
+    { "text": "_https://example.com/path_ and __https://example.com/strong__", "urls": ["https://example.com/path", "https://example.com/strong"] },
+    { "text": "~~https://example.com/gone~~ *https://example.com/i*", "urls": ["https://example.com/gone", "https://example.com/i"] },
+    { "text": "see _https://example.com/a_b_ ok, https://example.com/path_ x, x_https://example.com/p_", "urls": ["https://example.com/a_b_", "https://example.com/path_", "https://example.com/p_"] },
     { "text": "not one: http:// or https://x or ftp://example.com", "urls": [] }
   ],
   "tables": [
