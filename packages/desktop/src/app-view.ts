@@ -10,6 +10,7 @@ import { buildTree, type Json, type Obj, type TreeNode } from "@uniqlaw/console/
 import { addMonths, calendarMarks, calendarWeeks, cardColumns, cardRows, chartGeometry, dayKey, flowsAsCards, gaugeGeometry, grouped, hueRing, initials, isHex, mapView, monthOf, pinPath, ringGeometry, starPath,
   tileUrl, timelineItems, weekdayOrder, LOOK, OSM_CREDIT, OSM_TILES, TILE, WIDE_IN_CARD, type ChartType, type MapView } from "@uniqlaw/console/apps-geometry";
 import { Tween, canvasScene, sceneSvg, transitionOf, viewBoxOf, type Palette, type Scene, type SceneNode } from "@uniqlaw/console/apps-canvas";
+import { vegaCanvas, vegaChart, type VegaChart } from "@uniqlaw/console/apps-vega";
 import { iconPath } from "@uniqlaw/console/apps-icons";
 import { qrCode, qrPath } from "@uniqlaw/console/apps-qr";
 import { num, show, type AppState } from "@uniqlaw/console/apps-state";
@@ -57,9 +58,11 @@ export interface AppUi {
   /** Each Canvas's scenes over time, by row: `key` is what the scene was made of (a new one starts a transition).
    *  appRows itself keeps these. */
   canvases: Map<string, { key: string; scene: Scene; tween: Tween }>;
+  /** The mark of a chart that was touched (it says what it stands for), by row. */
+  charts: Map<string, string>;
 }
 export const emptyUi = (): AppUi => ({ tabs: new Map(), folds: new Map(), sorts: new Map(), dismissed: new Set(), filters: new Map(), asking: new Set(), touched: new Set(),
-  typed: new Map(), months: new Map(), files: new Map(), problems: new Map(), canvases: new Map() });
+  typed: new Map(), months: new Map(), files: new Map(), problems: new Map(), canvases: new Map(), charts: new Map() });
 
 export interface AppViewDeps {
   t: T; lang: Lang;
@@ -94,6 +97,8 @@ export interface AppRowsView {
   maps: Map<string, MapView>;
   /** Each Canvas drawn: the scene a pointer is tested against. */
   canvases: Map<string, Scene>;
+  /** Each VegaChart drawn: what its marks say when touched. */
+  charts: Map<string, VegaChart>;
   /** A Canvas is on its way from one scene to the next: the rows are to be made again for the next frame. */
   moving: boolean;
   /** Why nothing can be drawn. */
@@ -119,7 +124,7 @@ export const ROW_KINDS: Record<string, string> = {
   Slider: "slider", DateTimeInput: "datetime", Switch: "switch", SegmentedControl: "segments", NumberInput: "number", Search: "search", Dial: "dial", Stat: "stat",
   Badge: "badge", Progress: "progress", Gauge: "gauge", Chart: "chart", Table: "table", Banner: "banner", Timeline: "timeline", Avatar: "avatar", QRCode: "qr",
   Tile: "tile", Rating: "rating", DateRange: "range", ColorPicker: "color", Calendar: "calendar", FilePicker: "file", Map: "map", Video: "media", AudioPlayer: "media",
-  Canvas: "canvas",
+  Canvas: "canvas", VegaChart: "canvas",
 };
 /** Every kind a row can have: the ones above, and the rows this file adds (a tab bar, a fold's header…). The
  *  window has a branch for each (checked in test/view.test.ts against the Slint source). */
@@ -190,10 +195,10 @@ function chipPlaces(labels: string[]): { x: number; y: number }[] {
 
 /** The app's rows. `state.surface` is the app as this screen shows it (what was typed included). */
 export function appRows(state: AppState, ui: AppUi, d: AppViewDeps): AppRowsView {
-  const t = d.t, rows: RowV[] = [], nodes = new Map<string, TreeNode>(), images = new Set<string>(), tiles = new Set<string>(), refresh: { url: string; every: number }[] = [], maps = new Map<string, MapView>(), canvases = new Map<string, Scene>();
+  const t = d.t, rows: RowV[] = [], nodes = new Map<string, TreeNode>(), images = new Set<string>(), tiles = new Set<string>(), refresh: { url: string; every: number }[] = [], maps = new Map<string, MapView>(), canvases = new Map<string, Scene>(), charts = new Map<string, VegaChart>();
   let moving = false;
   const { root, issues } = buildTree(state.surface, appSchemas());
-  const out = (): AppRowsView => ({ rows, nodes, images: [...images], tiles: [...tiles], refresh, maps, canvases, moving });
+  const out = (): AppRowsView => ({ rows, nodes, images: [...images], tiles: [...tiles], refresh, maps, canvases, charts, moving });
   if (!root) return { ...out(), problem: issues[0]?.message ?? t("This app has nothing to show.") };
 
   const v = (n: TreeNode, prop: string) => state.value(n, prop);
@@ -466,6 +471,8 @@ export function appRows(state: AppState, ui: AppUi, d: AppViewDeps): AppRowsView
       }
       case "Map": return map(n, place);
       case "Canvas": return canvas(n, place);
+      // A chart is the Canvas its spec comes to (design §4.11), with the mark that was touched saying what it is.
+      case "VegaChart": { const chart = vegaChart(v(n, "spec"), { height: v(n, "height"), active: ui.charts.get(n.key) }); charts.set(n.key, chart); return canvas(n, place, chart); }
       case "Video": case "AudioPlayer": {
         const url = show(v(n, "url")), web = /^https?:\/\//i.test(url), about = show(v(n, "description"));
         const name = about || (web ? decodeURIComponent(url.split(/[?#]/)[0]!.split("/").pop() ?? "") : "") || (n.type === "Video" ? t("Video") : t("Sound"));
@@ -536,9 +543,9 @@ export function appRows(state: AppState, ui: AppUi, d: AppViewDeps): AppRowsView
 
   /** A Canvas: the scene as an SVG document, which the window draws as a picture (the P4 spike: no slower than
    *  one Path a node, texts in the window's own font, and all of SVG's painting for nothing more to build). */
-  function canvas(n: TreeNode, place: Place): number {
-    const c = n.component, box = viewBoxOf(c.viewBox) ?? [0, 0, 100, 100], now = d.now ?? Date.now();
-    const input = { viewBox: c.viewBox, nodes: v(n, "nodes"), defs: c.defs }, palette = CANVAS_PALETTE[d.dark === false ? "light" : "dark"];
+  function canvas(n: TreeNode, place: Place, chart?: VegaChart): number {
+    const c = chart ? vegaCanvas(chart) : n.component, box = viewBoxOf(c.viewBox) ?? [0, 0, 100, 100], now = d.now ?? Date.now();
+    const input = { viewBox: c.viewBox, nodes: chart ? (chart.nodes as Json) : v(n, "nodes"), defs: c.defs }, palette = CANVAS_PALETTE[d.dark === false ? "light" : "dark"];
     const key = JSON.stringify(input) + (d.dark === false ? "L" : "D");
     let kept = ui.canvases.get(n.key);
     if (!kept || kept.key !== key) {
@@ -555,7 +562,7 @@ export function appRows(state: AppState, ui: AppUi, d: AppViewDeps): AppRowsView
     const texts: string[] = [], walk = (list: SceneNode[]): void => { for (const k of list) { if (k.type === "g") walk(k.children); else if (k.type === "text" && k.text.trim()) texts.push(k.text.trim()); } };
     walk(kept.scene.nodes);
     const drags = isObj(c.pointer) || c.onDragStart !== undefined || c.onDrag !== undefined || c.onDragEnd !== undefined;
-    return leaf(n.key, "canvas", place, { text: svg, plain: true, label: a11y(n) || texts.join(" · ") || t("Drawing"), w: box[2], h: box[3], min: box[0], step: box[1], max: typeof c.width === "number" ? c.width : 0,
+    return leaf(n.key, "canvas", place, { text: svg, plain: true, label: a11y(n) || (chart ? chart.label : texts.join(" · ")) || t("Drawing"), w: box[2], h: box[3], min: box[0], step: box[1], max: typeof c.width === "number" ? c.width : 0,
       value: CANVAS_MAX_HEIGHT, flag: drags || c.onTap !== undefined || c.onLongPress !== undefined });
   }
 

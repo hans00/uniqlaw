@@ -124,7 +124,10 @@ export const GALLERY_UI: Component[] = [
   { id: "list", component: "List", children: { componentId: "item", path: "/items" } },
   { id: "item", component: "Text", text: { "@call": "formatString", args: { value: "${name} (${@index(offset: 1)})" } } },
   { id: "acc", component: "Accordion", items: [{ title: "More", child: "later", open: true }] },
-  { id: "later", component: "Column", children: ["qr", "avatars", "rating", "range", "colour", "file", "timeline", "cal", "map", "video", "audio", "canvas", "canvas_data"] },
+  { id: "later", component: "Column", children: ["qr", "avatars", "rating", "range", "colour", "file", "timeline", "cal", "map", "video", "audio", "canvas", "canvas_data", "vega"] },
+  // A2UI's own VegaChart: of another catalog, which it names. Its rows are the app's data.
+  { id: "vega", component: "VegaChart", "@catalogId": "https://a2ui.org/specification/v1_0/catalogs/vegachart/catalog.json", height: 200,
+    spec: { description: "Share by device", data: { values: { "@path": "/items" } }, mark: "bar", encoding: { x: { field: "name", type: "nominal", title: "Device" }, y: { field: "share", type: "quantitative" }, color: { field: "state", type: "nominal" }, tooltip: [{ field: "name" }, { field: "share", format: ".0f" }] } } },
   { id: "qr", component: "QRCode", value: "https://example.com", size: 120 },
   { id: "avatars", component: "Row", children: ["avatar", "avatar_pic"] },
   { id: "avatar", component: "Avatar", name: { "@path": "/name" } },

@@ -5,6 +5,8 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { CANVAS_NODE_TYPES, CATALOG, COMPONENT_NAMES, NOT_DRAWN } from "@uniqlaw/console/apps-catalog";
 import { MAX_CANVAS_NODES } from "@uniqlaw/console/apps-canvas";
+import { VEGA_CATALOG_ID, VEGA_CHANNELS, VEGA_MARKS, VEGA_SCHEMES, VEGA_TYPES, checkVega, vegaChart } from "@uniqlaw/console/apps-vega";
+import { AGGREGATES, TIME_PARTS } from "../../console/src/app/apps-vega-data.ts";
 import { BASIC_ICON_NAMES, EXTRA_ICON_NAMES } from "../../console/src/app/apps-icons.ts";
 import { A2UI_FOUNDATION_FUNCTIONS } from "../../console/src/app/apps-a2ui.ts";
 import type { Json } from "@uniqlaw/console/apps-model";
@@ -57,6 +59,35 @@ test("the skill names every component and every icon, and says which are not dra
   for (const name of new Set(Object.values(NOT_DRAWN).flat())) expect(notAll).toContain(`\`${name}\``);
   const icons = SKILL.slice(SKILL.indexOf("### Icons"), SKILL.indexOf("### Media, people"));
   for (const name of [...BASIC_ICON_NAMES, ...EXTRA_ICON_NAMES]) expect(icons).toMatch(new RegExp(`[\`\\s]${name}[\`\\s]`));
+});
+
+test("the skill teaches VegaChart: its catalog, the subset as the code has it, and an example that saves", () => {
+  const part = SKILL.slice(SKILL.indexOf("## Charts from rows"), SKILL.indexOf("## Making it look good"));
+  expect(part.length).toBeGreaterThan(0);
+  expect(part).toContain(`"${VEGA_CATALOG_ID}"`);
+  const named = (line: string): string => part.split("\n").find((l) => l.startsWith(`- **${line}`)) ?? "";
+  for (const mark of VEGA_MARKS) expect(named("Marks")).toContain(`\`${mark}\``);
+  for (const channel of VEGA_CHANNELS) expect(named("Channels")).toContain(`\`${channel}\``);
+  for (const word of [...VEGA_TYPES, ...AGGREGATES, ...TIME_PARTS.filter((p) => p !== "milliseconds")]) expect(named("A channel")).toContain(`\`${word}\``);
+  for (const word of ["filter", "aggregate", "bin", "timeUnit", "stack", "fold"]) expect(named("Transforms")).toContain(`\`${word}\``);
+  for (const scheme of VEGA_SCHEMES.filter((x) => !/^(category|tableau|set|dark|accent|paired|pastel)/.test(x))) expect(named("Colours")).toContain(`\`${scheme}\``);
+  // What it says is not there is refused by the check, each by its name.
+  for (const [word, spec] of [["calculate", { transform: [{ calculate: "1", as: "a" }] }], ["params", { params: [] }], ["projection", { projection: {} }], ["repeat", { repeat: [] }], ["resolve", { resolve: {} }], ["window", { transform: [{ window: [] }] }]] as const) {
+    expect(part).toContain(`\`${word}\``);
+    expect(checkVega({ mark: "bar", ...spec } as Json).errors.length).toBeGreaterThan(0);
+  }
+  // Its example, as one component of an app with rows to read.
+  const example = JSON.parse(/```json\n([\s\S]*?)```/.exec(part)![1]!) as Record<string, unknown>;
+  expect(example).toMatchObject({ component: "VegaChart", "@catalogId": VEGA_CATALOG_ID });
+  const store = new AppStore({ projectDir: tempDir() });
+  const r = store.save("chart", { manifest: { name: "Chart" }, ui: [{ id: "root", component: "Card", child: "by_kind" }, example], data: { bills: [{ what: "Rent", amount: 12000, state: "due" }, { what: "Water", amount: 412, state: "paid" }] } }, "test");
+  expect(r).toMatchObject({ rev: 1, warnings: [] });
+  // And the showcase that has one draws it from its own rows.
+  const bills = JSON.parse(readFileSync(join(import.meta.dir, "../../../skills/uniqlaw-apps/examples/bills.json"), "utf8")) as { ui: { id: string; spec?: Json }[]; data: { bills: Json } };
+  const chart = vegaChart({ ...(bills.ui.find((c) => c.id === "kinds")!.spec as Record<string, Json>), data: { values: bills.data.bills } });
+  expect(chart.error).toBeUndefined();
+  expect(chart.cells[0]!.marks[0]!.items.length).toBeGreaterThan(3);
+  expect(Object.keys(chart.tips).length).toBe(chart.cells[0]!.marks[0]!.items.length);
 });
 
 // The tables: `| \`Name\` | \`prop\`*, \`prop\` (words), … |`. A name in backticks in the second cell is a property; a star
