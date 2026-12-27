@@ -1,7 +1,7 @@
 // Small pieces the screens share.
 import { useState, type ReactNode } from "react";
 import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
-import { ApiError, authHeaders, call, type Choice } from "./api.ts";
+import { ApiError, authHeaders, call, type Choice, type Identity, type Instance } from "./api.ts";
 import { t } from "./i18n.ts";
 import { isRefusal } from "./labels.ts";
 import { Md } from "./md.tsx";
@@ -31,9 +31,10 @@ export function Note({ children, tone = "muted" }: { children: ReactNode; tone?:
   return <Text accessibilityLiveRegion={tone === "danger" ? "polite" : "none"} style={{ color: c[tone], fontSize: 14, lineHeight: 20 }}>{children}</Text>;
 }
 
-/** The agent's face: its picture, else its emoji, else its initial. */
-export function AgentFace({ size = 36 }: { size?: number }) {
-  const { server, instance, identity } = useSession();
+/** An agent's face: its picture, else its emoji, else its initial. `of`: another agent than the one on screen. */
+export function AgentFace({ size = 36, of }: { size?: number; of?: { instance: Instance; identity: Identity } }) {
+  const session = useSession(), { server } = session;
+  const { instance, identity } = of ?? session;
   const c = useColors();
   const [failed, setFailed] = useState("");
   const box = { width: size, height: size, borderRadius: size / 2 };

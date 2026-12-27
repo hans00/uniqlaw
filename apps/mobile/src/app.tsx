@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, AppState, Linking, Pressable, Text, View, useColorScheme } from "react-native";
+import { ActivityIndicator, AppState, Linking, Pressable, View, useColorScheme } from "react-native";
 import { DarkTheme, DefaultTheme, NavigationContainer, createNavigationContainerRef } from "@react-navigation/native";
 import { createNativeStackNavigator, type NativeStackScreenProps } from "@react-navigation/native-stack";
 import { SafeAreaProvider } from "react-native-safe-area-context";
@@ -7,12 +7,14 @@ import { StatusBar } from "expo-status-bar";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { link } from "../modules/link/index.ts";
 import { call, instancesOf, onSignedOut, subscribe, type Identity, type Instance, type LiveEvent, type PhoneState, type Server } from "./api.ts";
+import { AgentTitle } from "./agent-switcher.tsx";
+import { canSwitch, identityOf } from "./agents.ts";
 import { CopiedHint } from "./copied.tsx";
 import { t } from "./i18n.ts";
 import { SessionContext, forgetServer, loadServer, registerPhone, saveServer, setInFront, type Delivery, type Session } from "./session.ts";
 import type { Theme } from "./shared.ts";
 import { ThemeContext, colorsOf, useColors } from "./theme.ts";
-import { AgentFace, Button, Note, errorText } from "./ui.tsx";
+import { Button, Note, errorText } from "./ui.tsx";
 import { ChatScreen } from "./screens/chat.tsx";
 import { ConsoleScreen } from "./screens/console.tsx";
 import { AppScreen } from "./screens/app.tsx";
@@ -64,20 +66,24 @@ function SignedIn({ server, onTheme, onOut }: { server: Server; onTheme: (t: Par
   const [instances, setInstances] = useState<Instance[]>([]);
   const [picked, setPicked] = useState("");
   const [phones, setPhones] = useState<Record<string, PhoneState & { via: Delivery }>>({});
-  const [identity, setIdentity] = useState<{ of: string; is: Identity }>();
+  const [identities, setIdentities] = useState<Record<string, Identity>>({});
   const [live, setLive] = useState(false);
   const [err, setErr] = useState("");
   const [active, setActive] = useState(AppState.currentState !== "background");
   const listeners = useRef(new Set<(ev: LiveEvent) => void>());
   const instance = instances.find((i) => i.id === picked) ?? instances.find((i) => i.online) ?? instances[0];
 
+  const whoIs = useCallback((i: Instance) => call<{ identity: Identity }>(server, `${i.prefix}/api/identity`)
+    .then((r) => setIdentities((m) => (JSON.stringify(m[i.id]) === JSON.stringify(r.identity) ? m : { ...m, [i.id]: r.identity })), () => {}), [server]);
   const refresh = useCallback(async () => {
     try {
       const l = await instancesOf(server);
       setInstances(l); setErr(l.length ? "" : t("This hub manages no instance yet."));
+      // Who the others are, for the list under the title; the one on screen is asked below.
+      if (canSwitch(l)) for (const i of l) if (i.online) void whoIs(i);
       setPhones(await registerPhone(server, l));
     } catch (e) { setErr(errorText(e)); }
-  }, [server]);
+  }, [server, whoIs]);
   useEffect(() => { void refresh().then(() => { if (link) void askNotifications().catch(() => false); }); }, [refresh]);
   useEffect(() => {
     const s = AppState.addEventListener("change", (v) => { if (v === "active") { setActive(true); setInFront(true); void refresh(); } else if (v === "background") { setActive(false); setInFront(false); } });
@@ -92,7 +98,7 @@ function SignedIn({ server, onTheme, onOut }: { server: Server; onTheme: (t: Par
   }, [server, instance?.id, active]);
   useEffect(() => {
     if (!instance) return;
-    void call<{ identity: Identity }>(server, `${instance.prefix}/api/identity`).then((r) => setIdentity({ of: instance.id, is: r.identity })).catch(() => {});
+    void whoIs(instance);
     void call<{ theme?: Theme }>(server, `${instance.prefix}/api/console/me`).then((r) => onTheme(r.theme)).catch(() => {});
   }, [server, instance?.id, live]);
 
@@ -128,15 +134,15 @@ function SignedIn({ server, onTheme, onOut }: { server: Server; onTheme: (t: Par
     );
   }
   const phone = phones[instance.id];
-  const who = identity?.of === instance.id ? identity.is : { name: instance.name || "UniQlaw" };
-  const value: Session = { server, instances, instance, pick: setPicked, identity: who, phones, live, onEvent, refresh, signOut, ...(phone ? { phone } : {}) };
+  const who = identityOf(instance, identities);
+  const value: Session = { server, instances, instance, pick: setPicked, identity: who, identities, phones, live, onEvent, refresh, signOut, ...(phone ? { phone } : {}) };
   const base = colors.dark ? DarkTheme : DefaultTheme;
   return (
     <SessionContext.Provider value={value}>
       <NavigationContainer ref={nav} onReady={go} theme={{ ...base, colors: { ...base.colors, primary: colors.accent, background: colors.bg, card: colors.card, text: colors.fg, border: colors.line } }}>
         <Stack.Navigator>
           <Stack.Screen name="Home" component={HomeScreen} options={({ navigation }) => ({
-            headerTitle: () => <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}><AgentFace size={30} /><Text numberOfLines={1} style={{ color: colors.fg, fontSize: 19, fontWeight: "700" }}>{who.name}</Text></View>,
+            headerTitle: () => <AgentTitle />,
             headerRight: () => <Pressable accessibilityRole="button" accessibilityLabel={t("Settings")} hitSlop={12} onPress={() => navigation.navigate("Settings")} style={{ padding: 6 }}><Ionicons name="settings-outline" size={22} color={colors.fg} /></Pressable>,
           })} />
           <Stack.Screen name="Chat" component={ChatScreen} getId={({ params }) => `${params.instance}\n${params.session}`} />

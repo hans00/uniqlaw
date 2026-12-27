@@ -1,6 +1,6 @@
-// What is going on: questions first, then this phone's own chat, the other chats, workers and scheduled jobs.
+// What is going on with the agent picked in the title (agent-switcher.tsx): questions first, then this phone's own chat, the other chats, workers and scheduled jobs.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Pressable, RefreshControl, ScrollView, SectionList, StyleSheet, Text, View } from "react-native";
+import { Pressable, RefreshControl, SectionList, StyleSheet, Text, View } from "react-native";
 import { useFocusEffect } from "@react-navigation/native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { ScreenProps } from "../app.tsx";
@@ -46,7 +46,7 @@ export function HomeScreen(props: ScreenProps<"Home">) {
 }
 
 function Chats({ navigation }: ScreenProps<"Home">) {
-  const { server, instances, instance, pick, identity, phone, live, onEvent, refresh } = useSession();
+  const { server, instance, identity, phone, live, onEvent, refresh } = useSession();
   const c = useColors();
   const [agents, setAgents] = useState<Agent[]>([]);
   const [choices, setChoices] = useState<Choice[]>([]);
@@ -96,16 +96,6 @@ function Chats({ navigation }: ScreenProps<"Home">) {
       refreshControl={<RefreshControl refreshing={pulling} tintColor={c.accent} onRefresh={() => { setPulling(true); void Promise.all([refresh(), load()]).finally(() => setPulling(false)); }} />}
       ListHeaderComponent={
         <View style={{ padding: 16, gap: 14 }}>
-          {instances.length > 1 ? (
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-              {instances.map((i) => (
-                <Pressable key={i.id} accessibilityRole="tab" accessibilityState={{ selected: i.id === instance.id, disabled: !i.online }} disabled={!i.online} onPress={() => pick(i.id)}
-                  style={[s.chip, { backgroundColor: i.id === instance.id ? c.accent : c.chip, opacity: i.online ? 1 : 0.5 }]}>
-                  <Text style={{ color: i.id === instance.id ? c.accentFg : c.fg, fontWeight: "600" }}>{i.name}{i.online ? "" : ` (${t("offline")})`}</Text>
-                </Pressable>
-              ))}
-            </ScrollView>
-          ) : null}
           {err ? <Note tone="danger">{err}</Note> : !live ? <Note tone="warn">{t("Connecting…")}</Note> : null}
           {choices.map((q) => <ChoiceCard key={q.id} choice={q} where={q.channelKey === mine ? undefined : t("Asked in {name}", { name: nameOf(agents, q.channelKey) })} onDone={(id) => setChoices((l) => l.filter((x) => x.id !== id))} />)}
           {mine ? (
@@ -151,7 +141,6 @@ const nameOf = (agents: Agent[], key: string) => { const a = agents.find((x) => 
 const s = StyleSheet.create({
   tabs: { flexDirection: "row", borderTopWidth: StyleSheet.hairlineWidth },
   tab: { flex: 1, alignItems: "center", justifyContent: "center", gap: 2, minHeight: 56, paddingTop: 6, paddingBottom: 4 },
-  chip: { paddingHorizontal: 14, minHeight: 40, justifyContent: "center", borderRadius: 20 },
   extra: { paddingHorizontal: 12, minHeight: 36, justifyContent: "center", borderRadius: 18, borderWidth: 1 },
   own: { flexDirection: "row", alignItems: "center", gap: 14, padding: 14, borderWidth: 1, borderRadius: 16, overflow: "hidden" },
   section: { fontSize: 13, fontWeight: "700", paddingHorizontal: 16, paddingTop: 14, paddingBottom: 4 },
