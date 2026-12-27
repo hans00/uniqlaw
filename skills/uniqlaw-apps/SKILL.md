@@ -11,6 +11,8 @@ An app is a folder `apps/<id>/` in the project, made of three things you send wi
 - **ui** — a flat list of components (A2UI v1.0, catalog `uniqlaw:apps/v1`); one has the id `root`.
 - **data** — the data model, a JSON object. Components show values from it; actions and you change it.
 
+Every app is made of these components: a page of HTML is not a way to make one (`app_save` refuses a new HTML app; an old one that exists can still be changed). What the components can't draw, draw with a `Canvas`; rules of its own go in `logic.js` (both below).
+
 The screen only draws, and sends "action X with these parameters". What X does is in the manifest and runs **in the daemon**, so secrets and addresses never reach a browser or a phone. Use the tools; never write the files under `apps/` yourself (they are checked on every save, and hand edits skip the check).
 
 ## Tools

@@ -132,3 +132,26 @@ test("a function in a list's row writes that row; the newest of two places that 
   s.request(b, { functionCall: { "@call": "setValue", args: { path: "/p", value: { x: 9, y: 9 } } } });
   expect(s.at("/p")).toEqual({ x: 9, y: 9 }); // the whole object again: the older write inside it is gone
 });
+
+test("who answers with the data can wait for what an action changed: its answer may come before the change does", async () => {
+  const s = new AppState(doc());
+  // Already there: at once.
+  await s.reached(1);
+  // The answer said 3; the stream brings 2, then 3.
+  let done = false;
+  const wait = s.reached(3, 5000).then(() => { done = true; });
+  s.apply(data(2, [{ op: "replace", path: "/load", value: 10 }]));
+  await Promise.resolve();
+  expect(done).toBe(false);
+  s.apply(data(3, [{ op: "replace", path: "/load", value: 11 }]));
+  await wait;
+  expect(s.at("/load")).toBe(11);
+  // A fresh copy counts too (a number was missed and the app fetched again).
+  const later = s.reached(9, 5000);
+  s.load(doc({ seq: 9 }));
+  await later;
+  // It never comes (the stream is down): the wait ends by itself.
+  const started = Date.now();
+  await s.reached(50, 30);
+  expect(Date.now() - started).toBeLessThan(1000);
+});

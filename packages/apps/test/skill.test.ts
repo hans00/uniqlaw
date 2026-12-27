@@ -138,7 +138,10 @@ test("the actions and sources the skill writes out in a line are ones a manifest
 
 // Drawing is taught with Canvas; a page of one's own (an HTML app) is no longer taught (docs/design/apps.md §4.4).
 test("the skill teaches Canvas and the functions, with a snippet that saves, and no longer HTML apps", () => {
-  expect(SKILL).not.toMatch(/"tier": "html"|ext-apps|index\.html|HTML app/);
+  // It says once that a page of HTML is not a way to make one (the tools refuse it), and nothing of how one was made.
+  expect(SKILL).not.toMatch(/"tier": "html"|ext-apps|index\.html/);
+  expect(SKILL.match(/HTML/g)!.length).toBe(2);
+  expect(SKILL).toContain("`app_save` refuses a new HTML app");
   expect(SKILL).not.toContain('"call":');
   const section = SKILL.slice(SKILL.indexOf("## Drawing (`Canvas`)"), SKILL.indexOf("## Making it look good"));
   // Every node type and every function of the Foundation catalog is named.

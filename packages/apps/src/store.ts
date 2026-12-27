@@ -145,6 +145,9 @@ export interface LoadedApp { manifest: Manifest; ui: Component[]; data: Json; se
 export interface Snapshot { rev: number; at: string; name: string }
 
 /** What was wrong with what a tool sent: every issue, so the agent can fix them in one go. */
+/** Said to an agent that asks for a new HTML app (design §4.4, §7): our own apps are drawn natively. */
+export const NO_NEW_HTML = "HTML apps are no longer made (the ones that exist stay, and can be changed). Make it of components (tier \"ui\"): draw what they can't with a Canvas, and put rules of its own (a game, a simulation) in logic.js, run by \"script\" actions. The uniqlaw-apps skill has both, with examples";
+
 export class AppError extends Error {
   constructor(message: string, readonly issues: Issue[] = []) {
     super(issues.length ? `${message}\n${issues.map((i) => `- ${i.path || "/"}: ${i.message}`).join("\n")}` : message);
@@ -408,6 +411,7 @@ export class AppStore {
     }
     // Made an HTML app into one of components, or the other way: that needs the other half, so a whole save.
     const tier = (next.manifest as Obj | null)?.tier ?? "ui";
+    if (tier === "html" && !html) throw new AppError(`The app "${id}" was not changed:`, [{ path: "/manifest/tier", message: NO_NEW_HTML }]);
     if ((tier === "html") !== html) throw new AppError(`Changing the tier of "${id}" needs the other kind of content: save it whole with app_save`);
     const r = this.save(id, next, by, limits);
     return { rev: r.rev, warnings: r.warnings };

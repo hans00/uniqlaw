@@ -31,6 +31,9 @@ export interface PageCalls {
   /** `POST <the app's address>/<path>` with a JSON body; throws when the daemon refuses. */
   post(path: string, body: unknown): Promise<unknown>;
   data(): BridgeJson;
+  /** Done once `data()` is the data as it was at this number (an action's answer names it; the change itself
+   *  comes by the stream, before or after). */
+  reached?(seq: number): Promise<void>;
   dark(): boolean;
   locale: string;
   open(url: string): Promise<void> | void;
@@ -48,10 +51,10 @@ export function pageHost(o: PageCalls): BridgeHost {
     context: () => ({ theme: o.dark() ? "dark" : "light", locale: o.locale, platform: "mobile", ...(timeZone ? { timeZone } : {}) }),
     data: o.data,
     action: async (name, args) => {
-      let r: { ok?: boolean; toast?: string; error?: string };
+      let r: { ok?: boolean; toast?: string; error?: string; seq?: number };
       try { r = (await o.post(`actions/${encodeURIComponent(name)}`, { params: args })) as typeof r; }
       catch (e) { r = { ok: false, error: o.words(e) }; }
-      if (r.ok) { if (r.toast) o.toast(r.toast); return { ok: true, ...(r.toast ? { toast: r.toast } : {}) }; }
+      if (r.ok) { if (r.toast) o.toast(r.toast); if (typeof r.seq === "number") await o.reached?.(r.seq); return { ok: true, ...(r.toast ? { toast: r.toast } : {}) }; }
       const error = r.error ?? "failed";
       o.toast(error, "error");
       return { ok: false, error };

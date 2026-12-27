@@ -273,6 +273,8 @@ function AppScreen({ id }: { id: string }) {
       if (r.toast) toast(r.toast);
       // An agent action: its reply and its questions are in the panel.
       if (r.session) { const to = r.session !== state.doc.session ? r.session : undefined; setOther(to); otherRef.current = to; setPanel(true); }
+      // The page is answered with the data: wait for what this action changed, which comes by the stream.
+      if (r.seq !== undefined) await state.reached(r.seq);
       return { ok: true, ...(r.toast ? { toast: r.toast } : {}) };
     },
     message: async (text) => { await api(`/api/apps/${id}/message`, { text }); setOther(undefined); otherRef.current = undefined; setPanel(true); },

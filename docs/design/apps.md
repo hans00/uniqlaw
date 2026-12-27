@@ -4,7 +4,7 @@ Status: P1 到 P3 已經實作（2026-12-26；實際做出來的樣子和當時�
 
 ## Hans 已決定的事項
 
-2026-12-26，Hans 看完第一版後的決定，同一天 P3 合併後追加的三條，以及設計更新（PR #51）合併後定案的一條（表的最後一列）。以下各節已照這些改寫；還沒決定的問題在 §7。
+2026-12-26，Hans 看完第一版後的決定，同一天 P3 合併後追加的三條，設計更新（PR #51）合併後定案的一條，以及 2026-12-27 P6 合併後定案的一條（表的最後一列）。以下各節已照這些改寫；還沒決定的問題在 §7。
 
 | 事項 | 決定 | 寫在 |
 |---|---|---|
@@ -24,6 +24,7 @@ Status: P1 到 P3 已經實作（2026-12-26；實際做出來的樣子和當時�
 | **HTML 那一層的定位**（P3 合併後） | 降級成只用來相容外部的 MCP Apps（外部 MCP server 的 `ui://` app 本來就是 HTML）。不再是 agent 做 app 的路徑，skill 不再教 | §4.4 |
 | **不發明新標準**（P3 合併後） | 三個原語都放進 A2UI v1.0 既有的擴充點（自訂 catalog、catalog function）。元件內部的格式沿用既有標準：Canvas 用 SVG 的語意，圖表用 Vega-Lite。真的不夠的部分寫成 manifest 層的擴充，並標明是我們自己的 | §4.13 |
 | **沙箱邏輯先在 daemon 跑**（PR #51 合併後） | `script` 動作只在 daemon 的沙箱裡執行，各端不執行腳本。代價是斷線時腳本不會動、每次操作多一次來回；契約（JSON 進、JSON 出）設計成之後能搬到各端 | §4.12 |
+| **不再建立新的 HTML app**（P6 合併後，2026-12-27） | `app_save` / `app_patch` 拒絕建立新的 HTML app，也不能把現有的 app 改成 `tier: "html"`；錯誤訊息提示改用 Canvas 加 `logic.js`。已經存在的照常打開、修改、rollback；P7 接外部 MCP Apps 的路徑不受影響 | §4.4、§7 |
 
 ## 1. 動機和前提
 
@@ -383,6 +384,8 @@ Slint 的幾個事實決定了桌面那一端的做法：
 ### 4.4 HTML：MCP Apps 的相容層
 
 **定位（2026-12-26，P3 合併後改）。** 這一層原本是「宣告式做不到時的第二層」，agent 可以用 `app_save` 存一個 `tier: "html"` 的 app。現在它只有一個用途：**顯示外部 MCP server 帶來的 `ui://` app**。那些 app 本來就是 HTML，沒有別的辦法畫。Agent 自己做 app 不再走這條路，改用 §4.10 到 §4.12 的原語。
+
+**不再建立新的（2026-12-27，P6 合併後定案）。** `app_save` 遇到「這個 id 還沒有 app，或現有的是元件做的，而 manifest 寫 `tier: "html"`」就拒絕，`app_patch` 把 `/tier` 改成 `"html"` 也一樣。錯誤是 `/manifest/tier` 的一條 issue，內容告訴 agent 改用元件、畫不出來的用 Canvas、自己的規則寫在 `logic.js`，並指向 skill。已經是 HTML 的 app 不受影響：頁面、manifest、檔案都能改，也能 rollback（包括改成元件之後 rollback 回它自己以前的 HTML 版本）。檢查放在工具那一層（`packages/apps/src/tools.ts`），`AppStore.save` 本身不擋，P7 由 daemon 存外部 `ui://` app 時走的是 store。
 
 和 P3 已經做出來的東西的關係：
 
@@ -857,7 +860,7 @@ A2UI v1.0 有哪些擴充點（以 repo 裡留存的 v1.0 schema 和 [a2ui-proje
 2026-12-26 新方向帶出的問題。每一題都有推薦，照推薦做的話不用回覆。
 
 1. ~~邏輯先只在 daemon 跑，可以嗎？~~ **已定案：可以**（見最前面的表）。
-2. **已經存在的 HTML app 和 `tier: "html"` 最後怎麼處理？**（§4.4）推薦：P4 起 skill 不再教（已經做了）；已經存在的照常打開；等 P6 做完，再決定要不要讓 `app_save` 拒絕新的 HTML app。**P6 做完了，現在可以決定。** 目前的狀態：`app_save` 仍然收 HTML app；skill 和給 agent 的那段說明都不再提 HTML（P6 把說明裡「畫不出來的可以是一張自己的網頁」改成了 Canvas 和腳本）。推薦：P7 接外部 MCP Apps 時一起決定，因為相容層那時才知道要留多少；在那之前不拒絕，免得已經會寫 HTML app 的 session 突然存不了。
+2. ~~已經存在的 HTML app 和 `tier: "html"` 最後怎麼處理？~~ **已定案（2026-12-27，P6 合併後）：不再建立新的 HTML app**（見最前面的表和 §4.4）。`app_save` 拒絕建立 `tier: "html"` 的新 app，`app_save` 和 `app_patch` 也都不能把元件做的 app 改成 HTML；錯誤訊息告訴 agent 改用 Canvas 和 `logic.js`。已經存在的 HTML app 照常打開、改內容（頁面、manifest、檔案）、rollback。這條規則放在 agent 的工具那一層，store 本身仍然收 HTML app，所以 P7 把外部 MCP server 的 `ui://` app 存進來的路徑不受影響。
 3. **新的相依套件。** ~~Daemon 加 `quickjs-emscripten`（MIT，wasm 約 500 KB），要等 P6 的 spike 才確定。推薦：spike 通過就加。~~ **P6 的 spike 通過，已經加了**：`quickjs-emscripten-core` 和 `@jitl/quickjs-wasmfile-release-sync`（都是 0.32.0，MIT；wasm 684 KB，內含的 QuickJS 也是 MIT），版本釘死，列在 `THIRD_PARTY_NOTICES.md`。沒有用整包的 `quickjs-emscripten`，因為它會把四種 build 都帶進來。桌面原本可能要加的 `tiny-skia` 和字型套件**不用加了**（§4.10 的 (c)）。
 4. **手機要不要換 Skia？**（§4.10、附錄 B.2）P4 的 spike 量出來：手機上 300 個節點以內拖曳是順的；1000 個節點、只有一個在動時約 20 fps，全部都在動時約 6 fps。Skia 只能解決原生重畫那一半；JS 這一側每次更新重算整個場景的成本換了也還在。推薦：先不換（app 不必多 4 到 6 MB），skill 已經教 agent 手機上會動的畫面控制在 300 個節點左右。如果之後真的有這種 app（P6 的遊戲最可能），先做 JS 這一側的增量更新，再看要不要 Skia。
 5. **Foundation catalog 還是 alpha，先照抄它的 function 名稱和簽章。**（§4.12）代價是它定版時如果改名，我們要跟著改一次 catalog 的版本。推薦：照抄，這比自己取名更接近標準。P4 已經照這樣做了。

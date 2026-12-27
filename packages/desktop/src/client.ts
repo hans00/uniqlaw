@@ -125,7 +125,7 @@ export class NodeClient {
   appClose(id: string, sub: string, link?: string) { return this.app<object>("close", { id, sub }, link); }
   appGet(id: string, link?: string) { return this.app<{ app: AppDoc }>("get", { id }, link); }
   /** Runs an action as this computer. A run that failed throws what the daemon said. */
-  appAction(id: string, name: string, params: Record<string, unknown>, link?: string) { return this.app<{ run: string; toast?: string; session?: string }>("action", { id, name, params }, link); }
+  appAction(id: string, name: string, params: Record<string, unknown>, link?: string) { return this.app<{ run: string; toast?: string; session?: string; seq?: number }>("action", { id, name, params }, link); }
   appSay(id: string, text: string, link?: string) { return this.app<object>("say", { id, text }, link); }
   appPin(id: string, pinned: boolean, link?: string) { return this.app<{ pinned: boolean }>("pin", { id, pinned }, link); }
   appDelete(id: string, link?: string) { return this.app<object>("delete", { id }, link); }
