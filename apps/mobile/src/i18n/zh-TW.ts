@@ -82,4 +82,5 @@ export default {
   "Open it again": "重新開啟",
   "Copy": "複製",
   "Copied": "已複製",
+  "Switch agent": "切換 Agent",
 } as Record<string, string>;
