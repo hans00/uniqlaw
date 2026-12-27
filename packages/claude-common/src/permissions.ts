@@ -14,16 +14,18 @@ export type ClaudePermissionMode = "acceptEdits" | "auto" | "bypassPermissions" 
  *  session's autonomy is "auto" (moderate / unrestricted with no judge, no `default` table rule, no remote caller),
  *  else `default`. Never `acceptEdits`, `plan`, `dontAsk` or `bypassPermissions` by itself. Under both, the rules
  *  answer through the PreToolUse hook (allow / deny); what Claude still asks about goes to core's gate (the judge,
- *  then the operator). `override` (profile.options.permissionMode) is taken as is. */
+ *  then the operator). `override` (profile.options.permissionMode) is taken as is, except for a remote caller's session
+ *  (inbound A2A): there the profile's mode is not used, so a profile written for the operator's own chats
+ *  (`permissionMode: "auto"`) can't hand Claude's own judgement to a caller from elsewhere. */
 export function permissionModeFor(p: PermissionPolicy, override?: string, o: { remote?: boolean } = {}): ClaudePermissionMode {
-  if (override) return override as ClaudePermissionMode;
+  if (override && !o.remote) return override as ClaudePermissionMode;
   return nativeAutonomy(p, o) === "auto" ? "auto" : "default";
 }
 
 export interface PermissionArgsOptions {
   /** Extra tools always allowed (e.g. the UniQlaw MCP server). */
   extraAllowed?: string[];
-  /** profile.options.permissionMode override. */
+  /** profile.options.permissionMode override (not used with `remote`). */
   modeOverride?: string;
   /** A remote caller drives the session (SessionSpec.remote): never Claude's `auto` mode by the level. */
   remote?: boolean;

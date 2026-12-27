@@ -1338,6 +1338,10 @@ before the provider's mode is consulted, and what the provider still asks about 
   `options.permissionMode` (claude-tmux, claude-sdk: `default` · `acceptEdits` · `plan` · `auto` · `dontAsk` ·
   `bypassPermissions`), `options.approvalPolicy` (codex: `untrusted` · `on-request` · `never`), `options.mode` (agy:
   `plan` · `accept-edits` · `auto`). Codex's sandbox has no override: the path rules compile into it.
+  **Not for a remote caller's session** (inbound A2A): there the profile's mode is left out and the rows above apply
+  with the session at ask (Claude `default`; codex `untrusted`, or `never` under an `allow *` rule; agy by the level).
+  A profile is written for the operator's own chats, and an A2A caller is served by the same profile: with
+  `permissionMode: "auto"` on `main`, Claude's classifier settled a remote caller's requests (fixed 2026-12-28).
 - **Where Claude's `auto` is not available** (an older model, `permissions.disableAutoMode` in managed settings) Claude
   starts the session in its manual mode by itself, which is what this session had before.
 - **Under `auto`, a call Claude's classifier blocks** is refused to the model with the reason. In the TUI (claude-tmux),
