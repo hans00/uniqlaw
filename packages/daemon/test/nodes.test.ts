@@ -1527,3 +1527,47 @@ test("each instance's own level picks its workers' native mode: a computer's per
   expect(await mode("codex", p.computer)).toBe("codex: untrusted in read-only");
   expect(await mode("claude")).toBe("claude: default");
 }, 60_000);
+
+test("interrupt over the link: the chat that started a computer's worker cuts its turn off; nobody else may, and what waited is kept", async () => {
+  const p = await pair();
+  const tg = instances.at(-1)!;
+  await dm(tg, "5", "hi");
+  await dm(tg, "6", "hi");
+  await waitFor(() => tg.sent.filter((m) => m.text.includes("echo: hi")).length === 2, 5000, "chat sessions up");
+  const mgr = p.main.manager;
+  const to = `worker:iw@${p.computer}`;
+  const a = await mgr.startWorker("tg:5", { name: "iw", profile: "main", computer: p.computer, task: "hang A", wait: false });
+  const worker = () => p.node.manager.runtimes.get("worker:iw");
+  await waitFor(() => worker()?.state === "running", 5000, "worker in its turn");
+  const b = await mgr.ask("tg:5", to, "task B", false);
+  await waitFor(() => worker()!.queueLength === 1, 5000, "B waiting");
+
+  // Not the chat that started it, or no chat at all: refused on the main daemon, nothing reaches the computer.
+  await expect(mgr.ask("tg:6", to, "stop", false, "ask", { interrupt: true })).rejects.toThrow(`interrupt refused: ${to} is not yours ("tg:5" started it)`);
+  await expect(mgr.ask("global", to, "stop", false, "ask", { interrupt: true })).rejects.toThrow("is not a chat's session");
+  await expect(mgr.startWorker("tg:6", { name: "iw", computer: p.computer, task: "stop", interrupt: true })).rejects.toThrow("is not yours");
+  // A session of the computer itself has no say over the main daemon's worker either.
+  await expect(p.node.manager.ask("global", "worker:iw", "stop", false, "ask", { interrupt: true })).rejects.toThrow("interrupt refused");
+  expect(worker()!.state).toBe("running");
+  expect(worker()!.queueLength).toBe(1);
+
+  const c = await mgr.ask("tg:5", to, "task C", true, "ask", { interrupt: true });
+  expect(c.interrupt).toContain(`interrupted ${to}'s running turn`);
+  expect(c.result).toEqual({ ok: true, text: "echo: task C" });
+  // The turn that was cut off: its asker on the main daemon gets who did it and the output up to then.
+  await waitFor(() => mgr.taskStatus(a.taskId!)?.state === "failed", 5000, "A's result");
+  expect(mgr.taskStatus(a.taskId!)!.result).toContain("Interrupted by tg:5 (on the main daemon) with new instructions");
+  expect(mgr.taskStatus(a.taskId!)!.result).toContain("partial A");
+  // What waited was not lost: it ran after the interrupting message.
+  await waitFor(() => mgr.taskStatus(b.taskId)?.state === "completed", 5000, "B's result");
+  expect(mgr.taskStatus(b.taskId)!.result).toBe("echo: task B");
+  expect(mgr.taskStatus(c.taskId)!.updatedAt).toBeLessThanOrEqual(mgr.taskStatus(b.taskId)!.updatedAt);
+
+  // A computer whose UniQlaw is from before this option answers without saying what it did: told as it is.
+  const link = (mgr as unknown as { computers: Map<string, { ask(o: unknown): Promise<unknown> }> }).computers.get(p.computer)!;
+  const ask = link.ask.bind(link);
+  link.ask = async (o) => { await ask({ ...(o as object), interrupt: undefined }); return {}; };
+  const d = await mgr.ask("tg:5", to, "task D", true, "ask", { interrupt: true });
+  expect(d.interrupt).toContain("did not say whether it interrupted");
+  expect(d.result).toEqual({ ok: true, text: "echo: task D" });
+}, 40_000);

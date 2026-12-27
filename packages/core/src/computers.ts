@@ -3,6 +3,8 @@
 // to reach a node's workers. The link itself lives in the daemon package (nodes.ts on the main daemon,
 // node-uplink.ts on the node).
 
+import type { InterruptOutcome } from "./runtime.ts";
+
 /** Bumped when a frame changes incompatibly; a hello with another version is refused. */
 export const NODE_PROTOCOL = 1;
 
@@ -144,7 +146,9 @@ export interface ComputerLink {
   offers(): { profiles: ComputerProfile[]; roots: string[] };
   startWorker(o: { name: string; profile?: string; cwd?: string; from: string }): Promise<{ worker: string; cwd: string; profile: string; created: boolean }>;
   /** Hand a worker a task. Resolves once the node has accepted it; the result comes later (ChannelManager.computerTaskResult). */
-  ask(o: { worker: string; message: string; mainTaskId: string; hop: number; from: string }): Promise<void>;
+  /** interrupt: cut the worker's running turn off (the main daemon has checked that `from` may); the answer then
+   *  says what the computer did, and says nothing when its UniQlaw is from before this (it queued the message). */
+  ask(o: { worker: string; message: string; mainTaskId: string; hop: number; from: string; interrupt?: boolean }): Promise<{ interrupt?: InterruptOutcome } | void>;
   stopWorker(o: { name: string; forget: boolean }): Promise<{ forgotten: boolean }>;
   /** State of a task the main daemon handed over, as the node's task table has it. */
   taskState(mainTaskId: string): Promise<{ state: "unknown" | "working" | "completed" | "failed"; text?: string }>;

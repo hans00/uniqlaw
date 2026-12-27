@@ -4,6 +4,7 @@
 //   "bg <ms> <x>" → answers "started <x>" at once (the turn, and so the task, ends there), and <ms> later goes on in a
 //                    turn of its own (as a coding agent does when its background work comes back): "finished <x>",
 //                    or nothing to tell (NO_REPLY) when <x> is "quiet";
+//   "hang <x>"  → says "partial <x>" and stays in the turn (until it is interrupted);
 //   "files"     → "files: <kind>:<name>=<content>, …" of the attachments;
 //   "markdown"  → a reply with a table, inline code and addresses (markdown-sample.ts);
 //   anything else → "echo: <line>".
@@ -30,6 +31,8 @@ export default definePlugin({
     }
     m = /^slow (\d+) (.*)$/.exec(line);
     if (m) { const [, ms, x] = m; setTimeout(() => say(`done ${x}`), Number(ms)); return; }
+    m = /^hang (.*)$/.exec(line);
+    if (m) { s.emit({ type: "text", segmentId: "a", final: `partial ${m[1]}` }); return; }
     m = /^bg (\d+) (.*)$/.exec(line);
     if (m) {
       const [, ms, x] = m;
