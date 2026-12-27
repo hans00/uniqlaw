@@ -29,7 +29,7 @@ import { expandHome } from "./credentials.ts";
 import { basename, extname, isAbsolute, join, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 
-export interface ManagerDeps extends Omit<RuntimeHost, "onTaskResult" | "onUsageLimit" | "platform" | "operatorTargets" | "emit" | "isInternal" | "cwdFor" | "workerOf" | "projectRulesFor" | "onBackgroundOutput" | "backgroundTarget" | "permissionsFor" | "a2a" | "deferInput"> {
+export interface ManagerDeps extends Omit<RuntimeHost, "onTaskResult" | "onUsageLimit" | "platform" | "operatorTargets" | "emit" | "isInternal" | "cwdFor" | "workerOf" | "projectRulesFor" | "onBackgroundOutput" | "backgroundTarget" | "permissionsFor" | "profileAtOpen" | "a2a" | "deferInput"> {
   providers: Map<string, AgentProvider>;
   platforms: Map<string, PlatformAdapter>;
   profiles: Map<string, Profile>;
@@ -231,6 +231,11 @@ export class ChannelManager {
       cwdFor: (k) => deps.store.get(`session-cwd:${k}`),
       a2a: (k) => isA2ASession(k) ? { ...(this.a2aPrompt ? { prompt: this.a2aPrompt } : {}) } : undefined,
       permissionsFor: (k, profile) => this.permissionsFor(k, profile),
+      // Adjusted again at every open, from the profile as configured: a runtime keeps the profile it was made with.
+      profileAtOpen: (k, profile) => {
+        const raw = this.deps.profiles.get(profile.name);
+        return this.profileAdjust && raw && raw.provider === profile.provider ? this.profileAdjust(k, raw) : profile;
+      },
       workerOf: (k) => { const m = this.workerMeta(k); return m ? { owner: m.owner, ...(this.ownedByMain(m.owner) ? { ownerOnMain: true } : {}) } : undefined; },
       projectRulesFor: (k) => {
         const cfg = this.deps.settings.workers.projectRules;

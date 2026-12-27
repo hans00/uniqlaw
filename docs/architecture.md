@@ -1828,7 +1828,8 @@ to the operator as a prompt. Now:
   that is the computer's own to set. Anything that is not a known mode is dropped too.
 - The computer keeps the last welcome's modes (kv, per link), so a worker reopened while the link is down starts as
   before. A change on the main daemon arrives with the next welcome and applies when a worker's session is next
-  opened (claude-tmux respawns a reattached claude whose launch flags changed).
+  opened (claude-tmux respawns a reattached claude whose launch flags changed). The profile is worked out again at
+  every open (`RuntimeHost.profileAtOpen`), since a session's runtime is kept and was made with the modes known then.
 - The computer's rule table still binds a worker in auto mode: the PreToolUse hook answers every call, and a `deny`
   holds under `auto` (§10.5).
 - Codex, pi, opencode and agy have no such mode: what they ask about follows from the rules (codex: approval policy

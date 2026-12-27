@@ -85,6 +85,10 @@ export interface RuntimeHost {
   /** This session's permissions (.uniqlaw/permissions.json for its channel, kind and profile; docs §10.5). Default:
    *  the profile's baseline. */
   permissionsFor?(channelKey: string, profile: Profile): PermissionPolicy;
+  /** The profile this session is opened with now. What is set per session (on a paired computer: the permission
+   *  mode and model proxy of the main daemon a worker is for, docs §18.4a) may have changed since this runtime was
+   *  made, and a runtime outlives its sessions. Default: the profile it was made with. */
+  profileAtOpen?(channelKey: string, profile: Profile): Profile;
   /** Issue an MCP Gateway token for this channel. */
   gatewayFor(channelKey: string): { url: string; token: string; toolNames: string[]; permissionHookUrl?: string } | undefined;
   /** Minimal isolated env for provider child processes, plus settings `env` / `profiles.<name>.env`
@@ -817,6 +821,7 @@ export class ChannelRuntime {
     try {
       const perms = this.host.permissionsFor?.(this.channelKey, this.profile) ?? this.profile.permissions;
       this.permsAtOpen = perms;
+      const profile = this.host.profileAtOpen?.(this.channelKey, this.profile) ?? this.profile;
       const toolPolicy = toolPolicyOf(perms.rules);
       const pathRules = sessionPathRules(perms.rules, cwd, perms.dirScope);
       this.pathRules = pathRules;
@@ -837,8 +842,8 @@ export class ChannelRuntime {
         sessionId: this.channelKey,
         providerSessionId: cur.providerSessionId ?? undefined,
         cwd,
-        profile: { ...this.profile, permissions: perms },
-        systemPrompt: await this.host.systemPrompt({ ...this.profile, permissions: perms }, this.multiparty, gw?.toolNames ?? [], {
+        profile: { ...profile, permissions: perms },
+        systemPrompt: await this.host.systemPrompt({ ...profile, permissions: perms }, this.multiparty, gw?.toolNames ?? [], {
           channelKey: this.channelKey, internal: this.host.isInternal?.(this.channelKey) ?? false, cwd,
           ...(worker ? { worker } : {}),
           ...(a2a ? { a2a: { ...(a2a.prompt ? { prompt: a2a.prompt } : {}) } } : {}),
@@ -849,7 +854,7 @@ export class ChannelRuntime {
         ...(rulesSpec && this.capabilities.projectRulesHook ? { projectRules: rulesSpec } : {}),
         mcp: gw,
         // UNIQLAW_SESSION: lets `uniqlaw restart` / `reload` run from the agent's shell name the session asking.
-        env: { ...(await this.host.providerEnv(this.profile, a2a ? { isolated: true } : undefined)), UNIQLAW_SESSION: this.channelKey },
+        env: { ...(await this.host.providerEnv(profile, a2a ? { isolated: true } : undefined)), UNIQLAW_SESSION: this.channelKey },
         instanceId: this.host.instanceId,
         // A remote caller sees the provider's own memory only where its channel grants the memory group.
         nativeMemory: a2a && !groupAllowed(toolPolicy, "memory") ? false : !this.host.settings.memory.enabled || this.host.settings.memory.nativeMemory,

@@ -1492,11 +1492,13 @@ test("a computer's workers run in the main daemon's Claude Code permission mode;
   await p.stopNode();
   await p.startNode();
   expect((await p.node.manager.ask("global", "worker:a", "mode?", true)).result).toEqual({ ok: true, text: "claude: auto" });
-  // The main daemon no longer sets a mode: the worker's next session has none either.
+  // The main daemon no longer sets a mode, and the computer restarted meanwhile: its worker's session there was
+  // restored with the mode kept from before, and opens with what the new welcome says.
+  await p.stopNode();
   const file = join(p.mainDir, ".uniqlaw", "settings.json");
   writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), ...mainSettings() }));
   await p.startMain();
+  await p.startNode();
   await waitFor(() => nodeOnline(p.main, p.computer), 15_000, "node reconnected");
-  await p.main.manager.stopWorker(`worker:a@${p.computer}`);
   expect((await p.main.manager.ask("global", `worker:a@${p.computer}`, "mode?", true)).result).toEqual({ ok: true, text: "claude: none" });
 }, 60_000);
