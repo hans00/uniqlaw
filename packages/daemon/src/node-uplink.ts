@@ -780,12 +780,16 @@ export class NodeUplink {
         // Applied once: a request sent again after a reconnect finds the task it already started.
         if (this.o.store.get(this.k(`uplink-task:${mainTaskId}`))) return { accepted: true };
         const hop = Number(a.hop);
+        // interrupt: the main daemon has checked who asks (a chat's session there, of its own worker); here the
+        // worker has to be that daemon's (ownWorker, and again in ask). The result names that session.
+        const interrupt = a.interrupt === true;
         const r = await m.ask(this.owner, this.ownWorker(String(a.worker)), String(a.message), false, "worker",
-          { rootTarget: { platform: UPLINK_PLATFORM, chatId: localRef(this.id, mainTaskId) }, ...(Number.isInteger(hop) && hop > 0 ? { hop } : {}) });
+          { rootTarget: { platform: UPLINK_PLATFORM, chatId: localRef(this.id, mainTaskId) }, ...(Number.isInteger(hop) && hop > 0 ? { hop } : {}),
+            ...(interrupt ? { interrupt: true, interruptBy: `${String(a.from ?? "its owner").slice(0, 200)} (on the main daemon)` } : {}) });
         this.o.store.set(this.k(`uplink-task:${mainTaskId}`), r.taskId);
         this.o.store.set(this.k(`uplink-ntask:${r.taskId}`), mainTaskId);
         this.workersChanged();
-        return { accepted: true };
+        return { accepted: true, ...(r.interruptOutcome ? { interrupt: r.interruptOutcome } : {}) };
       }
       case "worker.stop": {
         const r = await m.stopWorker(this.ownWorker(String(a.name)), a.forget === true);

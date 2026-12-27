@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   CHAT_EVENTS, CHAT_FILES_MAX, CHAT_OPS, LINK_FILE_CHUNK, LINK_FILE_TIMEOUT_MS, COMPUTER_CHAT_PREFIX, COMPUTER_NAME, DISCONNECTED, NODE_PROTOCOL, parseFrame, type RuntimeEvent, type ChannelManager, type ComputerLink, type ConsoleDevice, type Logger, type NodeFrame, type NodeOp, type RemoteWorkerInfo, type StateStore, type ComputerProfile, type NodeAccess, type MainIdentity,
+  type InterruptOutcome,
 } from "@uniqlaw/core";
 import { randomUUID } from "node:crypto";
 import { ACTION_NAME, APP_ID, type Apps } from "@uniqlaw/apps";
@@ -507,7 +508,13 @@ class NodeLink implements ComputerLink {
     void this.refreshWorkers();
     return r;
   }
-  async ask(o: { worker: string; message: string; mainTaskId: string; hop: number; from: string }) { await this.request("worker.ask", o); }
+  async ask(o: { worker: string; message: string; mainTaskId: string; hop: number; from: string; interrupt?: boolean }) {
+    const r = await this.request<{ interrupt?: InterruptOutcome }>("worker.ask", o);
+    // Only what a computer of this version says: outcome and reason, nothing else of its answer.
+    const i = r?.interrupt;
+    return i && (i.outcome === "interrupted" || i.outcome === "started" || i.outcome === "queued")
+      ? { interrupt: { outcome: i.outcome, ...(typeof i.why === "string" ? { why: i.why.slice(0, 200) } : {}) } } : {};
+  }
   async stopWorker(o: { name: string; forget: boolean }) {
     const r = await this.request<{ forgotten: boolean }>("worker.stop", o);
     void this.refreshWorkers();

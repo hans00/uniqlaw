@@ -56,6 +56,40 @@ test("agent_ask round-trip through MCP", async () => {
   expect(text(r)).toBe("answer to: ping?");
 });
 
+test("agent_ask / worker_start with interrupt through MCP: the chat that started the worker, and nobody else", async () => {
+  const { gw, mgr } = setup({ workers: { roots: [] } });
+  const owner = await client(gw.endpointFor("tg:-1")!.url);
+  const peer = await client(gw.endpointFor("tg:-2")!.url);
+  const started = JSON.parse(text(await owner.callTool({ name: "worker_start", arguments: { name: "w", profile: "main", task: "first", wait: true } }))) as { worker: string };
+  expect(started.worker).toBe("worker:w");
+  // Idle worker: nothing to interrupt, the answer says so next to the result.
+  const r = JSON.parse(text(await owner.callTool({ name: "agent_ask", arguments: { to: "worker:w", message: "second", interrupt: true } }))) as { interrupt: string; result: string };
+  expect(r.result).toBe("answer to: second");
+  expect(r.interrupt).toContain("was not in a turn");
+  const again = JSON.parse(text(await owner.callTool({ name: "worker_start", arguments: { name: "w", task: "third", wait: true, interrupt: true } }))) as { interrupt: string; result: string };
+  expect(again).toMatchObject({ worker: "worker:w", result: "answer to: third" });
+  expect(again.interrupt).toContain("was not in a turn");
+  // Another chat's session, and a worker: an error, not a queued message.
+  const no = await peer.callTool({ name: "agent_ask", arguments: { to: "worker:w", message: "mine now", interrupt: true } }) as { isError?: boolean };
+  expect(no.isError).toBe(true);
+  expect(text(no)).toContain("interrupt refused: worker:w is not yours");
+  const w = await client(gw.endpointFor("worker:w")!.url);
+  // (a worker may not even interrupt a worker it started itself: it is no chat's session)
+  const up = await w.callTool({ name: "worker_start", arguments: { name: "sub", profile: "main", task: "go", interrupt: true } }) as { isError?: boolean };
+  expect(up.isError).toBe(true);
+  expect(text(up)).toContain("interrupt refused: \"worker:w\" is not a chat's session");
+  expect(mgr.workerMeta("worker:sub")).toBeUndefined();
+  expect(mgr.runtimes.get("worker:w")!.queueLength).toBe(0);
+  // The option is described where the agent reads it.
+  const tools = (await owner.listTools()).tools;
+  for (const name of ["agent_ask", "worker_start"]) {
+    const d = (tools.find((t) => t.name === name)!.inputSchema as { properties: Record<string, { description?: string }> }).properties.interrupt!.description!;
+    expect(d).toContain("to correct its course without waiting for it to finish");
+    expect(d).toContain("may already have had effects");
+  }
+  expect((tools.find((t) => t.name === "agent_trigger")!.inputSchema as { properties: Record<string, unknown> }).properties.interrupt).toBeUndefined();
+});
+
 test("unknown token is rejected", async () => {
   const { gw } = setup();
   gw.endpointFor("tg:-1");

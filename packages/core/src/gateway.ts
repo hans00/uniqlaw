@@ -410,12 +410,15 @@ export class McpGateway {
 
     s.registerTool("agent_ask", {
       description: "Ask another agent session something. Its answer comes back to YOU; no human sees it. wait=true (default) blocks until it answers; wait=false returns a taskId and the answer arrives later as a new message. "
-        + "A blocking ask that takes long (minutes) also returns a taskId, and its answer then arrives as a new message too.",
-      inputSchema: { to: z.string().describe("agent name from agents_list; a worker reaches the session that started it as \"owner\""), message: z.string(), wait: z.boolean().optional() } },
-      wrap(async ({ to, message, wait }, extra) => {
-        const r = await mgr.ask(caller, to, message, wait ?? true, "ask", { wait: askWait(extra.signal) });
-        if (r.result) return r.result.ok ? r.result.text : `failed: ${r.result.text}`;
-        return r.detachedAfterSec !== undefined ? detached(r.taskId, r.detachedAfterSec) : { taskId: r.taskId, status: "working" };
+        + "A blocking ask that takes long (minutes) also returns a taskId, and its answer then arrives as a new message too. "
+        + "interrupt=true (a worker you started, from a chat's session only): the message does not wait for the worker's running turn, it cuts that turn off.",
+      inputSchema: { to: z.string().describe("agent name from agents_list; a worker reaches the session that started it as \"owner\""), message: z.string(), wait: z.boolean().optional(),
+        interrupt: z.boolean().optional().describe("only for a worker you started yourself, and only from a chat's session: don't wait for the turn it is in, cut that turn off and have it do this message next (to correct its course without waiting for it to finish). Messages already waiting stay, after this one. The tools of the turn that is cut off may already have had effects (files half written, commands run); whoever asked for that turn gets its output so far as a failed result. The answer says whether it interrupted or only queued (an agent that can't be interrupted, a restart)") } },
+      wrap(async ({ to, message, wait, interrupt }, extra) => {
+        const r = await mgr.ask(caller, to, message, wait ?? true, "ask", { wait: askWait(extra.signal), ...(interrupt ? { interrupt: true } : {}) });
+        const said = r.interrupt ? { interrupt: r.interrupt } : undefined;
+        if (r.result) { const text = r.result.ok ? r.result.text : `failed: ${r.result.text}`; return said ? { ...said, result: text } : text; }
+        return { ...said, ...(r.detachedAfterSec !== undefined ? detached(r.taskId, r.detachedAfterSec) : { taskId: r.taskId, status: "working" }) };
       }));
 
     // Only with the a2a plugin loaded (otherwise they could only fail).
@@ -525,11 +528,12 @@ export class McpGateway {
         cwd: z.string().optional().describe("working directory (absolute, ~ or relative to the project); must be inside the allowed worker roots; fixed per worker"),
         task: z.string().optional().describe("what to do; omit to just start it"),
         wait: z.boolean().optional(),
+        interrupt: z.boolean().optional().describe("with a task, for a worker that is already yours, and only from a chat's session: don't wait for the turn it is in, cut that turn off and have it do this message next (to correct its course without waiting for it to finish). Messages already waiting stay, after this one. The tools of the turn that is cut off may already have had effects (files half written, commands run); whoever asked for that turn gets its output so far as a failed result. The answer says whether it interrupted or only queued (an agent that can't be interrupted, a restart)"),
         computer: z.string().optional().describe("run it on a paired computer instead of this machine (agents_list shows its workers as worker:<name>@<computer>); cwd is then a directory on that computer"),
       } },
       wrap(async (a, extra) => {
         const r = await mgr.startWorker(caller, a, { wait: askWait(extra.signal) });
-        const { result, detachedAfterSec, ...rest } = r;
+        const { result, detachedAfterSec, interruptOutcome: _o, ...rest } = r;
         if (result) return { ...rest, result: result.ok ? result.text : `failed: ${result.text}` };
         return detachedAfterSec !== undefined ? { ...rest, ...detached(r.taskId!, detachedAfterSec) } : { ...rest, ...(r.taskId ? { status: "working" } : {}) };
       }));

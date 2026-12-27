@@ -42,6 +42,21 @@ export interface QueuedInput {
   attachments: Attachment[];
   /** Replayed after a restart: its deferred_input row, deleted once a turn consumes it (or it is dropped). */
   deferredId?: number;
+  /** Its own turn: nothing else queued joins it (an owner's interrupting message, enqueueInterrupt). */
+  alone?: boolean;
+}
+
+/** How much of a segment that streamed without a final is kept for the result of a turn that is cut off. */
+const PARTIAL_MAX = 20_000;
+
+/** What an interrupting message did (ChannelRuntime.enqueueInterrupt). interrupted: the running turn was cut off;
+ *  started: no turn was running, it started one as usual; queued: the turn goes on (`why`) and this is next. */
+export interface InterruptOutcome { outcome: "interrupted" | "started" | "queued"; why?: string }
+
+/** The result of a task whose turn its worker's owner cut off with a new message. */
+export function interruptedResult(by: string, partial: string): string {
+  return `Interrupted by ${by} with new instructions before this was finished: the task was not completed, and what it had already done (files changed, commands run) stays. `
+    + (partial ? `Its output up to then:\n\n${partial}` : "It had produced no output yet.");
 }
 
 /** What the system prompt builder knows about the session. */
@@ -112,6 +127,8 @@ export interface RuntimeHost {
   /** Graceful restart: return true to take this input away (it is persisted and replayed after the restart)
    *  instead of letting it start a turn now. */
   deferInput?(channelKey: string, input: QueuedInput): boolean;
+  /** The daemon is draining for a restart: turns in flight are left to finish (no interrupt). */
+  draining?(): boolean;
   /** Replayed inputs left the queue for good (a turn started with them, or they were dropped). */
   releaseDeferred?(ids: number[]): void;
   /** The approval judge for a judge config (permissions.json `judge`, docs §10.4); undefined = it could not be
@@ -141,6 +158,11 @@ interface TurnState {
   retries?: number;
   /** The stall watchdog fired: however the turn ends now, report it as a stall. */
   stalled?: boolean;
+  /** The worker's owner cut this turn off with a new message (enqueueInterrupt): who, for the result its askers get. */
+  interruptedBy?: string;
+  /** Text that streamed without a final yet, by segment (its end, at most PARTIAL_MAX): what a turn that is cut off
+   *  had said so far. Kept whether or not anything shows the stream (a worker's turn has no chat to stream to). */
+  partial?: Map<string, string>;
   startedAt: number;
   texts: string[];
   /** The turn's tool-status message, edited in place (one per turn). */
@@ -557,6 +579,14 @@ export class ChannelRuntime {
     // Draining for a restart: no new turn, no steer / interrupt into the running one; replayed after the restart.
     if (this.host.deferInput?.(this.channelKey, input)) return;
     const slash = isPassthroughSlashCommand(input.item.text) && input.origin.kind === "human";
+    // An interrupting message that was held over a restart (enqueueInterrupt): the turn it was to cut off is gone,
+    // but it is still first, and a turn of its own.
+    if (input.alone) {
+      this.queue.unshift(input);
+      if (this.state === "closed" || this.state === "opening") await this.ensureOpen();
+      else if (this.state === "idle") this.scheduleDrain(0);
+      return;
+    }
     if (this.state === "closed" || this.state === "opening") {
       this.push(input);
       await this.ensureOpen();
@@ -588,6 +618,41 @@ export class ChannelRuntime {
     }
     this.push(input);
     if (this.state === "running" && mode === "interrupt" && this.capabilities.interrupt) await this.beginInterrupt(true);
+  }
+
+  /** The queue is at its cap (queue.cap): one more message would push another out. */
+  get queueFull(): boolean { return this.queue.length >= this.host.settings.queue.cap; }
+
+  /**
+   * A message from this worker's owner that does not wait for the running turn (agent_ask / worker_start with
+   * `interrupt`, docs §8.6): it goes to the front of the queue as a turn of its own, and the running turn is
+   * interrupted. What was queued stays, in its order, for the turn after. Whatever queue.mode says (no steer).
+   * Not interrupted, only queued in front: a provider that can't interrupt, a rate-limit retry in wait, a draining
+   * daemon (then it is kept for after the restart like any input, or queued when its asker's turn waits for it).
+   */
+  async enqueueInterrupt(input: QueuedInput, by: string): Promise<InterruptOutcome> {
+    this.touch();
+    const restarting = "UniQlaw is restarting";
+    const q: QueuedInput = { ...input, alone: true };
+    // Kept with its mark: replayed after the restart, it is still first and a turn of its own (enqueue).
+    if (this.host.deferInput?.(this.channelKey, q)) return { outcome: "queued", why: `${restarting}; it is delivered after the restart, before what else waits for this worker` };
+    this.queue.unshift(q);
+    if (this.state === "closed" || this.state === "opening") { await this.ensureOpen(); return { outcome: "started" }; }
+    if (this.state === "idle") { this.scheduleDrain(0); return { outcome: "started" }; }
+    const cut = () => { q.item = { ...q.item, sourceLine: `${q.item.sourceLine} [This message interrupted the turn you were in: follow it first. Messages that were waiting come after it.]` }; };
+    if (this.state === "interrupting") { if (this.turn) this.turn.interruptedBy ??= by; cut(); return { outcome: "interrupted" }; }
+    if (this.host.draining?.()) return { outcome: "queued", why: restarting };
+    if (!this.turn) return { outcome: "queued", why: "it is waiting to retry after a rate limit" };
+    if (!this.capabilities.interrupt || !this.session?.interrupt) return { outcome: "queued", why: `its agent (${this.profile.provider}) can't be interrupted` };
+    this.turn.interruptedBy = by;
+    cut();
+    this.hookEscalated = [];
+    const settled = this.beginInterrupt(true);
+    // A prompt waiting for a human belongs to the turn that is going away: withdrawn now, not when the provider
+    // gets round to ending the turn.
+    this.cancelPermissions();
+    await settled;
+    return { outcome: "interrupted" };
   }
 
   private push(input: QueuedInput) {
@@ -921,7 +986,7 @@ export class ChannelRuntime {
     const debounce = this.host.settings.queue.debounceMs;
     const wait = debounce - (Date.now() - this.lastEnqueuedAt);
     // Only debounce when several messages are piling up (first message goes out immediately).
-    if (this.queue.length > 1 && wait > 0) return this.scheduleDrain(wait);
+    if (this.queue.length > 1 && wait > 0 && !this.queue[0]!.alone) return this.scheduleDrain(wait);
 
     // Slash commands must reach the provider clean and alone.
     const first = this.queue[0]!;
@@ -933,7 +998,9 @@ export class ChannelRuntime {
       return this.startTurn([first.origin], { text: first.item.text.trim(), attachments: [], slashCommand: true }, 0, [first]);
     }
     const batch: QueuedInput[] = [];
-    while (this.queue.length && !(isPassthroughSlashCommand(this.queue[0]!.item.text) && this.queue[0]!.origin.kind === "human")) batch.push(this.queue.shift()!);
+    // An interrupting message is a turn of its own: what waited before it (kept behind it) is the turn after.
+    if (first.alone) batch.push(this.queue.shift()!);
+    else while (this.queue.length && !this.queue[0]!.alone && !(isPassthroughSlashCommand(this.queue[0]!.item.text) && this.queue[0]!.origin.kind === "human")) batch.push(this.queue.shift()!);
     const tz = this.host.settings.timezone;
     const notes = this.drainPendingNotes();
     const handoff = notes.filter((n) => n.raw).map((n) => n.text);
@@ -1114,7 +1181,7 @@ export class ChannelRuntime {
         return;
       case "text":
         if (ev.delta !== undefined && ev.final === undefined) { this.noteProgress({ delta: ev.delta, segment: ev.segmentId }); this.onDelta(ev.segmentId, ev.delta); return; }
-        if (ev.final !== undefined) await this.onFinalText(ev.final, ev.segmentId);
+        if (ev.final !== undefined) { this.turn?.partial?.delete(ev.segmentId); await this.onFinalText(ev.final, ev.segmentId); }
         return;
       case "thinking":
         if (ev.text.trim()) this.record("thinking", ev.text.trim());
@@ -1180,6 +1247,8 @@ export class ChannelRuntime {
 
   private onDelta(segmentId: string, delta: string) {
     if (!this.turn) return;
+    const partial = this.turn.partial ??= new Map<string, string>();
+    partial.set(segmentId, ((partial.get(segmentId) ?? "") + delta).slice(-PARTIAL_MAX));
     const st = this.streamTarget();
     if (!st) return;
     let seg = this.live.get(segmentId);
@@ -1626,6 +1695,8 @@ export class ChannelRuntime {
     // The turn is over: a prompt still waiting has nothing left to answer, and hook verdicts belong to this turn.
     this.cancelPermissions();
     this.hookEscalated = [];
+    // Cut off by its owner: what streamed without a final is part of the output the askers get.
+    const unfinished = this.turn?.interruptedBy ? [...this.turn.partial?.values() ?? []].map((t) => extractReactions(stripSilentToken(t)).cleanText.trim()).filter(Boolean) : [];
     // Segments that streamed but never got a final (interrupt / error): freeze what was shown.
     for (const [id, seg] of [...this.live]) await this.finishLive(id, this.liveView(seg.buf));
     if (this.turn?.stalled) { reason = "error"; error = "stall"; }
@@ -1683,7 +1754,9 @@ export class ChannelRuntime {
     if (turn) {
       const answer = turn.texts.filter((t) => !isSilentReplyText(t)).map((t) => extractReactions(stripSilentToken(t)).cleanText).join("\n\n").trim();
       if (turn.delivered && answer && turn.origins.some((o) => o.kind === "human")) this.setLastReply(answer);
-      const result = reason === "done" ? answer : `(${reason}${error ? `: ${error}` : ""}) ${answer}`.trim();
+      const result = reason === "done" ? answer
+        : reason === "interrupted" && turn.interruptedBy ? interruptedResult(turn.interruptedBy, [answer, ...unfinished].filter(Boolean).join("\n\n"))
+        : `(${reason}${error ? `: ${error}` : ""}) ${answer}`.trim();
       const { primaryOf, mergedFor } = mergedAsks(turn.origins);
       const done = new Set<string>();
       for (const o of turn.origins) {

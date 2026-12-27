@@ -7,7 +7,7 @@ import type { ChatCommand, InboundRequest, RemoteAgent, RemoteDirectory, Schedul
 import type { ChoiceRequest, InboundMessage, OutboundFile, PlatformAdapter, ReplyContext, Target } from "./platform.ts";
 import type { Origin } from "./origin.ts";
 import type { GroupMode } from "./config.ts";
-import { ChannelRuntime, type QueuedInput, type RuntimeHost } from "./runtime.ts";
+import { ChannelRuntime, type InterruptOutcome, type QueuedInput, type RuntimeHost } from "./runtime.ts";
 import { PairingService } from "./pairing.ts";
 import { ConsoleDevices, prettyConsoleCode } from "./console-devices.ts";
 import { CONSOLE_PLATFORM, ConsolePlatform } from "./console-platform.ts";
@@ -29,7 +29,7 @@ import { expandHome } from "./credentials.ts";
 import { basename, extname, isAbsolute, join, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 
-export interface ManagerDeps extends Omit<RuntimeHost, "onTaskResult" | "onUsageLimit" | "platform" | "operatorTargets" | "emit" | "isInternal" | "cwdFor" | "workerOf" | "projectRulesFor" | "onBackgroundOutput" | "backgroundTarget" | "permissionsFor" | "profileAtOpen" | "a2a" | "deferInput"> {
+export interface ManagerDeps extends Omit<RuntimeHost, "onTaskResult" | "onUsageLimit" | "platform" | "operatorTargets" | "emit" | "isInternal" | "cwdFor" | "workerOf" | "projectRulesFor" | "onBackgroundOutput" | "backgroundTarget" | "permissionsFor" | "profileAtOpen" | "a2a" | "deferInput" | "draining"> {
   providers: Map<string, AgentProvider>;
   platforms: Map<string, PlatformAdapter>;
   profiles: Map<string, Profile>;
@@ -125,7 +125,19 @@ export const MCP_ASK_WAIT_MS = 240_000;
 
 /** An agent_ask's outcome: the answer (`result`, wait=true), or only the taskId (async). `detachedAfterSec`: a
  *  blocking ask that stopped waiting after that long and went on as an async one. */
-export interface AskResult { taskId: string; result?: { ok: boolean; text: string }; detachedAfterSec?: number }
+export interface AskResult { taskId: string; result?: { ok: boolean; text: string }; detachedAfterSec?: number;
+  /** For an ask with `interrupt`: what became of the worker's running turn, in words for the asking agent. */
+  interrupt?: string;
+  /** The same as the runtime reported it (a computer's link hands it to the main daemon). */
+  interruptOutcome?: InterruptOutcome }
+
+/** What an ask with `interrupt` did, as the asking agent is told. `o` undefined: a computer that did not say. */
+export function interruptNote(worker: string, o: InterruptOutcome | undefined): string {
+  if (!o) return `sent to ${worker}, but its computer did not say whether it interrupted the running turn (a UniQlaw there from before this option puts the message in the queue instead)`;
+  if (o.outcome === "interrupted") return `interrupted ${worker}'s running turn: this message is what it does next, before anything that was queued. Whoever asked for the interrupted turn gets its output up to then as that task's (failed) result; what its tools had already done stays`;
+  if (o.outcome === "started") return `${worker} was not in a turn, so there was nothing to interrupt: the message started one as usual`;
+  return `NOT interrupted (${o.why ?? "its turn goes on"}): the message is queued instead, as the next thing ${worker} does`;
+}
 
 /** What a blocking ask returns when it stopped waiting before the answer (see AskWait). */
 export const detachedNote = (taskId: string, afterSec: number) =>
@@ -243,6 +255,7 @@ export class ChannelManager {
       },
       onBackgroundOutput: (k, result, origins) => this.deliverWorkerOutput(k, result, origins),
       deferInput: (k, input) => this.deferInput(k, input),
+      draining: () => !!this.draining,
       releaseDeferred: (ids) => deps.store.deleteDeferred(ids),
       backgroundTarget: (k) => {
         // A computer's chat: its background output (a worker's result coming in, say) is for the person at that
@@ -574,8 +587,9 @@ export class ChannelManager {
 
   /** A task handed to a computer's worker: kv `computer-task:<taskId>` keeps what delivering its result needs, so
    *  it survives a restart of this daemon (the node's task table is the source of truth, docs §18.4). */
-  private async askComputer(from: string, c: ComputerLink, worker: string, message: string, wait: boolean, atHop?: number, waitFor: AskWait = {}) {
+  private async askComputer(from: string, c: ComputerLink, worker: string, message: string, wait: boolean, atHop?: number, waitFor: AskWait = {}, interrupt = false): Promise<AskResult> {
     this.usableComputer(c.name, "take new work");
+    if (interrupt) this.checkInterrupt(from, `${WORKER_PREFIX}${worker}@${c.name}`, this.computerWorkerOwner(c.name, worker));
     this.noteComputerWorkerOwner(c.name, worker, from, false);
     const to = `${WORKER_PREFIX}${worker}@${c.name}`;
     const by = this.attachedChat(to);
@@ -593,8 +607,10 @@ export class ChannelManager {
     fan.commit();
     const done = wait ? this.waitTask(taskId) : undefined;
     if (!wait) this.waiters.set(taskId, this.asyncWaiter("ask", from, to, taskId, { hop: hop - 1, rounds, chain }, fan.release));
+    let told: string | undefined;
     try {
-      await c.ask({ worker, message, mainTaskId: taskId, hop, from });
+      const r = await c.ask({ worker, message, mainTaskId: taskId, hop, from, ...(interrupt ? { interrupt: true } : {}) });
+      if (interrupt) told = interruptNote(to, r?.interrupt);
     } catch (e) {
       this.waiters.delete(taskId);
       fan.release();
@@ -604,8 +620,18 @@ export class ChannelManager {
     }
     this.deps.store.updateTask(taskId, "working");
     this.bus(from, to, "worker", taskId);
-    if (!done) return { taskId };
-    return this.awaitAnswer(taskId, done, from, to, { hop: hop - 1, rounds, chain }, fan.release, waitFor);
+    const note = told ? { interrupt: told } : {};
+    if (!done) return { taskId, ...note };
+    return { ...await this.awaitAnswer(taskId, done, from, to, { hop: hop - 1, rounds, chain }, fan.release, waitFor), ...note };
+  }
+
+  /** agent_ask / worker_start with `interrupt` (docs §8.6): only a chat's session, and only to a worker it started
+   *  itself. Anything else is refused, never quietly queued: a peer, a worker (its owner included), a scheduled
+   *  job, an A2A caller, the CLI. `owner`: who is on record as having started `worker`. */
+  private checkInterrupt(from: string, worker: string, owner: string | undefined) {
+    const no = (why: string) => new Error(`interrupt refused: ${why}. Only a chat's session may interrupt, and only a worker it started itself (worker_start); send the message without interrupt to queue it`);
+    if (this.kindOf(from) !== "chat") throw no(`"${from}" is not a chat's session`);
+    if (owner !== from) throw no(`${worker} is not yours (${owner ? `"${owner}" started it` : "nobody is on record as having started it"})`);
   }
 
   /** A computer reports a task's outcome (a live event, or its answer to task.get after a reconnect). Results of
@@ -1418,8 +1444,15 @@ export class ChannelManager {
   /** agent_ask: peer answers the caller. Returns the answer (wait) or the task id; `detachedAfterSec`: a blocking
    *  ask that stopped waiting (AskWait) and went on as an async one. */
   async ask(from: string, to: string, message: string, wait: boolean, busMode: "ask" | "worker" = "ask",
-    extra: { rootTarget?: Target; hop?: number; untimed?: boolean; wait?: AskWait } = {}): Promise<AskResult> {
+    extra: { rootTarget?: Target; hop?: number; untimed?: boolean; wait?: AskWait;
+      /** Don't wait for the target's running turn: cut it off (checkInterrupt says who may). */
+      interrupt?: boolean;
+      /** On a computer, for a task its main daemon handed over (the link sets it, no tool can): the session there
+       *  that interrupts, which that daemon has checked; here the worker only has to be that daemon's. */
+      interruptBy?: string } = {}): Promise<AskResult> {
     const own = this.ownerAlias(from, to);
+    const refuse = (what: string) => new Error(`interrupt refused: ${what}. Only a chat's session may interrupt, and only a worker it started itself (worker_start); send the message without interrupt to queue it`);
+    if (extra.interrupt && own) throw refuse("a worker can't interrupt its owner");
     if (own && "main" in own) {
       const relay = this.relay;
       if (!relay?.ask) throw new Error("this computer can't reach the main daemon's sessions");
@@ -1428,17 +1461,27 @@ export class ChannelManager {
     if (own) to = own.session;
     const remote = this.remoteNow().get(to);
     // A task from another daemon (a computer's main daemon, docs §18) arrives at that chain's hop, on every route.
+    if (remote && extra.interrupt) throw refuse(`"${to}" is a remote agent`);
     if (remote) return this.askRemote(from, remote, message, wait, extra.hop, extra.wait);
     const cw = splitComputerWorker(to);
-    if (cw && this.computers.has(cw.computer)) return this.askComputer(from, this.computer(cw.computer), this.workerKey(cw.name).slice(WORKER_PREFIX.length), message, wait, extra.hop, extra.wait);
+    if (cw && this.computers.has(cw.computer)) return this.askComputer(from, this.computer(cw.computer), this.workerKey(cw.name).slice(WORKER_PREFIX.length), message, wait, extra.hop, extra.wait, extra.interrupt);
     const target = this.resolveAgent(to);
     if (target === from) throw new Error("cannot ask yourself");
+    if (extra.interrupt) {
+      const meta = this.workerMeta(target);
+      if (!meta) throw refuse(`"${target}" is not a worker`);
+      // Over the link: the main daemon checked its own session; this side checks that the worker is that daemon's.
+      if (extra.interruptBy) { if (meta.owner !== from || !this.ownedByMain(from)) throw refuse(`${target} is not that main daemon's worker`); }
+      else this.checkInterrupt(from, target, meta.owner);
+    }
     this.checkNotHeld(target);
     const hop = this.checkHop(from, extra.hop);
     // A blocking ask that would only be answered after the restart: refuse now instead of hanging the caller.
     if (wait && this.draining && !this.isBusy(from)) throw new Error("UniQlaw is restarting; ask again in a moment (or use wait=false: it runs after the restart)");
     const rounds = wait ? this.nextRounds(from) : this.checkRounds(from);
     // A blocking ask counts too (bus.maxPending) unless it waits to the end: it may go on as async (awaitAnswer).
+    // In front of a full queue it would push a waiting message out: refused, as nothing that waits may be lost.
+    if (extra.interrupt && this.runtime(target).queueFull) throw new Error(`${target} already has ${this.runtime(target).queueLength} messages waiting (queue.cap): nothing more fits in front of them; wait, or worker_stop it (that drops them) and start over`);
     const fan = this.admitFanOut(from, !wait || !extra.untimed);
     const { chain } = fan;
     const taskId = crypto.randomUUID();
@@ -1446,19 +1489,27 @@ export class ChannelManager {
     fan.commit();
     const done = wait ? this.waitTask(taskId) : undefined;
     if (!wait) this.waiters.set(taskId, this.asyncWaiter("ask", from, target, taskId, { hop: hop - 1, rounds, chain }, fan.release));
+    let told: string | undefined;
+    let outcome: InterruptOutcome | undefined;
     try {
-      await this.runtime(target).enqueue({
+      const input: QueuedInput = {
         // rounds/chain ride on the ask too, so a task re-armed after a restart answers with the same budget.
         origin: { kind: "peer", fromSession: from, hop, rounds, mode: "ask", taskId, chain, rootTarget: extra.rootTarget ?? this.runtimes.get(from)?.rootTarget() },
         item: { text: message, receivedAt: Date.now(), sourceLine: `[Agent message from session ${from} — reply here; your reply is returned to that agent, no human sees it]${this.workerTaskNote(target)}`, raw: true },
         attachments: [],
-      });
+      };
+      if (extra.interrupt) {
+        const o = await this.runtime(target).enqueueInterrupt(input, extra.interruptBy ?? from);
+        told = interruptNote(target, o);
+        outcome = o;
+      } else await this.runtime(target).enqueue(input);
     } catch (e) { fan.release(); throw e; }
     this.deps.store.updateTask(taskId, "working");
     this.bus(from, target, busMode, taskId);
-    if (!done) return { taskId };
-    if (extra.untimed) return { taskId, result: await done };
-    return this.awaitAnswer(taskId, done, from, target, { hop: hop - 1, rounds, chain }, fan.release, extra.wait);
+    const note = told ? { interrupt: told, ...(outcome ? { interruptOutcome: outcome } : {}) } : {};
+    if (!done) return { taskId, ...note };
+    if (extra.untimed) return { taskId, result: await done, ...note };
+    return { ...await this.awaitAnswer(taskId, done, from, target, { hop: hop - 1, rounds, chain }, fan.release, extra.wait), ...note };
   }
 
   /** The rounds a result would carry back to `from` (checkRounds without the limit): a blocking ask records it in
@@ -2016,25 +2067,30 @@ export class ChannelManager {
   }
 
   /** worker_start: create (or reuse) a worker and optionally hand it a task (agent_ask semantics). */
-  async startWorker(from: string, o: { name: string; profile?: string; cwd?: string; task?: string; wait?: boolean; computer?: string },
+  async startWorker(from: string, o: { name: string; profile?: string; cwd?: string; task?: string; wait?: boolean; computer?: string;
+    /** With a task: don't wait for the worker's running turn (see ask's `interrupt`). */ interrupt?: boolean },
     extra: { rootTarget?: Target; hop?: number; wait?: AskWait } = {}):
     Promise<{ worker: string; cwd: string; profile: string; created: boolean } & Partial<AskResult>> {
     const split = splitComputerWorker(o.name);
     const computer = o.computer ?? split?.computer;
+    if (o.interrupt && !o.task) throw new Error("interrupt needs a task: the message that takes the running turn's place");
     if (computer) {
       const c = this.usableComputer(computer, "start workers");
       const name = this.workerKey(split?.name ?? o.name).slice(WORKER_PREFIX.length);
+      // Refused before anything is started: a worker of that name that is somebody else's, or a caller that may not.
+      if (o.interrupt) this.checkInterrupt(from, `${WORKER_PREFIX}${name}@${computer}`, this.computerWorkerOwner(computer, name) ?? from);
       const r = await c.startWorker({ name, ...(o.profile ? { profile: o.profile } : {}), ...(o.cwd ? { cwd: o.cwd } : {}), from });
       // Who its own turns' output goes to, and who it reaches as `owner`: whoever started it (a new worker of a
       // name that was used before starts over).
       this.noteComputerWorkerOwner(computer, name, from, r.created);
       const base = { worker: `${WORKER_PREFIX}${name}@${computer}`, cwd: r.cwd, profile: r.profile, created: r.created };
       if (!o.task) return base;
-      return { ...base, ...await this.askComputer(from, c, name, o.task, o.wait ?? false, undefined, extra.wait) };
+      return { ...base, ...await this.askComputer(from, c, name, o.task, o.wait ?? false, undefined, extra.wait, o.interrupt) };
     }
     const key = this.workerKey(o.name);
     let meta = this.workerMeta(key);
     let created = false;
+    if (o.interrupt) this.checkInterrupt(from, key, meta ? meta.owner : from);
     if (meta) {
       if (o.profile && o.profile !== meta.profile) throw new Error(`${key} already exists with profile "${meta.profile}"; stop it with forget=true or pick another name`);
       if (o.cwd && this.resolveWorkerCwd(o.cwd) !== meta.cwd) throw new Error(`${key} already exists in ${meta.cwd}; a worker's directory is fixed — pick another name`);
@@ -2062,7 +2118,7 @@ export class ChannelManager {
       if (!this.heldBy(key)) await this.runtime(key).ensureOpen();
       return base;
     }
-    const r = await this.ask(from, key, o.task, o.wait ?? false, "worker", extra);
+    const r = await this.ask(from, key, o.task, o.wait ?? false, "worker", { ...extra, ...(o.interrupt ? { interrupt: true } : {}) });
     return { ...base, ...r };
   }
 
@@ -2354,7 +2410,11 @@ export class ChannelManager {
    *  here and deleted when the turn that consumes it starts (ChannelRuntime → releaseDeferred), so a crash
    *  before that replays it again on the next start (prepare() unclaims stale claims). Returns how many. */
   async replayDeferred(): Promise<number> {
-    const rows = this.deps.store.claimDeferred();
+    const claimed = this.deps.store.claimDeferred();
+    // An interrupting message (QueuedInput.alone) goes first: a session's first replayed input starts its turn, and
+    // the message was to come before everything that waited.
+    const first = (payload: string) => { try { return (JSON.parse(payload) as QueuedInput).alone ? 0 : 1; } catch { return 1; } };
+    const rows = [...claimed].sort((x, y) => first(x.payload) - first(y.payload));
     for (const r of rows) {
       let input: QueuedInput;
       try { input = { ...(JSON.parse(r.payload) as QueuedInput), deferredId: r.id }; }
