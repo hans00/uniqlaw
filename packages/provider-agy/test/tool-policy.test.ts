@@ -126,6 +126,9 @@ test("session writes hooks.json + policy file; the hook script answers, and refu
 test("the mode: plan at locked, none named otherwise; a profile's own options.mode is taken as is", () => {
   const flags = (level: "locked" | "strict" | "moderate" | "unrestricted", mode?: string) => permissionArgs({ ...DEFAULT_PERMISSIONS, level }, undefined, undefined, mode).flags;
   expect((["locked", "strict", "moderate", "unrestricted"] as const).map((l) => flags(l))).toEqual([["--mode", "plan"], [], [], []]);
+  // A judge changes nothing here (agy can ask nobody, so no judge is reached either).
+  const judge = { provider: "x", mode: "enforce" as const, allowAbove: 0.9, timeoutMs: 1000, audit: false };
+  expect((["locked", "strict", "moderate", "unrestricted"] as const).map((level) => permissionArgs({ ...DEFAULT_PERMISSIONS, level, judge }).flags)).toEqual([["--mode", "plan"], [], [], []]);
   expect(flags("moderate", "accept-edits")).toEqual(["--mode", "accept-edits"]);
   expect(flags("locked", "auto")).toEqual(["--mode", "auto"]);
   expect(() => flags("moderate", "yolo")).toThrow("options.mode");

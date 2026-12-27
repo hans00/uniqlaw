@@ -114,17 +114,17 @@ export const DEFAULT_PERMISSIONS: PermissionPolicy = {
 export type NativeAutonomy = "ask" | "auto";
 
 /**
- * The level picks it: `moderate` and `unrestricted` are "auto", `strict` and `locked` are "ask". Three things keep a
+ * The level picks it: `moderate` and `unrestricted` are "auto", `strict` and `locked` are "ask". Two things keep a
  * session at "ask" whatever the level, because each says that somebody else is to decide:
- *  - a judge is set (shadow too): the requests have to reach it, and one automatic reviewer is enough;
  *  - the table has a `default` rule for this session: it was written to be asked about something;
  *  - a remote caller drives the session (inbound A2A): nobody there is trusted with the provider's own judgement.
+ * A judge does not (it did until 2026-12-28): it reviews what the provider's mode still asks about, before the
+ * operator, and is not asked about every step the mode settles by itself.
  * A profile that names its provider's mode itself is not asked here (the provider takes the profile's).
  */
 export function nativeAutonomy(p: PermissionPolicy, o: { remote?: boolean } = {}): NativeAutonomy {
   if (p.level !== "moderate" && p.level !== "unrestricted") return "ask";
   if (o.remote) return "ask";
-  if (p.judge && p.judge.mode !== "off") return "ask";
   if (p.rules.some((r) => !r.preset && r.action === "default")) return "ask";
   return "auto";
 }

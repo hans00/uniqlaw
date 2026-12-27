@@ -244,6 +244,25 @@ describe("judge stage in the runtime", () => {
     expect(JSON.stringify(r.judge.calls[0])).not.toContain("model-written");
   });
 
+  // docs §10.5 "Levels and native modes": with a judge the provider keeps the mode its level picks, and the judge is
+  // asked only about what that mode hands up (a permission_request). What the provider ran by itself is not judged.
+  test("the judge is asked only about what the provider asks; calls the provider's own mode ran reach it as trace, not as requests", async () => {
+    for (const mode of ["enforce", "shadow"] as const) {
+      const r = setup((_i, s) => {
+        s.emit({ type: "tool_start", id: "t1", name: "Bash", input: { command: "npm test" } }, { type: "tool_end", id: "t1", ok: true, summary: "ok" },
+          { type: "tool_start", id: "t2", name: "Edit", input: { file_path: "src/a.ts", old_string: "a", new_string: "b" } }, { type: "tool_end", id: "t2", ok: true },
+          { type: "tool_start", id: "t3", name: "Bash", input: { command: "git commit -am fix" } }, { type: "tool_end", id: "t3", ok: true });
+        s.emit({ type: "permission_request", id: "p1", tool: "Bash", input: { command: "git push origin fix" }, title: "Run it?" });
+      }, { judge: { mode }, policy: { level: "moderate" } });
+      r.platform.choiceAnswer = 0;
+      await r.mgr.handleInbound(inbound("fix it and push"));
+      expect((await permissionOf(r)).d.behavior).toBe("allow");
+      expect(r.judge.calls.map((c) => c.input)).toEqual([{ command: "git push origin fix" }]);
+      expect(r.auditRows().filter((row) => row.tool !== undefined)).toHaveLength(1);
+      expect(r.platform.choices).toHaveLength(mode === "shadow" ? 1 : 0); // shadow only scores: the operator decides
+    }
+  });
+
   test("enforce: low score, judge error and judge timeout all escalate to the operator", async () => {
     const cases: [string, FakeJudge, Partial<ApprovalJudgeConfig>][] = [
       ["low", new FakeJudge(() => ({ pSafe: 0.5 })), {}],

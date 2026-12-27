@@ -22,10 +22,13 @@ test("policy mapping by level: the sandbox and the approval policy (docs §10.5 
   const at = (level: "locked" | "strict" | "moderate" | "unrestricted", extra: object = {}, o: Parameters<typeof policyFor>[4] = {}) =>
     policyFor({ ...DEFAULT_PERMISSIONS, level, rules: presetRules(level), ...extra }, "/w", undefined, undefined, o).approvalPolicy;
   expect((["locked", "strict", "moderate", "unrestricted"] as const).map((l) => at(l))).toEqual(["untrusted", "untrusted", "on-request", "on-request"]);
-  // Somebody else is to decide: a judge (shadow too), a `default` rule of the table, a remote caller.
+  // A judge (shadow too) leaves the level's policy and sandbox: it reviews what codex still asks about.
   const judge = { provider: "x", mode: "enforce" as const, allowAbove: 0.9, timeoutMs: 1000, audit: false };
-  expect(at("moderate", { judge })).toBe("untrusted");
-  expect(at("moderate", { judge: { ...judge, mode: "shadow" as const } })).toBe("untrusted");
+  expect((["locked", "strict", "moderate", "unrestricted"] as const).map((l) => at(l, { judge }))).toEqual(["untrusted", "untrusted", "on-request", "on-request"]);
+  expect(at("moderate", { judge: { ...judge, mode: "shadow" as const } })).toBe("on-request");
+  expect(policyFor({ ...DEFAULT_PERMISSIONS, level: "moderate", rules: presetRules("moderate"), judge }, "/w").sandbox).toBe("workspace-write");
+  // Somebody else is to decide: a `default` rule of the table, a remote caller (with a judge too).
+  expect(at("moderate", { judge }, { remote: true })).toBe("untrusted");
   expect(at("unrestricted", { rules: [...presetRules("unrestricted"), ...table([{ rule: "Bash(git push *)", action: "default" }])] })).toBe("untrusted");
   expect(at("moderate", {}, { remote: true })).toBe("untrusted");
   // The profile's own setting is taken as is, at any level.

@@ -30,8 +30,8 @@ export type CodexApprovalPolicy = (typeof APPROVAL_POLICIES)[number];
  *  - the rules allow everything (`allowsAll`: the last whole `*` rule is `allow`) → "never": codex runs everything in
  *    the sandbox without asking; the PreToolUse hook holds the deny rules and refuses what a `default` rule leaves to
  *    approval (nobody is asked);
- *  - else the session's autonomy is "auto" (moderate / unrestricted, no judge, no `default` table rule, no remote
- *    caller) → "on-request": what the sandbox allows runs without asking, and codex asks only to go beyond it (codex's
+ *  - else the session's autonomy is "auto" (moderate / unrestricted, no `default` table rule, no remote caller; with
+ *    or without a judge) → "on-request": what the sandbox allows runs without asking, and codex asks only to go beyond it (codex's
  *    own "Auto" preset with workspace-write);
  *  - else "untrusted": codex asks before any command it doesn't consider safe.
  * What codex asks about, the core gate answers from the rule table (an allow rule runs it, else the judge, then the
