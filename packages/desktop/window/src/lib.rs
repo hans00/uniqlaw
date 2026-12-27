@@ -235,7 +235,7 @@ pub fn slint_markdown(s: &str) -> String {
 /// patch-slint.sh: `CODE_LINK` in its textlayout/sharedparley.rs).
 pub const CODE_LINK: &str = "uniqlaw-code:";
 
-/// The code of a click on inline code (None: a real link), without the padding [`inline`] put around it.
+/// The code of a click on inline code (None: a real link), without the padding [`inline`] puts around code that begins or ends with a backtick.
 pub fn clicked_code(link: &str) -> Option<&str> { link.strip_prefix(CODE_LINK).map(|c| c.trim_matches('\u{a0}')) }
 
 /// Characters that end an address written bare in a sentence without a space: CJK and full-width punctuation, and
@@ -258,8 +258,8 @@ fn url_end(l: &str, i: usize) -> Option<usize> {
 }
 
 /// One line of markdown for Slint: a tag-looking `<x` outside code becomes text, a bare address becomes a link
-/// (`<address>`), an image a link, and inline code gets a space of padding inside its patch of colour (Slint draws
-/// it tight around the glyphs; that it stays one patch after other scripts is our patch of Slint: patch-slint.sh).
+/// (`<address>`), an image a link. Inline code stays as written: Slint draws it in a fixed-width font, and our patch of
+/// Slint (patch-slint.sh) gives it the links' colour, takes the capsule from under it and reports a click on it.
 pub fn inline(l: &str) -> String {
     let l = &l.replace("![", "[");
     let b = l.as_bytes();
@@ -281,7 +281,9 @@ pub fn inline(l: &str) -> String {
             if body.len() >= 2 && body.starts_with(' ') && body.ends_with(' ') && !body.trim().is_empty() { body = &body[1..body.len() - 1]; }
             let longest = body.split(|c| c != '`').map(str::len).max().unwrap_or(0);
             let ticks = "`".repeat(longest + 1);
-            out.push_str(&format!("{ticks}\u{a0}{body}\u{a0}{ticks}"));
+            // A body that begins or ends with a backtick is kept apart from the ticks around it.
+            let pad = if body.starts_with('`') || body.ends_with('`') { "\u{a0}" } else { "" };
+            out.push_str(&format!("{ticks}{pad}{body}{pad}{ticks}"));
             i = j + n;
             continue;
         }
@@ -500,7 +502,7 @@ mod tests {
         assert_eq!(split_code("a\n```\nb"), vec![(false, "a".into(), String::new()), (true, "b".into(), String::new())]);
         assert_eq!(split_code("plain"), vec![(false, "plain".into(), String::new())]);
         let m = slint_markdown("use `a<b` and `` x`y ``");
-        assert_eq!(m, "use `\u{a0}a<b\u{a0}` and ``\u{a0}x`y\u{a0}``");
+        assert_eq!(m, "use `a<b` and ``x`y``");
         assert!(slint::StyledText::from_markdown(&m).is_ok(), "{m:?}");
         // What a click on code reports: the code, without the padding.
         assert_eq!(clicked_code("uniqlaw-code:\u{a0}a<b\u{a0}"), Some("a<b"));
@@ -550,7 +552,7 @@ mod tests {
         assert_eq!(inline("[docs](https://example.com) and <https://example.com/x>"), "[docs](https://example.com) and <https://example.com/x>");
         assert_eq!(inline("[https://a.example](https://b.example)"), "[https://a.example](https://b.example)");
         // In code it is code.
-        assert_eq!(inline("`https://example.com`"), "`\u{a0}https://example.com\u{a0}`");
+        assert_eq!(inline("`https://example.com`"), "`https://example.com`");
         // Chinese punctuation ends it; emphasis around it stays emphasis.
         assert_eq!(inline("在 https://example.com/頁面，然後"), "在 <https://example.com/頁面>，然後");
         assert_eq!(inline("**https://example.com**"), "**<https://example.com>**");
