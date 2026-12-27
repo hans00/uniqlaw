@@ -410,17 +410,27 @@ export class Apps {
         const { answer, toasted } = await this.inLine(id, async () => {
           const code = this.d.store.logic(id);
           if (code === undefined) throw new ActionError(`the app has no ${LOGIC_FILE}: send it with app_save, in files`);
-          const now = this.d.store.load(id);
-          if (!now) throw new ActionError(`there is no app "${id}"`);
-          const context: Obj = { params, action: name, now: this.now(), seed: (this.d.seed?.() ?? randomBytes(4).readUInt32LE(0)) >>> 0, ...("source" in by ? { source: by.source } : {}) };
-          const r = await this.scripts.run({ code, fn: action.function, data: now.data, context, now: context.now as number, seed: context.seed as number, ...(action.timeoutMs !== undefined ? { timeoutMs: action.timeoutMs } : {}) });
-          for (const line of r.logs) this.d.log.debug("app script", { app: id, action: name, line });
-          if (!r.ok) throw new ActionError(`${action.function}: ${r.error}${r.logs.length ? ` · it logged: ${r.logs.slice(-3).join(" | ")}` : ""}`);
-          // Nothing awaited from here to the write: the answer is about the data it was given.
-          const answer = scriptAnswer(r.value, now.data, action.function);
-          if ("error" in answer) throw new ActionError(answer.error);
-          if (answer.patch.length) this.d.store.data(id, answer.patch);
-          return { answer, toasted: answer.toast };
+          // Other writers (a state action, a poll's answer, app_data) don't wait in this line: the data may change
+          // while the script runs. What it answers is held against what it was given, and only that difference is
+          // put on the data as it is by then, so a change it knew nothing of stays. Where the two can't be put
+          // together (the place it changed is gone), it is asked once more, with the data as it is now.
+          for (let attempt = 1; ; attempt++) {
+            const now = this.d.store.load(id);
+            if (!now) throw new ActionError(`there is no app "${id}"`);
+            const given = now.data;
+            const context: Obj = { params, action: name, now: this.now(), seed: (this.d.seed?.() ?? randomBytes(4).readUInt32LE(0)) >>> 0, ...("source" in by ? { source: by.source } : {}) };
+            const r = await this.scripts.run({ code, fn: action.function, data: given, context, now: context.now as number, seed: context.seed as number, ...(action.timeoutMs !== undefined ? { timeoutMs: action.timeoutMs } : {}) });
+            for (const line of r.logs) this.d.log.debug("app script", { app: id, action: name, line });
+            if (!r.ok) throw new ActionError(`${action.function}: ${r.error}${r.logs.length ? ` · it logged: ${r.logs.slice(-3).join(" | ")}` : ""}`);
+            const answer = scriptAnswer(r.value, given, action.function);
+            if ("error" in answer) throw new ActionError(answer.error);
+            try { if (answer.patch.length) this.d.store.data(id, answer.patch); }
+            catch (e) {
+              if (attempt < 2 && this.d.store.load(id)?.data !== given) continue;
+              throw e;
+            }
+            return { answer, toasted: answer.toast };
+          }
         });
         // What it asked to run next: the app's own actions, as whoever ran this one, after the script let go.
         const chain = by.chain ?? { depth: 0, budget: { left: SCRIPT_CHAIN } };

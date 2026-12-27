@@ -70,6 +70,8 @@ export class Scripts {
   private one(m: Omit<ScriptRequest, "id">): Promise<ScriptReply> {
     return new Promise((resolve) => {
       const id = ++this.seq, started = Date.now();
+      // It waited in the line while the engine was stopped: no new thread for it.
+      if (this.stopped) { resolve({ id, ok: false, error: "the daemon is stopping", logs: [], ms: 0 }); return; }
       let worker: MinimalWorker;
       try { worker = this.thread(); } catch (e) { resolve({ id, ok: false, error: `scripts can't run here: ${e instanceof Error ? e.message : String(e)}`, logs: [], ms: 0 }); return; }
       const budget = m.ms + GRACE_MS + (this.fresh ? START_MS : 0);

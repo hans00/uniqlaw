@@ -167,6 +167,57 @@ test("presses that come together run one after the other: none is lost", async (
   r.apps.stop();
 });
 
+test("what changes while a script runs is kept: its answer is held against what it was given", async () => {
+  const r = rig();
+  // Slow enough for something else to write meanwhile (the clock inside is the caller's, so it counts instead).
+  const slow = `for (let i = 0; i < 6000000; i++) {}`;
+  scripted(r, "mix", `function step(data) { ${slow} return { data: { ...data, n: data.n + 1, saw: data.note } }; }
+function first(data) { ${slow} data.list[0].done = true; data.runs = (data.runs || 0) + 1; return { data }; }`, { actions: { step: { type: "script", function: "step", timeoutMs: 2000 }, first: { type: "script", function: "first", timeoutMs: 2000 } }, data: { n: 0, note: "old", list: [{ done: false }, { done: false }, { done: false }, { done: false }] } });
+  const state = (): Record<string, Json> => r.store.load("mix")!.data as Record<string, Json>;
+  // app_data (or a state action, or a poll's answer) lands while the script is at work.
+  let run = r.apps.run("mix", "step", {}, ME);
+  await new Promise((x) => setTimeout(x, 15));
+  r.store.data("mix", [{ op: "replace", path: "/note", value: "new" }, { op: "add", path: "/extra", value: 1 }]);
+  expect(await run).toMatchObject({ ok: true });
+  // It was given the old note, and answered it back with the rest; the new one stays all the same.
+  expect(state()).toMatchObject({ n: 1, saw: "old", note: "new", extra: 1 });
+  // The place the script changed is gone by then: it is asked again, with the data as it is.
+  run = r.apps.run("mix", "first", {}, ME);
+  await new Promise((x) => setTimeout(x, 15));
+  r.store.data("mix", [{ op: "replace", path: "/list", value: { now: "an object" } }]);
+  expect(await run).toMatchObject({ ok: false, error: expect.stringContaining("first: TypeError") });
+  expect(state()).toMatchObject({ n: 1, note: "new", list: { now: "an object" } });
+  expect(state().runs).toBeUndefined();
+  // ... and when the second try fits, that is what is kept.
+  r.store.data("mix", [{ op: "replace", path: "/list", value: [{ done: false }, { done: false }, { done: false }, { done: false }] }]);
+  run = r.apps.run("mix", "first", {}, ME);
+  await new Promise((x) => setTimeout(x, 15));
+  r.store.data("mix", [{ op: "replace", path: "/list", value: [{ done: false }] }, { op: "replace", path: "/note", value: "newer" }]);
+  expect(await run).toMatchObject({ ok: true });
+  expect(state()).toMatchObject({ list: [{ done: true }], note: "newer", runs: 1 });
+  r.apps.stop();
+});
+
+test("calls that wait when the engine is stopped are refused, and no new thread is started for them", async () => {
+  let made = 0;
+  const workers: { onmessage: ((ev: { data: unknown }) => void) | null; terminated: boolean }[] = [];
+  const own = new Scripts({ make: () => {
+    made++;
+    // A thread that never answers.
+    const w = { onmessage: null as ((ev: { data: unknown }) => void) | null, onerror: null as ((ev: unknown) => void) | null, terminated: false, postMessage() {}, terminate() { w.terminated = true; } };
+    workers.push(w);
+    return w;
+  } });
+  const ask = () => own.run({ code: "function f() {}", fn: "f", data: {}, context: {}, now: 0, seed: 0 });
+  const a = ask(), b = ask(), c = ask();
+  await new Promise((x) => setTimeout(x, 10));
+  expect(made).toBe(1);
+  own.stop();
+  for (const r of await Promise.all([a, b, c])) expect(r).toEqual({ ok: false, error: "the daemon is stopping", logs: [], ms: 0 });
+  expect(made).toBe(1);
+  expect(workers[0]!.terminated).toBe(true);
+});
+
 test("a script may ask for the app's other actions, a bounded number of them", async () => {
   const r = rig();
   scripted(r, "chain", `function step(data) { return { data: { ...data, n: data.n + 1 }, actions: [{ name: "mark", params: { v: "done" } }, "tell"] }; }
