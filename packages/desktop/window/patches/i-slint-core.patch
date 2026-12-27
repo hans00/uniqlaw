@@ -1,139 +1,43 @@
 --- a/textlayout/sharedparley/draw.rs
 +++ b/textlayout/sharedparley/draw.rs
-@@ -315,36 +315,35 @@
-             return;
-         }
- 
--        // Neutral gray fill (low alpha) on both themes — contrast against the page
--        // background carries the "this is code" cue. The border picks up the same hue
--        // but a higher alpha so the rounded outline stays visible against the fill.
--        // Pick brighter values on dark backgrounds (luminance of the text gives us
--        // that signal without poking at the window background).
-+        // UniQlaw: a fill and no outline (like chat apps draw code), a little stronger on dark backgrounds (the
-+        // luminance of the text tells which, without poking at the window background).
-         let fg_luminance = 0.299 * default_text_color.red() as f32
-             + 0.587 * default_text_color.green() as f32
-             + 0.114 * default_text_color.blue() as f32;
--        let fill = Color::from_argb_u8(28, 128, 128, 128);
--        let border = if fg_luminance > 140.0 {
--            Color::from_argb_u8(88, 170, 170, 170)
-+        let fill = if fg_luminance > 140.0 {
-+            Color::from_argb_u8(58, 150, 150, 150)
-         } else {
--            Color::from_argb_u8(56, 128, 128, 128)
-+            Color::from_argb_u8(40, 128, 128, 128)
+@@ -166,7 +166,9 @@
+             _ => (line_count.saturating_sub(1), false),
          };
--        // Border width and radius bounds are logical so that the capsule looks the
--        // same at every DPI; the part of the radius derived from the capsule height
--        // already scales with the (physical) font size.
--        const BORDER_WIDTH: LogicalLength = LogicalLength::new(1.0);
-+        // Radius bounds are logical so that the capsule looks the same at every DPI; the part of the radius
-+        // derived from the capsule height already scales with the (physical) font size.
-         const MIN_RADIUS: LogicalLength = LogicalLength::new(2.0);
-         const MAX_RADIUS: LogicalLength = LogicalLength::new(5.0);
--        // A touch of vertical padding above and below the cap-height / descender band
--        // so the capsule edge doesn't sit flush against tall glyphs.
--        const VERTICAL_PADDING_RATIO: f32 = 0.15;
-+        // UniQlaw: room above the tallest glyphs and below the descenders (upstream's capsule ends at the
-+        // capital letters, so Chinese and brackets touch its edge), as a share of the code's font size.
-+        const VERTICAL_PADDING_RATIO: f32 = 0.12;
-+        // Capsules on two lines of one paragraph keep this much of the line's height between them.
-+        const LINE_GAP_RATIO: f32 = 0.06;
  
-         let scale_factor = item_renderer.scale_factor();
--        let border_width = BORDER_WIDTH * scale_factor;
+-        self.draw_inline_code_backgrounds(item_renderer, para_y, default_text_color, last_drawn);
++        // UniQlaw: inline code has no capsule under it; it is told by its font and its colour (shaping.rs), as chat
++        // apps draw it.
++        let _ = default_text_color;
  
-         // Capsules only under lines that are drawn: lines past the visible-extent cut
-         // (`overflow: elide` height limit or `max-lines`) don't render their glyphs either.
-         for line in self.layout.lines().take(last_drawn + 1) {
-+            // UniQlaw: one capsule for each piece of code on a line. Its text can be several runs (another script or
-+            // a fallback font starts a new one; a space or "~/" after Chinese counts as Chinese), which upstream
-+            // gives a capsule each. (code range, left, right, top, bottom)
-+            let mut capsules = alloc::vec::Vec::<(usize, f32, f32, f32, f32)>::new();
-             for item in line.items() {
-                 let parley::PositionedLayoutItem::GlyphRun(glyph_run) = item else {
-                     continue;
-@@ -357,31 +356,26 @@
-                 // `Style::Code` pushes its own FontFamily + FontSize, which forces a
-                 // run boundary, so a code run is always fully contained in one of the
-                 // recorded ranges — a single containment check is enough.
--                let is_code = self
-+                let Some(code) = self
-                     .code_ranges
-                     .iter()
--                    .any(|cr| cr.start <= run_range.start && run_range.end <= cr.end);
--                if !is_code {
-+                    .position(|cr| cr.start <= run_range.start && run_range.end <= cr.end)
-+                else {
-                     continue;
--                }
-+                };
- 
-                 let metrics = run.font_metrics();
-                 let ascent = metrics.ascent;
-                 let descent = metrics.descent;
--                let cap_height = metrics.cap_height.unwrap_or(ascent * 0.72);
--
--                // Center the capsule on the midpoint between cap-top and a shallow
--                // approximation of the descender bottom (roughly where parens, commas
--                // and dots reach). This gives equal visible padding above and below
--                // for typical code text (which has caps but rarely real descenders).
--                let upper_extent = cap_height;
--                let lower_extent = descent * 0.4;
--                let center = glyph_run.baseline() + (lower_extent - upper_extent) / 2.0;
--                let inner_half_height = (upper_extent + lower_extent) / 2.0;
--                let extra_padding = ascent * VERTICAL_PADDING_RATIO;
--                let half_height = inner_half_height + extra_padding;
--                let bg_height = (half_height * 2.0).max(1.0);
--                let bg_top = center - half_height;
-+                // UniQlaw: from above the ascenders to below the descenders, within the line's own height.
-+                let line_metrics = line.metrics();
-+                let gap = (line_metrics.block_max_coord - line_metrics.block_min_coord) * LINE_GAP_RATIO;
-+                let extra_padding = (ascent + descent) * VERTICAL_PADDING_RATIO;
-+                let bg_top = (glyph_run.baseline() - ascent - extra_padding)
-+                    .max(line_metrics.block_min_coord + gap);
-+                let bg_bottom = (glyph_run.baseline() + descent + extra_padding)
-+                    .min(line_metrics.block_max_coord - gap);
-+                let bg_height = (bg_bottom - bg_top).max(1.0);
- 
-                 // Width hugs the glyphs tightly — `glyph_run.advance()` is exactly
-                 // the horizontal extent of the rendered run. The underlying text is
-@@ -392,7 +386,19 @@
-                     continue;
-                 }
-                 let bg_left = glyph_run.offset();
--
-+                let (right, bottom) = (bg_left + bg_width, bg_top + bg_height);
-+                // Right-to-left text can put other words between two runs of one piece: then they stay apart.
-+                match capsules.last_mut() {
-+                    Some(c) if c.0 == code && (bg_left - c.2).abs() < 1.0 => {
-+                        c.2 = right;
-+                        c.3 = c.3.min(bg_top);
-+                        c.4 = c.4.max(bottom);
-+                    }
-+                    _ => capsules.push((code, bg_left, right, bg_top, bottom)),
-+                }
-+            }
-+            for (_, bg_left, right, bg_top, bottom) in capsules {
-+                let (bg_width, bg_height) = (right - bg_left, bottom - bg_top);
-                 let bg_rect = PhysicalRect::new(
-                     PhysicalPoint::from_lengths(
-                         PhysicalLength::new(bg_left),
-@@ -406,10 +412,7 @@
-                 let Some(fill_brush) = item_renderer.platform_brush_for_color(&fill) else {
-                     continue;
-                 };
--                let border_brush = item_renderer
--                    .platform_brush_for_color(&border)
--                    .map(|brush| RectangleBorder { brush, width: border_width });
--                item_renderer.fill_rectangle(bg_rect, fill_brush, radius, border_brush);
-+                item_renderer.fill_rectangle(bg_rect, fill_brush, radius, None);
-             }
-         }
-     }
+         for (index, line) in self.layout.lines().enumerate() {
+             // Stop once we are past the last kept line of the last kept paragraph.
+@@ -304,6 +306,7 @@
+     /// this paragraph's `Style::Code` ranges. Capsule colors are derived from the luminance
+     /// of `default_text_color`, so light and dark themes both get a sensible default
+     /// without any user-facing styling property.
++    #[allow(dead_code)]
+     fn draw_inline_code_backgrounds<R: GlyphRenderer>(
+         &self,
+         item_renderer: &mut R,
 --- a/textlayout/sharedparley/shaping.rs
 +++ b/textlayout/sharedparley/shaping.rs
-@@ -288,6 +288,11 @@
+@@ -212,6 +212,15 @@
+                             parley::StyleProperty::FontSize(
+                                 self.pixel_size.get() * INLINE_CODE_FONT_SCALE,
+                             ),
++                            span.range.clone(),
++                        );
++                        // UniQlaw: in the colour links have (the accent), without their underline.
++                        builder.push(
++                            parley::StyleProperty::Brush(Brush {
++                                override_fill_color: None,
++                                stroke: self.stroke,
++                                link_color,
++                            }),
+                             span.range,
+                         );
+                     }
+@@ -288,6 +297,11 @@
                  .map(|s| s.range.clone())
                  .collect();
  
@@ -145,7 +49,7 @@
              let control_characters = text
                  .char_indices()
                  .filter_map(|(index, c)| c.is_control().then_some(index))
-@@ -301,6 +306,7 @@
+@@ -301,6 +315,7 @@
                  layout,
                  links,
                  code_ranges,
@@ -153,7 +57,7 @@
                  control_characters,
              }
          };
-@@ -424,6 +430,8 @@
+@@ -424,6 +439,8 @@
      /// translucent rounded background by `draw` for visual parity with common markdown
      /// renderers.
      pub(super) code_ranges: std::vec::Vec<Range<usize>>,

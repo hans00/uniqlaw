@@ -1,5 +1,8 @@
 // The window's logic against a stand-in node API: replying to a message, a worker's session, unread counts.
 import { expect, test } from "bun:test";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ChatEntry, DeskRef, Desks, LiveEvent, NodeClient, NodeStatus } from "../src/client.ts";
 import { Controller, type Command } from "../src/controller.ts";
 import { DEFAULT_PREFS, type Prefs } from "../src/prefs.ts";
@@ -14,6 +17,8 @@ const status = (over: Partial<NodeStatus> = {}): NodeStatus => ({
 /** The node's API as the controller uses it; `fail` makes the next sends fail. */
 function fakeNode() {
   const n = {
+    /** The main agents' avatars, by link. */
+    avatars: new Map<string, Uint8Array>(),
     status: status(),
     chat: new Map<string, ChatEntry[]>([["", [
       { id: 1, kind: "prompt", text: "x", at: 1, meta: { msgs: [{ at: 1, text: "my question", from: desk }] } },
@@ -38,7 +43,7 @@ function fakeNode() {
   };
   const client = {
     status: async () => n.status,
-    avatar: async () => undefined,
+    avatar: async (link = "") => (n.avatars.has(link) ? { type: "image/png", body: n.avatars.get(link)! } : undefined),
     chatHistory: async (after: number, link = "") => ({ key: "", entries: (n.chat.get(link) ?? []).filter((e) => e.id > after), choices: [] }),
     chatSend: async (...a: unknown[]) => { if (n.fail) throw new Error("link down"); n.sends.push(a); return { key: "" }; },
     chatFile: async (id: string) => { n.downloads.push(id); if (n.fail) throw new Error("link down"); return new TextEncoder().encode(`body of ${id}`); },
@@ -306,15 +311,18 @@ test("the agent's desktop: why it can't be seen here, and this computer's own", 
   old.c.stop();
 });
 
-test("Chats | Apps: the apps of the agent the window is on; an app's rows go to the window apart from its state, and its events come in", async () => {
+test("Chats | Apps: every main agent's apps, a group each; an app's rows go to the window apart from its state, and its events come in", async () => {
   const { c, n, cmds } = await started();
   expect(c.view()).toMatchObject({ mode: "chats", apps: [] });
   await c.handle({ t: "mode", value: "apps" });
   await Bun.sleep(5);
-  expect(c.view()).toMatchObject({ view: "app", mode: "apps", apps: [{ id: "desk", name: "Desk", pinned: true }] });
-  await c.handle({ t: "selectApp", id: "desk" });
+  // Both agents are asked, whichever chat is open; each is a group, also the one without apps.
+  expect(n.appCalls.sort()).toEqual(["list ", "list k2"]);
+  expect(c.view()).toMatchObject({ view: "app", mode: "apps", apps: [{ id: "desk", link: "", name: "Desk", pinned: true }],
+    appGroups: [{ link: "", name: "Mo", available: true, note: "" }, { link: "k2", name: "b", available: true, note: "No apps yet. Ask b in the chat to make one." }] });
+  await c.handle({ t: "selectApp", id: "desk", link: "" });
   await Bun.sleep(5);
-  expect(c.view().app).toMatchObject({ id: "desk", name: "Desk", agent: "Mo" });
+  expect(c.view().app).toMatchObject({ id: "desk", link: "", name: "Desk", agent: "Mo" });
   const rows = () => cmds.filter((x) => x.t === "appRows").at(-1) as Extract<Command, { t: "appRows" }>;
   expect(rows().rows.map((r) => [r.key, r.kind])).toEqual([["root", "column"], ["sw", "switch"]]);
   // The window says the switch was pressed: shown at once, run through the link with {value}.
@@ -326,22 +334,71 @@ test("Chats | Apps: the apps of the agent the window is on; an app's rows go to 
   n.on!({ type: "app", link: "", op: "data", app: "desk", seq: 2, patch: [{ op: "replace", path: "/on", value: false }], at: 0 } as unknown as LiveEvent);
   await Bun.sleep(5);
   expect(rows().rows[1]!.on).toBe(false);
-  // Another main agent's chat: its apps (none), and the first one's app is let go.
+  // Another main agent's chat is opened: Apps is as it was, the first agent's app still shown through its own link.
+  n.appCalls.length = 0;
   await c.handle({ t: "select", id: "k2" });
   await Bun.sleep(5);
-  expect(n.appCalls.slice(-2)).toEqual(["close desk", "list k2"]);
-  expect(c.view()).toMatchObject({ mode: "apps", apps: [], app: { id: "" } });
-  expect(rows().rows).toEqual([]);
-  // The tray's pinned app: the window at that agent, in Apps, at the app.
+  expect(n.appCalls).toEqual([]);
+  expect(c.view()).toMatchObject({ mode: "apps", current: "k2", apps: [{ id: "desk", link: "" }], app: { id: "desk", link: "", agent: "Mo" } });
+  await c.handle({ t: "appPick", key: "sw", what: "switch", index: 0, value: "", n: 2 });
+  await Bun.sleep(5);
+  expect(n.appCalls).toEqual(['action desk set {"value":true}']);
+  // The first agent's link drops: its group stays, with its apps, and says they can't be opened now.
+  n.status = status({ links: [{ ...status().links![0]!, linked: false }, status().links![1]!] });
+  await c.refresh();
+  expect(c.view()).toMatchObject({ apps: [{ id: "desk", link: "" }], appGroups: [{ link: "", available: false, note: "Not connected to Mo: its apps show when the link is back." }, { link: "k2", available: true }] });
+  // Back: its list and the app shown are asked for again.
+  n.appCalls.length = 0;
+  n.status = status();
+  await c.refresh();
+  await Bun.sleep(5);
+  expect(n.appCalls.sort()).toEqual(["list ", "open desk "]);
+  expect(c.view().appGroups[0]).toMatchObject({ available: true, note: "" });
+  // The tray's pinned app: the window in Apps, at the app, the open chat left as it is.
+  await c.handle({ t: "selectApp", id: "" });
   await c.handle({ t: "mode", value: "chats" });
   await c.openApp("desk", "");
   await Bun.sleep(5);
-  expect(c.view()).toMatchObject({ mode: "apps", app: { id: "desk" } });
-  expect([c.view().current, n.appCalls.at(-1)]).toEqual(["", "open desk "]);
+  expect(c.view()).toMatchObject({ mode: "apps", current: "k2", app: { id: "desk", link: "" } });
+  expect(n.appCalls.at(-1)).toBe("open desk ");
   c.stop();
 });
 
-test("the tray's pinned app for a window that has just opened: kept until the main agents are known, then shown at its agent", async () => {
+test("Apps: the last agent is unpaired: the app shown is let go; no status at all drops nothing", async () => {
+  const one = status({ links: [{ ...status().links![1]!, identity: { name: "Bo" } }] });
+  const { c, n } = await started(undefined, undefined, (x) => { x.status = one; });
+  await c.handle({ t: "mode", value: "apps" });
+  await c.handle({ t: "selectApp", id: "desk", link: "k2" });
+  await Bun.sleep(5);
+  expect(c.view().app).toMatchObject({ id: "desk", link: "k2" });
+  // The node daemon is away for a moment: what is shown stays.
+  const status0 = n.status;
+  (n as { status?: NodeStatus }).status = undefined;
+  await c.refresh().catch(() => undefined);
+  expect(c.view().app.id).toBe("desk");
+  // Unpaired: the status is there and has no agent.
+  n.status = { ...status0, paired: false, linked: false, links: [] } as NodeStatus;
+  n.appCalls.length = 0;
+  await c.refresh();
+  await Bun.sleep(5);
+  expect(n.appCalls).toEqual(["close desk"]);
+  c.stop();
+});
+
+test("Apps: an agent's group has the avatar its chat has", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "uq-avatars-"));
+  const withAvatar = status({ links: [status().links![0]!, { ...status().links![1]!, identity: { name: "Bo", avatar: "h1" } }] });
+  const { c } = await started(undefined, undefined, (n) => { n.status = withAvatar; n.avatars.set("k2", new Uint8Array([1, 2, 3])); }, { avatarDir: dir });
+  await c.handle({ t: "mode", value: "apps" });
+  await Bun.sleep(10);
+  const v = c.view();
+  expect(v.appGroups.map((g) => [g.link, g.name, g.avatar])).toEqual(v.chats.map((x) => [x.id, x.name, x.avatar]));
+  expect([v.appGroups[0]!.avatar, existsSync(v.appGroups[1]!.avatar), v.appGroups[1]!.avatar.startsWith(dir)]).toEqual(["", true, true]);
+  c.stop();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("the tray's pinned app for a window that has just opened: kept until the main agents are known, then shown through its agent's link", async () => {
   const { c, n } = await started(undefined, undefined, (x) => { x.status = { ...x.status, links: [x.status.links![0]!] }; });
   // The app is the second agent's, which this window doesn't know of yet.
   await c.openApp("desk", "k2");
@@ -350,7 +407,8 @@ test("the tray's pinned app for a window that has just opened: kept until the ma
   n.status = status();
   await c.refresh();
   await Bun.sleep(5);
-  expect([c.view().mode, c.view().current, c.view().app.id]).toEqual(["apps", "k2", "desk"]);
+  // The chat that was open stays open: the app is reached through its own agent's link.
+  expect([c.view().mode, c.view().current, c.view().app.id, c.view().app.link, c.view().app.agent]).toEqual(["apps", "", "desk", "k2", "b"]);
   expect(n.appCalls).toContain("open desk k2");
   c.stop();
 });

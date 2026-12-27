@@ -171,26 +171,26 @@ export class Controller {
   private systemFonts = new Map<Lang, string>();
   private lastSystemFont = "";
   private fontList: string[] = [];
-  /** The main agent's apps (Chats | Apps). */
+  /** Every main agent's apps (Chats | Apps). */
   private readonly apps: AppsController;
 
   constructor(private readonly d: ControllerDeps) {
     this.prefs = d.prefs.get();
     if (d.systemFont) { this.systemFonts.set(d.systemFont.lang, d.systemFont.family); this.lastSystemFont = d.systemFont.family; }
     this.apps = new AppsController({
-      client: () => this.client, link: () => this.currentId(), t: () => this.t, lang: () => this.lang(),
+      client: () => this.client, t: () => this.t, lang: () => this.lang(),
+      known: () => !!this.status,
+      links: () => linksOf(this.status).map((l) => ({ id: l.id, name: linkLabel(l), linked: l.linked, avatar: this.avatars.get(l.id) ?? "", main: l.main })),
       dark: () => (this.prefs.theme === "system" ? this.system ?? "dark" : this.prefs.theme) === "dark",
       font: () => this.prefs.font || (this.systemFonts.get(this.lang()) ?? this.lastSystemFont),
-      linked: () => !!linksOf(this.status).find((l) => l.id === this.currentId())?.linked,
-      agent: () => { const l = linksOf(this.status).find((x) => x.id === this.currentId()); return l ? linkLabel(l) : ""; },
       send: (c) => d.send(c), render: () => this.render(), cacheDir: d.appCacheDir ?? join(d.avatarDir, "apps"),
       ...(d.pickFiles ? { pickFiles: d.pickFiles } : {}), ...(d.fetchTile ? { fetchTile: d.fetchTile } : {}), ...(d.openUrl ? { openUrl: d.openUrl } : {}),
       ...(d.openWebview ? { openWebview: d.openWebview } : {}),
-      main: () => linksOf(this.status).find((l) => l.id === this.currentId())?.main ?? "",
     });
   }
 
-  /** Shows an app in the window (the tray's pinned apps): of the main agent `link` when given, else the one open. */
+  /** Shows an app in the window (the tray's pinned apps): of the main agent `link` when given. The chat that is open
+   *  stays the one it was: Apps lists every agent's. */
   async openApp(id: string, link?: string) {
     // A window just opened for this doesn't know the main agents yet: kept until it does (not for long: what the
     // tray asked a minute ago is no longer wanted).
@@ -203,11 +203,10 @@ export class Controller {
     const w = this.wantApp;
     if (!w) return;
     if (Date.now() > w.until) { this.wantApp = undefined; return; }
-    // The app is another agent's than the one the window is on: only once that agent is known here.
+    // Only once its agent is known here.
     if (!this.client || !this.status || (w.link !== undefined && !linksOf(this.status).some((l) => l.id === w.link))) return;
     this.wantApp = undefined;
-    if (w.link !== undefined && w.link !== this.currentId()) { this.picked = w.link; this.unread.delete(w.link); this.closeWorker(); this.closeDesk(); }
-    await this.apps.openApp(w.id);
+    await this.apps.openApp(w.id, w.link);
     this.render();
   }
 
@@ -304,12 +303,12 @@ export class Controller {
       else void this.loadWorker();
     }
     void this.loadDesks();
-    let appsBack = false;
+    const appsBack: string[] = [];
     for (const l of linksOf(this.status)) {
       if (!this.chats.has(l.id)) this.chats.set(l.id, emptyChat());
       // Back after the link was down: what happened meanwhile (events then were not sent here).
       const back = l.linked && this.wasLinked.get(l.id) === false;
-      if (back && l.id === this.currentId()) appsBack = true;
+      if (back) appsBack.push(l.id);
       this.wasLinked.set(l.id, l.linked);
       if (l.linked && (this.chats.get(l.id)!.lastId === 0 || back)) void this.load(l.id, back);
       const hash = l.identity?.avatar ?? "";

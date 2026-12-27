@@ -12,7 +12,8 @@ fn state(extra: Value) -> String {
         "chats": [ { "id": "", "name": "Mo", "preview": "hi", "time": "21:40", "state": "connected" } ],
         "links": [ { "id": "", "name": "Mo", "address": "http://a" } ],
         "mode": "apps",
-        "apps": [ { "id": "desk", "name": "Desk", "status": "All fine", "pinned": true }, { "id": "bills", "name": "Bills", "status": "", "pinned": false } ],
+        "appGroups": [ { "link": "", "name": "Mo", "available": true, "note": "" } ],
+        "apps": [ { "id": "desk", "link": "", "name": "Desk", "status": "All fine", "pinned": true }, { "id": "bills", "link": "", "name": "Bills", "status": "", "pinned": false } ],
         "appsHint": "Choose an app on the left.", "tooDeep": "Nested too deep to show here."
     });
     if let (Value::Object(base), Value::Object(more)) = (&mut s, extra) { for (k, v) in more { base.insert(k, v); } }
@@ -96,8 +97,43 @@ fn apps_protocol() {
     ui.command(&state(json!({ "apps": [] }))).unwrap();
     assert!(says(w, "Choose an app on the left."));
     ui.command(&state(json!({}))).unwrap();
+    // One agent: its apps need no title.
+    assert!(!says(w, "Mo"));
     click(w, "Desk");
-    assert_eq!(take(), [json!({ "t": "selectApp", "id": "desk" })]);
+    assert_eq!(take(), [json!({ "t": "selectApp", "id": "desk", "link": "" })]);
+
+    // Several main agents: a title for each one's apps (in the list and on the wall), also for one without apps.
+    // An app is chosen with its agent's link; one whose agent's link is down is there, and can't be chosen.
+    let down = "Not connected to Bo: its apps show when the link is back.";
+    let several = |bo: bool| json!({
+        "appGroups": [ { "link": "", "name": "Mo", "available": true, "note": "" }, { "link": "k2", "name": "Bo", "available": bo, "note": if bo { "" } else { down } },
+            { "link": "k3", "name": "Cy", "available": true, "note": "No apps yet. Ask Cy in the chat to make one." } ],
+        "apps": [ { "id": "desk", "link": "", "name": "Desk", "status": "All fine", "pinned": true }, { "id": "desk", "link": "k2", "name": "Desk of Bo", "status": "", "pinned": false } ],
+    });
+    ui.command(&state(several(false))).unwrap();
+    for title in ["Mo", "Bo", "Cy", down, "No apps yet. Ask Cy in the chat to make one."] {
+        assert_eq!(ElementHandle::find_by_accessible_label(w, title).count(), 2, "{title}");
+    }
+    assert_eq!(controls(w, "Desk of Bo").len(), 2);
+    for c in controls(w, "Desk of Bo") { assert_eq!(c.accessible_enabled(), Some(false)); c.invoke_accessible_default_action(); }
+    mouse_click(w, "Desk of Bo");
+    assert!(take().is_empty());
+    click(w, "Desk");
+    assert_eq!(take(), [json!({ "t": "selectApp", "id": "desk", "link": "" })]);
+    ui.command(&state(several(true))).unwrap();
+    assert!(!says(w, down));
+    for c in controls(w, "Desk of Bo") { assert_eq!(c.accessible_enabled(), Some(true)); }
+    mouse_click(w, "Desk of Bo");
+    assert_eq!(take(), [json!({ "t": "selectApp", "id": "desk", "link": "k2" })]);
+    // The one of the two apps of that id that is shown is the one marked in the list.
+    ui.command(&state({ let mut v = several(true); v["app"] = json!({ "id": "desk", "link": "k2", "name": "Desk of Bo", "agent": "Bo" }); v })).unwrap();
+    assert!(says(w, "Bo"));
+    click(w, "All apps");
+    assert_eq!(take(), [json!({ "t": "selectApp", "id": "" })]);
+    // The agents alone, none with an app: the wall still says so for each.
+    ui.command(&state({ let mut v = several(true); v["apps"] = json!([]); v["appsHint"] = json!(""); v })).unwrap();
+    assert_eq!(ElementHandle::find_by_accessible_label(w, "Cy").count(), 2);
+    ui.command(&state(json!({}))).unwrap();
 
     // The app: its title bar, and its rows as they come (a row holds others by their indexes).
     let head = json!({ "id": "desk", "name": "Desk", "status": "All fine", "pinned": true, "agent": "Mo" });

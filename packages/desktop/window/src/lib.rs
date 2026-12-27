@@ -86,11 +86,16 @@ pub struct DeskJ {
 #[derive(Deserialize, Default, Debug, Clone)]
 #[serde(rename_all = "camelCase", default)]
 /// accent: the app's own colour, "#rrggbb" ("": the window's).
-pub struct AppItemJ { pub id: String, pub name: String, pub icon: String, pub status: String, pub pinned: bool, pub problem: bool, pub accent: String, pub tag: String }
+pub struct AppItemJ { pub id: String, pub link: String, pub name: String, pub icon: String, pub status: String, pub pinned: bool, pub problem: bool, pub accent: String, pub tag: String }
 
 #[derive(Deserialize, Default, Debug, Clone)]
 #[serde(rename_all = "camelCase", default)]
-pub struct AppHeadJ { pub id: String, pub name: String, pub status: String, pub pinned: bool, pub agent: String, pub note: String, pub error: String, pub loading: bool, pub accent: String, pub accent_fg: String }
+/// A main agent's group of the apps: `apps` are its own by their `link`. avatar: a file ("": its initial).
+pub struct AppGroupJ { pub link: String, pub name: String, pub avatar: String, pub available: bool, pub note: String }
+
+#[derive(Deserialize, Default, Debug, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppHeadJ { pub id: String, pub link: String, pub name: String, pub status: String, pub pinned: bool, pub agent: String, pub note: String, pub error: String, pub loading: bool, pub accent: String, pub accent_fg: String }
 
 #[derive(Deserialize, Default, Debug, Clone)]
 #[serde(rename_all = "camelCase", default)]
@@ -152,6 +157,7 @@ pub struct State {
     /// `appRows`), its toasts, and what to say when none is shown.
     pub mode: String,
     pub apps: Vec<AppItemJ>,
+    pub app_groups: Vec<AppGroupJ>,
     pub app: AppHeadJ,
     pub app_toasts: Vec<ToastJ>,
     pub apps_hint: String,
@@ -229,8 +235,8 @@ pub fn slint_markdown(s: &str) -> String {
 /// patch-slint.sh: `CODE_LINK` in its textlayout/sharedparley.rs).
 pub const CODE_LINK: &str = "uniqlaw-code:";
 
-/// The code of a click on inline code (None: a real link), without the padding [`inline`] put around it.
-pub fn clicked_code(link: &str) -> Option<&str> { link.strip_prefix(CODE_LINK).map(|c| c.trim_matches('\u{a0}')) }
+/// The code of a click on inline code (None: a real link).
+pub fn clicked_code(link: &str) -> Option<&str> { link.strip_prefix(CODE_LINK) }
 
 /// Characters that end an address written bare in a sentence without a space: CJK and full-width punctuation, and
 /// curly quotes (the same ranges as `INLINE` in packages/console/src/app/md-parse.ts; packages/console/test/md-cases.json holds the
@@ -248,12 +254,26 @@ fn url_end(l: &str, i: usize) -> Option<usize> {
         if !matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"' | ']' | '*') { break; }
         end -= c.len_utf8();
     }
+    // An address that is all of what `_…_`, `__…__` or `~~…~~` holds: the closing marks are not part of it (in
+    // md-parse.ts the emphasis is matched first, as it starts before the address).
+    let before = &l[..i];
+    for mark in ["__", "_", "~~"] {
+        let Some(outside) = before.strip_suffix(mark) else { continue };
+        let Some(inside) = rest[scheme..end].strip_suffix(mark) else { continue };
+        let c = mark.chars().next().unwrap_or('_');
+        // (a mark after a backslash is a character, and one after a word opens nothing)
+        if outside.chars().next_back().is_some_and(|p| p.is_alphanumeric() || p == c || p == '\\') || inside.contains(c) || inside.is_empty() { continue; }
+        // What follows the closing marks is not a word (else it is no emphasis: "_https://a/b_c").
+        if c == '_' && rest[end..].chars().next().is_some_and(char::is_alphanumeric) { continue; }
+        end -= mark.len();
+        break;
+    }
     (rest[scheme..end].chars().count() >= 2).then_some(i + end)
 }
 
 /// One line of markdown for Slint: a tag-looking `<x` outside code becomes text, a bare address becomes a link
-/// (`<address>`), an image a link, and inline code gets a space of padding inside its patch of colour (Slint draws
-/// it tight around the glyphs; that it stays one patch after other scripts is our patch of Slint: patch-slint.sh).
+/// (`<address>`), an image a link. Inline code stays as written: Slint draws it in a fixed-width font, and our patch of
+/// Slint (patch-slint.sh) gives it the links' colour, takes the capsule from under it and reports a click on it.
 pub fn inline(l: &str) -> String {
     let l = &l.replace("![", "[");
     let b = l.as_bytes();
@@ -275,7 +295,12 @@ pub fn inline(l: &str) -> String {
             if body.len() >= 2 && body.starts_with(' ') && body.ends_with(' ') && !body.trim().is_empty() { body = &body[1..body.len() - 1]; }
             let longest = body.split(|c| c != '`').map(str::len).max().unwrap_or(0);
             let ticks = "`".repeat(longest + 1);
-            out.push_str(&format!("{ticks}\u{a0}{body}\u{a0}{ticks}"));
+            // Slint reads this as markdown once more, and takes a space from each end of code that has one at both:
+            // a space is put there for it to take when the code begins or ends with a backtick (kept apart from
+            // the ticks around it), or has spaces of its own at both ends.
+            let spaced = body.starts_with(' ') && body.ends_with(' ') && !body.trim().is_empty();
+            let pad = if body.starts_with('`') || body.ends_with('`') || spaced { " " } else { "" };
+            out.push_str(&format!("{ticks}{pad}{body}{pad}{ticks}"));
             i = j + n;
             continue;
         }
@@ -494,10 +519,16 @@ mod tests {
         assert_eq!(split_code("a\n```\nb"), vec![(false, "a".into(), String::new()), (true, "b".into(), String::new())]);
         assert_eq!(split_code("plain"), vec![(false, "plain".into(), String::new())]);
         let m = slint_markdown("use `a<b` and `` x`y ``");
-        assert_eq!(m, "use `\u{a0}a<b\u{a0}` and ``\u{a0}x`y\u{a0}``");
+        assert_eq!(m, "use `a<b` and ``x`y``");
         assert!(slint::StyledText::from_markdown(&m).is_ok(), "{m:?}");
-        // What a click on code reports: the code, without the padding.
-        assert_eq!(clicked_code("uniqlaw-code:\u{a0}a<b\u{a0}"), Some("a<b"));
+        // Code with spaces of its own at both ends, or a backtick at one: Slint's own reading takes the space put
+        // there and leaves the code as it was written.
+        assert_eq!(inline("`  x  ` and `` `a` `` and ` y`"), "`  x  ` and `` `a` `` and ` y`");
+        // A mark after a backslash is a character: it opens no emphasis, so the address keeps its last one.
+        assert_eq!(inline("\\_https://example.com/path_"), "\\_<https://example.com/path_>");
+        assert_eq!(inline("_https://example.com/path_"), "_<https://example.com/path>_");
+        // What a click on code reports: the code.
+        assert_eq!(clicked_code("uniqlaw-code: a<b "), Some(" a<b "));
         assert_eq!(clicked_code("https://example.com"), None);
     }
     /// The cases the web console's and the phone's parser is held to as well (packages/console/test/md-cases.json).
@@ -544,7 +575,7 @@ mod tests {
         assert_eq!(inline("[docs](https://example.com) and <https://example.com/x>"), "[docs](https://example.com) and <https://example.com/x>");
         assert_eq!(inline("[https://a.example](https://b.example)"), "[https://a.example](https://b.example)");
         // In code it is code.
-        assert_eq!(inline("`https://example.com`"), "`\u{a0}https://example.com\u{a0}`");
+        assert_eq!(inline("`https://example.com`"), "`https://example.com`");
         // Chinese punctuation ends it; emphasis around it stays emphasis.
         assert_eq!(inline("在 https://example.com/頁面，然後"), "在 <https://example.com/頁面>，然後");
         assert_eq!(inline("**https://example.com**"), "**<https://example.com>**");
@@ -786,11 +817,19 @@ impl Ui {
         let d = &s.desk;
         w.set_desk(DeskView { id: d.id.as_str().into(), name: d.name.as_str().into(), state: d.state.as_str().into(), note: d.note.as_str().into(), error: d.error.as_str().into(), mine: d.mine, held: d.held.as_str().into() });
         w.set_mode(if s.mode == "apps" { "apps".into() } else { "chats".into() });
-        w.set_apps(model(s.apps.iter().map(|a| AppItem { id: a.id.as_str().into(), name: a.name.as_str().into(), initial: initial(&a.name), icon: a.icon.as_str().into(),
-            status: a.status.as_str().into(), pinned: a.pinned, problem: a.problem, tag: a.tag.as_str().into(), own: apps::color(&a.accent).is_some(), accent: apps::color(&a.accent).unwrap_or_default() }).collect()));
+        // Every main agent's apps, a group each.
+        w.set_app_groups(model(s.app_groups.iter().map(|g| {
+            let av = self.avatar(&g.avatar);
+            AppGroup { link: g.link.as_str().into(), name: g.name.as_str().into(), initial: initial(&g.name), has_avatar: av.is_some(), avatar: av.unwrap_or_default(),
+                available: g.available, note: g.note.as_str().into(),
+                apps: model(s.apps.iter().filter(|a| a.link == g.link).map(|a| AppItem { id: a.id.as_str().into(), link: a.link.as_str().into(), name: a.name.as_str().into(), initial: initial(&a.name),
+                    icon: a.icon.as_str().into(), status: a.status.as_str().into(), pinned: a.pinned, problem: a.problem, tag: a.tag.as_str().into(), own: apps::color(&a.accent).is_some(),
+                    accent: apps::color(&a.accent).unwrap_or_default() }).collect()) }
+        }).collect()));
+        w.set_apps_any(!s.apps.is_empty() || s.app_groups.len() > 1);
         let a = &s.app;
         if a.id.is_empty() { w.set_app_deleting(false); }
-        w.set_app_open(AppHead { id: a.id.as_str().into(), name: a.name.as_str().into(), status: a.status.as_str().into(), pinned: a.pinned, agent: a.agent.as_str().into(),
+        w.set_app_open(AppHead { id: a.id.as_str().into(), link: a.link.as_str().into(), name: a.name.as_str().into(), status: a.status.as_str().into(), pinned: a.pinned, agent: a.agent.as_str().into(),
             note: a.note.as_str().into(), error: a.error.as_str().into(), loading: a.loading });
         // The app's own colour, for everything inside it.
         let tree = w.global::<AppTree>();
@@ -923,7 +962,7 @@ pub fn wire(ui: &Rc<Ui>, out: Rc<dyn Fn(Value)>) {
     let o = out.clone();
     w.on_set_mode(move |m| o(json!({ "t": "mode", "value": m.as_str() })));
     let o = out.clone();
-    w.on_select_app(move |id| o(json!({ "t": "selectApp", "id": id.as_str() })));
+    w.on_select_app(move |id, link| o(if id.is_empty() { json!({ "t": "selectApp", "id": "" }) } else { json!({ "t": "selectApp", "id": id.as_str(), "link": link.as_str() }) }));
     let o = out.clone();
     w.on_app_act(move |a| o(json!({ "t": "appAct", "action": a.as_str() })));
     let o = out.clone();
