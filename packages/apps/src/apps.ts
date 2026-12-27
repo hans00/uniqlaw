@@ -93,7 +93,7 @@ export interface AppView {
  *  hub's prefix comes before it). Good while that screen keeps the app open. */
 export interface AppViewAddress { ticket: string; url: string }
 export type RunResult = { ok: true; run: string; toast?: string; session?: string } | { ok: false; run: string; error: string };
-type By = ({ device: Device } | { source: string; into?: string }) & { /** Runs asked for by a script: how deep this one is, and how many more may follow in all. */ chain?: { depth: number; budget: { left: number } } };
+type By = ({ device: Device } | { source: string; into?: string }) & { /** Runs asked for by a script: how deep this one is, and how many more may follow in all. */ chain?: { depth: number; budget: { left: number; /** This run already counted against the once-a-second rule. */ outside?: boolean } } };
 
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -452,12 +452,17 @@ export class Apps {
           if (!app || !target) throw new ActionError(`${action.function} asked for the action "${next.name}", which the app does not have`);
           // A clock may beat twenty times a second; what reaches outside the app (a request, a tool, a program) may
           // not follow it at that pace.
-          if ("source" in by && target.type !== "state" && target.type !== "script") {
+          // (What one run asks for goes together: it is the next run that waits.)
+          if ("source" in by && target.type !== "state" && target.type !== "script" && !chain.budget.outside) {
+            chain.budget.outside = true;
             const last = this.outside.get(id);
             if (last !== undefined && this.now() - last < SOURCE_OUTSIDE_MS) throw new ActionError(`${action.function} asked for "${next.name}" (${target.type}) again within a second: from a clock, an action that reaches outside the app runs once a second at most`);
             this.outside.set(id, this.now());
           }
-          const did = await this.perform(app, next.name, target, next.params, { ...by, chain: { depth: chain.depth + 1, budget: chain.budget } }, usedSecrets, files);
+          // As whoever ran this one, but not where a poll wanted this one's answer put: each follow-up's answer
+          // goes where that action itself says.
+          const as: By = "device" in by ? { device: by.device } : { source: by.source };
+          const did = await this.perform(app, next.name, target, next.params, { ...as, chain: { depth: chain.depth + 1, budget: chain.budget } }, usedSecrets, files);
           session = did.session ?? session;
         }
         return { ...(toasted ? { toast: toasted } : toast()), ...(session !== undefined ? { session } : {}) };

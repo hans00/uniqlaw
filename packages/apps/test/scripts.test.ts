@@ -274,6 +274,17 @@ test("a tick source runs its action on a beat while somebody has the app open, a
   r.apps.stop();
 });
 
+test("a poll's `into` is for the action it runs: a script's follow-up actions put their answers where they say themselves", async () => {
+  const r = rig();
+  r.respond(() => Response.json({ temp: 21 }));
+  scripted(r, "room", `function step(data) { return { data: { ...data, n: data.n + 1 }, actions: ["read", "ping"] }; }`,
+    { actions: { read: { type: "http", url: "http://x.test/read", into: "/reading" }, ping: { type: "http", url: "http://x.test/ping" } } });
+  expect(await r.apps.run("room", "step", {}, { source: "poll", into: "/polled" })).toMatchObject({ ok: true });
+  expect(r.requests.map((q) => q.url)).toEqual(["http://x.test/read", "http://x.test/ping"]);
+  expect(r.store.load("room")!.data).toEqual({ n: 1, reading: { temp: 21 } });
+  r.apps.stop();
+});
+
 test("from a clock, a script can't start actions that reach outside faster than once a second", async () => {
   const r = rig();
   scripted(r, "sim", `function step(data) { return { data: { n: data.n + 1 }, actions: data.n % 2 ? ["mark"] : ["tell"] }; }`,
