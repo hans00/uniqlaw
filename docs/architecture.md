@@ -1355,7 +1355,7 @@ exceptions after it, or an allow with a narrower deny after it, becomes `default
 
 **On Claude Code** (built; checked on claude 2.1.346 TUI and `-p`, Agent SDK 0.3.316 with its bundled claude
 2.1.316). Claude always runs in its `default` permission mode (`profile.options.permissionMode` stays as a raw
-override); the level doesn't pick it. Rules can't rely on `canUseTool` (only called when Claude would ask), so the live
+override, which a paired computer's workers follow: §18.4a); the level doesn't pick it. Rules can't rely on `canUseTool` (only called when Claude would ask), so the live
 check is a **PreToolUse hook on both claude-sdk and claude-tmux** (claude-common `rules-hook.ts`), which runs for every
 call, subagents' included, and answers with core `decide` from the session's rules: `deny` →
 `permissionDecision: "deny"` with the rule as the reason (the model sees it as the tool's error), `allow` → `"allow"`
@@ -1802,6 +1802,40 @@ attached ──link lost──► detached (keeps running) ──reconnect──
 - **Nothing is lost**: transcript, approvals and the result stay on the node; the result reaches the main agent as an async result (§8.3), marked as work done while offline. If the main daemon stays away, the node keeps the result until it is fetched or expires; the user can `uniqlaw attach` on that machine.
 - §11.4's health monitor treats a proxy worker that is `detached` like `held`: nothing is respawned or reconnected from the main daemon; the node's own health monitor keeps watching its processes.
 - Daemon restarts on either side use the same reconnect path.
+
+### 18.4a What a computer's workers take from the main daemon's permissions (2026-12-27)
+
+A computer is a satellite instance, so a worker there is opened with **that computer's** settings: its own profiles
+(`.uniqlaw/settings.json` there; a packaged install writes `claude` → claude-tmux and `codex` → codex with no options,
+§18.6d) and its own `.uniqlaw/permissions.json` (none: the defaults, level `moderate`, no judge). That stays: the
+rule table is what the computer's owner allows on their own machine, it is enforced there (the provider's native
+form, the live check and the core gate all run on the computer, §10.5), and it has to hold while the link is down or
+the computer is disconnected. The main daemon's table is not copied over. What no rule there decides is asked of the
+main daemon's people over the link (§18.4), and at the computer.
+
+One thing did not follow and should: the **Claude Code permission mode**. The level does not pick it (§10.5); it is
+`profile.options.permissionMode`, so a main daemon whose profiles say `"auto"` ran its own agents in auto mode while
+the workers it started on a computer ran in `default`, and every request Claude's classifier would have settled came
+to the operator as a prompt. Now:
+
+- In its welcome the main daemon names, for each profile the computer offered on claude-tmux / claude-sdk, the mode a
+  worker of that profile would have here (`followedPermissionModes`): the mode of the main daemon's profile **of the
+  same name**; where it has no Claude Code profile of that name, the mode of its default profile (`bindings.default`).
+- The computer applies it to the workers **that main daemon started** (the owner chain of §18.8; a worker started on
+  the computer itself follows nobody), and only where its own profile sets no `options.permissionMode`: the
+  computer's own setting wins, `"default"` included, which is how a computer opts out.
+- `bypassPermissions` is never taken from a main daemon (dropped on both sides): with it nobody is asked at all, and
+  that is the computer's own to set. Anything that is not a known mode is dropped too.
+- The computer keeps the last welcome's modes (kv, per link), so a worker reopened while the link is down starts as
+  before. A change on the main daemon arrives with the next welcome and applies when a worker's session is next
+  opened (claude-tmux respawns a reattached claude whose launch flags changed). The profile is worked out again at
+  every open (`RuntimeHost.profileAtOpen`), since a session's runtime is kept and was made with the modes known then.
+- The computer's rule table still binds a worker in auto mode: the PreToolUse hook answers every call, and a `deny`
+  holds under `auto` (§10.5).
+- Codex, pi, opencode and agy have no such mode: what they ask about follows from the rules (codex: approval policy
+  `never` when the table allows everything, else `untrusted`), so for them the computer's permissions.json is the
+  whole answer, as before.
+- A main daemon or computer from before this sends or reads no modes; nothing changes for that pair.
 
 ### 18.5 GUI drivers and the Guard
 

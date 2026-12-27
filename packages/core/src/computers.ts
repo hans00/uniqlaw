@@ -30,6 +30,40 @@ export type NodeAccess = "connected" | "disconnected";
 /** A worker profile a computer offers (what the main agent may pass as worker_start's profile there). */
 export interface ComputerProfile { name: string; provider: string; model?: string }
 
+/** Providers that take `profile.options.permissionMode`: Claude Code's permission mode (docs §10.5 "On Claude Code"). */
+export const takesPermissionMode = (provider: string) => provider === "claude-tmux" || provider === "claude-sdk";
+
+/** Claude Code permission modes a computer's workers may take from the main daemon (docs §18.4a). Not
+ *  `bypassPermissions`: with it nobody is asked at all, and that is the computer's own to set (in its profile). */
+const FOLLOWED_MODES: ReadonlySet<string> = new Set(["default", "manual", "acceptEdits", "auto", "dontAsk", "plan"]);
+
+/** Main daemon: the permission mode each profile a computer offers follows (docs §18.4a), by the computer's profile
+ *  name. A worker there runs as one here would: the mode of this daemon's profile of the same name; where it has
+ *  none of that name on Claude Code, the mode of its default profile (`bindings.default`). Profiles on other
+ *  providers have no such mode and get none. */
+export function followedPermissionModes(offered: ComputerProfile[],
+  main: { profiles: ReadonlyMap<string, { provider: string; options: Record<string, unknown> }>; default: string }): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const o of offered) {
+    if (!takesPermissionMode(o.provider)) continue;
+    const same = main.profiles.get(o.name);
+    const from = same && takesPermissionMode(same.provider) ? same : main.profiles.get(main.default);
+    const mode = from && takesPermissionMode(from.provider) ? from.options.permissionMode : undefined;
+    if (typeof mode === "string" && FOLLOWED_MODES.has(mode)) out[o.name] = mode;
+  }
+  return out;
+}
+
+/** Computer: a welcome's `permissionModes` as far as it is usable (checked here, whatever the main daemon sent). */
+export function parseFollowedModes(raw: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [name, mode] of Object.entries(raw as Record<string, unknown>).slice(0, 50)) {
+    if (typeof mode === "string" && FOLLOWED_MODES.has(mode)) out[name] = mode;
+  }
+  return out;
+}
+
 export type NodeOp =
   // main → node
   | "worker.start" | "worker.ask" | "worker.stop" | "workers.list" | "task.get"
@@ -109,7 +143,8 @@ export type NodeFrame =
   | { t: "chat"; ev: Record<string, unknown> }
   /** Main → node: an "app" runtime event of an app this computer shows (or a changed list). */
   | { t: "app"; ev: Record<string, unknown> }
-  | { t: "welcome"; v: number; computer: string }
+  /** `permissionModes`: the Claude Code permission mode each offered profile follows here (docs §18.4a). */
+  | { t: "welcome"; v: number; computer: string; permissionModes?: Record<string, string> }
   | { t: "req"; id: string; op: NodeOp; args: Record<string, unknown> }
   | { t: "res"; id: string; ok: boolean; result?: unknown; error?: string }
   | { t: "evt"; seq: number; type: "task.done"; data: { mainTaskId: string; ok: boolean; text: string } }
