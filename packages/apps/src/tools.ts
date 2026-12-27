@@ -37,7 +37,9 @@ export function appTools(store: AppStore, o: { mayRunCommands?: (caller: string)
     const actions = typeof manifest === "object" && manifest !== null && !Array.isArray(manifest) ? (manifest as { actions?: unknown }).actions : undefined;
     const uses = Object.entries(typeof actions === "object" && actions !== null && !Array.isArray(actions) ? actions as Record<string, unknown> : {})
       .flatMap(([name, a]) => { const x = a as { type?: unknown; function?: unknown } | null; return x && x.type === "script" && typeof x.function === "string" ? [{ name, fn: x.function }] : []; });
-    if (code === undefined || !o.scripts) return [];
+    // Only a file that script actions run is the sandbox's to read: an HTML app may have a logic.js of its own,
+    // written for the browser, which would not run here and need not.
+    if (code === undefined || !o.scripts || !uses.length) return [];
     const r = await o.scripts().check(code, [...new Set(uses.map((u) => u.fn))]);
     if (!r.ok) return [{ path: `/files/${LOGIC_FILE}`, message: r.error }];
     return uses.filter((u) => r.missing.includes(u.fn)).map((u) => ({ path: `/manifest/actions/${u.name}/function`, message: `${LOGIC_FILE} has no function "${u.fn}" (write it as \`function ${u.fn}(data, context) { … }\` at the top of the file)` }));

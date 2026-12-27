@@ -336,6 +336,11 @@ test("the tools read logic.js before saving it; a revision brings its own logic 
   await expect(tools.app_save!({ id: "g", manifest, ui: ROOT, data: { n: 0 }, files: { "logic.js": "function ( {}" } })).rejects.toThrow(/\/files\/logic\.js: SyntaxError.*line 1/);
   await expect(tools.app_save!({ id: "g", manifest, ui: ROOT, data: { n: 0 }, files: { "logic.js": "function step() {}" } })).rejects.toThrow('/manifest/actions/reset/function: logic.js has no function "reset"');
   expect(r.store.load("g")).toBeUndefined();
+  // A logic.js no script action runs is not the sandbox's business: an HTML app's own browser script of that name
+  // saves, and so does a later change that leaves it as it is.
+  const page = { id: "page", manifest: { name: "Page", tier: "html" }, html: "<!doctype html><script src=\"logic.js\"></script>" };
+  expect(await tools.app_save!({ ...page, files: { "logic.js": "document.querySelector('body').textContent = 'hi';" } })).toMatchObject({ saved: "page", rev: 1 });
+  expect(await tools.app_save!({ ...page, manifest: { name: "Page 2", tier: "html" } })).toMatchObject({ saved: "page", rev: 2 });
   const v1 = "function step(d) { return { data: { n: d.n + 1 } }; }\nfunction reset() { return { data: { n: 0 } }; }";
   expect(await tools.app_save!({ id: "g", manifest, ui: ROOT, data: { n: 0 }, files: { "logic.js": v1 } })).toEqual({ saved: "g", rev: 1, created: true });
   expect(await tools.app_get!({ id: "g" })).toMatchObject({ files: [{ path: "logic.js", bytes: v1.length }] });
