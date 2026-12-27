@@ -65,6 +65,10 @@ export interface ViewState extends AppsV {
   pairReset: number;
   setupDir: string;
   setupAgents: string;
+  /** This computer's permission level ("" until known), whether the running daemon has it yet, and why not. */
+  level: string;
+  levelPending: boolean;
+  levelError: string;
   unavailableMessage: string;
   /** The look to draw ("system" already resolved), and the setting. */
   theme: "light" | "dark";
@@ -100,7 +104,7 @@ export const NO_DESK: DeskViewV = { id: "", name: "", state: "", note: "", error
 export const emptyView = (): ViewState => ({
   view: "app", computer: "", error: "", busy: false, chats: [], current: "", linked: false, access: "connected", headerStatus: "",
   messages: [], asks: [], workers: [], working: false, blocked: "", links: [], atLogin: false, atLoginError: "", pairingCode: "",
-  pairingError: "", pairReset: 0, setupDir: "", setupAgents: "", unavailableMessage: "", theme: "dark", themeSetting: "system", showInternal: false, attachments: [],
+  pairingError: "", pairReset: 0, setupDir: "", setupAgents: "", level: "", levelPending: false, levelError: "", unavailableMessage: "", theme: "dark", themeSetting: "system", showInternal: false, attachments: [],
   replying: { key: "", who: "", text: "" }, jump: { key: "", index: -1, tick: 0 }, workerView: { name: "", state: "", detail: "" }, desks: [], deskHint: "", desk: NO_DESK, lang: "en", langSetting: "system",
   fontFamily: "", fontSetting: "", fonts: [], fontSize: 14, sideWidth: 300, infoWidth: 300, ...noApps(),
 });

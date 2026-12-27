@@ -284,3 +284,36 @@ msgstr "要刪除 app「{}」嗎？"
 
 msgid "It is kept in the project's apps/.history folder."
 msgstr "它會保留在專案的 apps/.history 資料夾裡。"
+
+msgid "Permissions"
+msgstr "權限"
+
+msgid "What agents on this computer may do by themselves"
+msgstr "這台電腦上的 agent 可以自行做哪些事"
+
+msgid "Locked"
+msgstr "鎖定"
+
+msgid "Strict"
+msgstr "嚴格"
+
+msgid "Moderate"
+msgstr "適中"
+
+msgid "Unrestricted"
+msgstr "不限制"
+
+msgid "Agents here can only read. No edits, no commands, no web."
+msgstr "這裡的 agent 只能讀取。不能編輯、不能執行指令、不能上網。"
+
+msgid "Agents here edit files in their folder, and each edit is asked first. No commands, no web."
+msgstr "這裡的 agent 可以編輯自己資料夾裡的檔案，每次編輯都會先詢問。不能執行指令、不能上網。"
+
+msgid "Agents here work by themselves anywhere on this computer."
+msgstr "這裡的 agent 可以在這台電腦的任何地方自行作業。"
+
+msgid "Agents here work by themselves in their folder. Their own safeguards (Claude's auto mode, Codex's sandbox) stop risky steps or ask first."
+msgstr "這裡的 agent 在自己的資料夾裡自行作業。有風險的步驟由它們自己的防護（Claude 的 auto 模式、Codex 的沙箱）擋下或先詢問。"
+
+msgid "Saved. It applies once the turns running now have finished."
+msgstr "已儲存。目前進行中的回合結束後就會套用。"

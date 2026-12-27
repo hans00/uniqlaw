@@ -21,7 +21,7 @@ export type Intent =
   | { t: "answer"; kind: "approval" | "choice"; id: string; index: number }
   | { t: "access"; link: string; on: boolean } | { t: "pair"; main: string; name: string } | { t: "cancelPair" }
   | { t: "unpair"; link: string } | { t: "atLogin"; on: boolean } | { t: "kill" }
-  | { t: "setup"; roots: string; atLogin: boolean } | { t: "start" } | { t: "dismissError" }
+  | { t: "setup"; roots: string; atLogin: boolean; level?: string } | { t: "level"; level: string } | { t: "start" } | { t: "dismissError" }
   | { t: "theme"; value: ThemeSetting } | { t: "showInternal"; on: boolean }
   /** Files for the next message: chosen in the desktop's file chooser (paths: given, by tests). */
   | { t: "attach"; paths?: string[] } | { t: "unattach"; index: number }
@@ -55,7 +55,8 @@ export interface ControllerDeps {
   locate(): Promise<{ client: NodeClient } | { error: string }>;
   /** First run of an install: no node project yet. */
   needsSetup(): boolean;
-  setup(roots: string, atLogin: boolean): Promise<void>;
+  /** `level`: how much this computer's agents may do by themselves (its own permissions.json, docs §10.5). */
+  setup(roots: string, atLogin: boolean, level?: string): Promise<void>;
   /** Starts the node daemon (through the resident app when there is one) and waits for its API. */
   startDaemon(): Promise<NodeClient>;
   setupInfo(): { dir: string; agents: string[] };
@@ -116,6 +117,10 @@ export class Controller {
   private busy = false;
   private atLoginOn = false;
   private atLoginError?: string;
+  /** This computer's permission level: as saved, and as the running daemon has it (they differ until it reloaded). */
+  private level = "";
+  private levelRunning = "";
+  private levelError?: string;
   private pairReset = 0;
   /** Text that failed to send in a chat that isn't open: back in its box when it is opened. */
   private unsent = new Map<string, string>();
@@ -250,6 +255,7 @@ export class Controller {
     this.mode = "app";
     this.problem = undefined;
     await this.refresh();
+    void this.loadLevel();
     clearInterval(this.timer);
     this.timer = setInterval(() => void this.refresh(), this.d.pollMs ?? 1500);
     this.events?.abort();
@@ -257,11 +263,32 @@ export class Controller {
     void client.events((ev) => this.onEvent(ev), this.events.signal);
   }
 
+  /** This computer's permission level, from its daemon (one from before the setting has no such answer: no row). */
+  private async loadLevel() {
+    const c = this.client;
+    if (!c) return;
+    try {
+      const r = await c.level();
+      if (c !== this.client) return;
+      const changed = r.level !== this.level || r.running !== this.levelRunning;
+      this.level = r.level; this.levelRunning = r.running;
+      if (changed) this.render();
+    } catch { /* an older daemon, or one that is reloading: asked again */ }
+  }
+
   /** The status, then whatever follows from it: chats to load, avatars, the pairing form to clear. */
   async refresh() {
     if (!this.client || this.stopped) return;
+    // A saved level the daemon doesn't run with yet: it is reloading (or waits for turns to end); ask until it has.
+    if (this.level !== this.levelRunning || !this.level) void this.loadLevel();
     try { this.status = await this.client.status(); this.statusError = undefined; }
-    catch (e) { this.status = undefined; this.statusError = msg(e); }
+    catch (e) {
+      // The daemon reloaded (a changed permission level does that) or was started again: its API is at another
+      // port then. Found again, the app goes on with it.
+      const again = await this.d.locate().catch(() => undefined);
+      if (again && "client" in again && again.client.base !== this.client.base) return this.useClient(again.client);
+      this.status = undefined; this.statusError = msg(e);
+    }
     const p = this.status?.pairing;
     const pairing = p ? `${p.state}${p.state === "waiting" ? p.code : ""}` : "";
     if (p?.state === "paired" && this.lastPairing.startsWith("waiting")) this.pairReset++;
@@ -580,9 +607,21 @@ export class Controller {
         this.busy = false; this.render();
         return;
       }
+      case "level": {
+        if (!c || !i.level || i.level === this.level) return;
+        this.busy = true; this.levelError = undefined; this.render();
+        try {
+          const r = await c.setLevel(i.level);
+          this.level = r.level; this.levelRunning = r.running;
+          // The daemon reloads by itself; one that can't (started by hand, without a restart handler) says so.
+          if (r.reload === "unavailable") this.levelError = this.t("Saved, but UniQlaw could not reload by itself. Quit it and start it again for the level to apply.");
+        } catch (e) { this.levelError = msg(e); }
+        this.busy = false; this.render();
+        return;
+      }
       case "setup": {
         this.busy = true; this.problem = undefined; this.render();
-        try { await this.d.setup(i.roots, i.atLogin); if (i.atLogin) this.atLoginOn = true; await this.useClient(await this.d.startDaemon()); }
+        try { await this.d.setup(i.roots, i.atLogin, i.level); if (i.atLogin) this.atLoginOn = true; await this.useClient(await this.d.startDaemon()); }
         catch (e) { this.problem = msg(e); }
         this.busy = false; this.render();
         return;
@@ -660,6 +699,7 @@ export class Controller {
       lang: this.lang(), ...(this.worker ? { worker: this.worker } : {}), sentReply: (text: string, at: number) => this.sentReplyOf(text, at), ...(this.d.sentFiles ? { imageOf: (n: string) => this.d.sentFiles!.imageOf(n) } : {}),
       fileOf: (id: string) => this.fileOf(id),
       atLogin: this.atLoginOn, ...(this.atLoginError ? { atLoginError: this.atLoginError } : {}), pairReset: this.pairReset });
+    Object.assign(v, { level: this.level, levelPending: !!this.level && this.level !== this.levelRunning, levelError: this.levelError ?? "" });
     // Apps only where the chats are (not while pairing).
     return v.view === "app" ? { ...v, ...this.apps.viewState() } : v;
   }

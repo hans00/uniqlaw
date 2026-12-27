@@ -284,3 +284,36 @@ msgstr "アプリ「{}」を削除しますか？"
 
 msgid "It is kept in the project's apps/.history folder."
 msgstr "プロジェクトの apps/.history フォルダーに残ります。"
+
+msgid "Permissions"
+msgstr "権限"
+
+msgid "What agents on this computer may do by themselves"
+msgstr "このコンピュータのエージェントが自分でできること"
+
+msgid "Locked"
+msgstr "ロック"
+
+msgid "Strict"
+msgstr "厳格"
+
+msgid "Moderate"
+msgstr "標準"
+
+msgid "Unrestricted"
+msgstr "制限なし"
+
+msgid "Agents here can only read. No edits, no commands, no web."
+msgstr "ここのエージェントは読み取りだけできます。編集、コマンド、ウェブは使えません。"
+
+msgid "Agents here edit files in their folder, and each edit is asked first. No commands, no web."
+msgstr "ここのエージェントは自分のフォルダ内のファイルを編集でき、編集のたびに確認されます。コマンドとウェブは使えません。"
+
+msgid "Agents here work by themselves anywhere on this computer."
+msgstr "ここのエージェントはこのコンピュータのどこでも自分で作業します。"
+
+msgid "Agents here work by themselves in their folder. Their own safeguards (Claude's auto mode, Codex's sandbox) stop risky steps or ask first."
+msgstr "ここのエージェントは自分のフォルダ内で自分で作業します。危険な操作は、それぞれの保護機能（Claude の auto モード、Codex のサンドボックス）が止めるか、確認します。"
+
+msgid "Saved. It applies once the turns running now have finished."
+msgstr "保存しました。実行中のターンが終わると適用されます。"

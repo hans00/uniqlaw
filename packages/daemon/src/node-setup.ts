@@ -4,7 +4,8 @@
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { parseSettings } from "@uniqlaw/core";
+import { parseSettings, type SecurityLevel } from "@uniqlaw/core";
+import { isPermissionLevel, PERMISSION_LEVELS, writePermissionLevel } from "./permissions-file.ts";
 
 /** `$XDG_DATA_HOME/uniqlaw/node` (default `~/.local/share/uniqlaw/node`). */
 export function defaultNodeProject(env: Record<string, string | undefined> = process.env, home = homedir()): string {
@@ -52,12 +53,20 @@ export function nodeSettings(o: { roots: string[]; agents: readonly NodeAgent[] 
   return settings;
 }
 
-/** Writes `<dir>/.uniqlaw/settings.json`; never over an existing one. Returns its path. */
-export function writeNodeProject(dir: string, o: { roots: string[]; agents: readonly NodeAgent[] }, home = homedir()): string {
+/** The level a computer's setup offers first (docs §10.5: the default everywhere, and what no file means). */
+export const NODE_DEFAULT_LEVEL: SecurityLevel = "moderate";
+
+/** Writes `<dir>/.uniqlaw/settings.json`; never over an existing one. Returns its path. `level`: how much this
+ *  computer's agents may do by themselves, written to its own `.uniqlaw/permissions.json` (docs §18.4: a computer's
+ *  permissions are its own, never a main daemon's); a permissions file that is already there keeps everything else.
+ *  None given: no file is written, which is the default level. */
+export function writeNodeProject(dir: string, o: { roots: string[]; agents: readonly NodeAgent[]; level?: SecurityLevel }, home = homedir()): string {
   const path = nodeSettingsPath(resolve(dir));
   if (existsSync(path)) throw new Error(`${path} already exists`);
+  if (o.level !== undefined && !isPermissionLevel(o.level)) throw new Error(`"${String(o.level)}" is not a permission level (${PERMISSION_LEVELS.join(", ")})`);
   const settings = nodeSettings(o, home);
   mkdirSync(join(resolve(dir), ".uniqlaw"), { recursive: true });
+  if (o.level !== undefined) writePermissionLevel(resolve(dir), o.level);
   writeFileSync(path, JSON.stringify(settings, null, 2) + "\n");
   return path;
 }

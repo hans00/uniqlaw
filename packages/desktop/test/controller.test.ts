@@ -29,6 +29,10 @@ function fakeNode() {
     deskCalls: [] as string[],
     on: undefined as ((e: LiveEvent) => void) | undefined,
     appCalls: [] as string[],
+    /** This computer's permission level: saved and running; absent: a daemon from before the setting. */
+    level: undefined as { level: string; running: string } | undefined,
+    reload: "requested" as "requested" | "unavailable",
+    levelCalls: [] as string[],
     app: { id: "desk", name: "Desk", tier: "ui", rev: 1, pinned: true, catalog: "uniqlaw:apps/v1", session: "app:desk", actions: { set: { type: "http" } }, seq: 1, data: { on: false },
       ui: [{ id: "root", component: "Column", children: ["sw"] }, { id: "sw", component: "Switch", label: "Lamp", value: { "@path": "/on" }, action: { event: { name: "set" } } }] },
   };
@@ -49,6 +53,13 @@ function fakeNode() {
     },
     deskScreen: (_v: string, ref: DeskRef) => ({ url: `ws://x/${ref.link ?? "here"}`, headers: {} }),
     events: async (on: (e: LiveEvent) => void) => { n.on = on; },
+    level: async () => { if (!n.level) throw new Error("HTTP 404"); return { ...n.level, levels: [] }; },
+    setLevel: async (level: string) => {
+      n.levelCalls.push(level);
+      if (n.fail) throw new Error("permissions.json was not changed");
+      n.level = { level, running: n.level!.running };
+      return { ...n.level, levels: [], reload: n.reload };
+    },
     // Apps (the main agent's): one app, "desk", with a switch.
     apps: async (link = "") => { n.appCalls.push(`list ${link}`); return { apps: link === "" ? [{ id: "desk", name: "Desk", tier: "ui", rev: 1, pinned: true }] : [] }; },
     appOpen: async (id: string, sub?: string, link = "") => { n.appCalls.push(`open ${id} ${link}`); return { sub: sub ?? "s1", ttlMs: 60_000, app: n.app }; },
@@ -339,5 +350,54 @@ test("the tray's pinned app for a window that has just opened: kept until the ma
   await Bun.sleep(5);
   expect([c.view().mode, c.view().current, c.view().app.id]).toEqual(["apps", "k2", "desk"]);
   expect(n.appCalls).toContain("open desk k2");
+  c.stop();
+});
+
+test("this computer's permission level: shown as its daemon says it, changed there, pending until the daemon runs with it", async () => {
+  // A daemon from before the setting: no level, no row.
+  const old = await started();
+  expect([old.c.view().level, old.c.view().levelPending]).toEqual(["", false]);
+  old.c.stop();
+
+  const { c, n } = await started([], undefined, (x) => { x.level = { level: "moderate", running: "moderate" }; });
+  expect([c.view().level, c.view().levelPending, c.view().levelError]).toEqual(["moderate", false, ""]);
+  // The level it has: nothing is sent.
+  await c.handle({ t: "level", level: "moderate" });
+  expect(n.levelCalls).toEqual([]);
+  // Another one: saved at the daemon, which reloads by itself; pending until it runs with it.
+  await c.handle({ t: "level", level: "strict" });
+  expect(n.levelCalls).toEqual(["strict"]);
+  expect([c.view().level, c.view().levelPending, c.view().levelError]).toEqual(["strict", true, ""]);
+  n.level = { level: "strict", running: "strict" };
+  await c.refresh();
+  await Bun.sleep(5);
+  expect([c.view().level, c.view().levelPending]).toEqual(["strict", false]);
+
+  // A daemon that can't reload by itself says so; the level is saved and stays pending.
+  n.reload = "unavailable";
+  await c.handle({ t: "level", level: "locked" });
+  expect([c.view().level, c.view().levelPending]).toEqual(["locked", true]);
+  expect(c.view().levelError).toContain("could not reload by itself");
+  // Not saved: what the daemon has stays shown, with why.
+  n.fail = true;
+  await c.handle({ t: "level", level: "unrestricted" });
+  expect([c.view().level, c.view().levelError]).toEqual(["locked", "permissions.json was not changed"]);
+  c.stop();
+});
+
+test("first run: the level picked on the setup page goes to the setup", async () => {
+  const { client } = fakeNode();
+  const calls: unknown[][] = [];
+  let set = false;
+  const c = new Controller({
+    locate: async () => (set ? { client } : { error: "not running" }), needsSetup: () => !set, setup: async (...a) => { calls.push(a); set = true; }, startDaemon: async () => client,
+    setupInfo: () => ({ dir: "/x", agents: ["claude"] }), atLogin: { get: async () => false, set: async () => {} }, avatarDir: "/nowhere",
+    send: () => {}, prefs: { get: () => ({ ...DEFAULT_PREFS }), set: () => {} }, pollMs: 60_000,
+  });
+  await c.start();
+  expect(c.view().view).toBe("setup");
+  await c.handle({ t: "setup", roots: "~", atLogin: false, level: "strict" });
+  expect(calls).toEqual([["~", false, "strict"]]);
+  expect(c.view().view).toBe("app");
   c.stop();
 });

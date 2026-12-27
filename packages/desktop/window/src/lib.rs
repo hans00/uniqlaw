@@ -121,6 +121,10 @@ pub struct State {
     pub pair_reset: i32,
     pub setup_dir: String,
     pub setup_agents: String,
+    /// This computer's permission level ("" = not known: no row), whether the daemon runs with it yet, and why not.
+    pub level: String,
+    pub level_pending: bool,
+    pub level_error: String,
     pub unavailable_message: String,
     /// "light" | "dark" (resolved), and the setting ("system" | "light" | "dark").
     pub theme: String,
@@ -568,6 +572,9 @@ impl Ui {
         w.set_pair_reset(s.pair_reset);
         w.set_setup_dir(s.setup_dir.as_str().into());
         w.set_setup_agents(s.setup_agents.as_str().into());
+        w.set_level(s.level.as_str().into());
+        w.set_level_pending(s.level_pending);
+        w.set_level_error(s.level_error.as_str().into());
         w.set_unavailable_message(s.unavailable_message.as_str().into());
         w.global::<Theme>().set_dark(s.theme != "light");
         let size = if s.font_size > 0. { s.font_size } else { 14. };
@@ -765,7 +772,9 @@ pub fn wire(ui: &Rc<Ui>, out: Rc<dyn Fn(Value)>) {
     let o = out.clone();
     w.on_stop_all(move || o(json!({ "t": "kill" })));
     let o = out.clone();
-    w.on_submit_setup(move |roots, at_login| o(json!({ "t": "setup", "roots": roots.as_str(), "atLogin": at_login })));
+    w.on_submit_setup(move |roots, at_login, level| o(json!({ "t": "setup", "roots": roots.as_str(), "atLogin": at_login, "level": level.as_str() })));
+    let o = out.clone();
+    w.on_set_level(move |level| o(json!({ "t": "level", "level": level.as_str() })));
     let o = out.clone();
     w.on_start_daemon(move || o(json!({ "t": "start" })));
     let o = out.clone();

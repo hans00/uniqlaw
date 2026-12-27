@@ -274,6 +274,22 @@ fn window_protocol() {
     assert_eq!(controls(w, "Light")[0].accessible_checked(), Some(true));
     ui.command(&state(json!({}))).unwrap();
     assert!(w.global::<uniqlaw_window::Theme>().get_dark());
+    // Permissions: this computer's own level. No row until its daemon has said it; picking one is an intent, and
+    // the note says while the daemon doesn't run with it yet, or why it won't.
+    assert!(!exists(w, "Strict"));
+    ui.command(&state(json!({ "level": "moderate" }))).unwrap();
+    assert_eq!(controls(w, "Moderate")[0].accessible_checked(), Some(true));
+    assert!(ElementHandle::find_by_accessible_label(w, "level: moderate").next().is_some());
+    assert!(ElementHandle::find_by_accessible_label(w, "level pending").next().is_none());
+    click(w, "Strict");
+    assert_eq!(take(), [json!({ "t": "level", "level": "strict" })]);
+    ui.command(&state(json!({ "level": "strict", "levelPending": true }))).unwrap();
+    assert_eq!(controls(w, "Strict")[0].accessible_checked(), Some(true));
+    assert!(ElementHandle::find_by_accessible_label(w, "level pending").next().is_some());
+    ui.command(&state(json!({ "level": "strict", "levelPending": true, "levelError": "could not reload" }))).unwrap();
+    assert!(ElementHandle::find_by_accessible_label(w, "level error").next().is_some());
+    assert!(ElementHandle::find_by_accessible_label(w, "level pending").next().is_none());
+    ui.command(&state(json!({}))).unwrap();
     click(w, "Unpair Ops");
     assert!(take().is_empty());
     click(w, "Unpair");
@@ -313,8 +329,15 @@ fn window_protocol() {
 
     // First run, and the daemon not running.
     ui.command(&state(json!({ "view": "setup", "setupDir": "/home/u/.local/share/uniqlaw/node", "setupAgents": "Coding agents found: claude" }))).unwrap();
+    // The level the computer starts with is picked here: moderate unless another is.
+    assert_eq!(controls(w, "Moderate")[0].accessible_checked(), Some(true));
     click(w, "Set up and start");
-    assert_eq!(take(), [json!({ "t": "setup", "roots": "~", "atLogin": true })]);
+    assert_eq!(take(), [json!({ "t": "setup", "roots": "~", "atLogin": true, "level": "moderate" })]);
+    click(w, "Locked");
+    assert!(take().is_empty());
+    assert!(ElementHandle::find_by_accessible_label(w, "level: locked").next().is_some());
+    click(w, "Set up and start");
+    assert_eq!(take(), [json!({ "t": "setup", "roots": "~", "atLogin": true, "level": "locked" })]);
     ui.command(&state(json!({ "view": "unavailable", "unavailableMessage": "not running" }))).unwrap();
     click(w, "Start");
     assert_eq!(take(), [json!({ "t": "start" })]);
