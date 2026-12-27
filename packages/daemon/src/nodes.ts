@@ -140,7 +140,8 @@ class NodeLink implements ComputerLink {
       this.ws = ws;
       this.list = Array.isArray(f.workers) ? f.workers : [];
       this.offered = { profiles: Array.isArray(f.profiles) ? f.profiles.slice(0, 50) : [], roots: Array.isArray(f.roots) ? f.roots.map(String).slice(0, 50) : [] };
-      this.send({ t: "welcome", v: NODE_PROTOCOL, computer: this.name });
+      // Its workers run in the permission mode this daemon's own would (docs §18.4a); the computer may set its own.
+      this.send({ t: "welcome", v: NODE_PROTOCOL, computer: this.name, permissionModes: this.hub.manager.followedPermissionModes(this.offered.profiles) });
       this.hub.log.info("computer online", { computer: this.name, version: f.version, access: f.access ?? "connected" });
       clearTimeout(this.downTimer);
       // Connected: sync its open tasks (setAccess). Disconnected: its results wait until the user connects it.

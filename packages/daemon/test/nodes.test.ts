@@ -1461,3 +1461,42 @@ test("an HTML app over the link: the computer serves its files by the ticket alo
   expect((await api("POST", "/api/node/apps", { do: "open", id: "plants", ticket })).body.view.ticket).toBe(ticket);
   expect((await fetch(`${p.nodeBase}${folder}index.html`)).status).toBe(200);
 }, 60_000);
+
+test("a computer's workers run in the main daemon's Claude Code permission mode; the computer's own profile setting wins", async () => {
+  const modeFake = { module: join(FIX, "mode-provider.ts") };
+  const plugins = { "claude-tmux": modeFake, codex: modeFake };
+  const claude = (permissionMode?: string) => ({ provider: "claude-tmux", ...(permissionMode ? { options: { permissionMode } } : {}) });
+  const mainSettings = (mode?: string) => ({
+    plugins, bindings: { default: "main" },
+    profiles: { main: claude(mode), planner: claude("plan"), yolo: claude("bypassPermissions"), codex: { provider: "codex", options: { permissionMode: "auto" } } },
+  });
+  const p = await pair({ mainExtra: mainSettings("auto"), nodeExtra: {
+    plugins, bindings: { default: "claude" },
+    // claude: no profile of that name on the main daemon; planner, yolo, codex: one there; own: its own mode.
+    profiles: { claude: claude(), planner: claude(), yolo: claude(), own: claude("default"), codex: { provider: "codex" } },
+  } });
+  const run = async (name: string, profile: string) => (await p.main.manager.startWorker("global", { name, profile, computer: p.computer, task: "mode?", wait: true })).result;
+  // No profile of that name on the main daemon: its default profile's mode. The same name: that profile's.
+  expect(await run("a", "claude")).toEqual({ ok: true, text: "claude: auto" });
+  expect(await run("b", "planner")).toEqual({ ok: true, text: "planner: plan" });
+  // What this computer's profile says stays; bypassPermissions is never taken from a main daemon; codex has no mode.
+  expect(await run("c", "own")).toEqual({ ok: true, text: "own: default" });
+  expect(await run("d", "yolo")).toEqual({ ok: true, text: "yolo: none" });
+  expect(await run("e", "codex")).toEqual({ ok: true, text: "codex: none" });
+  // A worker of a worker is the same main daemon's; one started on this computer itself follows nobody.
+  expect((await p.node.manager.startWorker("worker:a", { name: "a2", profile: "claude", task: "mode?", wait: true })).result).toEqual({ ok: true, text: "claude: auto" });
+  expect((await p.node.manager.startWorker("global", { name: "here", profile: "claude", task: "mode?", wait: true })).result).toEqual({ ok: true, text: "claude: none" });
+
+  // The computer restarted while the main daemon is away: the worker opens as it did before.
+  await p.stopMain();
+  await p.stopNode();
+  await p.startNode();
+  expect((await p.node.manager.ask("global", "worker:a", "mode?", true)).result).toEqual({ ok: true, text: "claude: auto" });
+  // The main daemon no longer sets a mode: the worker's next session has none either.
+  const file = join(p.mainDir, ".uniqlaw", "settings.json");
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), ...mainSettings() }));
+  await p.startMain();
+  await waitFor(() => nodeOnline(p.main, p.computer), 15_000, "node reconnected");
+  await p.main.manager.stopWorker(`worker:a@${p.computer}`);
+  expect((await p.main.manager.ask("global", `worker:a@${p.computer}`, "mode?", true)).result).toEqual({ ok: true, text: "claude: none" });
+}, 60_000);
