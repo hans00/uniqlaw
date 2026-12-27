@@ -145,7 +145,7 @@ function bad(data) { return data.nope.x; }
 function wrong() { return { score: 1 }; }
 function huge() { return { data: { s: "x".repeat(1100 * 1024) } }; }`, { actions: { bad: { type: "script", function: "bad" }, wrong: { type: "script", function: "wrong" }, huge: { type: "script", function: "huge" } } });
   r.events.length = 0;
-  expect(await r.apps.run("game", "step", { by: 1 }, ME)).toEqual({ ok: true, run: expect.any(String) });
+  expect(await r.apps.run("game", "step", { by: 1 }, ME)).toEqual({ ok: true, run: expect.any(String), seq: 2 });
   expect(r.store.load("game")!.data).toEqual({ n: 1, who: "person", at: r.time.now, action: "step" });
   expect(r.events.filter((e) => e.op === "data")).toMatchObject([{ app: "game", patch: [{ op: "replace", path: "/n", value: 1 }, { op: "add", path: "/who", value: "person" }, { op: "add", path: "/at", value: r.time.now }, { op: "add", path: "/action", value: "step" }] }]);
   expect(await r.apps.run("game", "step", {}, ME)).toMatchObject({ ok: true, toast: "Two!" });
@@ -216,8 +216,8 @@ test("a script that hands the agent a prompt: the answer names the session, as a
   const r = rig();
   scripted(r, "quiz", `function step(data) { return { data: { n: data.n + 1 }, actions: data.n >= 1 ? [{ name: "judge", params: { score: data.n + 1 } }] : [] }; }`,
     { actions: { judge: { type: "agent", prompt: "The game is over: say something about the score.", session: "telegram:9" } } });
-  expect(await r.apps.run("quiz", "step", {}, ME)).toEqual({ ok: true, run: expect.any(String) });
-  expect(await r.apps.run("quiz", "step", {}, ME)).toEqual({ ok: true, run: expect.any(String), session: "telegram:9" });
+  expect(await r.apps.run("quiz", "step", {}, ME)).toEqual({ ok: true, run: expect.any(String), seq: 2 });
+  expect(await r.apps.run("quiz", "step", {}, ME)).toEqual({ ok: true, run: expect.any(String), session: "telegram:9", seq: 3 });
   expect(r.sent).toMatchObject([{ app: "quiz", action: "judge", channelKey: "telegram:9", deviceId: "dev1", text: expect.stringContaining('{"params":{"score":2}}') }]);
   r.apps.stop();
 });
@@ -348,10 +348,11 @@ test("the tools read logic.js before saving it; a revision brings its own logic 
   await expect(tools.app_save!({ id: "g", manifest, ui: ROOT, data: { n: 0 }, files: { "logic.js": "function step() {}" } })).rejects.toThrow('/manifest/actions/reset/function: logic.js has no function "reset"');
   expect(r.store.load("g")).toBeUndefined();
   // A logic.js no script action runs is not the sandbox's business: an HTML app's own browser script of that name
-  // saves, and so does a later change that leaves it as it is.
+  // is changed, and so is the rest of the app later with the file left as it is.
   const page = { id: "page", manifest: { name: "Page", tier: "html" }, html: "<!doctype html><script src=\"logic.js\"></script>" };
-  expect(await tools.app_save!({ ...page, files: { "logic.js": "document.querySelector('body').textContent = 'hi';" } })).toMatchObject({ saved: "page", rev: 1 });
-  expect(await tools.app_save!({ ...page, manifest: { name: "Page 2", tier: "html" } })).toMatchObject({ saved: "page", rev: 2 });
+  r.store.save("page", page);
+  expect(await tools.app_save!({ ...page, files: { "logic.js": "document.querySelector('body').textContent = 'hi';" } })).toMatchObject({ saved: "page", rev: 2 });
+  expect(await tools.app_save!({ ...page, manifest: { name: "Page 2", tier: "html" } })).toMatchObject({ saved: "page", rev: 3 });
   const v1 = "function step(d) { return { data: { n: d.n + 1 } }; }\nfunction reset() { return { data: { n: 0 } }; }";
   expect(await tools.app_save!({ id: "g", manifest, ui: ROOT, data: { n: 0 }, files: { "logic.js": v1 } })).toEqual({ saved: "g", rev: 1, created: true });
   expect(await tools.app_get!({ id: "g" })).toMatchObject({ files: [{ path: "logic.js", bytes: v1.length }] });

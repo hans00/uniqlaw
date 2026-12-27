@@ -92,7 +92,7 @@ export interface AppView {
 /** An HTML app as a screen that opened it loads it: the address of its page, under the daemon's own address (a
  *  hub's prefix comes before it). Good while that screen keeps the app open. */
 export interface AppViewAddress { ticket: string; url: string }
-export type RunResult = { ok: true; run: string; toast?: string; session?: string } | { ok: false; run: string; error: string };
+export type RunResult = { ok: true; run: string; toast?: string; session?: string; /** The data's number once the action was done (a device's run): the change itself goes by the stream, and may get there later than this answer. */ seq?: number } | { ok: false; run: string; error: string };
 type By = ({ device: Device } | { source: string; into?: string }) & { /** Runs asked for by a script: how deep this one is, and how many more may follow in all. */ chain?: { depth: number; budget: { left: number; /** This run already counted against the once-a-second rule. */ outside?: boolean } } };
 
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -333,7 +333,7 @@ export class Apps {
         this.logAction(id, { device: device.name, action: name, type: action.type, ok: true, ms: this.now() - started });
         if ("tell" in action && action.tell) this.d.note(this.sessionOf(id, a.manifest.session), `the owner used the app "${id}"`, `They ran its action "${name}".`);
       } else this.sourceState(id, (by as { source: string }).source, name, run, undefined);
-      return { ok: true, run, ...done };
+      return { ok: true, run, ...done, ...(device ? { seq: this.d.store.load(id)?.seq } : {}) };
     } catch (e) {
       const error = redact(e instanceof AppError || e instanceof TemplateError || e instanceof ActionError || e instanceof CommandError ? e.message : `failed: ${message(e)}`, secrets).slice(0, 500);
       if (device) {

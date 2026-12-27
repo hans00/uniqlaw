@@ -291,6 +291,22 @@ describe("an app made of a page of its own", () => {
     return { posts, toasts, opened, sent, link, say, ask, set: (d: BridgeJson) => { data = d; }, night: () => { dark = true; } };
   };
 
+  test("an action's answer waits for the change it made, which comes by the stream and may come later", async () => {
+    let data: BridgeJson = { n: 1 }, arrive = (): void => {};
+    const waited: number[] = [];
+    const host = pageHost({ post: async () => ({ ok: true, run: "r1", seq: 7 }), data: () => data, dark: () => false, locale: "en", open: () => {}, toast: () => {}, words: String,
+      reached: (seq) => { waited.push(seq); return new Promise((ok) => { arrive = () => { data = { n: 2 }; ok(); }; }); } });
+    const sent: Rpc[] = [];
+    const link = new PageLink({ host, view: () => view, at: () => view, inject: (js) => { new Function("window", js)({ __uniqlawDeliver: (m: Rpc) => { sent.push(m); } }); } });
+    link.heard(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "bump", arguments: {} } }));
+    await new Promise((r) => setTimeout(r, 5));
+    expect(waited).toEqual([7]);
+    expect(sent).toEqual([]);
+    arrive();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(sent).toMatchObject([{ id: 1, result: { structuredContent: { data: { n: 2 } } } }]);
+  });
+
   test("what the page asks for becomes the daemon's calls", async () => {
     const w = world({ "actions/lamp%2Fon": { ok: true, run: "r1", toast: "On" }, "actions/broken": new Error("no such action") });
     const init = await w.ask(1, "ui/initialize") as { result: { hostContext: Record<string, unknown> } };

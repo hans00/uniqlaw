@@ -16,7 +16,7 @@ export interface AppDoc extends AppSummary {
   tiles?: { url: string; credit: string };
 }
 /** What running an action answers. */
-export type RunResult = { ok: true; run: string; toast?: string; session?: string } | { ok: false; run?: string; error: string };
+export type RunResult = { ok: true; run: string; toast?: string; session?: string; seq?: number } | { ok: false; run?: string; error: string };
 export type AppEvent =
   | { type: "app"; op: "data"; app: string; seq: number; patch: PatchOp[]; at: number }
   | { type: "app"; op: "def" | "removed"; app: string; rev: number; at: number }
@@ -33,6 +33,25 @@ export class AppState {
    *  only a later button sends. */
   private local = new Map<string, { value: Json; sent?: boolean }>();
 
+  private awaited: { seq: number; done: () => void }[] = [];
+
+  /** Done once this copy has the data as it was at `seq`, or after `ms`. An action's answer and the change it made
+   *  come two ways (the call, the stream) and in either order: who answers a page with the data waits for this. */
+  reached(seq: number, ms = 1500): Promise<void> {
+    if (this.doc.seq >= seq) return Promise.resolve();
+    return new Promise((ok) => {
+      const w = { seq, done: () => { clearTimeout(timer); ok(); } };
+      const timer = setTimeout(() => { this.awaited = this.awaited.filter((x) => x !== w); ok(); }, ms);
+      this.awaited.push(w);
+    });
+  }
+  private caughtUp(): void {
+    if (!this.awaited.length) return;
+    const now = this.awaited.filter((w) => this.doc.seq >= w.seq);
+    this.awaited = this.awaited.filter((w) => this.doc.seq < w.seq);
+    for (const w of now) w.done();
+  }
+
   constructor(doc: AppDoc) { this.doc = doc; this.surface = surfaceOf(doc.ui, doc.data, doc.id); this.redraw(); }
 
   /** A fresh copy from the daemon, after something was missed (a reconnect, a refresh, a new definition). What the
@@ -43,6 +62,7 @@ export class AppState {
     for (const [path, o] of [...this.local]) if (o.sent || JSON.stringify(getAt(before, path) ?? null) !== JSON.stringify(getAt(doc.data, path) ?? null)) this.local.delete(path);
     this.doc = doc;
     this.redraw();
+    this.caughtUp();
   }
 
   private redraw(): void {
@@ -65,6 +85,7 @@ export class AppState {
     // What the daemon now says about a place wins over what was set here.
     for (const op of ev.patch) for (const path of "from" in op ? [op.path, op.from] : [op.path]) this.forget(path);
     this.redraw();
+    this.caughtUp();
     return "data";
   }
 

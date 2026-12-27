@@ -411,7 +411,8 @@ export class AppsController {
       context: () => ({ theme: (this.d.dark?.() ?? true) ? "dark" : "light", locale: this.d.lang(), platform: "desktop", timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
       data: () => (s.state?.doc.data ?? {}) as BridgeJson,
       action: async (name, args) => {
-        try { const r = await client().appAction(s.id, name, args, s.link); return { ok: true, ...(r.toast ? { toast: r.toast } : {}) }; }
+        // (The page is answered with the data: what the action changed comes by the stream, so wait for it.)
+        try { const r = await client().appAction(s.id, name, args, s.link); if (r.seq !== undefined) await s.state?.reached(r.seq); return { ok: true, ...(r.toast ? { toast: r.toast } : {}) }; }
         catch (e) { return { ok: false, error: msg(e) }; }
       },
       message: async (text) => { await client().appMessage(s.id, text, s.link); },

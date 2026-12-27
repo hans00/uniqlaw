@@ -165,6 +165,7 @@ export function AppScreen({ navigation, route }: ScreenProps<"App">) {
   const web = useMemo(() => pageHost({
     post: (path, body) => call(server, `${base}/${path}`, body),
     data: () => ref.current?.doc.data ?? null,
+    reached: (seq) => ref.current?.reached(seq) ?? Promise.resolve(),
     dark: () => dark.current,
     locale,
     open: (url) => Linking.openURL(url),

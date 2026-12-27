@@ -116,7 +116,7 @@ test("a console opens an app, presses, and every change comes as an event; the h
   expect(h.seen[0]).toMatchObject({ method: "GET", auth: "Bearer hub-secret-token" });
 
   const press = await call("POST", "/api/apps/desk/actions/toggle", { params: { entity: "light.desk" } });
-  expect(press).toEqual({ status: 200, body: { ok: true, run: expect.any(String), toast: "Done" } });
+  expect(press).toEqual({ status: 200, body: { ok: true, run: expect.any(String), toast: "Done", seq: expect.any(Number) } });
   expect(h.seen.find((r) => r.method === "POST")).toMatchObject({ path: "/api/services/light/toggle", body: '{"entity_id":"light.desk"}' });
   // The next poll brings the new state, as a patch every screen applies.
   await until(() => appEvents(events).some((e) => e.op === "data" && JSON.stringify(e.patch).includes('"on"')), 6000);
@@ -153,7 +153,7 @@ test("an agent action is a turn of the app's own session, answered in the consol
   const { tool, call, events, d } = await setup();
   await tool("app_save", { id: "desk", ...ROOM });
   const r = await call("POST", "/api/apps/desk/actions/why", { params: { since: "this morning" } });
-  expect(r.body).toEqual({ ok: true, run: expect.any(String), session: "app:desk" });
+  expect(r.body).toEqual({ ok: true, run: expect.any(String), session: "app:desk", seq: expect.any(Number) });
   await until(() => events.some((e) => e.type === "console" && e.channelKey === "app:desk" && (e.op === "send" || e.op === "edit") && !!e.text?.includes("echo:")));
   expect(events.find((e) => e.type === "console" && e.channelKey === "app:desk")).toMatchObject({ deviceId: "local" });
   await until(() => d.manager.runtimes.get("app:desk")?.state === "idle");

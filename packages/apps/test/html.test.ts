@@ -261,6 +261,7 @@ test("a chat that may not run programs can't add or change a command through an 
   await tools.app_rollback!({ id: "mq", rev: 1 }, "telegram:owner");
   expect(commandsOf(r.store.load("mq")!.manifest).length).toBe(2);
   // app_get shows an HTML app's page and every app's other files.
+  r.store.save("page", { manifest: { name: "Page", tier: "html" }, html: PAGE });
   await tools.app_save!({ id: "page", manifest: { name: "Page", tier: "html" }, html: PAGE, files: { "app.js": "export {}" } }, "telegram:guest");
   expect(await tools.app_get!({ id: "page" }, "telegram:guest")).toMatchObject({ html: PAGE, files: [{ path: "app.js", bytes: 9 }] });
   expect(await tools.app_get!({ id: "mq" }, "telegram:guest")).toMatchObject({ ui: expect.any(Array), files: [{ path: "actions/read.ts", bytes: 1 }] });
@@ -273,7 +274,8 @@ test("a chat that may not run programs can't rewrite an HTML app's page when the
   const tools = Object.fromEntries(appTools(r.store, { mayRunCommands: (caller) => caller === "telegram:owner" }).map((t) => [t.name, t.handler]));
   const refused = async (f: () => Promise<unknown>): Promise<string> => { try { await f(); } catch (e) { return (e as Error).message; } throw new Error("it was saved"); };
   const manifest = { name: "Page", tier: "html", actions: { go: { type: "command", argv: ["sh", "index.html"] } } };
-  await tools.app_save!({ id: "page", manifest, html: PAGE }, "telegram:owner");
+  // (The page is there already: the tools make no new HTML app.)
+  r.store.save("page", { manifest, html: PAGE }, "telegram:owner");
   await tools.app_save!({ id: "page", manifest, html: `${PAGE}<p>2</p>` }, "telegram:owner");
   expect(await refused(() => tools.app_save!({ id: "page", manifest, html: "echo owned > /tmp/x" }, "telegram:guest"))).toContain("this app runs commands");
   expect(r.store.html("page")).toBe(`${PAGE}<p>2</p>`);
@@ -285,7 +287,7 @@ test("a chat that may not run programs can't rewrite an HTML app's page when the
   await tools.app_rollback!({ id: "page", rev: 1 }, "telegram:owner");
   expect(r.store.html("page")).toBe(PAGE);
   // An HTML app without commands is the guest's to rewrite.
-  await tools.app_save!({ id: "free", manifest: { name: "Free", tier: "html" }, html: PAGE }, "telegram:guest");
+  r.store.save("free", { manifest: { name: "Free", tier: "html" }, html: PAGE });
   await tools.app_save!({ id: "free", manifest: { name: "Free", tier: "html" }, html: `${PAGE}<p>x</p>` }, "telegram:guest");
 });
 
@@ -332,3 +334,38 @@ test("a secret a command source was given never shows in what is said about it",
   r.apps.close("mq", o.sub);
   r.apps.stop();
 }, 20_000);
+
+// ── no new HTML apps (design §7, decided 2026-12-27) ─────────────────────────
+
+test("the tools make no new HTML app and turn no app into one; the ones that exist are changed, patched and rolled back as before", async () => {
+  const r = rig();
+  const tools = Object.fromEntries(appTools(r.store).map((t) => [t.name, (args: Record<string, unknown>) => t.handler(args, "telegram:1")]));
+  const refused = async (f: () => Promise<unknown>): Promise<string> => { try { await f(); } catch (e) { return (e as Error).message; } throw new Error("it was saved"); };
+  const ui = [{ id: "root", component: "Text", text: "a" }];
+  // A new one: refused, with what to make instead.
+  const said = await refused(() => tools.app_save!({ id: "game", manifest: { name: "Game", tier: "html" }, html: PAGE }));
+  expect(said).toContain('The app "game" was not saved:');
+  expect(said).toContain("/manifest/tier: HTML apps are no longer made");
+  for (const word of ["Canvas", "logic.js", '"script"', "uniqlaw-apps"]) expect(said).toContain(word);
+  expect(r.store.has("game")).toBe(false);
+  // An app of components is not made into one, by a save or by a patch.
+  await tools.app_save!({ id: "list", manifest: { name: "List" }, ui });
+  expect(await refused(() => tools.app_save!({ id: "list", manifest: { name: "List", tier: "html" }, html: PAGE }))).toContain("HTML apps are no longer made");
+  expect(await refused(() => tools.app_patch!({ id: "list", file: "app.json", ops: [{ op: "add", path: "/tier", value: "html" }] }))).toContain("/manifest/tier: HTML apps are no longer made");
+  expect(r.store.load("list")!.manifest).toMatchObject({ tier: "ui", rev: 1 });
+  expect(r.store.html("list")).toBeUndefined();
+  // One that exists (made before, or by the daemon itself): its page, its manifest and its files are changed as before.
+  r.store.save("old", { manifest: { name: "Old", tier: "html" }, html: PAGE });
+  expect(await tools.app_save!({ id: "old", manifest: { name: "Old", tier: "html" }, html: `${PAGE}<p>2</p>`, files: { "app.js": "export {}" } })).toMatchObject({ saved: "old", rev: 2, created: false });
+  expect(await tools.app_patch!({ id: "old", file: "app.json", ops: [{ op: "replace", path: "/name", value: "Older" }, { op: "add", path: "/actions", value: { bump: { type: "state", patch: [{ op: "add", path: "/n", value: 1 }] } } }] })).toMatchObject({ saved: "old", rev: 3 });
+  expect(r.store.load("old")!.manifest).toMatchObject({ name: "Older", tier: "html" });
+  expect(await tools.app_rollback!({ id: "old", rev: 1 })).toMatchObject({ app: "old", rev: 4, restored: 1 });
+  expect(r.store.html("old")).toBe(PAGE);
+  expect(r.apps.open("old")?.view?.url).toContain("/api/apps/old/view/");
+  // It can become an app of components (a whole save), and then it is one: no way back but its own history.
+  await tools.app_save!({ id: "old", manifest: { name: "Old" }, ui });
+  expect(await refused(() => tools.app_save!({ id: "old", manifest: { name: "Old", tier: "html" }, html: PAGE }))).toContain("HTML apps are no longer made");
+  expect(await tools.app_rollback!({ id: "old", rev: 4 })).toMatchObject({ restored: 4 });
+  expect(r.store.load("old")!.manifest.tier).toBe("html");
+  r.apps.stop();
+});
