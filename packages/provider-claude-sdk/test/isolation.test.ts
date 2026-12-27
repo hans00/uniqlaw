@@ -43,12 +43,14 @@ test("chat session keeps user settings sources and extraArgs", async () => {
   expect(o.extraArgs).toEqual({ "add-dir": "/home/op" });
 });
 
-test("permission mode is always default, whatever the level or rules (allow * / deny * included)", async () => {
+test("permission mode comes from the level (docs §10.5): auto at moderate / unrestricted, default at strict / locked; never bypass", async () => {
   const mode = async (p: PermissionPolicy) => (await start(false, p)).permissionMode;
-  expect(await mode(DEFAULT_PERMISSIONS)).toBe("default");
+  expect(await mode(DEFAULT_PERMISSIONS)).toBe("auto");
+  expect(await mode({ ...DEFAULT_PERMISSIONS, level: "strict" })).toBe("default");
+  expect(await mode({ ...DEFAULT_PERMISSIONS, level: "locked" })).toBe("default");
   for (const action of ["allow", "deny"] as const) {
     const o = await start(false, { ...DEFAULT_PERMISSIONS, level: "unrestricted", rules: parseRules([{ rule: "*", action }]) });
-    expect(o.permissionMode).toBe("default");
+    expect(o.permissionMode).toBe("auto");
     expect(o.allowDangerouslySkipPermissions).toBeUndefined();
   }
 });

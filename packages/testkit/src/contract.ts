@@ -132,7 +132,9 @@ export function runProviderContract(provider: AgentProvider, o: ContractOptions 
 
     t("S2", "permission allow + deny", async () => {
       if (!provider.capabilities(spec("x").profile).permissionCallback) return;
-      const { sess, ev } = await openS(spec("s2"));
+      // A `default` rule keeps the session in its provider's asking mode (docs §10.5 "Levels and native modes"): at
+      // the default level alone, Claude's auto mode or codex's sandbox would run this without a request.
+      const { sess, ev } = await openS(spec("s2", { permissions: { rules: [...DEFAULT_PERMISSIONS.rules, ...parseRules([{ rule: "Bash", action: "default" }])] } }));
       ev.autoAllow = false;
       const f1 = join(work, `s2-${run}.txt`), f2 = join(work, `s2-deny-${run}.txt`);
       rmSync(f1, { force: true }); rmSync(f2, { force: true });

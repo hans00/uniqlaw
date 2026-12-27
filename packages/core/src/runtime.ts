@@ -85,9 +85,9 @@ export interface RuntimeHost {
   /** This session's permissions (.uniqlaw/permissions.json for its channel, kind and profile; docs §10.5). Default:
    *  the profile's baseline. */
   permissionsFor?(channelKey: string, profile: Profile): PermissionPolicy;
-  /** The profile this session is opened with now. What is set per session (on a paired computer: the permission
-   *  mode and model proxy of the main daemon a worker is for, docs §18.4a) may have changed since this runtime was
-   *  made, and a runtime outlives its sessions. Default: the profile it was made with. */
+  /** The profile this session is opened with now. What is set per session (on a paired computer: the model proxy of
+   *  the main daemon a worker is for, docs §18.8) may have changed since this runtime was made, and a runtime
+   *  outlives its sessions. Default: the profile it was made with. */
   profileAtOpen?(channelKey: string, profile: Profile): Profile;
   /** Issue an MCP Gateway token for this channel. */
   gatewayFor(channelKey: string): { url: string; token: string; toolNames: string[]; permissionHookUrl?: string } | undefined;

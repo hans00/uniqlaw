@@ -17,16 +17,31 @@ const A2A = () => resolvePermissions(parsePermissionsFile(DEFAULT_PERMISSIONS_FI
 describe("permissions", () => {
   test("always pins the mode and disallows native cross-session tools", () => {
     const a = buildPermissionArgs(DEFAULT_PERMISSIONS);
-    expect(a.slice(0, 2)).toEqual(["--permission-mode", "default"]);
+    expect(a.slice(0, 2)).toEqual(["--permission-mode", "auto"]);
+    expect(buildPermissionArgs({ ...DEFAULT_PERMISSIONS, level: "strict" }).slice(0, 2)).toEqual(["--permission-mode", "default"]);
+    expect(buildPermissionArgs(DEFAULT_PERMISSIONS, { remote: true }).slice(0, 2)).toEqual(["--permission-mode", "default"]);
     const deny = a[a.indexOf("--disallowedTools") + 1];
     expect(deny).toContain("ListAgents");
     expect(deny).toContain("SendMessage");
   });
-  test("Claude's permission mode is always default, whatever the level or rules; the override is raw", () => {
+  test("Claude's permission mode comes from the level (docs §10.5): auto at moderate / unrestricted, else default; the override is raw", () => {
+    const want = { locked: "default", strict: "default", moderate: "auto", unrestricted: "auto" } as const;
     for (const level of ["locked", "strict", "moderate", "unrestricted"] as const) {
-      expect(permissionModeFor({ ...DEFAULT_PERMISSIONS, level })).toBe("default");
-      expect(permissionModeFor({ ...DEFAULT_PERMISSIONS, level, rules: parseRules([{ rule: "*", action: "allow" }]) })).toBe("default");
-      expect(permissionModeFor({ ...DEFAULT_PERMISSIONS, level, rules: parseRules([{ rule: "*", action: "deny" }]) })).toBe("default");
+      const p = { ...DEFAULT_PERMISSIONS, level, rules: presetRules(level) };
+      expect(permissionModeFor(p)).toBe(want[level]);
+      // allow / deny rules don't change it (the hook answers them under either mode); never bypassPermissions.
+      expect(permissionModeFor({ ...p, rules: [...p.rules, ...parseRules([{ rule: "*", action: "allow" }])] })).toBe(want[level]);
+      expect(permissionModeFor({ ...p, rules: [...p.rules, ...parseRules([{ rule: "*", action: "deny" }])] })).toBe(want[level]);
+      // Somebody else is to decide: a judge (shadow too), a `default` rule of the table, a remote caller.
+      const judge = { provider: "x", mode: "enforce" as const, allowAbove: 0.9, timeoutMs: 1000, audit: false };
+      expect(permissionModeFor({ ...p, judge })).toBe("default");
+      expect(permissionModeFor({ ...p, judge: { ...judge, mode: "shadow" } })).toBe("default");
+      expect(permissionModeFor({ ...p, rules: [...p.rules, ...parseRules([{ rule: "Bash(git push *)", action: "default" }])] })).toBe("default");
+      expect(permissionModeFor(p, undefined, { remote: true })).toBe("default");
+      // The profile's own setting wins at every level.
+      expect(permissionModeFor(p, "acceptEdits")).toBe("acceptEdits");
+      expect(permissionModeFor({ ...p, judge }, "auto")).toBe("auto");
+      expect(permissionModeFor(p, "default")).toBe("default");
     }
     expect(permissionModeFor(DEFAULT_PERMISSIONS, "acceptEdits")).toBe("acceptEdits");
     const s = buildPermissionArgs(DEFAULT_PERMISSIONS, { extraAllowed: ["mcp__uniqlaw"] });
@@ -57,7 +72,7 @@ describe("permissions", () => {
     }
     expect(claudeToolSets().strictMcp).toBe(false);
     expect(buildPermissionArgs(DEFAULT_PERMISSIONS, { extraAllowed: ["mcp__uniqlaw"] }))
-      .toEqual(["--permission-mode", "default", "--allowedTools", "mcp__uniqlaw", "--disallowedTools", "ListAgents SendMessage"]);
+      .toEqual(["--permission-mode", "auto", "--allowedTools", "mcp__uniqlaw", "--disallowedTools", "ListAgents SendMessage"]);
     // The strict preset's whole-tool denies reach the flags through the derived policy.
     const strict = toolPolicyOf(presetRules("strict"))!;
     expect(strict.mcp).toBe(true);

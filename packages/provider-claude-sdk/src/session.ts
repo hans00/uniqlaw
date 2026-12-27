@@ -48,7 +48,7 @@ export interface ClaudeSdkConfig {
 export interface ClaudeSdkProfileOptions {
   /** Default true. false → settingSources ["project","local"] (no user plugins/hooks/skills). */
   userSettings?: boolean;
-  /** Override the pinned permission mode (otherwise always `default`). */
+  /** Override the permission mode the level picks (docs §10.5: `auto` or `default`). */
   permissionMode?: string;
 }
 
@@ -105,7 +105,7 @@ export class ClaudeSdkSession implements AgentSession {
     };
 
     // "manual" is a TUI-only alias of "default".
-    const pinned = permissionModeFor(policy, opts.permissionMode);
+    const pinned = permissionModeFor(policy, opts.permissionMode, { remote: spec.remote });
     const mode: PermissionMode = pinned === "manual" ? "default" : pinned;
     const canUseTool: CanUseTool = (toolName, input, o) => this.onCanUseTool(toolName, input, o);
 

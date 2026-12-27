@@ -10,7 +10,7 @@ import {
   ApprovalAudit, type ApprovalJudge, type ApprovalJudgeConfig, loadPermissionsFile, permissionsWarnings, resolvePermissions, type PermissionsFile, ChannelSupervisor, withDeadline, type SupervisorOptions,
   HealthMonitor, type HealthOptions,
   type AgentProvider, type Credential, type Logger, type PlatformAdapter, type PluginContext, type PluginDef,
-  type Profile, type Scheduler, type SecretRef, type Settings, type SessionContext, type SystemPromptParts, type Transcriber, type Transport, type RuntimeEvent, WORKER_PREFIX, takesPermissionMode,
+  type Profile, type Scheduler, type SecretRef, type Settings, type SessionContext, type SystemPromptParts, type Transcriber, type Transport, type RuntimeEvent, WORKER_PREFIX,
 } from "@uniqlaw/core";
 import { acquireLock, claim, deriveInstanceId, listInstances, registerInstance, stateDirOf, transportAddr, writeRuntime } from "./instance.ts";
 import { identityFrom, startApi } from "./api.ts";
@@ -489,20 +489,12 @@ const ds = settings.computers.desktop!;
       // `/model/<api>` (no link named): a worker no main daemon started, or link "": the first link, or the only one.
       gateway.addRoute("/model/", nodeModelRoute({ link: (id) => { const u = l.get(id) ?? (id === "" && l.size === 1 ? l.first() : undefined); return u ? { main: u.main, token: u.config.token } : undefined; },
         localToken: localProxyToken(stateDir).token, log: log.child("model-proxy") }));
-      // A worker a main daemon started here follows that main daemon (one started on this computer itself does not).
-      manager.setProfileAdjust((key, p) => {
-        if (!manager.workerMeta(key)) return p;
+      // A worker's `main:<api>` profile spends the key of the main daemon that started it.
+      if (proxyToken) manager.setProfileAdjust((key, p) => {
+        if (!p.credential?.startsWith(MAIN_CREDENTIAL_PREFIX) || !manager.workerMeta(key)) return p;
         const id = ownerLink(rootOwner(manager, key));
-        if (id === undefined) return p;
-        let out = p;
-        // Its `main:<api>` profile spends that main daemon's key (link "": the route without a link, as built).
-        if (proxyToken && id && p.credential?.startsWith(MAIN_CREDENTIAL_PREFIX)) {
-          out = { ...out, credentialResolved: proxyCredential(p.credential.slice(MAIN_CREDENTIAL_PREFIX.length) as ModelApi, gwBase, proxyToken.file, id) };
-        }
-        // Its Claude Code permission mode is that main daemon's, unless this computer's profile sets one (docs §18.4a).
-        const mode = takesPermissionMode(p.provider) && p.options.permissionMode === undefined ? l.get(id)?.permissionMode(p.name) : undefined;
-        if (mode) out = { ...out, options: { ...out.options, permissionMode: mode } };
-        return out;
+        if (!id) return p;
+        return { ...p, credentialResolved: proxyCredential(p.credential.slice(MAIN_CREDENTIAL_PREFIX.length) as ModelApi, gwBase, proxyToken.file, id) };
       });
       const nopt = opts.node?.notifications;
       if (nodeConfig.notifications !== false && nopt !== false && (nopt || process.env.NODE_ENV !== "test")) {

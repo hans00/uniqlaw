@@ -7,8 +7,8 @@ import type { AppServer } from "../src/rpc.ts";
 
 const table = (rules: Pick<PermissionRule, "rule" | "action">[]) => [...presetRules("moderate"), ...parseRules(rules)];
 
-test("policy mapping by level: always \"untrusted\", the sandbox from the level", () => {
-  expect(policyFor(DEFAULT_PERMISSIONS, "/w")).toMatchObject({ approvalPolicy: "untrusted", sandbox: "workspace-write", sandboxPolicy: { type: "workspaceWrite", writableRoots: ["/w"], networkAccess: true } });
+test("policy mapping by level: the sandbox and the approval policy (docs §10.5 \"Levels and native modes\")", () => {
+  expect(policyFor(DEFAULT_PERMISSIONS, "/w")).toMatchObject({ approvalPolicy: "on-request", sandbox: "workspace-write", sandboxPolicy: { type: "workspaceWrite", writableRoots: ["/w"], networkAccess: true } });
   expect(policyFor({ ...DEFAULT_PERMISSIONS, level: "locked" }, "/w")).toMatchObject({ sandbox: "read-only" });
   expect(policyFor({ ...DEFAULT_PERMISSIONS, level: "strict" }, "/w").sandboxPolicy).toMatchObject({ networkAccess: false });
   // `allow *` → "never": codex asks nothing, so nothing approved leaves the sandbox (an approved command would).
@@ -17,7 +17,21 @@ test("policy mapping by level: always \"untrusted\", the sandbox from the level"
   expect(policyFor({ ...DEFAULT_PERMISSIONS, level: "locked", rules: table([{ rule: "*", action: "allow" }, { rule: "Bash(git push *)", action: "default" }]) }, "/w"))
     .toMatchObject({ approvalPolicy: "never", sandbox: "read-only" });
   expect(policyFor({ ...DEFAULT_PERMISSIONS, rules: table([{ rule: "*", action: "allow" }, { rule: "*", action: "default" }]) }, "/w").approvalPolicy).toBe("untrusted");
-  expect(policyFor({ ...DEFAULT_PERMISSIONS, rules: table([{ rule: "Bash", action: "allow" }]) }, "/w").approvalPolicy).toBe("untrusted");
+  expect(policyFor({ ...DEFAULT_PERMISSIONS, rules: table([{ rule: "Bash", action: "allow" }]) }, "/w").approvalPolicy).toBe("on-request");
+  // moderate / unrestricted: codex's own "on-request" (what the sandbox allows runs unasked); strict / locked ask.
+  const at = (level: "locked" | "strict" | "moderate" | "unrestricted", extra: object = {}, o: Parameters<typeof policyFor>[4] = {}) =>
+    policyFor({ ...DEFAULT_PERMISSIONS, level, rules: presetRules(level), ...extra }, "/w", undefined, undefined, o).approvalPolicy;
+  expect((["locked", "strict", "moderate", "unrestricted"] as const).map((l) => at(l))).toEqual(["untrusted", "untrusted", "on-request", "on-request"]);
+  // Somebody else is to decide: a judge (shadow too), a `default` rule of the table, a remote caller.
+  const judge = { provider: "x", mode: "enforce" as const, allowAbove: 0.9, timeoutMs: 1000, audit: false };
+  expect(at("moderate", { judge })).toBe("untrusted");
+  expect(at("moderate", { judge: { ...judge, mode: "shadow" as const } })).toBe("untrusted");
+  expect(at("unrestricted", { rules: [...presetRules("unrestricted"), ...table([{ rule: "Bash(git push *)", action: "default" }])] })).toBe("untrusted");
+  expect(at("moderate", {}, { remote: true })).toBe("untrusted");
+  // The profile's own setting is taken as is, at any level.
+  expect(at("locked", {}, { approvalPolicy: "on-request" })).toBe("on-request");
+  expect(at("moderate", {}, { approvalPolicy: "untrusted" })).toBe("untrusted");
+  expect(at("moderate", { rules: table([{ rule: "*", action: "allow" }]) }, { approvalPolicy: "untrusted" })).toBe("untrusted");
 });
 
 test("thread config disables cross-session features and wires the gateway", () => {
@@ -235,7 +249,7 @@ function fakeSession() {
 test("session maps notifications to AgentEvents and sends full settings each turn", async () => {
   const { s, sent, events } = fakeSession();
   await s.send({ text: "hi", attachments: [{ kind: "image", path: "/a.png" }] });
-  expect(sent[0]!.params).toMatchObject({ threadId: "th", model: "m1", effort: "low", approvalPolicy: "untrusted", input: [{ type: "text", text: "hi" }, { type: "localImage", path: "/a.png" }] });
+  expect(sent[0]!.params).toMatchObject({ threadId: "th", model: "m1", effort: "low", approvalPolicy: "on-request", input: [{ type: "text", text: "hi" }, { type: "localImage", path: "/a.png" }] });
   s.onNotification("turn/started", { threadId: "th", turn: { id: "t1" } });
   s.onNotification("item/agentMessage/delta", { threadId: "th", itemId: "m", delta: "PO" });
   s.onNotification("item/started", { threadId: "th", item: { type: "commandExecution", id: "c", command: "ls" } });

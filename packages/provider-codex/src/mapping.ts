@@ -4,7 +4,7 @@ import { accessSync, constants } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, relative } from "node:path";
 import {
-  decide, expandHome, groupAllowed, resolveSecret, ruleRequest, type CompiledPathRule, type Credential, type ParsedRule,
+  decide, expandHome, groupAllowed, nativeAutonomy, resolveSecret, ruleRequest, type CompiledPathRule, type Credential, type ParsedRule,
   type PermissionPolicy, type RuleRequest, type ToolPolicy,
 } from "@uniqlaw/core";
 import type { AskForApproval } from "./protocol/v2/AskForApproval";
@@ -21,19 +21,31 @@ export interface CodexPolicy {
   profile?: { id: string; config: Record<string, unknown> };
 }
 
+/** Approval policies a profile may name (`options.approvalPolicy`); the level picks one of them otherwise. */
+export const APPROVAL_POLICIES = ["untrusted", "on-request", "never"] as const;
+export type CodexApprovalPolicy = (typeof APPROVAL_POLICIES)[number];
+
 /**
- * The rules allow everything (`allowsAll`: the last whole `*` rule is `allow`) → "never": codex runs everything in the
- * sandbox without asking; the PreToolUse hook holds the deny rules and refuses what a `default` rule leaves to approval
- * (nobody is asked). Otherwise "untrusted": codex asks before any command it doesn't consider safe, and the core gate
- * answers from the rule table (an allow rule runs it, else the judge, then the operator). The hook
- * (codexHookDecision) applies the table to every call before that, asked or not.
+ * The approval policy (docs §10.5 "Levels and native modes"):
+ *  - the rules allow everything (`allowsAll`: the last whole `*` rule is `allow`) → "never": codex runs everything in
+ *    the sandbox without asking; the PreToolUse hook holds the deny rules and refuses what a `default` rule leaves to
+ *    approval (nobody is asked);
+ *  - else the session's autonomy is "auto" (moderate / unrestricted, no judge, no `default` table rule, no remote
+ *    caller) → "on-request": what the sandbox allows runs without asking, and codex asks only to go beyond it (codex's
+ *    own "Auto" preset with workspace-write);
+ *  - else "untrusted": codex asks before any command it doesn't consider safe.
+ * What codex asks about, the core gate answers from the rule table (an allow rule runs it, else the judge, then the
+ * operator). The hook (codexHookDecision) applies the table to every call before that, asked or not.
+ * `o.approvalPolicy` (profile.options.approvalPolicy) is taken as is.
  * The sandbox comes from the security level. Caveat (codex 0.174, checked): a command the gate approves runs outside it,
  * whether the operator approved it or an allow rule did, unless the permissions profile has path-rule deny entries;
  * an approved apply_patch likewise writes where the profile is read-only. Under "never" nothing is approved, so nothing
  * leaves the sandbox.
  */
-export function policyFor(p: PermissionPolicy, cwd: string, toolPolicy?: ToolPolicy, pathRules?: CompiledPathRule[]): CodexPolicy {
-  const approvalPolicy: AskForApproval = allowsAll(p.rules) ? "never" : "untrusted";
+export function policyFor(p: PermissionPolicy, cwd: string, toolPolicy?: ToolPolicy, pathRules?: CompiledPathRule[],
+  o: { approvalPolicy?: CodexApprovalPolicy; remote?: boolean } = {}): CodexPolicy {
+  const approvalPolicy: AskForApproval = o.approvalPolicy
+    ?? (allowsAll(p.rules) ? "never" : nativeAutonomy(p, { remote: o.remote }) === "auto" ? "on-request" : "untrusted");
   const roots = [cwd, ...(p.dirScope ?? [])];
   // Path rules need the profile too: without a tool policy it is the one equivalent to the level's legacy sandbox.
   const profile = toolPolicy || pathRules?.length

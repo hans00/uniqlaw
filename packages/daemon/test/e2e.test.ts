@@ -34,7 +34,7 @@ beforeAll(async () => {
     queue: { debounceMs: 0 },
     plugins: { telegram: { token: api.token, allowedUserIds: [String(USER)], apiBase: api.apiBase, pollSeconds: 1 } },
   }));
-  writeFileSync(join(dir, ".uniqlaw", "permissions.json"), JSON.stringify({ level: "moderate", timeoutSec: 120 }));
+  writeFileSync(join(dir, ".uniqlaw", "permissions.json"), JSON.stringify({ level: "moderate", timeoutSec: 120, rules: [{ rule: "Bash", action: "default" }] }));
   daemon = await startDaemon(dir);
 });
 
@@ -93,7 +93,7 @@ test.skipIf(!E2E)("daemon restart reattaches to the live tmux session", async ()
   await daemon!.stop();
   const has = Bun.spawnSync(["tmux", "-L", `uniqlaw-${sid}`, "ls"]).stdout.toString();
   expect(has).toMatch(/uq-/); // tmux survived the daemon
-  writeFileSync(join(dir, ".uniqlaw", "permissions.json"), JSON.stringify({ level: "moderate", timeoutSec: 120 }));
+  writeFileSync(join(dir, ".uniqlaw", "permissions.json"), JSON.stringify({ level: "moderate", timeoutSec: 120, rules: [{ rule: "Bash", action: "default" }] }));
   daemon = await startDaemon(dir);
   const before = texts().length;
   dm("What exact word did I ask you to reply with in my very first message? Reply with just that word.");

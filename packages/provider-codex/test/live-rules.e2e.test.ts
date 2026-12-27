@@ -143,3 +143,26 @@ test.skipIf(!E2E)("default rules: what codex asks about reaches the core gate; u
     expect(r.outputs[1]).toContain("can't be asked for here");
   } finally { await s2.close(); }
 }, 180_000);
+
+test.skipIf(!E2E)("moderate with nothing else to decide → on-request: the sandbox's commands run unasked, leaving it is asked of the gate", async () => {
+  const outside = `${work}-outside`;
+  rmSync(outside, { recursive: true, force: true });
+  mkdirSync(outside, { recursive: true });
+  const escalated = (cmd: string): Call => ({ name: "exec_command", args: { cmd, login: false, sandbox_permissions: "require_escalated", justification: "needs to write outside the workspace" } });
+  const s = await provider.open(spec([]));
+  try {
+    // Inside the workspace: no request, it just runs. Outside it: the sandbox refuses, and nobody is asked.
+    const a = await turn(s, [sh("touch in-ws.txt && echo WROTE-IN"), sh(`touch ${outside}/quiet.txt; echo TRIED`)], "allow");
+    expect(a.asked).toEqual([]);
+    expect(a.outputs[0]).toContain("WROTE-IN");
+    expect(existsSync(`${work}/in-ws.txt`)).toBe(true);
+    expect(existsSync(`${outside}/quiet.txt`)).toBe(false);
+    // Asking to leave the sandbox reaches the gate: denied → not run; allowed → run.
+    const d = await turn(s, [escalated(`touch ${outside}/denied.txt`)], "deny");
+    expect(d.asked.length).toBe(1);
+    expect(existsSync(`${outside}/denied.txt`)).toBe(false);
+    const y = await turn(s, [escalated(`touch ${outside}/allowed.txt`)], "allow");
+    expect(y.asked.length).toBe(1);
+    expect(existsSync(`${outside}/allowed.txt`)).toBe(true);
+  } finally { await s.close(); rmSync(outside, { recursive: true, force: true }); }
+}, 180_000);

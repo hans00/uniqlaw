@@ -4,7 +4,7 @@ import { afterEach, expect, test } from "bun:test";
 import { closeSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DBus, startDaemon, stateDirOf, writeNodeConfig, linkUrl, type Daemon } from "../src/index.ts";
+import { DBus, JUDGE_PROVIDERS, startDaemon, stateDirOf, writeNodeConfig, linkUrl, type Daemon } from "../src/index.ts";
 import type { StateStore } from "@uniqlaw/core";
 import { privateBus } from "./fixtures/private-bus.ts";
 import { instances } from "./fixtures/fake-platform.ts";
@@ -34,7 +34,8 @@ const waitFor = async (cond: () => boolean | Promise<boolean>, ms = 10_000, what
 
 /** A main daemon with a fake chat platform, and a node paired with it through the HTTP pairing flow. */
 async function pair(opts: { nodeName?: string; mainExtra?: Record<string, unknown>; via?: (mainPort: number) => number; heartbeatMs?: number; nodeWeb?: boolean; linkDownNoticeMs?: number; notifyBus?: string; nodeExtra?: Record<string, unknown>;
-  /** The link's id on the computer: "" is a computer's first pairing; one paired later (or again) has an id. */ linkId?: string } = {}) {
+  /** The link's id on the computer: "" is a computer's first pairing; one paired later (or again) has an id. */ linkId?: string;
+  /** The computer's own `.uniqlaw/permissions.json`. */ nodePermissions?: Record<string, unknown> } = {}) {
   // A fixed port, so the main daemon can be restarted where the node expects it.
   const port = freePort();
   const nodePort = opts.nodeWeb ? freePort() : 0;
@@ -49,6 +50,7 @@ async function pair(opts: { nodeName?: string; mainExtra?: Record<string, unknow
   expect(polled.status).toBe("approved");
   expect(polled.token.startsWith("uqn_")).toBe(true);
   const nodeDir = project({ web: opts.nodeWeb ? { port: nodePort } : { enabled: false }, workers: { roots: [] }, ...opts.nodeExtra }, false);
+  if (opts.nodePermissions) writeFileSync(join(nodeDir, ".uniqlaw", "permissions.json"), JSON.stringify(opts.nodePermissions));
   // The node may reach the main daemon through a proxy (silent-drop test).
   const nodeMain = opts.via ? `http://127.0.0.1:${opts.via(port)}` : base;
   if (opts.linkId) writeFileSync(join(nodeDir, ".uniqlaw", "node.json"), JSON.stringify({ links: [{ id: opts.linkId, main: nodeMain, token: polled.token, computer: polled.computer }] }), { mode: 0o600 });
@@ -1462,43 +1464,66 @@ test("an HTML app over the link: the computer serves its files by the ticket alo
   expect((await fetch(`${p.nodeBase}${folder}index.html`)).status).toBe(200);
 }, 60_000);
 
-test("a computer's workers run in the main daemon's Claude Code permission mode; the computer's own profile setting wins", async () => {
-  const modeFake = { module: join(FIX, "mode-provider.ts") };
-  const plugins = { "claude-tmux": modeFake, codex: modeFake };
-  const claude = (permissionMode?: string) => ({ provider: "claude-tmux", ...(permissionMode ? { options: { permissionMode } } : {}) });
-  const mainSettings = (mode?: string) => ({
-    plugins, bindings: { default: "main" },
-    profiles: { main: claude(mode), planner: claude("plan"), yolo: claude("bypassPermissions"), codex: { provider: "codex", options: { permissionMode: "auto" } } },
-  });
-  const p = await pair({ mainExtra: mainSettings("auto"), nodeExtra: {
-    plugins, bindings: { default: "claude" },
-    // claude: no profile of that name on the main daemon; planner, yolo, codex: one there; own: its own mode.
-    profiles: { claude: claude(), planner: claude(), yolo: claude(), own: claude("default"), codex: { provider: "codex" } },
-  } });
-  const run = async (name: string, profile: string) => (await p.main.manager.startWorker("global", { name, profile, computer: p.computer, task: "mode?", wait: true })).result;
-  // No profile of that name on the main daemon: its default profile's mode. The same name: that profile's.
-  expect(await run("a", "claude")).toEqual({ ok: true, text: "claude: auto" });
-  expect(await run("b", "planner")).toEqual({ ok: true, text: "planner: plan" });
-  // What this computer's profile says stays; bypassPermissions is never taken from a main daemon; codex has no mode.
-  expect(await run("c", "own")).toEqual({ ok: true, text: "own: default" });
-  expect(await run("d", "yolo")).toEqual({ ok: true, text: "yolo: none" });
-  expect(await run("e", "codex")).toEqual({ ok: true, text: "codex: none" });
-  // A worker of a worker is the same main daemon's; one started on this computer itself follows nobody.
-  expect((await p.node.manager.startWorker("worker:a", { name: "a2", profile: "claude", task: "mode?", wait: true })).result).toEqual({ ok: true, text: "claude: auto" });
-  expect((await p.node.manager.startWorker("global", { name: "here", profile: "claude", task: "mode?", wait: true })).result).toEqual({ ok: true, text: "claude: none" });
-
-  // The computer restarted while the main daemon is away: the worker opens as it did before.
+test("a computer's own judge decides its workers' requests; the main daemon's judge is not asked about them", async () => {
+  const judged: string[] = [];
+  let nodeScore = 0.99;
+  JUDGE_PROVIDERS["test-main-judge"] = async () => ({ name: "MainJudge", judge: async () => { judged.push("at-main"); return { pSafe: 0.99 }; } });
+  JUDGE_PROVIDERS["test-node-judge"] = async () => ({ name: "NodeJudge", judge: async () => { judged.push("at-computer"); return { pSafe: nodeScore }; } });
+  const judge = (provider: string) => ({ level: "moderate", judge: { provider, allowAbove: 0.9, audit: false } });
+  const p = await pair({ nodePermissions: judge("test-node-judge") });
+  writeFileSync(join(p.mainDir, ".uniqlaw", "permissions.json"), JSON.stringify(judge("test-main-judge")));
   await p.stopMain();
-  await p.stopNode();
-  await p.startNode();
-  expect((await p.node.manager.ask("global", "worker:a", "mode?", true)).result).toEqual({ ok: true, text: "claude: auto" });
-  // The main daemon no longer sets a mode, and the computer restarted meanwhile: its worker's session there was
-  // restored with the mode kept from before, and opens with what the new welcome says.
-  await p.stopNode();
-  const file = join(p.mainDir, ".uniqlaw", "settings.json");
-  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), ...mainSettings() }));
   await p.startMain();
-  await p.startNode();
   await waitFor(() => nodeOnline(p.main, p.computer), 15_000, "node reconnected");
-  expect((await p.main.manager.ask("global", `worker:a@${p.computer}`, "mode?", true)).result).toEqual({ ok: true, text: "claude: none" });
+  const tg = instances.at(-1)!;
+  const asked = tg.choices.length;
+  // Safe by the computer's judge: it runs, and nobody at the main daemon is asked.
+  const r = await p.main.manager.startWorker("global", { name: "j1", profile: "main", computer: p.computer, task: "perm tidy", wait: true });
+  expect(r.result).toEqual({ ok: true, text: "allowed tidy" });
+  expect(tg.choices.length).toBe(asked);
+  // Not safe enough: the main daemon's person is asked (not its judge), as for any request the computer can't settle.
+  nodeScore = 0.2;
+  tg.choiceAnswer = 1;
+  const d = await p.main.manager.ask("global", `worker:j1@${p.computer}`, "perm wipe", true);
+  expect(d.result).toEqual({ ok: true, text: "denied wipe" });
+  expect(tg.choices.length).toBe(asked + 1);
+  expect(tg.choices.at(-1)!.body).toContain("on computer **laptop**");
+  expect(judged).toEqual(["at-computer", "at-computer"]);
+}, 60_000);
+
+test("each instance's own level picks its workers' native mode: a computer's permissions.json, not the main daemon's", async () => {
+  const modeFake = { module: join(FIX, "mode-provider.ts") };
+  const settings = {
+    plugins: { "claude-tmux": modeFake, codex: modeFake }, bindings: { default: "claude" },
+    profiles: {
+      claude: { provider: "claude-tmux" }, codex: { provider: "codex" },
+      // A profile that names its provider's mode itself keeps it at any level.
+      manual: { provider: "claude-tmux", options: { permissionMode: "default" } }, plan: { provider: "claude-tmux", options: { permissionMode: "plan" } },
+      careful: { provider: "codex", options: { approvalPolicy: "untrusted" } },
+    },
+  };
+  // The main daemon is strict and names a mode in a profile; the computer is moderate (what its setup writes).
+  const p = await pair({ mainExtra: { ...settings, workers: { roots: [] } }, nodeExtra: settings, nodePermissions: { level: "moderate" } });
+  writeFileSync(join(p.mainDir, ".uniqlaw", "permissions.json"), JSON.stringify({ level: "strict" }));
+  await p.stopMain();
+  await p.startMain();
+  await waitFor(() => nodeOnline(p.main, p.computer), 15_000, "node reconnected");
+  let n = 0;
+  const mode = async (profile: string, computer?: string) =>
+    (await p.main.manager.startWorker("global", { name: `m${++n}`, profile, ...(computer ? { computer } : {}), task: "mode?", wait: true })).result?.text;
+  // Here (strict): the providers' asking modes. There (moderate): their automatic ones, inside the sandbox for codex.
+  expect([await mode("claude"), await mode("codex")]).toEqual(["claude: default", "codex: untrusted in workspace-write"]);
+  expect([await mode("claude", p.computer), await mode("codex", p.computer)]).toEqual(["claude: auto", "codex: on-request in workspace-write"]);
+  expect([await mode("manual", p.computer), await mode("plan"), await mode("careful", p.computer)]).toEqual(["manual: default", "plan: plan", "careful: untrusted in workspace-write"]);
+
+  // The computer's level is changed there (its setup page, its settings, or the file) and it restarts: its workers
+  // follow, old ones too; nothing changed on the main daemon.
+  writeFileSync(join(p.nodeDir, ".uniqlaw", "permissions.json"), JSON.stringify({ level: "locked" }));
+  await p.stopNode();
+  await waitFor(async () => !(await nodeOnline(p.main, p.computer)), 5000, "node offline");
+  await p.startNode();
+  await waitFor(() => nodeOnline(p.main, p.computer), 15_000, "node back");
+  expect((await p.main.manager.ask("global", `worker:m3@${p.computer}`, "mode?", true)).result?.text).toBe("claude: default");
+  expect(await mode("codex", p.computer)).toBe("codex: untrusted in read-only");
+  expect(await mode("claude")).toBe("claude: default");
 }, 60_000);

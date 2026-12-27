@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import { expandHome, type AgentProvider, type AgentSession, type Logger, type Profile, type ProviderCapabilities, type SessionSpec } from "@uniqlaw/core";
 import { AppServer } from "./rpc.ts";
 import { CODEX_CAPABILITIES, CodexSession } from "./session.ts";
-import { codexHooks, credentialSetup, policyFor, processArgs, threadConfig, type CodexHookPolicy } from "./mapping.ts";
+import { APPROVAL_POLICIES, codexHooks, credentialSetup, policyFor, processArgs, threadConfig, type CodexApprovalPolicy, type CodexHookPolicy } from "./mapping.ts";
 
 export interface CodexProviderConfig {
   codexPath: string;
@@ -62,7 +62,7 @@ export class CodexProvider implements AgentProvider {
   }
 
   async open(spec: SessionSpec): Promise<AgentSession> {
-    const opts = spec.profile.options as { effort?: string; wireApi?: string };
+    const opts = spec.profile.options as { effort?: string; wireApi?: string; approvalPolicy?: string };
     const cred = await credentialSetup(spec.profile.credentialResolved, { wireApi: opts.wireApi });
     // codex needs PATH (to find itself/tools) and HOME (for ~/.codex); take them from the
     // daemon only when the spec doesn't provide them. Nothing else leaks in.
@@ -80,12 +80,16 @@ export class CodexProvider implements AgentProvider {
     }
   }
 
-  private async openThread(entry: PoolEntry, spec: SessionSpec, opts: { effort?: string }, cred: Awaited<ReturnType<typeof credentialSetup>>): Promise<AgentSession> {
+  private async openThread(entry: PoolEntry, spec: SessionSpec, opts: { effort?: string; approvalPolicy?: string }, cred: Awaited<ReturnType<typeof credentialSetup>>): Promise<AgentSession> {
     const log = this.deps.log.child(`codex:${spec.sessionId}`);
     // An idle process reused here must not be killed while the thread opens (probe thread, start, checks); open()
     // re-arms the timer if this fails.
     clearTimeout(entry.idleTimer);
-    const policy = policyFor(spec.profile.permissions, spec.cwd, spec.toolPolicy, spec.pathRules?.compiled);
+    if (opts.approvalPolicy !== undefined && !(APPROVAL_POLICIES as readonly string[]).includes(opts.approvalPolicy)) {
+      throw new Error(`profile "${spec.profile.name}": options.approvalPolicy "${opts.approvalPolicy}" is not one of ${APPROVAL_POLICIES.join(", ")}`);
+    }
+    const policy = policyFor(spec.profile.permissions, spec.cwd, spec.toolPolicy, spec.pathRules?.compiled,
+      { ...(opts.approvalPolicy ? { approvalPolicy: opts.approvalPolicy as CodexApprovalPolicy } : {}), ...(spec.remote ? { remote: true } : {}) });
     // A tool policy turns off every MCP server but UniQlaw's: the user's own by name, as configured for this cwd.
     const userMcpServers = spec.toolPolicy
       ? Object.keys((await entry.server.request<{ config: { mcp_servers?: Record<string, unknown> } }>("config/read", { cwd: spec.cwd })).config.mcp_servers ?? {})
@@ -106,6 +110,10 @@ export class CodexProvider implements AgentProvider {
       modelProvider: cred.modelProvider ?? null,
       cwd: spec.cwd,
       approvalPolicy: policy.approvalPolicy,
+      // What codex asks about is UniQlaw's to answer (rules, judge, operator), not codex's own reviewer: the user's
+      // config may say `approvals_reviewer = "auto_review"`, which under "on-request" would settle every request
+      // before it reached the gate (seen on 0.179).
+      approvalsReviewer: "user",
       ...(policy.profile ? { permissions: policy.profile.id } : { sandbox: policy.sandbox }),
       developerInstructions: spec.systemPrompt.fragments.map((f) => f.text).join("\n\n") || null,
     };

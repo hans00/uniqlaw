@@ -1,8 +1,8 @@
-// PermissionPolicy → claude CLI flags (docs §10.5). ALWAYS pin --permission-mode (user settings may say "auto"), and
-// ALWAYS disallow the native cross-session tools. The rules themselves are checked live by the PreToolUse hook
+// PermissionPolicy → claude CLI flags (docs §10.5). ALWAYS pin --permission-mode (the level picks it, not the user's
+// own settings), and ALWAYS disallow the native cross-session tools. The rules themselves are checked live by the PreToolUse hook
 // (rules-hook.ts); the flags here are their native form (tools the rules turn off, compiled path denies).
 import { chmodSync, writeFileSync } from "node:fs";
-import { claudeToolLists, dialectOfShell, type PermissionPolicy, type SessionPathRules, type ShellDialect, type ToolPolicy } from "@uniqlaw/core";
+import { claudeToolLists, dialectOfShell, nativeAutonomy, type PermissionPolicy, type SessionPathRules, type ShellDialect, type ToolPolicy } from "@uniqlaw/core";
 import { rulesHookSettings } from "./rules-hook.ts";
 import { projectRulesHookSettings } from "./project-rules.ts";
 
@@ -10,11 +10,14 @@ export const NATIVE_CROSS_SESSION_TOOLS = ["ListAgents", "SendMessage"];
 
 export type ClaudePermissionMode = "acceptEdits" | "auto" | "bypassPermissions" | "manual" | "dontAsk" | "plan" | "default";
 
-/** The session's Claude permission mode (docs §10.5 "On Claude Code"): always `default`. The rules answer through the
- *  PreToolUse hook (allow / deny); what Claude still asks about goes to core's gate (the judge, then the operator).
- *  `override` (profile.options.permissionMode) is taken as is. */
-export function permissionModeFor(_p: PermissionPolicy, override?: string): ClaudePermissionMode {
-  return override ? override as ClaudePermissionMode : "default";
+/** The session's Claude permission mode (docs §10.5 "Levels and native modes"), from the level: `auto` where the
+ *  session's autonomy is "auto" (moderate / unrestricted with no judge, no `default` table rule, no remote caller),
+ *  else `default`. Never `acceptEdits`, `plan`, `dontAsk` or `bypassPermissions` by itself. Under both, the rules
+ *  answer through the PreToolUse hook (allow / deny); what Claude still asks about goes to core's gate (the judge,
+ *  then the operator). `override` (profile.options.permissionMode) is taken as is. */
+export function permissionModeFor(p: PermissionPolicy, override?: string, o: { remote?: boolean } = {}): ClaudePermissionMode {
+  if (override) return override as ClaudePermissionMode;
+  return nativeAutonomy(p, o) === "auto" ? "auto" : "default";
 }
 
 export interface PermissionArgsOptions {
@@ -22,6 +25,8 @@ export interface PermissionArgsOptions {
   extraAllowed?: string[];
   /** profile.options.permissionMode override. */
   modeOverride?: string;
+  /** A remote caller drives the session (SessionSpec.remote): never Claude's `auto` mode by the level. */
+  remote?: boolean;
   /** The tools the rules turn off entirely (SessionSpec.toolPolicy). */
   toolPolicy?: ToolPolicy;
   /** The session's path rules (SessionSpec.pathRules), compiled. */
@@ -59,7 +64,7 @@ export function claudeToolSets(policy?: ToolPolicy, pathRules?: SessionPathRules
 }
 
 export function buildPermissionArgs(p: PermissionPolicy, o: PermissionArgsOptions = {}): string[] {
-  const args: string[] = ["--permission-mode", permissionModeFor(p, o.modeOverride)];
+  const args: string[] = ["--permission-mode", permissionModeFor(p, o.modeOverride, { remote: o.remote })];
   const sets = claudeToolSets(o.toolPolicy, o.pathRules);
   const allow = new Set<string>(o.extraAllowed ?? []);
   if (sets.tools) args.push("--tools", sets.tools.join(","));
