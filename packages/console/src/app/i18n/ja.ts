@@ -576,4 +576,6 @@ export default {
   "Off": "オフ",
   "Start date": "開始日",
   "End date": "終了日",
+  "Copy": "コピー",
+  "Copied": "コピーしました",
 } satisfies Record<string, string> as Record<string, string>;

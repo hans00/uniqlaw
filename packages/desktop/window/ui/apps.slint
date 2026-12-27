@@ -4,7 +4,7 @@
 // written out by build.rs (Level0 … Level15), which refers to `Leaf` and to the row list in `AppTree`.
 // Words come with the rows (the app process translates them), so nothing here uses @tr.
 import { LineEdit, TextEdit } from "std-widgets.slint";
-import { Theme } from "theme.slint";
+import { Theme, Links } from "theme.slint";
 
 /// A part of a row that has several: an option, a tab, a table cell, a chart's bar, a map's tile.
 export struct Item {
@@ -178,6 +178,7 @@ component TextLeaf inherits VerticalLayout {
         default-font-size: size;
         link-color: AppTree.accent;
         selectable: true;
+        link-clicked(url) => { Links.open(url); }
         accessible-role: text;
         accessible-label: n.text;
     }
@@ -847,7 +848,7 @@ component BannerLeaf inherits Rectangle {
             spacing: 2px;
             horizontal-stretch: 1;
             if n.label != "": Text { text: n.label; color: Theme.fg; font-size: Theme.body; font-weight: 700; wrap: word-wrap; }
-            if n.text != "": StyledText { text: n.md; default-color: Theme.fg; default-font-size: Theme.m; link-color: AppTree.accent; selectable: true; }
+            if n.text != "": StyledText { text: n.md; default-color: Theme.fg; default-font-size: Theme.m; link-color: AppTree.accent; selectable: true; link-clicked(url) => { Links.open(url); } }
         }
         if n.flag: VerticalLayout { alignment: start; SmallButton { text: "✕"; label: n.hint; clicked => { AppTree.pick(n.key, "dismiss", 0, ""); } } }
     }

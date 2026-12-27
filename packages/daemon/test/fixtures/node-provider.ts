@@ -5,11 +5,13 @@
 //                    turn of its own (as a coding agent does when its background work comes back): "finished <x>",
 //                    or nothing to tell (NO_REPLY) when <x> is "quiet";
 //   "files"     → "files: <kind>:<name>=<content>, …" of the attachments;
+//   "markdown"  → a reply with a table, inline code and addresses (markdown-sample.ts);
 //   anything else → "echo: <line>".
 import { readFileSync, statSync } from "node:fs";
 import { z } from "zod";
 import { definePlugin } from "@uniqlaw/core";
 import { FakeProvider } from "../../../core/test/fakes.ts";
+import { MARKDOWN_SAMPLE } from "./markdown-sample.ts";
 
 export default definePlugin({
   kind: "provider", name: "node-fake", configSchema: z.object({}).passthrough(),
@@ -36,6 +38,7 @@ export default definePlugin({
         { type: "text", segmentId: "b", final: x === "quiet" ? "NO_REPLY" : `finished ${x}` }, { type: "turn_end", turnId: `bg-${s.turnId()}`, reason: "done" }), Number(ms));
       return;
     }
+    if (line === "markdown") { say(MARKDOWN_SAMPLE); return; }
     if (line === "files") { say(`files: ${input.attachments.map((a) => `${a.kind}:${a.name}=${statSync(a.path).size > 64 ? `<${statSync(a.path).size} bytes>` : readFileSync(a.path, "utf8")}`).join(", ")}`); return; }
     say(`echo: ${line}`);
   }),

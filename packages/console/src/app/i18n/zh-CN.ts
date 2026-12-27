@@ -576,4 +576,6 @@ export default {
   "Off": "关",
   "Start date": "开始日期",
   "End date": "结束日期",
+  "Copy": "复制",
+  "Copied": "已复制",
 } satisfies Record<string, string> as Record<string, string>;

@@ -5,9 +5,9 @@
 import { ListView, ScrollView, LineEdit, ComboBox, Palette } from "std-widgets.slint";
 
 /// Colours, dark or light (from the state's theme), and the text scale (Settings → Text size).
-import { Theme } from "theme.slint";
+import { Theme, Links } from "theme.slint";
 import { AppSurface, AppTree, Node, Item } from "apps-tree.slint";
-export { Theme, AppTree, Node, Item }
+export { Theme, Links, AppTree, Node, Item }
 
 /// Words the Rust side shows (translated here, where translations are).
 export global Words {
@@ -38,13 +38,27 @@ export struct Call {
 
 /// A row of the conversation. kind: "me" | "agent" | "other" | "tools" | "note" | "day"; tone (notes): "info" |
 /// "warn" | "error".
-/// A piece of a message's text: words (markdown) or a fenced code block.
+/// A cell of a table in a message. align: "" | "center" | "right" (its column's).
+export struct Cell {
+    text: styled-text,
+    raw: string,
+    row: int,
+    col: int,
+    head: bool,
+    align: string,
+}
+
+/// A piece of a message's text: words (markdown), a fenced code block (`code`) or a table (`table`: its cells, row
+/// by row).
 export struct Part {
     code: bool,
+    table: bool,
     text: styled-text,
     raw: string,
     lang: string,
+    cells: [Cell],
 }
+
 
 export struct Msg {
     key: string,
@@ -73,8 +87,6 @@ export struct Msg {
     /// Just arrived (or the chat was just opened): it fades in.
     fresh: bool,
     parts: [Part],
-    /// Its inline code spans ("Copy code" in its menu).
-    codes: [string],
     /// The time is drawn in its last line (lib.rs keeps room for it there).
     time-inline: bool,
     /// A file the agent sent (file-id "": none); file-state: "" | "loading" | "saved" | "error".
@@ -442,6 +454,35 @@ component ToolCard inherits Rectangle {
     }
 }
 
+/// A cell of a table in a message: its words (a line over every row but the first, one before every column but
+/// the first).
+component TableCell inherits Rectangle {
+    in property <Cell> c;
+    in property <bool> mine;
+    property <color> line: mine ? Theme.me-fg.transparentize(78%) : Theme.line;
+    background: !c.head ? transparent : Theme.dark ? (mine ? #00000024 : #ffffff0f) : (mine ? #00000012 : #0000000a);
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        StyledText {
+            text: c.text;
+            selectable: true;
+            horizontal-alignment: c.align == "center" ? center : c.align == "right" ? right : left;
+            default-color: mine ? Theme.me-fg : Theme.fg;
+            default-font-size: Theme.m;
+            link-color: mine && Theme.dark ? #9ff0e2 : Theme.accent;
+            selection-background-color: Theme.accent.transparentize(50%);
+            accessible-role: text;
+            accessible-label: c.raw;
+            link-clicked(url) => { Links.open(url); }
+        }
+    }
+    if c.row > 0: Rectangle { y: 0; height: 1px; background: root.line; }
+    if c.col > 0: Rectangle { x: 0; width: 1px; background: root.line; }
+}
+
 component Bubble inherits Rectangle {
     in property <Msg> m;
     in property <length> maxw;
@@ -514,10 +555,6 @@ component Bubble inherits Rectangle {
                 Menu {
                     if root.can-reply: MenuItem { title: @tr("Reply"); activated => { root.reply(m); } }
                     MenuItem { title: @tr("Copy"); activated => { root.copy(m.plain); } }
-                    if m.codes.length > 0: Menu {
-                        title: @tr("Copy code");
-                        for c in m.codes: MenuItem { title: c; activated => { root.copy(c); } }
-                    }
                 }
                 VerticalLayout {
                     padding-left: 12px;
@@ -611,8 +648,8 @@ component Bubble inherits Rectangle {
                     }
                     for p[i] in m.parts: VerticalLayout {
                         // Words: wrap at the bubble's widest, narrower text keeps its own width. Selectable, like a
-                        // web page; a click on inline code copies it.
-                        if !p.code: ContextMenuArea {
+                        // web page; a click on inline code copies it, a click on a link opens it (Links).
+                        if !p.code && !p.table: ContextMenuArea {
                             Menu {
                                 if root.can-reply: MenuItem { title: @tr("Reply"); activated => { root.reply(m); } }
                                 if root.can-reply: MenuItem {
@@ -621,10 +658,6 @@ component Bubble inherits Rectangle {
                                     activated => { root.quote-start(); st.copy(); root.quote(m); }
                                 }
                                 MenuItem { title: st.has-selection ? @tr("Copy selection") : @tr("Copy"); activated => { if st.has-selection { st.copy(); } else { root.copy(m.plain); } } }
-                                if m.codes.length > 0: Menu {
-                                    title: @tr("Copy code");
-                                    for c in m.codes: MenuItem { title: c; activated => { root.copy(c); } }
-                                }
                             }
                             VerticalLayout {
                                 // As wide as the bubble (a wider quote, picture or code block too): the time sits at
@@ -647,6 +680,7 @@ component Bubble inherits Rectangle {
                                         selection-background-color: Theme.accent.transparentize(50%);
                                         accessible-role: text;
                                         accessible-label: p.raw;
+                                        link-clicked(url) => { Links.open(url); }
                                     }
                                     // The time in the last line, over the room kept for it at the end of the words.
                                     if i == m.parts.length - 1 && m.time-inline && (m.group-end || m.live): HorizontalLayout {
@@ -655,6 +689,30 @@ component Bubble inherits Rectangle {
                                         spacing: 6px;
                                         if m.live: VerticalLayout { alignment: center; Dots { size: 4px; tint: Theme.faint; } }
                                         Text { text: m.time; color: mine ? Theme.me-fg.transparentize(Theme.dark ? 30% : 45%) : Theme.faint; font-size: Theme.xs; }
+                                    }
+                                }
+                            }
+                        }
+                        // A table: a grid as wide as its cells need, at most the bubble's width (the cells wrap).
+                        if p.table: ContextMenuArea {
+                            Menu {
+                                if root.can-reply: MenuItem { title: @tr("Reply"); activated => { root.reply(m); } }
+                                MenuItem { title: @tr("Copy"); activated => { root.copy(m.plain); } }
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                Rectangle {
+                                    border-radius: 8px;
+                                    border-width: 1px;
+                                    border-color: mine ? Theme.me-fg.transparentize(78%) : Theme.line;
+                                    clip: true;
+                                    max-width: root.maxw - 24px;
+                                    accessible-role: table;
+                                    accessible-label: p.raw;
+                                    GridLayout {
+                                        padding: 1px;
+                                        spacing: 0px;
+                                        for c in p.cells: TableCell { row: c.row; col: c.col; c: c; mine: root.mine; }
                                     }
                                 }
                             }
@@ -769,7 +827,7 @@ component AskCard inherits Rectangle {
         spacing: 8px;
         Text { text: ask.kind == "approval" ? @tr("Approval needed") : @tr("Question"); color: ask.kind == "approval" ? Theme.warn : Theme.accent; font-size: Theme.s; font-weight: 600; }
         if ask.title != "": Text { text: ask.title; color: Theme.fg; font-size: Theme.xl; font-weight: 600; wrap: word-wrap; }
-        if ask.has-body: StyledText { text: ask.body; default-color: Theme.muted; default-font-size: Theme.m; link-color: Theme.accent; max-lines: 8; selectable: true; }
+        if ask.has-body: StyledText { text: ask.body; default-color: Theme.muted; default-font-size: Theme.m; link-color: Theme.accent; max-lines: 8; selectable: true; link-clicked(url) => { Links.open(url); } }
         HorizontalLayout {
             spacing: 8px;
             padding-top: 4px;
@@ -1706,6 +1764,27 @@ component MenuRow inherits Rectangle {
     ta := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
 }
 
+/// "Copied", for a moment, at the bottom of what it is over (the conversation, an app).
+component CopiedPill inherits Rectangle {
+    property <float> shown: 0;
+    init => { shown = 1; }
+    animate shown { duration: Theme.mid; easing: ease-out; }
+    Rectangle {
+        opacity: root.shown;
+        x: (root.width - self.width) / 2;
+        y: root.height - self.height - 18px + (1 - root.shown) * 8px;
+        width: tl.preferred-width + 28px;
+        height: 32px;
+        border-radius: 16px;
+        background: Theme.raised;
+        drop-shadow-blur: 8px;
+        drop-shadow-color: Theme.shadow;
+        accessible-role: text;
+        accessible-label: tl.text;
+        tl := Text { text: @tr("Copied"); color: Theme.fg; font-size: Theme.s; vertical-alignment: center; horizontal-alignment: center; }
+    }
+}
+
 /// An app: its title bar (refresh; more: tell the agent what to change, pin, delete), what it shows, its toasts.
 component AppPage inherits Rectangle {
     in property <AppHead> app;
@@ -1714,6 +1793,8 @@ component AppPage inherits Rectangle {
     in property <string> hint;
     /// Every app, shown as a wall of tiles while none is chosen.
     in property <[AppItem]> apps;
+    /// A piece of code in the app's words was just copied.
+    in property <bool> copied;
     callback act(string);
     callback tell(string);
     callback delete();
@@ -1833,6 +1914,7 @@ component AppPage inherits Rectangle {
             }
         }
     }
+    if root.copied: CopiedPill { }
     if root.menu: TouchArea { clicked => { root.menu = false; } }
     if root.menu: Rectangle {
         x: parent.width - self.width - 10px;
@@ -2002,6 +2084,7 @@ export component AppWindow inherits Window {
     callback jump(string);
     /// Whether the conversation shows its newest rows (lib.rs reads it before adding rows).
     in-out property <bool> at-bottom: true;
+    Timer { interval: 1400ms; running: root.copied-shown; triggered => { root.copied-shown = false; } }
     public function copy-now(t: string) { clip.text = t; clip.select-all(); clip.copy(); }
     // A quote of selected words: the words come through the clipboard, which is put back as it was.
     property <string> clip-before;
@@ -2126,6 +2209,7 @@ export component AppWindow inherits Window {
             if !root.settings-open && root.mode == "apps": AppPage {
                 app: root.app-open;
                 toasts: root.app-toasts;
+                copied: root.copied-shown;
                 hint: root.apps-hint;
                 apps: root.apps;
                 select(id) => { root.settings-open = false; root.select-app(id); }
@@ -2297,22 +2381,7 @@ export component AppWindow inherits Window {
                             horizontal-alignment: center;
                         }
                     }
-                    Timer { interval: 1400ms; running: root.copied-shown; triggered => { root.copied-shown = false; } }
-                    if root.copied-shown: Rectangle {
-                        property <float> shown: 0;
-                        init => { shown = 1; }
-                        animate shown { duration: Theme.mid; easing: ease-out; }
-                        opacity: shown;
-                        x: (parent.width - self.width) / 2;
-                        y: parent.height - self.height - 18px + (1 - shown) * 8px;
-                        width: tl.preferred-width + 28px;
-                        height: 32px;
-                        border-radius: 16px;
-                        background: Theme.raised;
-                        drop-shadow-blur: 8px;
-                        drop-shadow-color: Theme.shadow;
-                        tl := Text { text: @tr("Copied"); color: Theme.fg; font-size: Theme.s; vertical-alignment: center; horizontal-alignment: center; }
-                    }
+                    if root.copied-shown: CopiedPill { }
                     // Back to the newest rows.
                     if !root.at-bottom && root.messages.length > 0: Rectangle {
                         x: parent.width - self.width - 20px;

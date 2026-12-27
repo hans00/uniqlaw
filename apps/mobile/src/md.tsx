@@ -1,6 +1,8 @@
 // Markdown of a message, drawn with native text (the console's parser, md-parse.ts).
 import { memo, type ReactNode } from "react";
 import { Linking, Platform, ScrollView, StyleSheet, Text, View, type TextStyle } from "react-native";
+import { copyText } from "./copied.tsx";
+import { t } from "./i18n.ts";
 import { parseMd, type Block, type Inline } from "./shared.ts";
 import { useColors, type Colors } from "./theme.ts";
 
@@ -12,7 +14,8 @@ function spans(l: Inline[], c: Colors): ReactNode[] {
     switch (n.t) {
       case "text": return n.text;
       case "br": return "\n";
-      case "code": return <Text key={i} style={{ fontFamily: MONO, fontSize: 14, backgroundColor: c.chip }}>{n.text}</Text>;
+      // A tap copies it (copied.tsx says so), as in the web console and the desktop app.
+      case "code": return <Text key={i} accessibilityRole="button" accessibilityHint={t("Copy")} suppressHighlighting onPress={() => void copyText(n.text)} style={{ fontFamily: MONO, fontSize: 14, backgroundColor: c.chip }}>{n.text}</Text>;
       case "link": return <Text key={i} accessibilityRole="link" style={{ color: c.accent, textDecorationLine: "underline" }} onPress={() => void Linking.openURL(n.href).catch(() => {})}>{spans(n.children, c)}</Text>;
       default: return <Text key={i} style={INLINE[n.t]}>{spans(n.children, c)}</Text>;
     }

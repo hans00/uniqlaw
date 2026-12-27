@@ -70,7 +70,8 @@ function fakeNode() {
   return { n, client };
 }
 
-async function started(remembered: string[][] = [], received?: import("../src/received-files.ts").ReceivedFiles, setup?: (n: ReturnType<typeof fakeNode>["n"]) => void) {
+async function started(remembered: string[][] = [], received?: import("../src/received-files.ts").ReceivedFiles, setup?: (n: ReturnType<typeof fakeNode>["n"]) => void,
+  more: Partial<ConstructorParameters<typeof Controller>[0]> = {}) {
   const { n, client } = fakeNode();
   setup?.(n);
   const screens: { url: string; closed: boolean; end(why: string): void }[] = [];
@@ -82,6 +83,7 @@ async function started(remembered: string[][] = [], received?: import("../src/re
     send: (x) => { if (x.t !== "state") cmds.push(x); }, prefs: { get: () => prefs, set: (p) => { prefs = p; } }, pollMs: 60_000,
     sentFiles: { remember: (p) => remembered.push(p), imageOf: () => undefined }, ...(received ? { received } : {}),
     openScreen: async (o) => { const x = { url: o.url, closed: false, end: o.onEnd }; screens.push(x); return { socket: `/s/${screens.length}`, close: () => { x.closed = true; } }; },
+    ...more,
   });
   await c.start();
   await Bun.sleep(5);
@@ -400,4 +402,18 @@ test("first run: the level picked on the setup page goes to the setup", async ()
   expect(calls).toEqual([["~", false, "strict"]]);
   expect(c.view().view).toBe("app");
   c.stop();
+});
+
+test("a click on a link in a message: web addresses and mail go to the system's opener, nothing else does", async () => {
+  const opened: string[] = [];
+  let ok = true;
+  const { c } = await started([], undefined, undefined, { openUrl: async (url) => { opened.push(url); return ok; } });
+  for (const url of ["https://example.com/a?b=1", "HTTP://example.com", "mailto:someone@example.com", "file:///etc/passwd", "javascript:alert(1)", "/usr/bin/true", "steam://run/1",
+    "https://example.com/a b", "uniqlaw-code:ls", ""]) await c.handle({ t: "openUrl", url });
+  expect(opened).toEqual(["https://example.com/a?b=1", "HTTP://example.com", "mailto:someone@example.com"]);
+  expect(c.view().error).toBe("");
+  // Nothing took it: said.
+  ok = false;
+  await c.handle({ t: "openUrl", url: "https://example.com" });
+  expect(c.view().error).toBe("Nothing on this computer opens it.");
 });

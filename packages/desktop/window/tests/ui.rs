@@ -104,6 +104,46 @@ fn window_protocol() {
     assert_eq!(shown_keys(&ui), ["1", "2"]);
     assert_eq!(w.get_chat().name, "小默");
 
+    // A message's words: a table is a grid of cells, a click on a link asks the app to open it, a click on a piece
+    // of code copies it ("Copied" shows) and asks for nothing.
+    let text_of = |label: &str| ElementHandle::find_by_accessible_label(w, label).find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Text)).unwrap_or_else(|| panic!("no words {label:?}"));
+    ui.command(&state(json!({ "messages": [
+        { "key": "1", "kind": "agent", "text": "https://example.com/a?b=1 is the page" },
+        { "key": "2", "kind": "agent", "text": "`ls -la`" },
+        { "key": "3", "kind": "agent", "text": "Results:\n| Name | Link |\n|:-|-:|\n| `cargo test` | https://example.com/t |\n| second | row |\nDone." },
+    ] }))).unwrap();
+    for cell in ["Name", "Link", "`cargo test`", "https://example.com/t", "second", "row"] { text_of(cell); }
+    // The words around the table are words still, and the table's own lines are not drawn as words.
+    text_of("Results:");
+    text_of("Done.");
+    assert!(ElementHandle::find_by_accessible_label(w, "|:-|-:|").next().is_none());
+    assert!(ElementHandle::find_by_accessible_label(w, "Name\tLink\n`cargo test`\thttps://example.com/t\nsecond\trow").any(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Table)));
+    let link = text_of("https://example.com/a?b=1 is the page");
+    let (p, sz) = (link.absolute_position(), link.size());
+    mouse_click_at(w, p.x + 30., p.y + sz.height / 2.);
+    assert_eq!(take(), [json!({ "t": "openUrl", "url": "https://example.com/a?b=1" })]);
+    // Past the address: words, nothing to open.
+    mouse_click_at(w, p.x + sz.width - 4., p.y + sz.height / 2.);
+    assert_eq!(take(), [] as [Value; 0]);
+    let cell = text_of("https://example.com/t");
+    let (p, sz) = (cell.absolute_position(), cell.size());
+    mouse_click_at(w, p.x + sz.width / 2., p.y + sz.height / 2.);
+    assert_eq!(take(), [json!({ "t": "openUrl", "url": "https://example.com/t" })]);
+    assert!(!w.get_copied_shown());
+    let code = text_of("`ls -la`");
+    let (p, sz) = (code.absolute_position(), code.size());
+    mouse_click_at(w, p.x + 20., p.y + sz.height / 2.);
+    assert!(w.get_copied_shown(), "a click on inline code copies it");
+    assert_eq!(take(), [] as [Value; 0]);
+    w.set_copied_shown(false);
+    let code = text_of("`cargo test`");
+    let (p, sz) = (code.absolute_position(), code.size());
+    mouse_click_at(w, p.x + sz.width / 2., p.y + sz.height / 2.);
+    assert!(w.get_copied_shown(), "in a table's cell too");
+    assert_eq!(take(), [] as [Value; 0]);
+    w.set_copied_shown(false);
+    ui.command(&state(json!({}))).unwrap();
+
     // The message box takes a real click and typing; Enter sends.
     mouse_click(w, "message");
     type_text(w, "hi");

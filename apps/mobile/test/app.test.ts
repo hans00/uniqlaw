@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parseAddress } from "../src/address.ts";
-import { appIcon, blend, buttonShape, cardGridColumns, clock, columnWeight, dateKind, dateOf, dateShown, dateText, fetched, fileName, fillsRow, flowRows, gridColumns, listColumns, mapsLink, nextSort, ownColors, pick, rangeReady, seriesColor, sliderAt, sliderShare, sliderStep, slides, sortRows, surfaces, tileAgent, toneColor, toneOf, uploadPath, zoomBy } from "../src/app-logic.ts";
+import { saysCopied, appIcon, blend, buttonShape, cardGridColumns, clock, columnWeight, dateKind, dateOf, dateShown, dateText, fetched, fileName, fillsRow, flowRows, gridColumns, listColumns, mapsLink, nextSort, ownColors, pick, rangeReady, seriesColor, sliderAt, sliderShare, sliderStep, slides, sortRows, surfaces, tileAgent, toneColor, toneOf, uploadPath, zoomBy } from "../src/app-logic.ts";
 import { PAGE_SHIM, PageLink, deliverScript, mayLoad, pageHost, ticketGone, viewAddress, type BridgeJson, type Rpc } from "../src/app-web.ts";
 import { appPage, appRow, changesApps, drawnHere } from "../src/apps.ts";
 import { COMPONENT_NAMES, COMPOSITES, NOT_DRAWN, OTHER_COMPONENT_NAMES } from "../../../packages/console/src/app/apps-catalog.ts";
@@ -374,4 +374,8 @@ describe("an app made of a page of its own", () => {
     expect([w.posts, w.sent]).toEqual([[], []]);
     expect(w.say(m)).toBe(true);
   });
+});
+
+test("a tap on inline code: the app says Copied where the phone does not say so itself", () => {
+  expect([saysCopied("ios", "18.2"), saysCopied("android", 32), saysCopied("android", 33), saysCopied("android", "35")]).toEqual([false, false, true, true]);
 });

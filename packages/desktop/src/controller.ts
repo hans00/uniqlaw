@@ -35,6 +35,8 @@ export type Intent =
   | { t: "openDesk"; id: string } | { t: "closeDesk" } | { t: "desk"; action: "take" | "release" | "start" | "show" }
   /** A file the agent sent: download it (then open it), or open it again. */
   | { t: "file"; id: string }
+  /** A click on a link in a message's words (the window copies a clicked piece of code itself). */
+  | { t: "openUrl"; url: string }
   /** Column widths after a drag (kept). */
   | { t: "layout"; side: number; info: number }
   /** value: "system" or a language; family: "" = the system's UI font. */
@@ -49,6 +51,9 @@ export type Command = { t: "state"; state: ViewState } | { t: "raise" } | AppRow
 
 /** Start at login (an autostart entry for the app, which runs the node daemon). */
 export interface AtLogin { get(): Promise<boolean>; set(on: boolean): Promise<void> }
+
+/** The addresses a click in a message opens. */
+export const OPENED_URL = /^(https?:\/\/|mailto:)[^\s]+$/i;
 
 export interface ControllerDeps {
   /** The node daemon's API, or why there is none. */
@@ -81,7 +86,7 @@ export interface ControllerDeps {
   /** The app's own settings (prefs.ts). */
   prefs: { get(): Prefs; set(p: Prefs): void };
   /** Apps: where their pictures and map tiles are written for the window (default: next to the avatars), a map
-   *  tile's bytes from its server, and the system's opener for an address (http, https, geo). */
+   *  tile's bytes from its server, and the system's opener for an address (http, https, geo; a link in a message). */
   appCacheDir?: string;
   fetchTile?(url: string): Promise<Uint8Array>;
   openUrl?(url: string): Promise<boolean>;
@@ -529,6 +534,13 @@ export class Controller {
       case "desk": await this.deskAct(i.action); return;
       case "closeWorker": this.closeWorker(); this.render(); return;
       case "file": await this.openFile(i.id); return;
+      case "openUrl": {
+        // What the words are is the agent's to say, what is opened is not: web addresses and mail only, the links
+        // the web console and the phone make (md-parse.ts SAFE_URL); never a file or a program's own scheme.
+        if (!OPENED_URL.test(i.url) || !this.d.openUrl) return;
+        if (!(await this.d.openUrl(i.url).catch(() => false))) { this.problem = this.t("Nothing on this computer opens it."); this.render(); }
+        return;
+      }
       case "send": {
         if (!c) return;
         const files = this.attached.get(i.link) ?? [];

@@ -1,0 +1,26 @@
+{
+  "//": "Bare addresses and tables as every end reads them: md-parse.ts (the web console, the phone) and the desktop window's own conversion (packages/desktop/window/src/lib.rs). urls: the addresses that are links, in order of appearance or not. tables: each table's alignment, head and rows as written.",
+  "urls": [
+    { "text": "see https://example.com/a?b=1&c=2, ok", "urls": ["https://example.com/a?b=1&c=2"] },
+    { "text": "https://example.com.", "urls": ["https://example.com"] },
+    { "text": "(http://example.com/x) then", "urls": ["http://example.com/x"] },
+    { "text": "網址：https://github.com/hans00/uniqlaw/pull/61，還有別的。", "urls": ["https://github.com/hans00/uniqlaw/pull/61"] },
+    { "text": "看https://zh.wikipedia.org/wiki/臺灣。然後", "urls": ["https://zh.wikipedia.org/wiki/臺灣"] },
+    { "text": "「https://example.com/a」和（https://example.com/b）", "urls": ["https://example.com/a", "https://example.com/b"] },
+    { "text": "two: https://a.example/x_y_z and http://b.example:8080/p#frag!", "urls": ["https://a.example/x_y_z", "http://b.example:8080/p#frag"] },
+    { "text": "[docs](https://example.com/docs) are here", "urls": ["https://example.com/docs"] },
+    { "text": "[https://shown.example](https://real.example/x)", "urls": ["https://real.example/x"] },
+    { "text": "in `https://code.example` it is code", "urls": [] },
+    { "text": "**https://example.com/bold**", "urls": ["https://example.com/bold"] },
+    { "text": "not one: http:// or https://x or ftp://example.com", "urls": [] }
+  ],
+  "tables": [
+    { "text": "| a | b |\n|---|---|\n| 1 | 2 |", "tables": [{ "align": ["", ""], "head": ["a", "b"], "rows": [["1", "2"]] }] },
+    { "text": "words\nName | Qty | Note\n:-- | :-: | --:\nx | 1\ny | 2 | n | extra\n\nafter", "tables": [{ "align": ["", "center", "right"], "head": ["Name", "Qty", "Note"], "rows": [["x", "1", ""], ["y", "2", "n"]] }] },
+    { "text": "| `a\\|b` | c |\n|--|--|\n| 1 \\| 2 | 3 |", "tables": [{ "align": ["", ""], "head": ["`a|b`", "c"], "rows": [["1 | 2", "3"]] }] },
+    { "text": "| 項目 | 狀態 |\n|:--|:-:|\n| 表格 | ✅ |\n\n| x |\n|---|\n| y |", "tables": [{ "align": ["", "center"], "head": ["項目", "狀態"], "rows": [["表格", "✅"]] }, { "align": [""], "head": ["x"], "rows": [["y"]] }] },
+    { "text": "a | b\nno dashes here", "tables": [] },
+    { "text": "```\n| a | b |\n|---|---|\n```", "tables": [] },
+    { "text": "# head | x\n---|---\nwords", "tables": [] }
+  ]
+}
