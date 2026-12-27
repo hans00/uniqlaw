@@ -297,8 +297,9 @@ export function aggregate(op: Aggregate, values: unknown[]): number {
   if (op === "count") return values.length;
   if (op === "missing") return values.filter((v) => v === null || v === undefined).length;
   if (op === "distinct") return new Set(values.map((v) => (v instanceof Date ? v.getTime() : v))).size;
+  // Valid is "not missing", whatever the value is: a name counts, an empty text too (as in Vega).
+  if (op === "valid") return values.filter((v) => v !== null && v !== undefined && !(typeof v === "number" && Number.isNaN(v))).length;
   const nums = values.filter((v) => v !== null && v !== undefined && v !== "").map(toNumber).filter(fin);
-  if (op === "valid") return nums.length;
   if (!nums.length) return op === "sum" ? 0 : NaN;
   const sum = nums.reduce((a, b) => a + b, 0), mean = sum / nums.length;
   switch (op) {

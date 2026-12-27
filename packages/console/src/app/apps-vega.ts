@@ -333,7 +333,11 @@ function prepare(unit: Obj, base: Row[], parent: Obj, facetDef: Obj | undefined,
       const parts = c.unit;
       c.key = `${parts.join("")}_${f}`; c.key2 = `${c.key}_end`;
       rows = rows.map((r) => { const t = timeFloor(toTime(field(r, f)), parts); return { ...r, [c.key!]: t, [c.key2!]: timeEnd(t, parts) }; });
-    } else c.key = f;
+    } else {
+      c.key = f;
+      // A path into a row ("a.x"): the value under that name, so that everything after reads rows by key.
+      if (f.includes(".") && rows.some((r) => !(f in r))) rows = rows.map((r) => (f in r ? r : { ...r, [f]: field(r, f) }));
+    }
   }
   const before = rows, aggs = all.filter((c) => c.agg);
   if (aggs.length) {
@@ -422,9 +426,11 @@ function discreteDomain(layers: Layer[], name: string): unknown[] {
 }
 
 function positional(layers: Layer[], axis: "x" | "y", size: number, count?: number): Scale | undefined {
-  const withIt = layers.filter((l) => l.enc[axis] || l.enc[`${axis}2`]);
+  // A channel with a "value" only is a place in the plot: it needs no scale and makes no axis.
+  const scaled = (ch: Ch | undefined): Ch | undefined => (ch && (ch.has || ch.datum !== undefined) ? ch : undefined);
+  const withIt = layers.filter((l) => scaled(l.enc[axis]) || scaled(l.enc[`${axis}2`]));
   const first = withIt.find((l) => l.enc[axis]?.has) ?? withIt[0];
-  const c = first?.enc[axis] ?? first?.enc[`${axis}2`];
+  const c = scaled(first?.enc[axis]) ?? scaled(first?.enc[`${axis}2`]);
   if (!c || !first) return undefined;
   const sc = c.scale ?? {}, title = titleOf(c);
   const labelOf = (v: unknown): string => show(c, v);
@@ -608,12 +614,20 @@ function drawLayer(l: Layer, rows: Row[], plot: Plot, s: Scales, pre: string, ou
   };
   const tr = `translate(${r2(plot.x)} ${r2(plot.y)})`;
   // A value's stretch along an axis: its band, its bin, its two ends; or a place only.
+  // A channel's "value" is a place in the plot itself, from its left or its top ("width" and "height": the far side).
+  const pixel = (c: Ch | undefined, axis: "x" | "y"): number | undefined => {
+    const v = c?.key === undefined && c?.datum === undefined ? c?.value : undefined;
+    return fin(v) ? v : v === "width" && axis === "x" ? plot.w : v === "height" && axis === "y" ? plot.h : undefined;
+  };
   const stretch = (axis: "x" | "y", r: Row, spacing: number): { a: number; b: number } | { at: number } | undefined => {
     const c = enc[axis], c2 = enc[`${axis}2`], sc = axis === "x" ? s.x : s.y, size = axis === "x" ? plot.w : plot.h;
-    if (!sc || !c) return c2 && sc ? { at: sc.mid(c2.datum !== undefined ? c2.datum : r[c2.key!]) } : undefined;
+    const p1 = pixel(c, axis), p2 = pixel(c2, axis);
+    const end2 = (): number | undefined => (p2 !== undefined ? p2 : c2 && sc && (c2.datum !== undefined || c2.key !== undefined) ? sc.at(c2.datum !== undefined ? c2.datum : r[c2.key!]) : undefined);
+    if (p1 !== undefined) { const b = end2(); return b !== undefined ? { a: p1, b } : { at: p1 }; }
+    if (!sc || !c) return p2 !== undefined ? { at: p2 } : c2 && sc ? { at: sc.mid(c2.datum !== undefined ? c2.datum : r[c2.key!]) } : undefined;
     const v = c.datum !== undefined ? c.datum : c.key !== undefined ? r[c.key] : undefined;
     if (l.stacked === axis) return { a: sc.at(r.__s0), b: sc.at(r.__s1) };
-    if (c2) return { a: sc.at(v), b: sc.at(c2.datum !== undefined ? c2.datum : r[c2.key!]) };
+    if (c2) { const b = end2(); return b !== undefined ? { a: sc.at(v), b } : { at: sc.mid(v) }; }
     if (sc.kind === "band") {
       let a = sc.at(v), w = sc.bw;
       const off = enc[`${axis}Offset`], o = s.offsets.get(l);
@@ -625,7 +639,8 @@ function drawLayer(l: Layer, rows: Row[], plot: Plot, s: Scales, pre: string, ou
     return { at: sc.mid(v) };
   };
   const place = (axis: "x" | "y", r: Row): number => {
-    const c = enc[axis], sc = axis === "x" ? s.x : s.y, size = axis === "x" ? plot.w : plot.h;
+    const c = enc[axis], sc = axis === "x" ? s.x : s.y, size = axis === "x" ? plot.w : plot.h, px = pixel(c, axis);
+    if (px !== undefined) return px;
     if (!c || !sc) return size / 2;
     if (l.stacked === axis) return sc.at(r.__s1);
     const v = c.datum !== undefined ? c.datum : r[c.key!];

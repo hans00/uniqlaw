@@ -7,7 +7,7 @@ import * as vl from "vega-lite";
 import { MAX_CANVAS_NODES, canvasScene, hitTest, type Palette } from "../src/app/apps-canvas.ts";
 import { VEGA_CATALOG_ID, VEGA_HEIGHT, VEGA_WIDTH, checkVega, vegaCanvas, vegaChart, vegaTap, vegaTouch, type VegaCell } from "../src/app/apps-vega.ts";
 import { COMPONENT_NAMES, SUPPORTED_CATALOG_IDS, VEGA_CATALOG, checkApp, checkCanvas } from "../src/app/apps-catalog.ts";
-import { binParams, formatNumber, formatTime, nice, passes, ticks, timeFloor, timeParts, timeTicks, timeUnitFormat } from "../src/app/apps-vega-data.ts";
+import { aggregate, binParams, formatNumber, formatTime, nice, passes, ticks, timeFloor, timeParts, timeTicks, timeUnitFormat } from "../src/app/apps-vega-data.ts";
 import type { Json, Obj } from "../src/app/apps-model.ts";
 
 const PALETTE: Palette = { fg: "#111111", neutral: "#888888", info: "#0000ff", success: "#00aa00", warning: "#ffaa00", error: "#ff0000" };
@@ -125,6 +125,21 @@ describe("the same as Vega", () => {
     await against({ data, transform: [{ fold: ["units", "margin"], as: ["what", "amount"] }], mark: "bar", encoding: { x: n("what"), y: q("amount", { aggregate: "sum" }) } });
     await against({ data, transform: [{ timeUnit: "month", field: "date", as: "m" }, { bin: { step: 50 }, field: "units", as: "b" }], mark: "point", encoding: { x: { field: "m", type: "temporal" }, y: q("b") } });
   });
+  test("fields inside a row's objects (a.x)", async () => {
+    const nested = { values: [{ a: { x: 1, y: 2 }, k: { n: "p" } }, { a: { x: 3, y: 5 }, k: { n: "q" } }, { a: { x: 4, y: 1 }, k: { n: "p" } }] };
+    const cells = await against({ data: nested, mark: "point", encoding: { x: q("a.x"), y: q("a.y"), color: n("k.n") } });
+    expect(cells[0]!.marks[0]!.items.length).toBe(3);
+    await against({ data: nested, mark: "bar", encoding: { x: n("k.n"), y: q("a.y", { aggregate: "sum" }) } });
+  });
+  test("a fixed place on an axis (value)", async () => {
+    const cells = await against({ data, mark: "point", encoding: { x: { value: 25 }, y: q("units") } });
+    expect(cells[0]!.marks[0]!.items.length).toBe((data.values as Json[]).length);
+    expect(new Set(cells[0]!.marks[0]!.items.map((i) => i.x))).toEqual(new Set([25]));
+    const rule = vegaChart({ data, layer: [{ mark: "bar", encoding: { x: n("region"), y: q("units", { aggregate: "sum" }) } }, { mark: "rule", encoding: { y: { value: 40 } } }] } as never, {}).cells[0]!;
+    expect(rule.marks[1]!.items).toMatchObject([{ x: 0, x2: rule.plot.width, y: 40, y2: 40 }]);
+    const span = vegaChart({ data, mark: "rect", encoding: { x: { value: 10 }, x2: { value: "width" }, y: n("region") } } as never, {}).cells[0]!;
+    expect(span.marks[0]!.items[0]).toMatchObject({ x: 10, width: span.plot.width - 10 });
+  });
   test("a facet's plots", async () => {
     const cells = await against({ data, mark: "bar", encoding: { x: n("product"), y: q("units", { aggregate: "sum" }), column: n("region") } }, { height: 200 });
     expect(cells.map((c) => c.facet)).toEqual(["East", "North", "South", "West"]);
@@ -135,6 +150,10 @@ describe("the same as Vega", () => {
 
 // d3's own helpers are what Vega draws its axes with: ours against them, for what an axis and a tooltip show.
 describe("numbers, times and bins the way d3 and Vega have them", () => {
+  test("valid counts what is not missing, numbers or not", () => {
+    expect(aggregate("valid", ["Tea", "Coffee", null, undefined, "", NaN, 0])).toBe(4);
+    expect(aggregate("missing", ["Tea", null, undefined])).toBe(2);
+  });
   test("ticks and nice ends", () => {
     for (const [a, b, c] of [[0, 1, 10], [0, 5233, 7], [-37, 412, 5], [0.001, 0.009, 4], [3, 3, 5], [100, 0, 6]] as const) {
       const scale = (vega as unknown as { scale(n: string): () => { domain(d: number[]): { ticks(n: number): number[]; nice(n: number): { domain(): number[] } } } }).scale("linear")();
