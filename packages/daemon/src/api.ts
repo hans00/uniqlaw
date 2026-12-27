@@ -21,7 +21,7 @@ import { viewHeaders } from "@uniqlaw/apps";
 import { nodeViewFolders, nodeViewPath, type ChatReply, type NodeLinkConfig, type NodeUplink } from "./node-uplink.ts";
 import type { NodePairing } from "./node-pair.ts";
 import { deliveryOf, type PhoneAlerts, type PhoneUploads, type FcmSender } from "./phone.ts";
-import { checkPermissions, readPermissionsDoc, writePermissionsDoc } from "./permissions-file.ts";
+import { checkPermissions, isPermissionLevel, PERMISSION_LEVELS, readPermissionLevel, readPermissionsDoc, writePermissionLevel, writePermissionsDoc } from "./permissions-file.ts";
 import { appsRoute, viewRoute, type AppsApi } from "./apps-api.ts";
 import { MASK, maskSettings, readSettingsFile, readSettingsHistory, riskyChanges, settingsHistory, unmaskSettings, validateSettings, writeSettingsFile, type SchemaCheck } from "./settings-file.ts";
 
@@ -72,6 +72,8 @@ export interface ApiOptions {
   dreamStatus?: () => unknown;
   /** Project directory (identity file and avatar). */
   projectDir?: string;
+  /** The level of permissions.json this daemon started with (the file may say another one since). */
+  permissionLevel?: string;
   /** `.uniqlaw` (settings.json and its .history/): enables the settings editor. */
   stateDir?: string;
   /** URLs other agents reach this instance at (A2A), sent with /api/identity. */
@@ -964,6 +966,37 @@ export function startApi(o: ApiOptions) {
               const etag = writeSettingsFile(stateDir, next);
               log.info("settings.json saved from the console", { by: approver(who), risky });
               return json({ ok: true, etag });
+            }
+          }
+          // ── this instance's permission level (docs §10.5), for a place that shows one setting, not the rule table: the
+          //    desktop app of a computer (§18.6b). Saving sets the file's top-level `level` only and then reloads the
+          //    daemon by itself (the file is read at start): turns that run finish first, sessions reopen with it.
+          if (path === "/api/permissions/level") {
+            if (!o.projectDir) return json({ ok: false, error: "permissions editing is not available in this daemon" }, 400);
+            const projectDir = o.projectDir;
+            const state = (level: string) => ({ level, running: o.permissionLevel ?? level, levels: PERMISSION_LEVELS });
+            if (req.method === "GET") {
+              try { return json({ ok: true, ...state(readPermissionLevel(projectDir)) }); }
+              catch (e) { return json({ ok: false, error: `permissions.json is not readable: ${e instanceof Error ? e.message : String(e)}` }, 500); }
+            }
+            if (req.method === "POST") {
+              const b = (await req.json().catch(() => ({}))) as { level?: unknown; fromLabel?: string };
+              if (!isPermissionLevel(b.level)) return json({ ok: false, error: `level must be one of ${PERMISSION_LEVELS.join(", ")}` }, 400);
+              try { if (readPermissionLevel(projectDir) !== b.level) writePermissionLevel(projectDir, b.level); }
+              catch (e) { return json({ ok: false, error: `permissions.json was not changed: ${e instanceof Error ? e.message : String(e)}` }, 400); }
+              log.info("permission level saved", { level: b.level, by: approver(who) });
+              // Applied by a reload; where this daemon can't do one itself (started without a restart handler), the
+              // answer says so and it applies at its next start.
+              let reload: "requested" | "unneeded" | "unavailable" = "unneeded";
+              let reloadError: string | undefined;
+              if (state(b.level).running !== b.level) {
+                reload = "unavailable";
+                if (o.restart) {
+                  try { o.restart.request({ kind: "reload", requestedBy: requesterOf(who, b), reason: `permission level: ${b.level}` }); reload = "requested"; }
+                  catch (e) { reloadError = e instanceof Error ? e.message : String(e); }
+                }
+              }
+              return json({ ok: true, ...state(b.level), reload, ...(reloadError ? { reloadError } : {}) });
             }
           }
           // ── permissions editor (docs §10.5): .uniqlaw/permissions.json; the daemon reads it at start, so a save applies on reload ──

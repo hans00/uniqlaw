@@ -225,11 +225,13 @@ test.skipIf(!isolated)("first run of an install: set up, the app runs UniQlaw it
   await app.until((x) => x.error !== "", "error");
   await shot("10-setup");
   // Start at login on: an autostart entry (the throwaway XDG_CONFIG_HOME of gui-test.sh).
-  app.act({ t: "setup", roots: "~", atLogin: true });
+  // The level picked on the page is this computer's own permissions.json.
+  app.act({ t: "setup", roots: "~", atLogin: true, level: "strict" });
   // The app started the daemon itself and it is not paired yet: the pairing page.
   v = await app.until((x) => x.view === "pair" && x.atLogin, "pairing page", 30_000);
   await shot("11-started");
   expect(JSON.parse(readFileSync(join(dir, ".uniqlaw", "settings.json"), "utf8")).workers.roots).toEqual(["~"]);
+  expect(JSON.parse(readFileSync(join(dir, ".uniqlaw", "permissions.json"), "utf8")).level).toBe("strict");
   expect(readFileSync(autostartFile(), "utf8")).toContain(`--project ${dir} --background`);
   const resident = runningResident(dir)!;
   expect(resident).toBeGreaterThan(0);
@@ -240,6 +242,17 @@ test.skipIf(!isolated)("first run of an install: set up, the app runs UniQlaw it
   await app.until((x) => !x.atLogin, "off");
   expect(existsSync(autostartFile())).toBe(false);
   expect(isAlive(daemon)).toBe(true);
+
+  // The permission level, changed in Settings: saved in this computer's own file; the daemon reloads by itself
+  // (same process, its API at a new port, which the app finds again) and then runs with it.
+  v = await app.until((x) => x.level === "strict" && !x.levelPending, "the level it was set up with");
+  const port = readRuntime(dir)!.webPort;
+  app.act({ t: "level", level: "moderate" });
+  v = await app.until((x) => x.level === "moderate" && !x.levelPending, "level applied", 30_000);
+  expect(v.levelError).toBe("");
+  expect(JSON.parse(readFileSync(join(dir, ".uniqlaw", "permissions.json"), "utf8")).level).toBe("moderate");
+  expect([readRuntime(dir)!.pid, isAlive(daemon)]).toEqual([daemon, true]);
+  console.log(`[gui] daemon API port ${port} → ${readRuntime(dir)!.webPort} after the reload`);
 
   // Quit (the app ends): the daemon it ran stops with it; the window goes too.
   process.kill(resident, "SIGTERM");

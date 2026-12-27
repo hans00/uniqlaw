@@ -284,3 +284,36 @@ msgstr "要删除 app“{}”吗？"
 
 msgid "It is kept in the project's apps/.history folder."
 msgstr "它会保留在项目的 apps/.history 文件夹里。"
+
+msgid "Permissions"
+msgstr "权限"
+
+msgid "What agents on this computer may do by themselves"
+msgstr "这台电脑上的 agent 可以自行做哪些事"
+
+msgid "Locked"
+msgstr "锁定"
+
+msgid "Strict"
+msgstr "严格"
+
+msgid "Moderate"
+msgstr "适中"
+
+msgid "Unrestricted"
+msgstr "不限制"
+
+msgid "Agents here can only read. No edits, no commands, no web."
+msgstr "这里的 agent 只能读取。不能编辑、不能执行命令、不能上网。"
+
+msgid "Agents here edit files in their folder, and each edit is asked first. No commands, no web."
+msgstr "这里的 agent 可以编辑自己文件夹里的文件，每次编辑都会先询问。不能执行命令、不能上网。"
+
+msgid "Agents here work by themselves anywhere on this computer."
+msgstr "这里的 agent 可以在这台电脑的任何地方自行作业。"
+
+msgid "Agents here work by themselves in their folder. Their own safeguards (Claude's auto mode, Codex's sandbox) stop risky steps or ask first."
+msgstr "这里的 agent 在自己的文件夹里自行作业。有风险的步骤由它们自己的防护（Claude 的 auto 模式、Codex 的沙箱）拦下或先询问。"
+
+msgid "Saved. It applies once the turns running now have finished."
+msgstr "已保存。当前进行中的回合结束后就会生效。"

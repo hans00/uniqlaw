@@ -48,7 +48,7 @@ export * from "./node-pair.ts";
 export * from "./node-setup.ts";
 export * from "./dbus.ts";
 export { writeSettingsFile } from "./settings-file.ts";
-export { writePermissionsDoc } from "./permissions-file.ts";
+export { PERMISSION_LEVELS, isPermissionLevel, readPermissionLevel, writePermissionLevel, writePermissionsDoc } from "./permissions-file.ts";
 
 export const VERSION = "0.1.0";
 
@@ -602,7 +602,7 @@ const ds = settings.computers.desktop!;
         apps: { apps, store: appStore, ...(settings.apps.mapTiles ? { tiles: settings.apps.mapTiles } : {}) }, host: settings.web.host, port: settings.web.port, log: log.child("api"), version: VERSION, token, localTrust: settings.web.localTrust, trustedProxies: settings.web.trustedProxies, restart,
         sessionForToken: (t) => gateway.sessionForToken(t),
         logFile: join(stateDir, "logs", "daemon.log"), jobsDir: resolve(projectDir, cronDir), timezone: settings.timezone,
-        projectDir, stateDir, checkPlugin: (name, cfg) => checkPluginConfig(name, cfg, projectDir),
+        projectDir, stateDir, permissionLevel: permissions.level, checkPlugin: (name, cfg) => checkPluginConfig(name, cfg, projectDir),
         settingsSchema: () => (coreSchemaJson ??= describeSchema(z.toJSONSchema(settingsSchema, { io: "input", unrepresentable: "any" }))),
         pluginSchema: async (name, cfg) => z.toJSONSchema((await loadPlugin(name, cfg, projectDir)).configSchema, { io: "input", unrepresentable: "any" }),
         builtinPlugins: Object.keys(BUILTIN),
