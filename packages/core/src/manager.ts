@@ -12,7 +12,7 @@ import { PairingService } from "./pairing.ts";
 import { ConsoleDevices, prettyConsoleCode } from "./console-devices.ts";
 import { CONSOLE_PLATFORM, ConsolePlatform } from "./console-platform.ts";
 import { ALL_PHONES, PHONE_CHAT_PREFIX, Phones } from "./phones.ts";
-import { ATTACH_CHAT_PREFIX, COMPUTER_CHAT_PREFIX, MAIN_AGENT_PREFIX, COMPUTER_NAME, OWNER_ALIAS, UPLINK_PLATFORM, splitComputerWorker, type ComputerLink } from "./computers.ts";
+import { ATTACH_CHAT_PREFIX, COMPUTER_CHAT_PREFIX, MAIN_AGENT_PREFIX, COMPUTER_NAME, OWNER_ALIAS, UPLINK_PLATFORM, followedPermissionModes, splitComputerWorker, type ComputerLink, type ComputerProfile } from "./computers.ts";
 import { byKeyPrefix, type ToolPolicy } from "./channel-policy.ts";
 import { decide, ruleRequest, toolPolicyOf, type ScopeKind } from "./rules.ts";
 import { resolvePermissions, ruleGaps, type PermissionsFile } from "./permissions-file.ts";
@@ -29,7 +29,7 @@ import { expandHome } from "./credentials.ts";
 import { basename, extname, isAbsolute, join, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 
-export interface ManagerDeps extends Omit<RuntimeHost, "onTaskResult" | "onUsageLimit" | "platform" | "operatorTargets" | "emit" | "isInternal" | "cwdFor" | "workerOf" | "projectRulesFor" | "onBackgroundOutput" | "backgroundTarget" | "permissionsFor" | "a2a" | "deferInput"> {
+export interface ManagerDeps extends Omit<RuntimeHost, "onTaskResult" | "onUsageLimit" | "platform" | "operatorTargets" | "emit" | "isInternal" | "cwdFor" | "workerOf" | "projectRulesFor" | "onBackgroundOutput" | "backgroundTarget" | "permissionsFor" | "profileAtOpen" | "a2a" | "deferInput"> {
   providers: Map<string, AgentProvider>;
   platforms: Map<string, PlatformAdapter>;
   profiles: Map<string, Profile>;
@@ -231,6 +231,11 @@ export class ChannelManager {
       cwdFor: (k) => deps.store.get(`session-cwd:${k}`),
       a2a: (k) => isA2ASession(k) ? { ...(this.a2aPrompt ? { prompt: this.a2aPrompt } : {}) } : undefined,
       permissionsFor: (k, profile) => this.permissionsFor(k, profile),
+      // Adjusted again at every open, from the profile as configured: a runtime keeps the profile it was made with.
+      profileAtOpen: (k, profile) => {
+        const raw = this.deps.profiles.get(profile.name);
+        return this.profileAdjust && raw && raw.provider === profile.provider ? this.profileAdjust(k, raw) : profile;
+      },
       workerOf: (k) => { const m = this.workerMeta(k); return m ? { owner: m.owner, ...(this.ownedByMain(m.owner) ? { ownerOnMain: true } : {}) } : undefined; },
       projectRulesFor: (k) => {
         const cfg = this.deps.settings.workers.projectRules;
@@ -519,6 +524,10 @@ export class ChannelManager {
     this.outputToOwner(`${WORKER_PREFIX}${o.worker}@${computer}`, this.computerWorkerOwner(computer, o.worker), why, o.text.slice(0, WORKER_OUTPUT_MAX));
   }
   computerNames(): string[] { return [...this.computers.keys()]; }
+  /** The permission mode each profile a computer offers follows from this daemon's profiles (docs §18.4a). */
+  followedPermissionModes(offered: ComputerProfile[]): Record<string, string> {
+    return followedPermissionModes(offered, { profiles: this.deps.profiles, default: this.deps.settings.bindings.default });
+  }
   /** Paired computers for the workers prompt: name, whether reachable, and what they offer. */
   computerSummaries() { return [...this.computers.values()].map((c) => ({ name: c.name, online: c.online(), access: c.access(), ...c.offers() })); }
 

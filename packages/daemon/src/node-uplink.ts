@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  ATTACH_CHAT_PREFIX, CHAT_EVENTS, CHAT_OPS, type MainIdentity, COMPUTER_CHAT_PREFIX, DISCONNECTED, LINK_DOWN, MAIN_AGENT_PREFIX, NODE_PROTOCOL, OWNER_ALIAS, UPLINK_PLATFORM, WORKER_PREFIX, parseFrame,
+  ATTACH_CHAT_PREFIX, CHAT_EVENTS, CHAT_OPS, type MainIdentity, COMPUTER_CHAT_PREFIX, DISCONNECTED, LINK_DOWN, MAIN_AGENT_PREFIX, NODE_PROTOCOL, OWNER_ALIAS, UPLINK_PLATFORM, WORKER_PREFIX, parseFollowedModes, parseFrame,
   type ChannelManager, type ChoiceRequest, type Logger, type MsgRef, type NodeFrame, type NodeOp, type PlatformAdapter, type PlatformCapabilities,
   type RemoteWorkerInfo, type RuntimeEvent, type ComputerProfile, type StateStore, type Target, type NodeAccess,
 } from "@uniqlaw/core";
@@ -138,6 +138,9 @@ const REQUEST_TIMEOUT_MS = 30_000;
 /** The persisted outbox (docs §18.4): unacknowledged frames, by sequence number; the last number used. */
 const OUTBOX_PREFIX = "uplink-outbox:";
 const SEQ_KEY = "uplink-seq";
+/** The permission modes the main daemon's last welcome named (docs §18.4a), kept so that a worker opened before the
+ *  link is up starts as it did before. */
+const MODES_KEY = "uplink-permission-modes";
 /** Notifies held while the link is down, at most (results are never dropped). */
 const MAX_QUEUED_NOTIFY = 200;
 /** Workers' own output held for the main daemon, at most: past it the oldest goes (a long time without the link). */
@@ -194,6 +197,7 @@ export function purgeLinkState(store: StateStore, id: string) {
     for (const p of [OUTBOX_PREFIX, ASK_PREFIX, "uplink-task:", "uplink-ntask:"]) for (const [k] of store.entries(p)) store.del(k);
     store.del(SEQ_KEY);
     store.del(ACCESS_KEY);
+    store.del(MODES_KEY);
   } else for (const [k] of store.entries(`link:${id}:`)) store.del(k);
   const holds = `chat-attach:${UPLINK_PLATFORM}:${ATTACH_CHAT_PREFIX}`;
   for (const [k] of store.entries(holds)) if (splitRef(k.slice(holds.length)).id === id) store.del(k);
@@ -258,10 +262,16 @@ export class NodeUplink {
       try { const f = JSON.parse(v) as NodeFrame & { seq: number }; this.unacked.set(f.seq, f); } catch { /* skip */ }
     }
     this.seq = Math.max(Number(o.store.get(this.k(SEQ_KEY)) ?? 0) || 0, ...this.unacked.keys());
+    try { this.modes = parseFollowedModes(JSON.parse(o.store.get(this.k(MODES_KEY)) ?? "{}")); } catch { /* none */ }
   }
 
   get main() { return this.o.config.main; }
   get config() { return this.o.config; }
+
+  private modes: Record<string, string> = {};
+  /** The Claude Code permission mode this link's main daemon runs a profile's workers in (docs §18.4a): what its
+   *  last welcome said, also while the link is down. */
+  permissionMode(profile: string): string | undefined { return this.modes[profile]; }
 
   /** A worker here that this link's main daemon started, itself or through another worker (workers of the others
    *  are not its to see or touch). One started on this computer itself is the only link's, as before several links. */
@@ -713,7 +723,10 @@ export class NodeUplink {
       this.ready = true;
       this.retryMs = 1000;
       this.computer = f.computer;
-      this.o.log.info("node: linked to the main daemon", { main: this.o.config.main, computer: f.computer });
+      // A main daemon from before this (no field) names none: its workers run as this computer's profiles say.
+      this.modes = parseFollowedModes(f.permissionModes);
+      this.o.store.set(this.k(MODES_KEY), JSON.stringify(this.modes));
+      this.o.log.info("node: linked to the main daemon", { main: this.o.config.main, computer: f.computer, ...(Object.keys(this.modes).length ? { permissionModes: this.modes } : {}) });
       // A link that dies silently (sleep, network change) never closes: no pong for 2.5 beats → reconnect.
       const beat = this.o.heartbeatMs ?? 20_000;
       const ws = this.ws;
