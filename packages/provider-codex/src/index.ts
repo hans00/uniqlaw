@@ -22,4 +22,4 @@ export default definePlugin({
 export { CodexProvider } from "./provider.ts";
 export { CodexSession, CODEX_CAPABILITIES } from "./session.ts";
 export { allowsAll, policyFor, profileFor, levelProfile, withPathRules, policyFeatures, mcpServerOverrides, threadConfig, processArgs, credentialSetup, toolFromItem, errorCode, DISABLED_FEATURES,
-  codexHookDecision, codexRequest, codexHooks, patchPaths, type CodexHookPolicy } from "./mapping.ts";
+  codexHookDecision, codexRequest, codexHooks, extraDefaultPermissions, patchPaths, type CodexHookPolicy } from "./mapping.ts";

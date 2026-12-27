@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { DEFAULT_PERMISSIONS, parseRules, presetRules, silentLogger, type AgentEvent, type PermissionRule } from "@uniqlaw/core";
 import {
-  CodexSession, CODEX_CAPABILITIES, codexHookDecision, codexHooks, credentialSetup, errorCode, patchPaths, policyFor, processArgs, threadConfig, toolFromItem, withPathRules,
+  CodexProvider, CodexSession, CODEX_CAPABILITIES, codexHookDecision, codexHooks, credentialSetup, errorCode, extraDefaultPermissions, patchPaths, policyFor, processArgs, threadConfig, toolFromItem, withPathRules,
 } from "../src/index.ts";
 import type { AppServer } from "../src/rpc.ts";
 
@@ -64,6 +64,7 @@ test("tool policy: the A2A default (web + files.read) gets no shell, sub-agents,
   expect(c.mcp_servers).toEqual({ rea: { enabled: false }, node_repl: { enabled: false }, uniqlaw: { url: "http://x/mcp/t", default_tools_approval_mode: "approve" } });
   expect(c.web_search).toBeUndefined();
   expect(c.permissions).toEqual({ uniqlaw: policy.profile!.config });
+  expect(c.default_permissions).toBe("uniqlaw");
 });
 
 test("tool policy: deny mode turns off only the denied groups' tools (and every MCP server but UniQlaw's)", () => {
@@ -170,6 +171,7 @@ test("path rules without a tool policy: the level's legacy sandbox as a profile,
   // The profile goes into the thread config; no tool-policy features or MCP changes.
   const c = threadConfig(undefined, DEFAULT_PERMISSIONS, { policy: mod }) as any;
   expect(c.permissions).toEqual({ uniqlaw: mod.profile!.config });
+  expect(c.default_permissions).toBe("uniqlaw");
   expect(Object.keys(c.features)).toEqual(["memories", "agent_message_board", "wake_on_agent_messages", "send_message_to_user_async"]);
   expect(c.mcp_servers).toBeUndefined();
   // No compiled entries (none or only `write` rules): the legacy sandbox as before.
@@ -340,4 +342,52 @@ test("request_user_input with options: a question request, answered by question 
   s.onServerRequest("item/tool/requestUserInput", { threadId: "th", questions: [{ id: "pw", header: "Key", question: "API key?", isOther: true, isSecret: true, options: null }] }, 11);
   await Bun.sleep(5);
   expect(events.at(-1)).toMatchObject({ type: "input_request", kind: "elicitation" });
+});
+
+test("a permissions profile is the thread config's default_permissions, at every level; no profile, no default", () => {
+  // codex loads the thread's config again without thread/start's `permissions` (mcpServerStatus/list): profiles with
+  // no `default_permissions` are an error there (0.179 / 0.180, default-permissions.e2e.test.ts).
+  const tp = { mode: "deny" as const, groups: ["web" as const] };
+  for (const level of ["locked", "strict", "moderate", "unrestricted"] as const) {
+    const p = { ...DEFAULT_PERMISSIONS, level };
+    const policy = policyFor(p, "/w", tp);
+    const c = threadConfig(undefined, p, { toolPolicy: tp, policy }) as any;
+    expect(Object.keys(c.permissions)).toEqual([c.default_permissions]);
+    expect(c.default_permissions).toBe(policy.profile!.id);
+  }
+  // moderate stays workspace-write on the project, never read-only.
+  const mod = policyFor(DEFAULT_PERMISSIONS, "/w", tp).profile!.config as any;
+  expect(mod.filesystem[":project_roots"]).toEqual({ ".": "write" });
+  expect(mod.network).toEqual({ enabled: true });
+  // The legacy sandbox (no tool policy, no path rules): no profile, so nothing to name.
+  const legacy = threadConfig(undefined, DEFAULT_PERMISSIONS, { policy: policyFor(DEFAULT_PERMISSIONS, "/w") }) as any;
+  expect(legacy.permissions).toBeUndefined();
+  expect("default_permissions" in legacy).toBe(false);
+});
+
+test("extraArgs: a default_permissions override is found in every way `-c` is written", () => {
+  expect(extraDefaultPermissions([])).toBeUndefined();
+  expect(extraDefaultPermissions(["-c", "model=\"x\"", "--enable", "foo"])).toBeUndefined();
+  expect(extraDefaultPermissions(["-c", 'default_permissions=":read-only"'])).toBe(":read-only");
+  expect(extraDefaultPermissions(["--config", "default_permissions = ':workspace'"])).toBe(":workspace");
+  expect(extraDefaultPermissions(["--config=default_permissions=mine"])).toBe("mine");
+  expect(extraDefaultPermissions(["-cdefault_permissions=\"a\""])).toBe("a");
+  // The last one is the one codex takes; other keys are not it.
+  expect(extraDefaultPermissions(["-c", "default_permissions=a", "-c", "default_permissions=b"])).toBe("b");
+  expect(extraDefaultPermissions(["-c", "permissions.x.network.enabled=true", "-c", "default_permissions_x=1"])).toBeUndefined();
+});
+
+test("startup: a default_permissions override in extraArgs is a warning, once; none without it", () => {
+  const warned = (extraArgs: string[]) => {
+    const out: string[] = [];
+    const log = { ...silentLogger, warn: (m: string) => { out.push(m); } };
+    new CodexProvider({ codexPath: "codex", extraArgs, idleKillMs: 1000 }, { log: log as typeof silentLogger });
+    return out;
+  };
+  expect(warned([])).toEqual([]);
+  expect(warned(["-c", "model=\"x\""])).toEqual([]);
+  const w = warned(["-c", 'default_permissions=":read-only"']);
+  expect(w).toHaveLength(1);
+  expect(w[0]).toContain('default_permissions = ":read-only"');
+  expect(w[0]).toContain("plugins.codex.extraArgs");
 });

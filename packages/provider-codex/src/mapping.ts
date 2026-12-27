@@ -17,7 +17,8 @@ export interface CodexPolicy {
   sandbox: SandboxMode;
   sandboxPolicy: SandboxPolicy;
   /** With a tool policy or path rules: a permissions profile (thread config `permissions.<id>`, selected by
-   *  `permissions`) takes the place of sandbox/sandboxPolicy (codex refuses both together). */
+   *  `permissions` and named as the config's `default_permissions`) takes the place of sandbox/sandboxPolicy (codex
+   *  refuses both together). */
   profile?: { id: string; config: Record<string, unknown> };
 }
 
@@ -172,7 +173,11 @@ export function threadConfig(mcp: { url: string } | undefined, permissions: Pick
   // the model's side, so no hook sees it: a rule that denies it turns it off.
   const ws = decide(permissions.rules, { tool: "WebSearch" }, { cwd: o.cwd ?? process.cwd() }).action;
   if (ws === "deny" || (o.toolPolicy && !groupAllowed(o.toolPolicy, "web"))) cfg.web_search = "disabled";
-  if (o.policy?.profile) cfg.permissions = { [o.policy.profile.id]: o.policy.profile.config };
+  // `default_permissions` with the profile: thread/start's `permissions` selects it for the thread only, and codex
+  // loads this config again without that selection (mcpServerStatus/list does), where profiles with no default are an
+  // error ("config defines `[permissions]` profiles but does not set `default_permissions`", 0.179 / 0.180) unless the
+  // user's own config happens to name one. Set here it also wins over one from the user's config or `-c`.
+  if (o.policy?.profile) Object.assign(cfg, { permissions: { [o.policy.profile.id]: o.policy.profile.config }, default_permissions: o.policy.profile.id });
   if (o.hooks) cfg.hooks = o.hooks;
   return cfg;
 }
@@ -246,6 +251,22 @@ export function codexHooks(command: string, trust?: { key: string; hash: string 
 
 /** Features always disabled, at process level and again in every thread's config. */
 export const DISABLED_FEATURES = ["memories", "agent_message_board", "wake_on_agent_messages", "send_message_to_user_async"];
+
+/**
+ * The `default_permissions` a `-c` / `--config` override in `extraArgs` sets, if any. Every thread gets its sandbox from
+ * the security level (thread/start `sandbox`, or a permissions profile that the thread config makes the default), so
+ * such an override decides nothing there (checked on 0.180): it is reported at startup as one to remove.
+ */
+export function extraDefaultPermissions(extraArgs: string[]): string | undefined {
+  let found: string | undefined;
+  for (let i = 0; i < extraArgs.length; i++) {
+    const a = extraArgs[i]!;
+    const kv = a === "-c" || a === "--config" ? extraArgs[++i] : /^--config=/.test(a) ? a.slice(9) : /^-c./.test(a) ? a.slice(2) : undefined;
+    const m = kv?.match(/^\s*default_permissions\s*=\s*(.*)$/s);
+    if (m) found = m[1]!.trim().replace(/^(["'])(.*)\1$/s, "$2");
+  }
+  return found;
+}
 
 /** `--disable` args for the app-server process. */
 export function processArgs(): string[] {
