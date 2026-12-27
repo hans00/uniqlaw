@@ -1005,8 +1005,9 @@ interrupted (60 s at most). Judge off: no hook, and the launch flags stay exactl
 Checked on claude 2.1.322: the hook fires in `default` mode only when a dialog would appear; `{}`, an error or an
 unreachable daemon fall through to the dialog; an allow is not remembered; `--settings` hooks also apply under
 `--setting-sources ""`; `disableAllHooks: true` in any settings layer turns it off (then the dialog path works as
-before). With a judge set Claude runs in `default` permission mode (§10.5 "Levels and native modes"), so the hook
-sees every request Claude would ask about (unless `profile.options.permissionMode` overrides it).
+before). The hook sees what Claude would ask a person about under the mode its level picks (§10.5 "Levels and
+native modes"): every request no rule decides in `default`; in `auto` only what Claude's own review does not settle
+(a call it would prompt for whatever the mode, or its prompts coming back after repeated blocks).
 
 **Backends** (`judge.provider`; settings in `judge.options`, `credential` / `model` at the top level are shorthands).
 Every backend asks the same yes/no question (`JUDGE_QUESTION` in core, with `true` / `false` criteria, over the
@@ -1308,13 +1309,39 @@ sandbox or as tools turned off (unchanged). **Inside the boundary, who settles a
   own in what it can reach; asking a person about every command there is what the lower levels are for.
 - `strict`, `locked` → **ask**: the provider's asking mode; each such request goes to the judge and the operator.
 
-Three things keep a session at **ask** whatever the level (`nativeAutonomy`), because each says somebody else decides:
+Two things keep a session at **ask** whatever the level (`nativeAutonomy`), because each says somebody else decides:
 
-- **a judge is set** (`judge`, shadow too): the requests have to reach it. One automatic reviewer, and it is the one
-  the operator configured, with their thresholds, their description of the environment and the audit log (§10.4);
 - **the table has a `default` rule for the session**: such a rule is written to be asked about something
   (`default Bash(git push *)`), and a provider's automatic mode would settle it without asking;
 - **a remote caller drives the session** (inbound A2A): nothing there is left to a provider's own judgement.
+
+**A judge does not change the mode** (changed 2026-12-28; before, a judge kept the session at ask). The judge is the
+second reviewer, not the first: the provider's mode works as its level says, and the judge is asked only about what
+that mode **hands up**, the requests that would otherwise have come to the operator (Claude's `canUseTool` /
+permission dialog, a codex approval). Order for such a request: rules → judge → operator. `shadow` scores the same
+requests and decides nothing. Why: with a judge at `moderate`, every command and edit no rule decided went to the
+judge, hundreds of calls in a working session; a decision model that is unsure about ordinary work (a build script,
+a here-document) then sent each of them on to the operator, which is the asking the level was chosen to avoid. The
+provider's own mode already reviews those steps with the conversation in front of it (Claude's classifier) or holds
+them in a sandbox (codex); the judge's bar is for what leaves that. To have the judge see every request again, put
+the session at ask: the level `strict`, a `default` rule for what it should see (`default Bash`), or the profile's
+own mode (`options.permissionMode: "default"`, `options.approvalPolicy: "untrusted"`).
+
+What reaches the judge per provider, with a judge set:
+
+| Provider | At `moderate` / `unrestricted` (auto) | At `strict` / `locked`, with a `default` rule, or for a remote caller (ask) |
+|---|---|---|
+| claude-sdk | `canUseTool` calls only: what Claude asks about under `auto` (calls no mode approves by itself, such as a tool that needs a person; a block its own review hands back). Calls the classifier settles are not seen. | every request no rule decides (`canUseTool`) |
+| claude-tmux | the `PermissionRequest` hook, which Claude fires only when it is about to ask (same set as above; in the TUI also when its prompts come back after 3 blocks in a row or 20 in a session), and the dialog itself when the hook is off | every dialog no rule decides |
+| codex | approval requests only: under `on-request`, what would leave the sandbox. Under `never` (`allow *`) codex asks nothing, so the judge sees nothing. | every command codex does not consider safe (`untrusted`) |
+| agy | nothing: agy can ask nobody, the hook answers from the rules alone | nothing |
+| pi | every tool call but pi's read-only ones: pi has no mode and no sandbox of its own, so the adapter's gate is all there is (unchanged) | the same |
+| opencode, other ACP agents | every permission the agent asks for that no rule decides: opencode's rules ask about everything first (unchanged) | the same |
+
+The judge is called from one place for all of them, the core gate's judge stage (`onPermissionInner` →
+`judgeStage`, and `permissionHook` for the Claude hook); the PreToolUse rule hooks that see every call (Claude, codex,
+agy) answer from the rule table and never call it. pi and opencode still send every write and command to the judge:
+they have nothing of their own that could settle a request first.
 
 The rule table and the judge work as before under every mode: the live check answers `allow` / `deny` for every call
 before the provider's mode is consulted, and what the provider still asks about passes the core gate.
@@ -1348,8 +1375,8 @@ before the provider's mode is consulted, and what the provider still asks about 
   after 3 blocks in a row or 20 in a session Claude asks again, and that dialog reaches the gate like any other.
 - **What changes for an instance that updates**: sessions at `moderate` / `unrestricted` with no judge and no `default`
   table rule stop asking the operator about what the provider now settles. To keep asking: a profile with
-  `options.permissionMode: "default"` / `options.approvalPolicy: "untrusted"`, the level `strict`, a judge, or a
-  `default` rule for what should be asked.
+  `options.permissionMode: "default"` / `options.approvalPolicy: "untrusted"`, the level `strict`, or a
+  `default` rule for what should be asked. (A judge no longer does: see above.)
 
 Read for this on 2026-12-27: Claude Code's `permission-modes`, `permissions`, `cli-reference`, `headless` and Agent SDK
 `permissions` pages (code.claude.com/docs); codex's `agent-approvals-security`, `sandboxing`, `permissions`, `hooks`,

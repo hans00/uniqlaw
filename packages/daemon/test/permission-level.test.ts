@@ -14,9 +14,11 @@ const modeFake = { module: join(FIX, "mode-provider.ts") };
 writeFileSync(join(dir, ".uniqlaw", "settings.json"), JSON.stringify({
   profiles: { claude: { provider: "claude-tmux" }, codex: { provider: "codex" } }, bindings: { default: "claude" },
   plugins: { "claude-tmux": modeFake, codex: modeFake }, web: { port: 0 }, workers: { roots: [dir] } }));
-// A file with more than a level: the rest of it is kept.
+// A file with more than a level: the rest of it is kept. A judge is set: the level still picks the native modes
+// (docs §10.5), the judge only reviews what those modes ask about.
+const JUDGE = { provider: "typesafe-compatible", options: { baseUrl: "http://127.0.0.1:9" } };
 const permissionsFile = join(dir, ".uniqlaw", "permissions.json");
-writeFileSync(permissionsFile, JSON.stringify({ level: "moderate", timeoutSec: 77, rules: [{ rule: "Bash(rm -rf *)", action: "deny" }] }));
+writeFileSync(permissionsFile, JSON.stringify({ level: "moderate", timeoutSec: 77, judge: JUDGE, rules: [{ rule: "Bash(rm -rf *)", action: "deny" }] }));
 const child = Bun.spawn([process.execPath, join(import.meta.dir, "..", "src", "index.ts"), dir], { env: { ...process.env, XDG_STATE_HOME: xdg }, stderr: "pipe", stdout: "ignore" });
 let stderr = "";
 void (async () => { for await (const c of child.stderr) stderr += new TextDecoder().decode(c); })();
@@ -59,7 +61,7 @@ test("the level is read and changed as one setting; a change reloads the daemon 
   const first = runtime();
   expect(await api("/api/permissions/level", { level: "strict" })).toMatchObject({ ok: true, level: "strict", running: "moderate", reload: "requested" });
   // The rest of the file is as it was; the file before is kept.
-  expect(JSON.parse(readFileSync(permissionsFile, "utf8"))).toEqual({ level: "strict", timeoutSec: 77, rules: [{ rule: "Bash(rm -rf *)", action: "deny" }] });
+  expect(JSON.parse(readFileSync(permissionsFile, "utf8"))).toEqual({ level: "strict", timeoutSec: 77, judge: JUDGE, rules: [{ rule: "Bash(rm -rf *)", action: "deny" }] });
   expect(readdirSync(join(dir, ".uniqlaw", ".history")).length).toBe(1);
   await waitFor(() => runtime().startedAt > first.startedAt);
   expect(runtime().pid).toBe(child.pid);

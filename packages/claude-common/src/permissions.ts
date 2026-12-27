@@ -11,7 +11,8 @@ export const NATIVE_CROSS_SESSION_TOOLS = ["ListAgents", "SendMessage"];
 export type ClaudePermissionMode = "acceptEdits" | "auto" | "bypassPermissions" | "manual" | "dontAsk" | "plan" | "default";
 
 /** The session's Claude permission mode (docs §10.5 "Levels and native modes"), from the level: `auto` where the
- *  session's autonomy is "auto" (moderate / unrestricted with no judge, no `default` table rule, no remote caller),
+ *  session's autonomy is "auto" (moderate / unrestricted with no `default` table rule and no remote caller; a judge
+ *  changes nothing here),
  *  else `default`. Never `acceptEdits`, `plan`, `dontAsk` or `bypassPermissions` by itself. Under both, the rules
  *  answer through the PreToolUse hook (allow / deny); what Claude still asks about goes to core's gate (the judge,
  *  then the operator). `override` (profile.options.permissionMode) is taken as is, except for a remote caller's session

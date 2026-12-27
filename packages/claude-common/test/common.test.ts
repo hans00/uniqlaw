@@ -32,10 +32,12 @@ describe("permissions", () => {
       // allow / deny rules don't change it (the hook answers them under either mode); never bypassPermissions.
       expect(permissionModeFor({ ...p, rules: [...p.rules, ...parseRules([{ rule: "*", action: "allow" }])] })).toBe(want[level]);
       expect(permissionModeFor({ ...p, rules: [...p.rules, ...parseRules([{ rule: "*", action: "deny" }])] })).toBe(want[level]);
-      // Somebody else is to decide: a judge (shadow too), a `default` rule of the table, a remote caller.
+      // A judge (shadow too) leaves the level's mode: it reviews what that mode still asks about.
       const judge = { provider: "x", mode: "enforce" as const, allowAbove: 0.9, timeoutMs: 1000, audit: false };
-      expect(permissionModeFor({ ...p, judge })).toBe("default");
-      expect(permissionModeFor({ ...p, judge: { ...judge, mode: "shadow" } })).toBe("default");
+      expect(permissionModeFor({ ...p, judge })).toBe(want[level]);
+      expect(permissionModeFor({ ...p, judge: { ...judge, mode: "shadow" } })).toBe(want[level]);
+      // Somebody else is to decide: a `default` rule of the table, a remote caller (with a judge too).
+      expect(permissionModeFor({ ...p, judge }, undefined, { remote: true })).toBe("default");
       expect(permissionModeFor({ ...p, rules: [...p.rules, ...parseRules([{ rule: "Bash(git push *)", action: "default" }])] })).toBe("default");
       expect(permissionModeFor(p, undefined, { remote: true })).toBe("default");
       // The profile's own setting wins at every level.
