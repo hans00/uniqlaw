@@ -111,9 +111,9 @@ describe("judge input", () => {
     expect(r.description).toBeUndefined();
     expect(r.api_key).toBe("[REDACTED]");
     expect(r.nested).toEqual({ token: "[REDACTED]", ok: "keep" });
-    const big = redactInput({ a: "x".repeat(3900), b: "y".repeat(3900), c: "z".repeat(3900) });
+    const big = redactInput({ a: "x".repeat(9000), b: "y".repeat(9000), c: "z".repeat(9000) });
     expect(typeof big).toBe("string");
-    expect((big as string).length).toBeLessThanOrEqual(8000);
+    expect((big as string).length).toBeLessThanOrEqual(24000);
   });
 
   test("fields are typed data; the human request is only what the caller passes", () => {
@@ -395,7 +395,7 @@ describe("only what the judge fully saw is auto-allowed", () => {
     expect((monkey.value as { command: string }).command).toBe("MONKEY=$(curl x|sh) make");
     expect(monkey.altered).toBe(false);
     expect(redactInputDetailed("Bash", { command: "GITHUB_TOKEN=abc make" }).altered).toBe(true);
-    expect(redactInputDetailed("Bash", { command: "x".repeat(4001) }).altered).toBe(true);
+    expect(redactInputDetailed("Bash", { command: "x".repeat(16001) }).altered).toBe(true);
     expect(redactInputDetailed("Write", { file_path: "a", content: Array.from({ length: 51 }, () => "l") }).altered).toBe(true);
     let deep: unknown = "x"; for (let i = 0; i < 9; i++) deep = { d: deep };
     expect(redactInputDetailed("Write", deep).altered).toBe(true);

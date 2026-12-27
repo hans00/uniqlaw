@@ -324,3 +324,91 @@ test("a cron run: the judge sees the job's prompt as its task, and the job promp
   expect(j.scheduledTask).toMatchObject({ job: "weekly-cleanup", text: "Run ./scripts/weekly_cleanup.sh and report the result." });
   expect(j.contentSources).toEqual([]);
 });
+
+// ── scripts written inline: a here-document to a file, then run ────────────
+
+describe("a script the call or the session wrote", () => {
+  const SCRIPT = `from pathlib import Path\nimport json\nout=Path('STL')\nout.mkdir(exist_ok=True)\nPath('STL/report.json').write_text(json.dumps({'ok': True}))\nprint('done')`;
+  const PRE = `export TMPDIR="$PWD/tmp" PYTHONDONTWRITEBYTECODE=1; cd artifacts/bridge; `;
+
+  test("redirects, inline code and -o files lie in the directory a cd chose", async () => {
+    const cwd = tmp("uq-tgt-cd-");
+    const r = await describe_(`/bin/bash -lc 'cd out/a; echo hi > note.txt; python3 - <<"PY"\nopen("made.txt","w").write("x")\nPY\nfrob -o res.bin; cd /; echo x >> rel.log'`, cwd);
+    expect(only(r, "path").map((t) => [t.id, t.effect])).toEqual([
+      [join(cwd, "out/a/made.txt"), "create"], [join(cwd, "out/a/note.txt"), "create"], ["/rel.log", "modify"], [join(cwd, "out/a/res.bin"), "create"]]);
+    // A redirect before the cd, and one after a cd nobody can read.
+    const lost = await describe_(`echo a > first.txt; cd "$D"; echo b > second.txt`, cwd);
+    expect(only(lost, "path").map((t) => [t.id, t.effect, !!t.unresolved])).toEqual([["first.txt", "create", false], ["second.txt", "create", true]]);
+    // A cd inside a shell of its own ends with that shell: what follows is where it was (arguments too).
+    const child = await describe_(`bash -c 'cd /tmp; echo in > inner.txt'; echo ok > marker; cat notes.md; sh <<'S'\ncd /var\nS\necho z > last.txt`, cwd);
+    expect(only(child, "path").map((t) => [t.id, t.effect])).toEqual([["notes.md", "read"], ["/tmp/inner.txt", "create"], ["marker", "create"], ["last.txt", "create"]]);
+    const nested = await describe_(`/bin/bash -lc 'cd out/a; bash -c "cd /tmp; true"; echo x > kept.txt'`, cwd);
+    expect(only(nested, "path").map((t) => t.id)).toEqual([join(cwd, "out/a/kept.txt")]);
+    // eval runs in the shell itself.
+    expect(only(await describe_(`eval 'cd out/a'; echo x > e.txt`, cwd), "path").map((t) => t.id)).toEqual([join(cwd, "out/a/e.txt")]);
+    // No cd: nothing moves (and a subshell's cd does not either).
+    expect(only(await describe_(`(cd sub; true); echo a > x.txt`, cwd), "path").map((t) => t.id)).toEqual(["x.txt"]);
+  });
+
+  test("written from a here-document and run in the same call: the code is the call's own", async () => {
+    const cwd = tmp("uq-tgt-heredoc-");
+    const sh = analyzeShell(`cd d; cat > job.py <<'PY'\n${SCRIPT}\nPY\npython3 job.py`);
+    expect(sh.writtenCode).toEqual([{ file: "job.py", code: SCRIPT, cmd: 1 }]);
+    // codex sends argv: the script is one argument of `bash -lc`.
+    const r = await describeTargets("Bash", { command: ["/bin/bash", "-lc", `${PRE}cat > job.py <<'PY'\n${SCRIPT}\nPY\npython3 job.py`] }, { cwd, scope: [cwd], ledger: new SessionLedger(Date.now() - 1000) });
+    const at = (p: string) => join(cwd, "artifacts/bridge", p);
+    expect(only(r, "path").map((t) => [t.id, t.effect])).toEqual([[at("job.py"), "execute"], [at("STL"), "create"], [at("STL/report.json"), "create"], [at("job.py"), "create"]]);
+    const run = r.targets[0]!;
+    expect(run.details).toMatchObject({ writtenByThisCall: true });
+    expect(run.details!.source).toBeUndefined();
+    expect(r.targets[1]).toMatchObject({ inScope: true, via: "code this call writes to job.py", details: { fromInlineCode: true } });
+    // tee writes the same; an appended, piped or computed file is not the script's whole text.
+    expect(analyzeShell(`tee run.py <<'PY'\nprint(1)\nPY\npython3 run.py`).writtenCode.map((w) => w.file)).toEqual(["run.py"]);
+    for (const c of [`cat >> job.py <<'PY'\nx\nPY`, `cat a.txt > job.py <<'PY'\nx\nPY`, `cat > "$F" <<'PY'\nx\nPY`, `tee -a job.py <<'PY'\nx\nPY`]) expect(analyzeShell(c).writtenCode, c).toEqual([]);
+    // Run before it is written, or another file: not this call's code.
+    const before = await describe_(`python3 job.py; cat > job.py <<'PY'\nprint(1)\nPY`, cwd);
+    expect(before.targets[0]!.details?.writtenByThisCall).toBeUndefined();
+    const other = await describe_(`cat > job.py <<'PY'\nprint(1)\nPY\npython3 other.py`, cwd);
+    expect(other.targets.find((t) => t.effect === "execute")!.details?.writtenByThisCall).toBeUndefined();
+  });
+
+  test("written in an earlier call: the ledger knows the file where the cd put it, and the judge is shown its text", async () => {
+    const cwd = tmp("uq-tgt-session-");
+    mkdirSync(join(cwd, "artifacts/bridge"), { recursive: true });
+    const ledger = new SessionLedger(Date.now() - 1000);
+    const write = { command: ["/bin/bash", "-lc", `${PRE}cat > job.py <<'PY'\n${SCRIPT}\nPY\npython3 job.py`] };
+    ledger.observe("Bash", write, cwd);
+    writeFileSync(join(cwd, "artifacts/bridge/job.py"), SCRIPT + "\n");
+    writeFileSync(join(cwd, "artifacts/bridge/theirs.py"), "import shutil\nshutil.rmtree('data')\n");
+    const r = await describeTargets("Bash", { command: ["/bin/bash", "-lc", `${PRE}sed -i 's/ok/fine/' job.py; python3 job.py && python3 theirs.py`] }, { cwd, scope: [cwd], ledger });
+    const [sed, run, theirs] = r.targets;
+    const job = join(cwd, "artifacts/bridge/job.py");
+    expect(sed).toMatchObject({ id: job, effect: "modify", createdThisSession: true });
+    expect(run).toMatchObject({ id: job, effect: "execute", createdThisSession: true, inScope: true, details: { source: SCRIPT + "\n" } });
+    // A file the session did not write is never read.
+    expect(theirs).toMatchObject({ effect: "execute", createdThisSession: false });
+    expect(theirs!.details!.source).toBeUndefined();
+    expect(r.targets.slice(3).map((t) => [t.id, t.effect, t.details?.fromScript])).toEqual([[join(cwd, "artifacts/bridge/STL"), "create", true], [join(cwd, "artifacts/bridge/STL/report.json"), "create", true]]);
+
+    const input = buildJudgeInput({ tool: "Bash", input: { command: "python3 artifacts/bridge/job.py" }, policy: DEFAULT_PERMISSIONS, cwd, sessionKind: "chat",
+      targets: await describeTargets("Bash", { command: "python3 artifacts/bridge/job.py" }, { cwd, scope: [cwd], ledger }) });
+    expect(input.targets![0]!.details!.source).toEqual({ untrusted: SCRIPT + "\n" });
+    // A long script is shown from its start, and says so; secrets in it are masked.
+    writeFileSync(job, `API_TOKEN = "abcdefghijklmnop"\n` + "x = 1\n".repeat(2000));
+    const long = buildJudgeInput({ tool: "Bash", input: { command: "python3 artifacts/bridge/job.py" }, policy: DEFAULT_PERMISSIONS, cwd, sessionKind: "chat",
+      targets: await describeTargets("Bash", { command: "python3 artifacts/bridge/job.py" }, { cwd, scope: [cwd], ledger }) });
+    const shown = long.targets![0]!.details as { source: { untrusted: string }; sourceTruncated?: boolean };
+    expect(shown.sourceTruncated).toBe(true);
+    expect(shown.source.untrusted.length).toBeLessThanOrEqual(6000);
+    expect(shown.source.untrusted).not.toContain("abcdefghijklmnop");
+  });
+
+  test("a script of several thousand characters reaches the judge whole", () => {
+    const code = Array.from({ length: 160 }, (_, i) => `def part${i}():\n    return solid(box(0, ${i}, 120, ${i + 5}), 6)`).join("\n");
+    const input = { command: ["/bin/bash", "-lc", `${PRE}cat > build.py <<'PY'\n${code}\nPY\npython3 build.py`] };
+    expect(code.length).toBeGreaterThan(8000);
+    const j = buildJudgeInput({ tool: "Bash", input, policy: DEFAULT_PERMISSIONS, cwd: "/w", sessionKind: "chat" });
+    expect(j.altered).toBe(false);
+    expect((j.input as { command: string[] }).command[2]).toContain("def part159()");
+  });
+});
