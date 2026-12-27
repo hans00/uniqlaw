@@ -1,13 +1,28 @@
 /** @jsxImportSource preact */
 // Draws md-parse.ts's blocks as Preact elements, never HTML (docs §17 M8).
 import type { ComponentChildren, JSX } from "preact";
+import { t } from "./i18n.ts";
 import { parseInline, parseMd, type Block, type Inline } from "./md-parse.ts";
+
+/** A click on inline code copies it and says "Copied" over it for a moment (styles.css `.copyable`), as a tap does
+ *  on the phone and a click in the desktop app. Not when the click ended a selection inside it; without a clipboard
+ *  (plain http) the code is selected instead, ready for the keyboard's copy. */
+export function copyCode(e: { currentTarget: EventTarget | null }) {
+  const el = e.currentTarget as HTMLElement | null;
+  if (!el || (typeof getSelection === "function" && getSelection()?.toString())) return;
+  const said = () => { el.classList.add("copied"); setTimeout(() => el.classList.remove("copied"), 1400); };
+  const select = () => { const r = document.createRange(); r.selectNodeContents(el); const sel = getSelection(); sel?.removeAllRanges(); sel?.addRange(r); };
+  const clip = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
+  if (!clip?.writeText) { select(); return; }
+  void clip.writeText(el.textContent ?? "").then(said, select);
+}
+const copyCodeKey = (e: KeyboardEvent & { currentTarget: EventTarget | null }) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); copyCode(e); } };
 
 const spans = (l: Inline[]): ComponentChildren[] => l.map((n) => {
   switch (n.t) {
     case "text": return n.text;
     case "br": return <br />;
-    case "code": return <code>{n.text}</code>;
+    case "code": return <code class="copyable" role="button" tabIndex={0} title={t("Copy")} data-copied={t("Copied")} onClick={copyCode} onKeyDown={copyCodeKey}>{n.text}</code>;
     case "link": return <a href={n.href} target="_blank" rel="noopener noreferrer">{spans(n.children)}</a>;
     case "strong": return <strong>{spans(n.children)}</strong>;
     case "em": return <em>{spans(n.children)}</em>;

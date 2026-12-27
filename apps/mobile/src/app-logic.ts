@@ -176,3 +176,7 @@ export function ownColors<T extends { accent: string; accentFg: string; dark: bo
   const own = accentFor(hex, c.dark);
   return own ? { ...c, accent: own.accent, accentFg: own.fg } : c;
 }
+
+/** Whether this phone says "Copied" by itself after a copy (Android 13 and later show what was copied): then the app
+ *  does not say it a second time (copied.tsx). */
+export const saysCopied = (os: string, version: string | number): boolean => os === "android" && Number(version) >= 33;

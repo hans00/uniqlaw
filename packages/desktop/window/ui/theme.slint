@@ -48,3 +48,9 @@ export global Theme {
     out property <duration> fast: 120ms;
     out property <duration> mid: 220ms;
 }
+
+/// A click in words drawn from markdown (a StyledText's `link-clicked`): a link's address, or a piece of inline
+/// code, which lib.rs copies (`CODE_LINK`).
+export global Links {
+    callback open(string);
+}

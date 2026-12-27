@@ -80,4 +80,6 @@ export default {
   "The app's page is no longer open to this screen.": "这个 app 的页面已经不再对这个画面开放。",
   "The app's page could not be loaded ({why}).": "无法加载这个 app 的页面（{why}）。",
   "Open it again": "重新打开",
+  "Copy": "复制",
+  "Copied": "已复制",
 } as Record<string, string>;

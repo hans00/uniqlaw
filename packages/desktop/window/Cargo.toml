@@ -22,7 +22,8 @@ i-slint-backend-testing = "=1.19.1"
 [build-dependencies]
 slint-build = "=1.19.1"
 
-# Slint with a fix of ours (one box around a piece of inline code): ./patch-slint.sh makes it, before the first cargo.
+# Slint with changes of ours to inline code (one patch of colour for a piece, with room above and below and no
+# outline; a click on it is reported like a link, so it can be copied): ./patch-slint.sh makes it, before the first cargo.
 [patch.crates-io]
 i-slint-core = { path = "vendor/i-slint-core" }
 

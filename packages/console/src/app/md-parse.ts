@@ -21,7 +21,11 @@ const SAFE_URL = /^(https?:|mailto:)/i;
 
 // ── inline ──
 // Order matters: code first (its content is literal), then links, then emphasis.
-const INLINE = /`([^`\n]+)`|!?\[([^\]\n]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"\]])|\*\*([^*\n](?:[^\n]*?[^*\n])?)\*\*|__([^_\n](?:[^\n]*?[^_\n])?)__|~~([^~\n]+)~~|(?<![\w*])\*([^*\s](?:[^*\n]*?[^*\s])?)\*(?![\w*])|(?<![\w_])_([^_\s](?:[^_\n]*?[^_\s])?)_(?![\w_])/g;
+// A bare address ends before a space, `<>()` or the punctuation of Chinese and Japanese (the ranges below: CJK
+// punctuation, full-width forms, curly quotes), which follows an address without a space; the sentence's own punctuation after it
+// is not part of it. The desktop window has the same rule in Rust (`url_end`, packages/desktop/window/src/lib.rs),
+// and test/md-cases.json holds the two together.
+const INLINE = /`([^`\n]+)`|!?\[([^\]\n]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|(https?:\/\/[^\s<>()\u3000-\u303f\uff00-\uff65\u2018-\u201f]+[^\s<>().,;:!?'"\]*\u3000-\u303f\uff00-\uff65\u2018-\u201f])|\*\*([^*\n](?:[^\n]*?[^*\n])?)\*\*|__([^_\n](?:[^\n]*?[^_\n])?)__|~~([^~\n]+)~~|(?<![\w*])\*([^*\s](?:[^*\n]*?[^*\s])?)\*(?![\w*])|(?<![\w_])_([^_\s](?:[^_\n]*?[^_\s])?)_(?![\w_])/g;
 
 export function parseInline(s: string): Inline[] {
   const out: Inline[] = [];
@@ -48,7 +52,8 @@ const HEADING = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
 const HR = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
 const QUOTE = /^\s{0,3}>\s?/;
 const ITEM = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
-const TABLE_SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+// One dash is enough for a column (`:-:`), as agents write them.
+const TABLE_SEP = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
 const cells = (line: string) => line.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
 
 export function parseMd(src: string): Block[] {

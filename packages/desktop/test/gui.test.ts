@@ -16,6 +16,7 @@ import { runningResident } from "../src/resident.ts";
 import type { ViewState } from "../src/view.ts";
 import { DBus, Variant, isAlive, readRuntime } from "@uniqlaw/daemon";
 import { anotherMain, cleanup, cleanups, pairedNode, unpairedNode, waitFor } from "./pair.ts";
+import { MARKDOWN_SAMPLE } from "../../daemon/test/fixtures/markdown-sample.ts";
 import { GALLERY_ACTIONS, GALLERY_DATA, GALLERY_UI } from "../../console/test/apps-fixtures.ts";
 import { VEGA_CATALOG_ID, vegaChart } from "@uniqlaw/console/apps-vega";
 
@@ -122,6 +123,12 @@ test.skipIf(!isolated)("the desktop app: the chat, access for this computer, an 
   await shot("2-chat-revoked");
   app.act({ t: "access", link: v.current, on: true });
   await app.until((x) => x.access === "connected", "access back");
+  // A message's words (step 2c): a table is drawn as one, inline code is a patch of colour without an outline (a
+  // click copies it), and an address is a link, also right before Chinese punctuation. The window's own test clicks
+  // them (window/tests/ui.rs); here they are drawn by the real window, for the pictures.
+  app.act({ t: "send", link: v.current, text: "show `code`, https://example.com/a?b=1 and\n\n| a | b |\n|--|--|\n| 1 | 2 |\n\nmarkdown" });
+  v = await app.until((x) => x.messages.some((m) => m.kind === "agent" && m.text === MARKDOWN_SAMPLE), "the reply with a table", 15_000);
+  await shot("2c-chat-markdown");
 
   // A worker's approval shows up in the chat of the main agent that owns the worker, and is answered there.
   const r = await p.main.manager.startWorker("global", { name: "gw", profile: "main", computer: p.computer, task: "perm format disk", wait: false });

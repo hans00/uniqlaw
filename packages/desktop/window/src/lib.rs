@@ -186,15 +186,11 @@ pub struct Ui {
     pub apps: Rc<apps::AppRows>,
 }
 
-/// Markdown for Slint's StyledText, which has no code blocks, headings, quotes, rules, images or HTML: those become
-/// what it does have (code lines as inline code, headings bold, quotes behind a bar, images as links). Whatever it
-/// still refuses is shown as plain text.
-pub fn slint_markdown(s: &str) -> String { convert(s, None) }
-
-/// [`slint_markdown`], collecting the inline code spans in `codes`.
-pub fn slint_markdown_codes(s: &str, codes: &mut Vec<String>) -> String { convert(s, Some(codes)) }
-
-fn convert(s: &str, mut codes: Option<&mut Vec<String>>) -> String {
+/// Markdown for Slint's StyledText, which has no code blocks, headings, quotes, rules, images, tables or HTML: those
+/// become what it does have (code lines as inline code, headings bold, quotes behind a bar, images as links; a
+/// message's tables and code blocks are drawn apart, [`split_parts`]). Whatever it still refuses is shown as plain
+/// text.
+pub fn slint_markdown(s: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut fence: Option<String> = None;
     for line in s.lines() {
@@ -211,7 +207,7 @@ fn convert(s: &str, mut codes: Option<&mut Vec<String>>) -> String {
             continue;
         }
         if t.starts_with("```") || t.starts_with("~~~") { fence = Some(t[..3].to_string()); continue; }
-        let mut l = if let Some(h) = t.strip_prefix('#') {
+        let l = if let Some(h) = t.strip_prefix('#') {
             let h = h.trim_start_matches('#');
             if h.starts_with(' ') || h.is_empty() { format!("**{}**", h.trim()) } else { line.to_string() }
         } else if let Some(q) = t.strip_prefix('>') {
@@ -224,20 +220,48 @@ fn convert(s: &str, mut codes: Option<&mut Vec<String>>) -> String {
         } else {
             line.to_string()
         };
-        l = l.replace("![", "[");
-        out.push(inline(&l, codes.as_deref_mut()));
+        out.push(inline(&l));
     }
     out.join("\n")
 }
 
-/// One line of markdown: a tag-looking `<x` outside code becomes text, and inline code gets a space of padding
-/// inside its box (Slint draws the box tight around the glyphs; that it stays one box after other scripts is our patch:
-/// patch-slint.sh). With `codes`, the spans' code is collected there (the menu copies it).
-fn inline(l: &str, mut codes: Option<&mut Vec<String>>) -> String {
+/// What a click on a piece of inline code reports through `link-clicked`, before the code (our patch of Slint,
+/// patch-slint.sh: `CODE_LINK` in its textlayout/sharedparley.rs).
+pub const CODE_LINK: &str = "uniqlaw-code:";
+
+/// The code of a click on inline code (None: a real link), without the padding [`inline`] put around it.
+pub fn clicked_code(link: &str) -> Option<&str> { link.strip_prefix(CODE_LINK).map(|c| c.trim_matches('\u{a0}')) }
+
+/// Characters that end an address written bare in a sentence without a space: CJK and full-width punctuation, and
+/// curly quotes (the same ranges as `INLINE` in packages/console/src/app/md-parse.ts; packages/console/test/md-cases.json holds the
+/// two together).
+fn url_stop(c: char) -> bool { matches!(c, '\u{3000}'..='\u{303f}' | '\u{ff00}'..='\u{ff65}' | '\u{2018}'..='\u{201f}') }
+
+/// Where the address that starts at `i` ends, when one starts there (`http://` or `https://`): md-parse.ts's rule
+/// for a bare address. It ends before a space, `<>()` or CJK punctuation, and the punctuation of the sentence
+/// around it is not part of it.
+fn url_end(l: &str, i: usize) -> Option<usize> {
+    let rest = &l[i..];
+    let scheme = if rest.starts_with("https://") { 8 } else if rest.starts_with("http://") { 7 } else { return None };
+    let mut end = rest.char_indices().find(|(_, c)| c.is_whitespace() || matches!(c, '<' | '>' | '(' | ')') || url_stop(*c)).map_or(rest.len(), |(k, _)| k);
+    while let Some(c) = rest[scheme..end].chars().next_back() {
+        if !matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"' | ']' | '*') { break; }
+        end -= c.len_utf8();
+    }
+    (rest[scheme..end].chars().count() >= 2).then_some(i + end)
+}
+
+/// One line of markdown for Slint: a tag-looking `<x` outside code becomes text, a bare address becomes a link
+/// (`<address>`), an image a link, and inline code gets a space of padding inside its patch of colour (Slint draws
+/// it tight around the glyphs; that it stays one patch after other scripts is our patch of Slint: patch-slint.sh).
+pub fn inline(l: &str) -> String {
+    let l = &l.replace("![", "[");
     let b = l.as_bytes();
     let run = |i: usize| b[i..].iter().take_while(|&&c| c == b'`').count();
     let mut out = String::with_capacity(l.len() + 8);
     let mut i = 0;
+    // Inside the words of a link written as markdown (`[words](address)`) up to here: an address there is its words.
+    let mut words_until = 0;
     while i < b.len() {
         if b[i] == b'`' {
             let n = run(i);
@@ -251,13 +275,25 @@ fn inline(l: &str, mut codes: Option<&mut Vec<String>>) -> String {
             if body.len() >= 2 && body.starts_with(' ') && body.ends_with(' ') && !body.trim().is_empty() { body = &body[1..body.len() - 1]; }
             let longest = body.split(|c| c != '`').map(str::len).max().unwrap_or(0);
             let ticks = "`".repeat(longest + 1);
-            let span = format!("{ticks}\u{a0}{body}\u{a0}{ticks}");
-            if let Some(c) = codes.as_deref_mut() { c.push(body.to_string()); }
-            out.push_str(&span);
+            out.push_str(&format!("{ticks}\u{a0}{body}\u{a0}{ticks}"));
             i = j + n;
             continue;
         }
-        if b[i] == b'<' && b.get(i + 1).is_some_and(|n| n.is_ascii_alphabetic() || *n == b'/' || *n == b'!') { out.push_str("\\<"); i += 1; continue; }
+        if b[i] == b'[' && i >= words_until {
+            if let Some(k) = l[i + 1..].find("](").filter(|k| !l[i + 1..i + 1 + k].contains('[')) { words_until = i + 1 + k; }
+        }
+        // A markdown link's address, as it is.
+        if b[i] == b']' && b.get(i + 1) == Some(&b'(') && i == words_until && i > 0 {
+            if let Some(k) = l[i..].find(')') { out.push_str(&l[i..=i + k]); i += k + 1; continue; }
+        }
+        if b[i] == b'<' {
+            // An address already written as a link (`<https://…>`), as it is.
+            if let Some(e) = url_end(l, i + 1).filter(|e| b.get(*e) == Some(&b'>')) { out.push_str(&l[i..=e]); i = e + 1; continue; }
+            if b.get(i + 1).is_some_and(|n| n.is_ascii_alphabetic() || *n == b'/' || *n == b'!') { out.push_str("\\<"); i += 1; continue; }
+        }
+        if b[i] == b'h' && i >= words_until {
+            if let Some(e) = url_end(l, i) { out.push('<'); out.push_str(&l[i..e]); out.push('>'); i = e; continue; }
+        }
         let c = l[i..].chars().next().unwrap_or(' ');
         out.push(c);
         i += c.len_utf8();
@@ -315,6 +351,86 @@ pub fn split_code(s: &str) -> Vec<(bool, String, String)> {
     out
 }
 
+/// A table of a message: how each column is aligned ("" | "center" | "right"), the head's cells and the rows'
+/// (markdown of one line each; every row has as many cells as the head).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TableP { pub align: Vec<String>, pub head: Vec<String>, pub rows: Vec<Vec<String>> }
+
+/// A piece of a message: words (markdown), a fenced code block, or a table.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Piece { Words(String), Code { text: String, lang: String }, Table(TableP) }
+
+/// The line under a table's head (`|:--|--:|`): md-parse.ts's `TABLE_SEP`.
+fn table_sep(line: &str) -> bool {
+    let t = line.trim();
+    let t = t.strip_prefix('|').unwrap_or(t);
+    let t = t.strip_suffix('|').unwrap_or(t);
+    !t.is_empty() && t.split('|').all(|c| {
+        let c = c.trim();
+        let c = c.strip_prefix(':').unwrap_or(c);
+        let c = c.strip_suffix(':').unwrap_or(c);
+        !c.is_empty() && c.bytes().all(|x| x == b'-')
+    })
+}
+
+/// A table row's cells (md-parse.ts's `cells`): `\|` is a bar inside a cell.
+fn table_cells(line: &str) -> Vec<String> {
+    let t = line.trim();
+    let t = t.strip_prefix('|').unwrap_or(t);
+    let t = t.strip_suffix('|').unwrap_or(t);
+    let mut out = vec![String::new()];
+    let mut prev = ' ';
+    for c in t.chars() {
+        if c == '|' && prev != '\\' { out.push(String::new()); } else { if c == '|' { out.last_mut().unwrap().pop(); } out.last_mut().unwrap().push(c); }
+        prev = c;
+    }
+    out.into_iter().map(|c| c.trim().to_string()).collect()
+}
+
+/// A message's text as the pieces the window draws apart: words, fenced code blocks ([`split_code`]) and tables. A
+/// table is where md-parse.ts sees one: a line with a `|` over a line of dashes, then the lines with a `|`.
+pub fn split_parts(s: &str) -> Vec<Piece> {
+    let mut out = Vec::new();
+    for (code, text, lang) in split_code(s) {
+        if code { out.push(Piece::Code { text, lang }); continue; }
+        let lines: Vec<&str> = text.split('\n').collect();
+        let mut words: Vec<&str> = Vec::new();
+        let flush = |out: &mut Vec<Piece>, words: &mut Vec<&str>| {
+            let w = words.join("\n");
+            let w = w.trim_matches('\n');
+            if !w.trim().is_empty() { out.push(Piece::Words(w.to_string())); }
+            words.clear();
+        };
+        let mut i = 0;
+        while i < lines.len() {
+            let (line, t) = (lines[i], lines[i].trim_start());
+            let head = line.contains('|') && lines.get(i + 1).is_some_and(|n| table_sep(n))
+                // A heading or a quote comes first, as in md-parse.ts.
+                && !(line.len() - t.len() <= 3 && (t.starts_with('>') || t.trim_start_matches('#').starts_with(char::is_whitespace) && t.starts_with('#')));
+            if !head { words.push(line); i += 1; continue; }
+            flush(&mut out, &mut words);
+            let head = table_cells(line);
+            let marks = table_cells(lines[i + 1]);
+            let align = (0..head.len()).map(|k| match marks.get(k) {
+                Some(m) if m.starts_with(':') && m.ends_with(':') => "center",
+                Some(m) if m.ends_with(':') => "right",
+                _ => "",
+            }.to_string()).collect();
+            i += 2;
+            let mut rows = Vec::new();
+            while i < lines.len() && lines[i].contains('|') && !lines[i].trim().is_empty() {
+                let mut r = table_cells(lines[i]);
+                r.resize(head.len(), String::new());
+                rows.push(r);
+                i += 1;
+            }
+            out.push(Piece::Table(TableP { align, head, rows }));
+        }
+        flush(&mut out, &mut words);
+    }
+    out
+}
+
 /// A real monospace family for code: Slint takes `monospace` as a family's name, not the generic one, and falls
 /// back to fonts of other widths. A CJK mono font (Chinese and Japanese line up too) when the UI font or the
 /// language is CJK, else fontconfig's `monospace`.
@@ -368,7 +484,7 @@ pub fn wrap_selection(text: &str, anchor: usize, cursor: usize, mark: &str) -> (
 
 #[cfg(test)]
 mod tests {
-    use super::{slint_markdown, slint_markdown_codes, split_code, wrap_selection};
+    use super::{clicked_code, inline, slint_markdown, split_code, split_parts, wrap_selection, Piece, TableP};
 
     #[test]
     fn code_blocks_and_inline_code() {
@@ -377,15 +493,65 @@ mod tests {
         // Still streaming: the open block runs to the end.
         assert_eq!(split_code("a\n```\nb"), vec![(false, "a".into(), String::new()), (true, "b".into(), String::new())]);
         assert_eq!(split_code("plain"), vec![(false, "plain".into(), String::new())]);
-        let mut codes = Vec::new();
-        let m = slint_markdown_codes("use `a<b` and `` x`y ``", &mut codes);
-        assert_eq!(codes, vec!["a<b".to_string(), "x`y".to_string()]);
+        let m = slint_markdown("use `a<b` and `` x`y ``");
         assert_eq!(m, "use `\u{a0}a<b\u{a0}` and ``\u{a0}x`y\u{a0}``");
         assert!(slint::StyledText::from_markdown(&m).is_ok(), "{m:?}");
+        // What a click on code reports: the code, without the padding.
+        assert_eq!(clicked_code("uniqlaw-code:\u{a0}a<b\u{a0}"), Some("a<b"));
+        assert_eq!(clicked_code("https://example.com"), None);
+    }
+    /// The cases the web console's and the phone's parser is held to as well (packages/console/test/md-cases.json).
+    #[test]
+    fn the_shared_cases() {
+        let cases: serde_json::Value = serde_json::from_str(include_str!("../../../console/test/md-cases.json")).unwrap();
+        for c in cases["urls"].as_array().unwrap() {
+            let (text, urls): (&str, Vec<&str>) = (c["text"].as_str().unwrap(), c["urls"].as_array().unwrap().iter().map(|u| u.as_str().unwrap()).collect());
+            let m = inline(text);
+            // The links Slint finds in what we hand it.
+            let found: Vec<&str> = m.match_indices("<http").map(|(i, _)| &m[i + 1..i + m[i..].find('>').unwrap()])
+                .chain(m.match_indices("](").map(|(i, _)| &m[i + 2..i + m[i..].find(')').unwrap()])).collect();
+            let mut want = urls.clone();
+            let mut got = found.clone();
+            want.sort(); got.sort();
+            assert_eq!(got, want, "{text:?} -> {m:?}");
+            assert!(slint::StyledText::from_markdown(&m).is_ok(), "{m:?}");
+        }
+        for c in cases["tables"].as_array().unwrap() {
+            let text = c["text"].as_str().unwrap();
+            let list = |v: &serde_json::Value| v.as_array().unwrap().iter().map(|x| x.as_str().unwrap_or("").to_string()).collect::<Vec<_>>();
+            let want: Vec<TableP> = c["tables"].as_array().unwrap().iter().map(|t| TableP { align: list(&t["align"]), head: list(&t["head"]), rows: t["rows"].as_array().unwrap().iter().map(list).collect() }).collect();
+            let got: Vec<TableP> = split_parts(text).into_iter().filter_map(|p| if let Piece::Table(t) = p { Some(t) } else { None }).collect();
+            assert_eq!(got, want, "{text:?}");
+        }
+    }
+    #[test]
+    fn tables_between_words_and_code() {
+        let parts = split_parts("Here:\n| a | b |\n|---|--:|\n| 1 | 2 |\nafter\n```\n| x | y |\n|---|---|\n```");
+        assert_eq!(parts, vec![
+            Piece::Words("Here:".into()),
+            Piece::Table(TableP { align: vec!["".into(), "right".into()], head: vec!["a".into(), "b".into()], rows: vec![vec!["1".into(), "2".into()]] }),
+            Piece::Words("after".into()),
+            Piece::Code { text: "| x | y |\n|---|---|".into(), lang: String::new() },
+        ]);
+        // Still streaming: the head alone is words until the line under it is there.
+        assert_eq!(split_parts("| a | b |"), vec![Piece::Words("| a | b |".into())]);
+        assert_eq!(split_parts("| a | b |\n|--"), vec![Piece::Table(TableP { align: vec!["".into(), "".into()], head: vec!["a".into(), "b".into()], rows: vec![] })]);
+    }
+    #[test]
+    fn addresses_become_links() {
+        assert_eq!(inline("see https://example.com/a?b=1, ok"), "see <https://example.com/a?b=1>, ok");
+        // Already links: left as they are.
+        assert_eq!(inline("[docs](https://example.com) and <https://example.com/x>"), "[docs](https://example.com) and <https://example.com/x>");
+        assert_eq!(inline("[https://a.example](https://b.example)"), "[https://a.example](https://b.example)");
+        // In code it is code.
+        assert_eq!(inline("`https://example.com`"), "`\u{a0}https://example.com\u{a0}`");
+        // Chinese punctuation ends it; emphasis around it stays emphasis.
+        assert_eq!(inline("在 https://example.com/頁面，然後"), "在 <https://example.com/頁面>，然後");
+        assert_eq!(inline("**https://example.com**"), "**<https://example.com>**");
     }
     #[test]
     fn markdown_slint_can_draw() {
-        for s in ["a\n```js\nlet x = `y`;\n  z()\n```\nb", "# Head\ntext", "> quoted", "---", "![pic](x.png)", "<b>x</b> and a < b", "    indented", "**ok** `code`\n- a\n- b"] {
+        for s in ["a\n```js\nlet x = `y`;\n  z()\n```\nb", "# Head\ntext", "> quoted", "---", "![pic](x.png)", "<b>x</b> and a < b", "    indented", "**ok** `code`\n- a\n- b", "go to https://example.com/x_y_z now", "<https://example.com>"] {
             let m = slint_markdown(s);
             assert!(slint::StyledText::from_markdown(&m).is_ok(), "{s:?} -> {m:?}");
         }
@@ -477,30 +643,41 @@ impl Ui {
     fn msg(&self, m: &MsgJ, fresh: bool) -> Msg {
         let images: Vec<Image> = m.images.iter().filter_map(|p| self.thumb(p)).collect();
         let running = m.calls.last().is_some_and(|c| c.state == "run");
-        // Words and code blocks; the inline code spans for the menu's "Copy code".
-        let mut codes = Vec::new();
-        let pieces = split_code(&m.text);
+        // Words, code blocks and tables.
+        let pieces = split_parts(&m.text);
         let last = pieces.len();
         // The time goes in the last line of words when it fits there (like Telegram): room for it is kept at the end
         // of the words, which wraps to a line of its own when the line is full; the time is drawn over that room.
-        let time_inline = (m.group_end || m.live) && pieces.last().is_some_and(|p| !p.0);
-        let mut parts: Vec<Part> = pieces.into_iter().enumerate().map(|(i, (code, t, lang))| if code {
-            Part { code: true, text: StyledText::from_plain_text(&t), raw: t.into(), lang: lang.into() }
-        } else {
-            let mut mdx = slint_markdown_codes(&t, &mut codes);
-            if time_inline && i + 1 == last { mdx.push_str(&time_room(&m.time, m.live)); }
-            let text = StyledText::from_markdown(&mdx).or_else(|_| StyledText::from_markdown(&t)).unwrap_or_else(|_| StyledText::from_plain_text(&t));
-            Part { code: false, text, raw: t.into(), lang: SharedString::new() }
+        let time_inline = (m.group_end || m.live) && matches!(pieces.last(), Some(Piece::Words(_)));
+        let words = |mdx: &str, plain: &str| StyledText::from_markdown(mdx).or_else(|_| StyledText::from_markdown(plain)).unwrap_or_else(|_| StyledText::from_plain_text(plain));
+        let mut parts: Vec<Part> = pieces.into_iter().enumerate().map(|(i, piece)| match piece {
+            Piece::Code { text, lang } => Part { code: true, text: StyledText::from_plain_text(&text), raw: text.into(), lang: lang.into(), ..Default::default() },
+            Piece::Words(t) => {
+                let mut mdx = slint_markdown(&t);
+                if time_inline && i + 1 == last { mdx.push_str(&time_room(&m.time, m.live)); }
+                Part { text: words(&mdx, &t), raw: t.into(), ..Default::default() }
+            }
+            Piece::Table(t) => {
+                let cell = |text: &str, row: usize, col: usize| {
+                    let mdx = inline(text);
+                    // The head in bold (unless its own marks would end ours).
+                    let mdx = if row == 0 && !text.is_empty() && !text.contains('*') { format!("**{mdx}**") } else { mdx };
+                    Cell { text: words(&mdx, text), raw: text.into(), row: row as i32, col: col as i32, head: row == 0, align: t.align.get(col).cloned().unwrap_or_default().into() }
+                };
+                let cells: Vec<Cell> = std::iter::once(&t.head).chain(t.rows.iter()).enumerate()
+                    .flat_map(|(r, row)| row.iter().enumerate().map(move |(c, text)| (r, c, text))).map(|(r, c, text)| cell(text, r, c)).collect();
+                let raw = std::iter::once(&t.head).chain(t.rows.iter()).map(|r| r.join("\t")).collect::<Vec<_>>().join("\n");
+                Part { table: true, cells: model(cells), raw: raw.into(), ..Default::default() }
+            }
         }).collect();
         if parts.is_empty() && m.files.is_empty() && m.images.is_empty() && m.file.id.is_empty() { parts.push(Part::default()); }
-        let codes: Vec<SharedString> = codes.iter().map(|c| c.as_str().into()).collect();
         Msg { key: m.key.as_str().into(), kind: m.kind.as_str().into(), who: m.who.as_str().into(), text: md(&m.text), plain: m.text.as_str().into(),
             time: m.time.as_str().into(), live: m.live, tone: m.tone.as_str().into(), files: m.files.join(" · ").into(),
             has_text: !m.text.trim().is_empty(), images: model(images),
             reply_who: m.reply.who.as_str().into(), reply_text: m.reply.text.replace('\n', " ").into(), reply_key: m.reply.key.as_str().into(),
             calls: model(m.calls.iter().map(|c| Call { name: c.name.as_str().into(), line: c.line.as_str().into(), state: c.state.as_str().into(), detail: c.detail.as_str().into() }).collect()),
             expanded: self.expanded.borrow().contains(&m.key), running,
-            group_start: m.group_start, group_end: m.group_end, fresh, parts: model(parts), codes: model(codes), time_inline,
+            group_start: m.group_start, group_end: m.group_end, fresh, parts: model(parts), time_inline,
             file_id: m.file.id.as_str().into(), file_name: m.file.name.as_str().into(), file_size: m.file.size.as_str().into(), file_state: m.file.state.as_str().into() }
     }
 
@@ -823,7 +1000,7 @@ pub fn wire(ui: &Rc<Ui>, out: Rc<dyn Fn(Value)>) {
     w.on_desk_let_go(move || { if let Some(u) = u.upgrade() { u.with_screen(Screen::let_go); } });
     let u = Rc::downgrade(ui);
     w.on_desk_type(move |t| { if let Some(u) = u.upgrade() { u.with_screen(|s| s.type_text(&t)); } });
-    let o = out;
+    let o = out.clone();
     w.on_dismiss_error(move || o(json!({ "t": "dismissError" })));
     w.on_wrap(|text, anchor, cursor, mark| {
         let (t, a, c) = wrap_selection(&text, anchor.max(0) as usize, cursor.max(0) as usize, &mark);
@@ -833,6 +1010,13 @@ pub fn wire(ui: &Rc<Ui>, out: Rc<dyn Fn(Value)>) {
     w.on_toggle_tools(move |k| { if let Some(u) = weak.upgrade() { u.toggle_tools(&k); } });
     let weak = w.as_weak();
     w.on_copy_text(move |t| { if let Some(w) = weak.upgrade() { w.invoke_copy_now(t); } });
+    // A click in a message's words: on a piece of code, which is copied ("Copied" shows), or on a link, which the app
+    // process opens (it decides which addresses may be).
+    let (weak, o) = (w.as_weak(), out.clone());
+    w.global::<Links>().on_open(move |link| match clicked_code(&link) {
+        Some(code) => { if let Some(w) = weak.upgrade() { w.invoke_copy_now(code.into()); w.set_copied_shown(true); } }
+        None => o(json!({ "t": "openUrl", "url": link.as_str() })),
+    });
 }
 
 /// Rows currently in the conversation (tests).

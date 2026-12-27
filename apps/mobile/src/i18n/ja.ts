@@ -80,4 +80,6 @@ export default {
   "The app's page is no longer open to this screen.": "このアプリのページは、この画面ではもう開けません。",
   "The app's page could not be loaded ({why}).": "アプリのページを読み込めませんでした（{why}）。",
   "Open it again": "開き直す",
+  "Copy": "コピー",
+  "Copied": "コピーしました",
 } as Record<string, string>;

@@ -7,6 +7,7 @@ import { StatusBar } from "expo-status-bar";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { link } from "../modules/link/index.ts";
 import { call, instancesOf, onSignedOut, subscribe, type Identity, type Instance, type LiveEvent, type PhoneState, type Server } from "./api.ts";
+import { CopiedHint } from "./copied.tsx";
 import { t } from "./i18n.ts";
 import { SessionContext, forgetServer, loadServer, registerPhone, saveServer, setInFront, type Delivery, type Session } from "./session.ts";
 import type { Theme } from "./shared.ts";
@@ -43,6 +44,7 @@ export function App() {
         {server === undefined ? <View style={{ flex: 1, backgroundColor: colors.bg }} />
           : server ? <SignedIn key={server.device.id} server={server} onTheme={setTheme} onOut={() => { void forgetServer(); setServer(null); }} />
           : <PairScreen {...(notice ? { notice } : {})} onPaired={paired} />}
+        <CopiedHint />
       </ThemeContext.Provider>
     </SafeAreaProvider>
   );

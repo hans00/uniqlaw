@@ -4,6 +4,8 @@ import type { VNode } from "preact";
 import { parsePrompt, sameTool, toChat, type Entry } from "../src/app/chat-model.ts";
 import { Md } from "../src/app/md.tsx";
 
+/** Left out of the markup below: how an element looks and behaves (md.test.tsx has inline code's click). */
+const SKIPPED = new Set(["class", "target", "rel", "role", "tabIndex", "title", "data-copied"]);
 /** A rendered tree as compact markup, to compare against. */
 function html(n: unknown): string {
   if (n === null || n === undefined || n === false || n === true) return "";
@@ -12,7 +14,7 @@ function html(n: unknown): string {
   const v = n as VNode<Record<string, unknown>>;
   if (typeof v.type === "function") return html((v.type as (p: unknown) => unknown)(v.props));
   const { children, ...attrs } = v.props;
-  const a = Object.entries(attrs).filter(([k, x]) => x !== undefined && k !== "class" && k !== "target" && k !== "rel").map(([k, x]) => ` ${k}="${x}"`).join("");
+  const a = Object.entries(attrs).filter(([k, x]) => x !== undefined && typeof x !== "function" && !SKIPPED.has(k)).map(([k, x]) => ` ${k}="${x}"`).join("");
   return `<${v.type}${a}>${html(children)}</${v.type}>`;
 }
 const md = (text: string) => html(Md({ text })).replace(/^<div>|<\/div>$/g, "");
