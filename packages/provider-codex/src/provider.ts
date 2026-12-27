@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import { expandHome, type AgentProvider, type AgentSession, type Logger, type Profile, type ProviderCapabilities, type SessionSpec } from "@uniqlaw/core";
 import { AppServer } from "./rpc.ts";
 import { CODEX_CAPABILITIES, CodexSession } from "./session.ts";
-import { APPROVAL_POLICIES, codexHooks, credentialSetup, policyFor, processArgs, threadConfig, type CodexApprovalPolicy, type CodexHookPolicy } from "./mapping.ts";
+import { APPROVAL_POLICIES, codexHooks, credentialSetup, extraDefaultPermissions, policyFor, processArgs, threadConfig, type CodexApprovalPolicy, type CodexHookPolicy } from "./mapping.ts";
 
 export interface CodexProviderConfig {
   codexPath: string;
@@ -39,7 +39,14 @@ export class CodexProvider implements AgentProvider {
   /** Where the PreToolUse hook's policy files live (one per thread, 0600 in a 0700 dir). */
   private hookDir?: string;
 
-  constructor(private cfg: CodexProviderConfig, private deps: { log: Logger; stateDir?: string }) {}
+  constructor(private cfg: CodexProviderConfig, private deps: { log: Logger; stateDir?: string }) {
+    const extra = extraDefaultPermissions(cfg.extraArgs);
+    if (extra !== undefined) {
+      deps.log.warn(`codex: extraArgs sets default_permissions = "${extra}", against the sandbox UniQlaw gives every thread from its security level `
+        + `(a legacy sandbox mode, or a permissions profile of its own that the thread config names as default_permissions). `
+        + `The level's sandbox is the one in force; remove the override from plugins.codex.extraArgs`);
+    }
+  }
 
   private policyFile(sessionId: string): string {
     if (!this.hookDir) {
