@@ -235,8 +235,8 @@ pub fn slint_markdown(s: &str) -> String {
 /// patch-slint.sh: `CODE_LINK` in its textlayout/sharedparley.rs).
 pub const CODE_LINK: &str = "uniqlaw-code:";
 
-/// The code of a click on inline code (None: a real link), without the padding [`inline`] puts around code that begins or ends with a backtick.
-pub fn clicked_code(link: &str) -> Option<&str> { link.strip_prefix(CODE_LINK).map(|c| c.trim_matches('\u{a0}')) }
+/// The code of a click on inline code (None: a real link).
+pub fn clicked_code(link: &str) -> Option<&str> { link.strip_prefix(CODE_LINK) }
 
 /// Characters that end an address written bare in a sentence without a space: CJK and full-width punctuation, and
 /// curly quotes (the same ranges as `INLINE` in packages/console/src/app/md-parse.ts; packages/console/test/md-cases.json holds the
@@ -261,7 +261,8 @@ fn url_end(l: &str, i: usize) -> Option<usize> {
         let Some(outside) = before.strip_suffix(mark) else { continue };
         let Some(inside) = rest[scheme..end].strip_suffix(mark) else { continue };
         let c = mark.chars().next().unwrap_or('_');
-        if outside.chars().next_back().is_some_and(|p| p.is_alphanumeric() || p == c) || inside.contains(c) || inside.is_empty() { continue; }
+        // (a mark after a backslash is a character, and one after a word opens nothing)
+        if outside.chars().next_back().is_some_and(|p| p.is_alphanumeric() || p == c || p == '\\') || inside.contains(c) || inside.is_empty() { continue; }
         // What follows the closing marks is not a word (else it is no emphasis: "_https://a/b_c").
         if c == '_' && rest[end..].chars().next().is_some_and(char::is_alphanumeric) { continue; }
         end -= mark.len();
@@ -294,8 +295,11 @@ pub fn inline(l: &str) -> String {
             if body.len() >= 2 && body.starts_with(' ') && body.ends_with(' ') && !body.trim().is_empty() { body = &body[1..body.len() - 1]; }
             let longest = body.split(|c| c != '`').map(str::len).max().unwrap_or(0);
             let ticks = "`".repeat(longest + 1);
-            // A body that begins or ends with a backtick is kept apart from the ticks around it.
-            let pad = if body.starts_with('`') || body.ends_with('`') { "\u{a0}" } else { "" };
+            // Slint reads this as markdown once more, and takes a space from each end of code that has one at both:
+            // a space is put there for it to take when the code begins or ends with a backtick (kept apart from
+            // the ticks around it), or has spaces of its own at both ends.
+            let spaced = body.starts_with(' ') && body.ends_with(' ') && !body.trim().is_empty();
+            let pad = if body.starts_with('`') || body.ends_with('`') || spaced { " " } else { "" };
             out.push_str(&format!("{ticks}{pad}{body}{pad}{ticks}"));
             i = j + n;
             continue;
@@ -517,8 +521,14 @@ mod tests {
         let m = slint_markdown("use `a<b` and `` x`y ``");
         assert_eq!(m, "use `a<b` and ``x`y``");
         assert!(slint::StyledText::from_markdown(&m).is_ok(), "{m:?}");
-        // What a click on code reports: the code, without the padding.
-        assert_eq!(clicked_code("uniqlaw-code:\u{a0}a<b\u{a0}"), Some("a<b"));
+        // Code with spaces of its own at both ends, or a backtick at one: Slint's own reading takes the space put
+        // there and leaves the code as it was written.
+        assert_eq!(inline("`  x  ` and `` `a` `` and ` y`"), "`  x  ` and `` `a` `` and ` y`");
+        // A mark after a backslash is a character: it opens no emphasis, so the address keeps its last one.
+        assert_eq!(inline("\\_https://example.com/path_"), "\\_<https://example.com/path_>");
+        assert_eq!(inline("_https://example.com/path_"), "_<https://example.com/path>_");
+        // What a click on code reports: the code.
+        assert_eq!(clicked_code("uniqlaw-code: a<b "), Some(" a<b "));
         assert_eq!(clicked_code("https://example.com"), None);
     }
     /// The cases the web console's and the phone's parser is held to as well (packages/console/test/md-cases.json).
