@@ -347,6 +347,14 @@ interface Envelope {
 | `notify(target, text)` | Sends text you wrote directly to a human via the platform API, and writes it to the pending-input queue (state.db) of the session that owns that target, so it knows on its next run | `/api/send` |
 | `task_status(taskId)` / `task_cancel(taskId)` | Query or cancel work sent out with `agent_ask` (status includes elapsed time and live progress; see below) | — |
 
+Tool schemas must be ones every model API takes. Gemini refuses a whole request when one tool's schema refers back to
+itself with nowhere for a value to end (an optional or nullable property, or a list that may be empty, is such a place;
+`additionalProperties` is not), so "any JSON value" is `z.unknown()` in a tool's `inputSchema`, never `z.json()`, and
+the tool checks the value. `packages/daemon/test/tool-schemas.test.ts` checks every built-in tool
+(`requiredRefLoops`). Schemas that aren't ours get such a loop opened (`openRefLoops`): a driver's in the gateway, and
+in provider-pi every tool of a request to Gemini or Vertex. agy, opencode and ACP agents build their own requests, so
+the schemas of MCP servers configured in them are up to them.
+
 How `agent_ask` replies:
 - `wait=true`: the tool blocks until the target's turn ends, then returns the result. Suitable for short tasks. It waits
   at most `bus.askTimeoutSec`, and over MCP at most 240 s (the gateway's HTTP server drops a silent request at 255 s,

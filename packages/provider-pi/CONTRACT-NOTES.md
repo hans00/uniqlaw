@@ -17,7 +17,8 @@ No core changes were required. Items for other packages:
    still a fallback inside pi (e.g. an unset AWS region falls back to `AWS_REGION` of the daemon process).
 5. **Bus tools.** If `spec.nativeTools` is given they are registered in-process and MCP is skipped; otherwise
    `spec.mcp` is attached per session via `registerMcpServer` (tool names `mcp__uniqlaw__<tool>`). Bus tools
-   bypass the permission gate.
+   bypass the permission gate. pi passes tool schemas to Gemini / Vertex unchanged (`parametersJsonSchema`), and they
+   answer 400 to a loop of required `$ref`s: a `before_provider_request` handler opens those first (`forGemini`).
 6. **`detach()`** is not implemented: pi runs in-process, so a daemon restart always re-opens from the persisted
    session file (`<stateDir>/pi-sessions/`).
 7. **System limits pi leaves open** (arXiv 2612.05657, `src/limits.ts`, `src/jobs.ts`). pi 1.8's bash tool has no

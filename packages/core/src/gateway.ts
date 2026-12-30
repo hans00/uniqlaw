@@ -7,6 +7,7 @@ import { z } from "zod";
 import { MCP_ASK_WAIT_MS, detachedNote, type AskWait, type ChannelManager } from "./manager.ts";
 import type { ForwardedTool, GatewayTool, Logger } from "./plugin.ts";
 import { groupAllowed, mcpToolAllowed } from "./channel-policy.ts";
+import { openRefLoops } from "./schema-loops.ts";
 
 /** What the gateway has seen of one session's MCP client since it started (docs §11.4). Claude Code holds a GET
  *  event-stream open while connected, but after an outage it may stay "connected" without one (tools still work by
@@ -218,11 +219,12 @@ export class McpGateway {
   }
 
   /** Forwarded tools are listed with the schema their server gave, not the SDK's rewrite of it through zod (which adds
-   *  bounds to every integer: a third more text for the model to read). */
+   *  bounds to every integer: a third more text for the model to read). Only a loop Gemini would refuse is opened;
+   *  calls are still checked against the schema as given. */
   private async ownSchemas(res: Response): Promise<Response> {
     if (res.status !== 200 || !res.headers.get("content-type")?.includes("application/json")) return res;
     const body = await res.json() as unknown;
-    const own = new Map(this.forwardedTools().map((t) => [t.name, t.jsonSchema]));
+    const own = new Map(this.forwardedTools().map((t) => [t.name, openRefLoops(t.jsonSchema)]));
     for (const m of (Array.isArray(body) ? body : [body]) as { result?: { tools?: { name: string; inputSchema: unknown }[] } }[]) {
       if (Array.isArray(m?.result?.tools)) for (const t of m.result.tools) if (own.has(t.name)) t.inputSchema = own.get(t.name);
     }

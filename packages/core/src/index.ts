@@ -17,6 +17,7 @@ export * from "./tables.ts";
 export * from "./runtime.ts";
 export * from "./manager.ts";
 export * from "./gateway.ts";
+export * from "./schema-loops.ts";
 export * from "./model-router.ts";
 export * from "./transcript.ts";
 export * from "./memory.ts";

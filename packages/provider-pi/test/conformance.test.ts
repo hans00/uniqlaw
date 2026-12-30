@@ -5,10 +5,10 @@
 // Bedrock (AWS SDK http handler, not fetch) via a local endpoint. Then we assert the
 // request matches the provider's official API: URL/path, auth scheme, required headers.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { silentLogger, type Profile } from "@uniqlaw/core";
+import { DEFAULT_PERMISSIONS, requiredRefLoops, silentLogger, type Profile } from "@uniqlaw/core";
 import type { ResolvedCredential } from "@uniqlaw/credentials";
 import { PiProvider, configSchema, profileOptionsSchema } from "../src/index.ts";
 
@@ -136,5 +136,47 @@ describe("pi credential → official API wire format", () => {
     expect(u.searchParams.get("api-version")).toBe("preview");
     expect(r.headers["api-key"]).toBe("AZ-FAKE");
     expect(JSON.parse(r.body)).toMatchObject({ model: "my-gpt41" }); // deployment name map applied
+  });
+});
+
+describe("tool schemas on the wire", () => {
+  // As zod writes `z.json()`, and as a third-party MCP server may: Gemini answers 400 to a request with this in it.
+  const looped = { type: "object", properties: { value: { $ref: "#/definitions/json" } }, required: ["value"],
+    definitions: { json: { anyOf: [{ type: "string" }, { type: "array", items: { $ref: "#/definitions/json" } }, { type: "object", additionalProperties: { $ref: "#/definitions/json" } }] } } };
+  const plain = { type: "object", properties: { id: { type: "string" } }, required: ["id"] };
+  const request = async (kind: "gemini-api-key" | "openai-api-key", model: string) => {
+    captured.length = 0;
+    const cwd = join(dir, "cwd");
+    mkdirSync(cwd, { recursive: true });
+    const saved = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = join(dir, "user-agent");
+    const provider = new PiProvider(configSchema.parse({}), { log: silentLogger, stateDir: dir });
+    const s = await provider.open({ sessionId: "loops", cwd, instanceId: "conf", env: {}, systemPrompt: { fragments: [] },
+      profile: { name: "p", provider: "pi", model, permissions: DEFAULT_PERMISSIONS, options: {}, credentialResolved: { kind, key: { command: "echo sk-FAKE" } } } as never,
+      nativeTools: [{ name: "looped", description: "l", inputSchema: looped, handler: async () => ({ text: "" }) }, { name: "plain", description: "p", inputSchema: plain, handler: async () => ({ text: "" }) }] });
+    try {
+      void (async () => { for await (const _ of s.events); })();
+      await s.send({ text: "ping", attachments: [] });
+      for (let i = 0; i < 500 && !captured.length; i++) await Bun.sleep(10);
+      return JSON.parse(captured[0]!.body) as Record<string, any>;
+    } finally {
+      await s.close();
+      if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = saved;
+    }
+  };
+
+  test("Gemini gets no schema with a loop of required fields; the rest of it stays", async () => {
+    const body = await request("gemini-api-key", "gemini-2.5-flash");
+    const declared = (body.tools as { functionDeclarations: { name: string; parametersJsonSchema: any }[] }[]).flatMap((t) => t.functionDeclarations);
+    expect(declared.flatMap((d) => requiredRefLoops(d.parametersJsonSchema))).toEqual([]);
+    const sent = declared.find((d) => d.name === "looped")!.parametersJsonSchema;
+    expect(sent.properties).toEqual(looped.properties);
+    expect(sent.definitions.json.anyOf).toEqual([...looped.definitions.json.anyOf.slice(0, 2), { type: "object", additionalProperties: {} }]);
+    expect(declared.find((d) => d.name === "plain")!.parametersJsonSchema).toMatchObject(plain);
+  });
+
+  test("another API gets the schema as the tool gave it", async () => {
+    const body = await request("openai-api-key", "gpt-4.1");
+    expect((body.tools as { name: string; parameters: any }[]).find((t) => t.name === "looped")!.parameters.definitions).toEqual(looped.definitions);
   });
 });
