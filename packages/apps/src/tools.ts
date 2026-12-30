@@ -10,7 +10,10 @@ import { AppError, NO_NEW_HTML, MAX_FILE_BYTES, MAX_HTML_BYTES, type AppStore, t
 import { LOGIC_FILE, type Scripts } from "./scripts.ts";
 
 const id = z.string().describe("the app's id: lower-case letters, digits and \"-\"");
-const ops = z.array(z.object({ op: z.enum(["add", "remove", "replace", "move", "copy", "test"]), path: z.string(), from: z.string().optional(), value: z.json().optional() }))
+// Any JSON value. Not `z.json()`: its schema refers to itself in a way Gemini refuses, and with it every request that
+// lists the tool (core's schema-loops.ts). What comes over MCP is JSON already, and the store checks what it means.
+const json = z.unknown();
+const ops = z.array(z.object({ op: z.enum(["add", "remove", "replace", "move", "copy", "test"]), path: z.string(), from: z.string().optional(), value: json.optional() }))
   .min(1).max(500).describe("JSON Patch (RFC 6902) operations");
 
 /** The shape of a value, not the value: what an agent needs to write bindings, without the whole data model. */
@@ -74,10 +77,10 @@ export function appTools(store: AppStore, o: { mayRunCommands?: (caller: string)
       } },
     { name: "app_save",
       description: "Create an app or replace its definition. manifest: {name, icon?, description?, session?, actions?, sources?}. ui: the list of components (catalog uniqlaw:apps/v1), one with id \"root\". data: the data model to start with, or to replace the current one (left as it is when omitted). An HTML app that exists (manifest.tier \"html\") is changed with html (its page) in place of ui; new ones are not made. files: other text files of its folder. Everything is checked first, and nothing is saved if anything is wrong: the answer lists every problem. Read the uniqlaw-apps skill before the first app.",
-      inputSchema: { id, manifest: z.record(z.string(), z.json()), ui: z.json().optional().describe("the components: a list, each {id, component, …}. Not for an HTML app"),
+      inputSchema: { id, manifest: z.record(z.string(), json), ui: json.optional().describe("the components: a list, each {id, component, …}. Not for an HTML app"),
         html: z.string().max(MAX_HTML_BYTES).optional().describe("the page (index.html) of an HTML app that exists already; a new app is made of components (ui)"),
         files: z.record(z.string(), z.string().max(MAX_FILE_BYTES).nullable()).optional().describe("other text files of the app's folder, by path: the functions its script actions run (\"logic.js\"), a script a command runs (\"actions/read.ts\"), a stylesheet or script of an HTML app (\"app.js\"). null removes one. Files not named stay"),
-        data: z.json().optional() },
+        data: json.optional() },
       handler: async (a, caller) => {
         // No new HTML apps, and none made out of an app of components: the page tier is kept for the ones that
         // exist and for other servers' MCP Apps. Checked here, at the agents' tool: the store still takes one

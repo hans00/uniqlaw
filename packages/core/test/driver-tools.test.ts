@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { DEFAULT_PERMISSIONS, DEFAULT_PERMISSIONS_FILE, ChannelManager, McpGateway, StateStore, decide, judgeScreen, mcpToolAllowed, parsePermissionsFile, parseRules, parseSettings, ruleRequest, silentLogger, toolPolicyOf, type ForwardedTool, type Profile } from "../src/index.ts";
+import { DEFAULT_PERMISSIONS, DEFAULT_PERMISSIONS_FILE, ChannelManager, McpGateway, StateStore, decide, judgeScreen, mcpToolAllowed, parsePermissionsFile, parseRules, parseSettings, requiredRefLoops, ruleRequest, silentLogger, toolPolicyOf, type ForwardedTool, type Profile } from "../src/index.ts";
 import { FakePlatform, FakeProvider } from "./fakes.ts";
 
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -157,4 +157,19 @@ test("a provider whose model doesn't see images in tool results gets the path of
   expect(readFileSync(path, "utf8")).toBe("hi");
   for (let i = 0; i < 22; i++) mgr.showImages("tg:1", { content: [{ type: "image", data: "aGk=", mimeType: "image/png" } as { type: string }] });
   expect(readdirSync(dirname(path))).toHaveLength(20);
+});
+
+test("a driver's schema with a loop Gemini refuses is listed with the loop opened; calls are checked against its own", async () => {
+  const { gw } = setup();
+  const t = tool("desktop_fill");
+  t.jsonSchema = { type: "object", required: ["tree"], properties: { tree: { $ref: "#/$defs/tree" } },
+    $defs: { tree: { anyOf: [{ type: "string" }, { type: "object", additionalProperties: { $ref: "#/$defs/tree" } }] } } };
+  gw.setForwarded("agent-desktop", [t]);
+  const c = await client(gw, "tg:1");
+  const listed = (await c.listTools()).tools.find((x) => x.name === t.name)!;
+  expect(requiredRefLoops(t.jsonSchema)).toHaveLength(1);
+  expect(requiredRefLoops(listed.inputSchema)).toEqual([]);
+  expect((await c.callTool({ name: t.name, arguments: { tree: { a: { b: "x" } } } })).isError).toBeUndefined();
+  expect((await c.callTool({ name: t.name, arguments: { tree: { a: { b: 3 } } } })).isError).toBe(true);
+  expect(seen).toHaveLength(1);
 });

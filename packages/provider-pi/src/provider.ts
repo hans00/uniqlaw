@@ -13,7 +13,7 @@ import { z } from "zod";
 import type {
   AgentEvent, AgentProvider, AgentSession, Logger, NativeProjectRules, PermissionDecision, Profile, ProviderCapabilities, SessionSpec, ToolDef, TurnInput,
 } from "@uniqlaw/core";
-import { expandHome, groupAllowed } from "@uniqlaw/core";
+import { expandHome, groupAllowed, openRefLoops } from "@uniqlaw/core";
 import { PI_COMPAT_PROVIDER, PI_PROVIDER_FOR_KIND, azureDeploymentMap, piAuthFor, resolveCredential, type ResolvedCredential } from "@uniqlaw/credentials";
 import { decide, pathBlock, pathFilterResult, policyBlock, policyExcludedTools, searchFiltered, summarize } from "./policy.ts";
 import { EventQueue } from "./queue.ts";
@@ -300,6 +300,8 @@ class PiAgentSession implements AgentSession {
         const messages = images.apply(event.messages as never);
         return messages ? { messages: messages as never } : undefined;
       });
+      // Tools of any origin (a project's own .pi/mcp.json servers too): pi hands their schemas to Gemini as they are.
+      pi.on("before_provider_request", (event: { payload: unknown }) => forGemini(event.payload));
       if (mcp) pi.registerMcpServer("uniqlaw", { url: mcp.url, exposure: "direct" } as never);
     };
     const fragments = spec.systemPrompt.fragments.map((f) => f.text).filter(Boolean);
@@ -609,6 +611,22 @@ function toPiTool(t: ToolDef) {
       return { content: [{ type: "text" as const, text: r.text }], details: undefined };
     },
   } as never);
+}
+
+/** A request to Gemini (Gemini API or Vertex) with the tool schemas it would refuse made acceptable; undefined when
+ *  there is nothing to change, or it goes to another API. */
+export function forGemini(payload: unknown): unknown {
+  type Declaration = { parametersJsonSchema?: unknown };
+  const p = payload as { config?: { tools?: { functionDeclarations?: Declaration[] }[] } } | null | undefined;
+  if (!Array.isArray(p?.config?.tools)) return undefined;
+  let changed = false;
+  const tools = p.config.tools.map((t) => (!Array.isArray(t.functionDeclarations) ? t : { ...t, functionDeclarations: t.functionDeclarations.map((d) => {
+    const schema = openRefLoops(d.parametersJsonSchema);
+    if (schema === d.parametersJsonSchema) return d;
+    changed = true;
+    return { ...d, parametersJsonSchema: schema };
+  }) }));
+  return changed ? { ...p, config: { ...p.config, tools } } : undefined;
 }
 
 const IMAGE_MIME: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
